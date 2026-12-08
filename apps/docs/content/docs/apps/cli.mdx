@@ -983,6 +983,10 @@ happier server use company
 
 In the 0.3 development CLI, add `--yes` with `--name` and `--server-url` to save a relay profile without prompts or the pre-save reachability check. Pass `--use` to select it at the same time. The CLI can still discover the relay’s advertised addresses and adopt its canonical URL.
 
+When no active relay is selected, the 0.3 CLI reports `data.active: null` in JSON
+from `server current` and from `server add` without `--use`. In the same state,
+`server list --json` reports `data.activeServerId: null`.
+
 The selected Home/server hosts the Account and synchronized session state;
 coding Agents still run on the machine that owns the session. Changing the
 default profile selects that Home's Account context. It does not migrate an
