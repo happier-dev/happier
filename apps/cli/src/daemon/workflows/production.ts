@@ -2665,7 +2665,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
         const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
           origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-          states: ['succeeded', 'failed'], projection: 'membership', limit: 1,
+          states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: 1,
         }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
         if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
         const priorRun = WorkflowRunListResultV1Schema.parse(listed.result).runs[0];

@@ -24,7 +24,7 @@ function productionExecution(): WorkflowProductionExecutionDeps {
   };
 }
 
-it('inherits a delivered anomaly cooldown from a Run that later failed', async () => {
+it.each(['failed', 'cancelled'] as const)('inherits a delivered anomaly cooldown from a Run that later %s', async terminalState => {
     const priorRunId = 'c91d7426-6b17-4bce-bc05-4164d326e716';
     const priorRootId = 'prior-alert-root';
     const priorState = { notice: { conditionFingerprint: 'metric-condition', signal: 'active' as const,
@@ -45,7 +45,7 @@ it('inherits a delivered anomaly cooldown from a Run that later failed', async (
             recordId: priorRootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
           progress: priorProgress })) } });
     await prior.execute({ operation: 'transition', runId: priorRunId, expectedRevision: prior.run().revision,
-      state: 'failed', checkpointEnvelope: priorCheckpoint });
+      state: terminalState, checkpointEnvelope: priorCheckpoint });
 
     const anomaly = { kind: 'anomaly' as const, series: { kind: 'result' as const,
       producer: { blockId: 'metricSeries', scope: { kind: 'current' as const } }, path: [] },
@@ -75,7 +75,7 @@ it('inherits a delivered anomaly cooldown from a Run that later failed', async (
     const stopAfterInitialize = new Error('root_initialized');
     const executeAction = vi.fn(async (actionId: string, input: { states?: string[] }) => {
       if (actionId === 'workflow.run.list') return { ok: true as const, result: {
-        runs: input.states?.includes('failed') ? [prior.run()] : [], projection: 'membership', metadataByRunId: {},
+        runs: input.states?.includes(terminalState) ? [prior.run()] : [], projection: 'membership', metadataByRunId: {},
       } };
       if (actionId === 'workflow.run.invocations.list') return { ok: true as const, result: {
         invocations: [prior.rows()[0]!.index], parentRevision: prior.run().revision,
@@ -102,7 +102,7 @@ it('inherits a delivered anomaly cooldown from a Run that later failed', async (
         occurrenceKey: 'A'.repeat(43), occurredAt: 2_000_000, evidence: { scheduledFor: 2_000_000 } },
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope,
     })).rejects.toBe(stopAfterInitialize);
-    expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed'] }), expect.anything());
+    expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed', 'cancelled'] }), expect.anything());
     const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
       envelope: parseWorkflowStoredContentEnvelopeV1(initializedRoot?.contentEnvelope),
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: initializedRoot!.id,
