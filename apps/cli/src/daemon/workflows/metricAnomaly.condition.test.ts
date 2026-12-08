@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { WorkflowCondition } from '@happier-dev/protocol/workflows';
-import { evaluateWorkflowCondition } from './input';
+import { WorkflowConditionSchema, type WorkflowCondition } from '@happier-dev/protocol/workflows';
+import { evaluateWorkflowAnomalyCondition, evaluateWorkflowCondition } from './input';
 
 it('evaluates a preceding Data View series Action through the canonical Workflow condition path', async () => {
   const condition: WorkflowCondition = { kind: 'anomaly', series: { kind: 'result',
@@ -23,4 +23,40 @@ it('evaluates a preceding Data View series Action through the canonical Workflow
   expect(await evaluateWorkflowCondition(condition, { ...runtime, resolveResult: async () => ({
     periods, provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: false, reason: 'response_truncated' } },
   }) })).toBe(false);
+});
+
+it.each([
+  { name: 'rise', direction: 'increase', baseline: 100, current: 125, expected: 'anomaly' },
+  { name: 'fall from a negative baseline', direction: 'decrease', baseline: -100, current: -125, expected: 'anomaly' },
+  { name: 'absolute fall', direction: 'absolute', baseline: 100, current: 75, expected: 'anomaly' },
+  { name: 'opposite direction', direction: 'decrease', baseline: 100, current: 125, expected: 'normal' },
+  { name: 'below threshold', direction: 'increase', baseline: 100, current: 119, expected: 'normal' },
+  { name: 'below absolute guard', direction: 'increase', baseline: 4, current: 6, expected: 'normal' },
+  { name: 'below percentage guard', direction: 'increase', baseline: 100, current: 125, minPercentChange: 30, expected: 'normal' },
+  { name: 'zero baseline', direction: 'absolute', baseline: 0, current: 125, expected: 'no_comparable_baseline' },
+  { name: 'no complete period', direction: 'absolute', baseline: 100, current: undefined, expected: 'incomplete' },
+])('evaluates percentage change with $name against the last complete matching weekday and hour', async ({
+  direction, baseline, current, minPercentChange = 10, expected,
+}) => {
+  const hour = 3_600_000;
+  const week = 7 * 24 * hour;
+  const condition = WorkflowConditionSchema.parse({
+    kind: 'percent_change', series: { kind: 'result',
+      producer: { blockId: 'read-series', scope: { kind: 'current' } }, path: [] },
+    direction, percentThreshold: 20, minAbsoluteChange: 5, minPercentChange,
+    seasonality: 'weekday_hour', cooldownMs: 0,
+  });
+  const point = (from: number, value: number) => ({ period: { from, to: from + hour }, value });
+  const source = {
+    periods: current === undefined ? [] : [
+      point(0, current), point(week, baseline), point(2 * week - hour, current), point(2 * week, current),
+    ],
+    incompleteCurrentPeriod: point(current === undefined ? 2 * week : 2 * week + hour, 0).period,
+    provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+  };
+  if (condition.kind !== 'percent_change') throw new Error('Expected percentage condition');
+  const runtime = { inputs: {}, resolveResult: async () => source,
+    resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }) };
+  expect(await evaluateWorkflowAnomalyCondition(condition, runtime)).toMatchObject({ evaluation: { kind: expected } });
+  expect(await evaluateWorkflowCondition(condition, runtime)).toBe(expected === 'anomaly');
 });

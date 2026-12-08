@@ -7,6 +7,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape } from './workflowMetricAnomalyV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
@@ -203,6 +204,26 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
 export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number];
 
+const workflowMetricConditionShape = {
+  series: WorkflowAuthoredResultReferenceSchema,
+  cooldownMs: z.number().check(z.int(), z.nonnegative()),
+};
+const WorkflowMetricAnomalyConditionV1Schema = z.strictObject({
+  ...workflowMetricConditionShape,
+  ...workflowMetricAnomalyPolicyShape,
+  kind: z.literal('anomaly'),
+});
+export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
+  ...workflowMetricConditionShape,
+  ...workflowPercentChangePolicyShape,
+});
+
+export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowMetricAnomalyConditionV1Schema>
+  | z.infer<typeof WorkflowPercentChangeConditionV1Schema>>;
+export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefined): condition is WorkflowSeriesCondition {
+  return condition?.kind === 'anomaly' || condition?.kind === 'percent_change';
+}
+
 export type WorkflowCondition =
   | Readonly<{ kind: 'exists'; value: WorkflowValueReference }>
   | Readonly<{
@@ -211,9 +232,7 @@ export type WorkflowCondition =
     left: WorkflowValueReference;
     right: WorkflowValueReference;
   }>
-  | Readonly<{ kind: 'anomaly'; series: WorkflowAuthoredResultReference;
-    robustScoreThreshold: number; minAbsoluteChange: number; minPercentChange: number;
-    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; cooldownMs: number }>
+  | WorkflowSeriesCondition
   | Readonly<{ kind: 'all'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'any'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'not'; condition: WorkflowCondition }>;
@@ -226,18 +245,11 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
     left: WorkflowValueReferenceSchema,
     right: WorkflowValueReferenceSchema,
   });
-  const anomaly = z.strictObject({
-    kind: z.literal('anomaly'), series: WorkflowAuthoredResultReferenceSchema,
-    robustScoreThreshold: z.number().check(z.nonnegative()),
-    minAbsoluteChange: z.number().check(z.nonnegative()),
-    minPercentChange: z.number().check(z.nonnegative()),
-    seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']),
-    cooldownMs: z.number().check(z.int(), z.nonnegative()),
-  });
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const canonicalShallow = z.discriminatedUnion('kind', [exists, compare, anomaly, all, any, not]);
+  const leaves = [exists, compare, WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema] as const;
+  const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
   // explicit stack, retaining paths lazily so a valid deep chain stays linear.
@@ -289,7 +301,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   }));
   // Export the same recursive declaration graph to Action/SDK JSON Schema
   // consumers, without making it a competing recursive runtime parser.
-  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [exists, compare, anomaly,
+  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [...leaves,
     z.extend(all, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(any, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(not, { condition: schema }),
@@ -340,6 +352,7 @@ export function collectWorkflowConditionValueReferences(
         collected.push(current.left, current.right);
         break;
       case 'anomaly':
+      case 'percent_change':
         collected.push(current.series);
         break;
       case 'all':

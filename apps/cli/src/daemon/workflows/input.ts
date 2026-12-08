@@ -4,7 +4,7 @@ import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflo
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
+import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -377,7 +377,8 @@ async function evaluateWorkflowConditionLeaf(
   switch (condition.kind) {
     case 'exists':
       return await referenceExists(condition.value, runtime);
-    case 'anomaly': {
+    case 'anomaly':
+    case 'percent_change': {
       return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
     }
     case 'compare': {
@@ -406,7 +407,7 @@ async function evaluateWorkflowConditionLeaf(
 
 /** The notification leaf consumes this typed result and its exact observed period. */
 export async function evaluateWorkflowAnomalyCondition(
-  condition: Extract<WorkflowCondition, { kind: 'anomaly' }>,
+  condition: WorkflowSeriesCondition,
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }>> {
   const source = await resolveConditionValue(condition.series, runtime);

@@ -42,6 +42,7 @@ import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { WorkflowRunEncryptionV1, WorkflowRunRecipientCensusResponseV1, WorkflowCheckpointEnvelopeV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowRunStepProgressV1, TriggerTargetV1, WorkflowDefinitionV1, MaterializeWorkflowAcceptedSnapshotV1Input } from '@happier-dev/protocol';
@@ -2661,7 +2662,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (claim.automationId && claim.automationCause?.kind === 'trigger'
         && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)).some(block =>
           block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
-          && block.onlyWhen?.kind === 'anomaly')) {
+          && isWorkflowSeriesCondition(block.onlyWhen))) {
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
         let cursor: string | undefined;
         while (true) {

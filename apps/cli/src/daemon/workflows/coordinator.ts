@@ -17,6 +17,7 @@ import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflow
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1883,7 +1884,7 @@ async function executeBlock(
   if (!isSelectedTest && needsWorkflowConditionEvaluation(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
-      && block.onlyWhen.kind === 'anomaly') {
+      && isWorkflowSeriesCondition(block.onlyWhen)) {
       const condition = block.onlyWhen;
       const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
       const durable = context.automationCause?.kind === 'trigger';

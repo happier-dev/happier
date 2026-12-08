@@ -30,7 +30,7 @@ import {
   type WorkflowValidationResult,
 } from './workflowV1.js';
 import {
-  collectWorkflowConditionValueReferences,
+  collectWorkflowConditionValueReferences, isWorkflowSeriesCondition,
   selectWorkflowLexicalScope,
   WorkflowAuthoredResultReferenceSchema,
   type WorkflowCondition,
@@ -619,9 +619,9 @@ function validateCondition(
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    if (current.kind === 'anomaly' && (!allowDirectNotificationAnomaly || current !== condition)) {
+    if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
-        'An anomaly must directly guard a notification Action.', blockId));
+        'A metric series condition must directly guard a notification Action.', blockId));
     } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;

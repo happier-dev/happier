@@ -11,7 +11,7 @@ import { getActionSpec } from './actionSpecs.js';
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../workflows/builtins/planWithAPanel.js';
 import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
 
 function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Parameters<typeof createWorkflowActionExecutor>[0]['resolveIngressContext']>) {
@@ -27,22 +27,26 @@ function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Paramete
 }
 
 describe('createActionExecutor (Workflow family)', () => {
-  it('backtests thirty days with one admitted Data View series Action and six earlier samples', async () => {
+  it.each(['anomaly', 'percent_change'] as const)('backtests %s through one admitted Data View series Action', async kind => {
     const day = 86_400_000;
     const previewTo = 80 * day;
     const viewRef = { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } };
     const periods = Array.from({ length: 36 }, (_, index) => ({ period: {
-      from: (44 + index) * day, to: (45 + index) * day }, value: index === 35 ? 40 : 10 }));
+      from: (44 + index) * day, to: (45 + index) * day },
+    value: index === 35 ? 40 : kind === 'percent_change' && index === 8 ? 0 : 10 }));
+    const missingPeriods = kind === 'percent_change' ? [periods[1]!.period] : [];
     const calls: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0][] = [];
     const executor = createActionExecutor({ invokeContributedAction: async request => {
       calls.push(request);
-      return { ok: true, result: { periods, provenance: { queryRef: { rowId: 'query-1' },
+      return { ok: true, result: { periods: periods.filter(point => !missingPeriods.includes(point.period)),
+        missingPeriods, provenance: { queryRef: { rowId: 'query-1' },
         completeness: { complete: true } } } };
     } });
     const context = { surface: 'cli' as const, authority: 'account_automation' as const,
       runtimeAccountId: 'requester', serverId: 'home', actionCaller: { kind: 'host' as const }, bypassApprovals: true };
-    const result = await executor.execute('workflow.anomaly.backtest', { viewRef, previewTo,
-      granularity: 'day', seasonality: 'none', robustScoreThreshold: 3,
+    const result = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, { viewRef, previewTo,
+      granularity: 'day', seasonality: 'none',
+      ...(kind === 'anomaly' ? { robustScoreThreshold: 3 } : { kind, direction: 'increase', percentThreshold: 200 }),
       minAbsoluteChange: 5, minPercentChange: 10 }, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'available',
       previewRange: { from: 50 * day, to: previewTo } } });
@@ -51,6 +55,13 @@ describe('createActionExecutor (Workflow family)', () => {
       period: { from: 50 * day, to: 51 * day }, evaluation: { kind: 'normal' },
     });
     expect(result.ok && (result.result as { points: { evaluation: { kind: string } }[] }).points.at(-1)?.evaluation.kind).toBe('anomaly');
+    if (kind === 'percent_change' && result.ok) {
+      const output = getActionSpec(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1).outputSchema?.parse(result.result);
+      expect(output).toMatchObject({ kind: 'available' });
+      expect((result.result as { points: unknown[] }).points[3]).toMatchObject({
+        period: { from: 53 * day, to: 54 * day }, evaluation: { kind: 'no_comparable_baseline' },
+      });
+    }
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ action: { pluginId: 'happier.analytics-views', localId: 'read-series' },
       input: { viewRef, range: { from: 44 * day, to: previewTo } },

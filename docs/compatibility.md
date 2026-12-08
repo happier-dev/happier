@@ -910,6 +910,13 @@ plugin SDK and event consumers reload together; an older closed reader rejects
 the additional field. No membership lookup, legacy authority inference or
 compatibility epoch is introduced.
 
+In 0.3 development, a Workflow notification may use a `percent_change`
+condition with a complete metric series, a direction, a percentage threshold,
+and the existing minimum-change guards. The existing backtest Action accepts
+that policy and reports `no_comparable_baseline` for absent or zero baselines.
+Existing anomaly inputs keep their shape. Use matching 0.3 Workflow writers
+and executors for the new condition arm.
+
 ## Workflow input presentation (unreleased 0.3)
 
 Workflow input definitions in plugin manifests, saved Workflows and Run snapshots

@@ -369,14 +369,16 @@ describe('workflow coordinator', () => {
     expect(await coordinator.run(input)).toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === '$root')).toMatchObject({ resultProvenance: { [source.recordId]: { notificationCondition: report !== '' && enabled ? 'matched' : 'suppressed' } } });
   });
-  it('starts cooldown after delivery, records recovery, and leaves manual Runs without durable alert state', async () => {
+  it.each(['anomaly', 'percent_change'] as const)(
+    '%s starts cooldown after delivery, records recovery, and leaves manual Runs without durable alert state', async kind => {
     const day = 86_400_000;
-    const anomaly = { kind: 'anomaly' as const, series: { kind: 'result' as const,
-      producer: { blockId: 'metricSeries', scope: { kind: 'current' as const } }, path: [] }, robustScoreThreshold: 3,
+    const alert = { ...(kind === 'anomaly' ? { kind, robustScoreThreshold: 3 }
+      : { kind, direction: 'increase' as const, percentThreshold: 20 }), series: { kind: 'result' as const,
+      producer: { blockId: 'metricSeries', scope: { kind: 'current' as const } }, path: [] },
       minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' as const, cooldownMs: 7 * day };
     const workflow = definition([{ ...step('metricSeries'), result: { kind: 'json' as const, schema: { type: 'object' as const } } },
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly }]);
+        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: alert }]);
     const values = [10, 10, 10, 10, 10, 10, 40];
     let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
       lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
