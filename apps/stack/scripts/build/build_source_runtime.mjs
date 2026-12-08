@@ -1505,7 +1505,7 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       }
       await run(process.execPath, sourceBuildNodeArgs({ repoDir,
         scriptPath,
-        args: [JSON.stringify({ components, ui })] }),
+        args: [JSON.stringify({ stackBaseDir, components, ui })] }),
       { cwd: repoDir, env, signal: pending.signal, ownedProcessGroup: true, captureFailureDiagnostic: true });
     } catch (error) {
       await diagnoseSourceReloadFailure(error, { component: 'server', repoDir: env.HAPPIER_STACK_REPO_DIR, env, signal: pending.signal });

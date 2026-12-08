@@ -18,11 +18,12 @@ import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec
 import { spawnRuntimeServerAfterMigration } from './runServerRuntimeMigration.mjs';
 import { assertWebArtifactPayload } from '../shared/web_payload.mjs';
 import { diagnoseSourceReloadFailure, emitSourceReloadRefusal } from '../shared/source_reload_refusal.mjs';
+import { readJsonIfExists, writeJsonAtomic } from '../../utils/fs/json.mjs';
 
 /** Probe the emitted graph, never the live Stack database, daemon lock or
  * Machine identity. Resource admission belongs to the calling source worker.
  */
-export async function smokeSourceRuntimeReload({ components, ui, env = process.env, signal, logger = console }) {
+export async function smokeSourceRuntimeReload({ stackBaseDir, components, ui, env = process.env, signal, logger = console }) {
   signal?.throwIfAborted();
   const server = components.server;
   if (!server) {
@@ -34,6 +35,17 @@ export async function smokeSourceRuntimeReload({ components, ui, env = process.e
   const dbProvider = server.dbProvider;
   if (dbProvider !== 'sqlite' && dbProvider !== 'pglite' && dbProvider !== 'postgres') {
     throw new Error(`[reload] cannot smoke ${dbProvider} without a separately authorized scratch database; incumbent retained`);
+  }
+  // These are the producer's captured input identities, never a new key over
+  // runtime state or capture timestamps. Legacy products without them smoke.
+  const serverInput = server.inputIdentity ?? server.sourceCapture?.inputIdentity;
+  const uiInput = ui ? ui.inputIdentity ?? ui.sourceCapture?.inputIdentity : null;
+  const receiptPath = serverInput && (!ui || uiInput) && stackBaseDir
+    ? join(stackBaseDir, 'source-runtime', 'source-reload-smoke.json') : null;
+  const identity = { server: serverInput, ui: uiInput, dbProvider };
+  if (receiptPath && JSON.stringify(await readJsonIfExists(receiptPath)) === JSON.stringify(identity)) {
+    logger.log('[source-reload] replacement smoke reused for unchanged captured inputs');
+    return;
   }
   let phaseStarted = performance.now();
   const finishPhase = phase => {
@@ -106,6 +118,10 @@ export async function smokeSourceRuntimeReload({ components, ui, env = process.e
     await rm(scratch, { recursive: true, force: true });
     finishPhase('smoke-cleanup');
   }
+  signal?.throwIfAborted();
+  // A passed smoke is the result; an unwritable receipt location (a read-only
+  // published runtime) only loses reuse next time and must not fail the reload.
+  if (receiptPath) await writeJsonAtomic(receiptPath, identity).catch(error => logger.log(`[source-reload] smoke receipt not recorded: ${error.code ?? error.message}`));
 }
 
 async function startSmokeServer({ server, ui, env, isolated, scratch, children, signal, finishPhase }) {

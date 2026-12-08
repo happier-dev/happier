@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -195,4 +195,72 @@ test('source reload isolates its health smoke on loopback despite inherited serv
     env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_SERVER_HOST: '0.0.0.0',
       HAPPY_SERVER_HOST: '0.0.0.0' } });
   assert.equal(await readFile(witness, 'utf8'), '127.0.0.1');
+});
+
+test('read-only published runtimes reuse smoke from writable Stack state and receipt failures preserve success', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-smoke-readonly-' });
+  const witness = fixture.path('boots');
+  const server = await createServerFixture(fixture.root, 'sqlite', witness);
+  server.inputIdentity = 'published-input';
+  const source = (await readFile(server.entrypoint, 'utf8'))
+    .replace('writeFileSync', 'appendFileSync').replace('writeFileSync', 'appendFileSync');
+  await writeFile(server.entrypoint, source);
+  const messages = [];
+  const input = { stackBaseDir: fixture.path('stack'), components: { server },
+    env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir }, logger: { log: message => messages.push(message) } };
+  if (process.platform !== 'win32') await chmod(server.runtimeDir, 0o555);
+  try {
+    for (let invocation = 0; invocation < 3; invocation++) await smokeSourceRuntimeReload(input);
+    assert.equal(await readFile(witness, 'utf8'), 'sqlite', 'unchanged read-only publications boot once');
+    await assert.rejects(access(join(server.runtimeDir, 'source-reload-smoke.json')), { code: 'ENOENT' });
+    const receipt = JSON.parse(await readFile(join(input.stackBaseDir, 'source-runtime', 'source-reload-smoke.json'), 'utf8'));
+    assert.equal(receipt.server, server.inputIdentity);
+
+    // A genuine filesystem failure must lose only reuse, never the successful smoke result.
+    const blockedState = fixture.path('blocked-state');
+    await writeFile(blockedState, 'not a directory');
+    await smokeSourceRuntimeReload({ ...input, stackBaseDir: blockedState });
+    assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlite');
+    assert.ok(messages.some(message => message.includes('smoke receipt not recorded')));
+  } finally {
+    if (process.platform !== 'win32') await chmod(server.runtimeDir, 0o755);
+  }
+});
+
+test('unchanged source reloads reuse successful smoke, while changed inputs and failed smoke boot again', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-smoke-reuse-' });
+  const witness = fixture.path('boots');
+  const server = await createServerFixture(fixture.root, 'sqlite', witness);
+  server.sourceCapture = { inputIdentity: 'first-input' };
+  const source = (await readFile(server.entrypoint, 'utf8'))
+    .replace('writeFileSync', 'appendFileSync').replace('writeFileSync', 'appendFileSync');
+  await writeFile(server.entrypoint, source);
+  const input = { stackBaseDir: fixture.path('stack'), components: { server },
+    env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir }, logger: { log() {} } };
+  for (let invocation = 0; invocation < 3; invocation++) await smokeSourceRuntimeReload(input);
+  assert.equal(await readFile(witness, 'utf8'), 'sqlite', 'three unchanged reloads boot one scratch server');
+  server.sourceCapture.inputIdentity = 'changed-input';
+  await smokeSourceRuntimeReload(input);
+  assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlite');
+  server.dbProvider = 'pglite';
+  await smokeSourceRuntimeReload(input);
+  assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglite');
+  server.sourceCapture.inputIdentity = 'failed-input';
+  await writeFile(server.entrypoint, 'throw new Error("fixture boot failed");');
+  await assert.rejects(smokeSourceRuntimeReload(input), /exited before becoming ready/);
+  await writeFile(server.entrypoint, source);
+  await smokeSourceRuntimeReload(input);
+  assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglitepglite', 'failure never produces a reusable receipt');
+
+  // A prior successful browser smoke is persisted at the filesystem boundary;
+  // invalidation can be proved before acquiring another real browser.
+  const receiptPath = join(input.stackBaseDir, 'source-runtime', 'source-reload-smoke.json');
+  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+  await writeFile(receiptPath, JSON.stringify({ ...receipt, ui: 'first-ui' }));
+  const ui = { sourceCapture: { inputIdentity: 'first-ui' }, uiDir: fixture.path('missing-web-payload') };
+  await smokeSourceRuntimeReload({ ...input, ui });
+  assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglitepglite');
+  ui.sourceCapture.inputIdentity = 'changed-ui';
+  await assert.rejects(smokeSourceRuntimeReload({ ...input, ui }), { code: 'ENOENT' });
+  assert.equal(await readFile(witness, 'utf8'), 'sqlitesqlitepglitepglitepglite', 'changed UI inputs invalidate server smoke too');
 });

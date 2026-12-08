@@ -2245,7 +2245,10 @@ An unreachable publisher or a failed transfer refuses preparation with
 `source_web_transfer_failed`; retry the transfer rather than rebuilding on another host.
 Source QA
 defaults to borrowed Expo from its configured producer; `--no-ui` keeps a source
-worker headless.
+worker headless. Successful replacement smoke is retained in the Stack's writable
+`source-runtime` state and reused for the same captured server input identity, exported UI input identity (or no
+export), and database provider. Missing identities and failed smoke never reuse
+a receipt. Receipt publication failure is logged and preserves the successful smoke result.
 
 Pinned performance QA uses
 `hstack stack start <name> --runtime=source --restart --verify --rev=<commit> --ui=export`.

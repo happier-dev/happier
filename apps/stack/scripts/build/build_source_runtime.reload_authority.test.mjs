@@ -42,7 +42,8 @@ test('pinned reload smoke uses selected script, preloads and cwd despite a synta
     pending: { signal: t.signal }, env: { ...process.env, HAPPIER_STACK_REPO_DIR: mirror } });
   assert.equal(typeof admitted.activate, 'function');
   assert.deepEqual(JSON.parse(await readFile(result, 'utf8')), {
-    script: pathToFileURL(join(selected, smokeRelativePath)).href, cwd: selected, payload: { components: { server } },
+    script: pathToFileURL(join(selected, smokeRelativePath)).href, cwd: selected,
+    payload: { stackBaseDir: fixture.path('stack'), components: { server } },
   });
 });
 
@@ -96,7 +97,7 @@ test('unpinned and bundle reload smoke retain the live script, preloads and cwd'
       assert.deepEqual(launches.at(-1), { command: process.execPath, cwd: mirror, args: [
         '--conditions=happier-source', `--import=${pathToFileURL(join(mirror, bootstrap)).href}`,
         `--import=${pathToFileURL(join(mirror, registration)).href}`,
-        fileURLToPath(new URL('../runtime/launch/smokeSourceRuntimeReload.mjs', import.meta.url)), JSON.stringify({ components: { server } }),
+        fileURLToPath(new URL('../runtime/launch/smokeSourceRuntimeReload.mjs', import.meta.url)), JSON.stringify({ stackBaseDir: fixture.path('stack'), components: { server } }),
       ] });
     }
   } finally {
