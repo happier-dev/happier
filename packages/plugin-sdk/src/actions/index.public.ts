@@ -47,6 +47,7 @@ export type {
     WorkspaceAddressV1,
 } from './projects.js';
 export { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from './registry.js';
+export { PersonalSavedSecretListResultV1Schema } from './savedSecrets.js';
 export {
     WorkflowRunGetResultV1Schema,
     WorkflowRunWaitResultV1Schema,

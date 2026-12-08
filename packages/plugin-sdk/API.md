@@ -723,6 +723,7 @@
 | `./actions` | `PROJECT_SOURCE_UPDATE_ACTION_ID_V1` | value | any |
 | `./actions` | `PeerMediationObservabilityActionInputById` | type | any |
 | `./actions` | `PeerMediationObservabilityActionResultById` | type | any |
+| `./actions` | `PersonalSavedSecretListResultV1Schema` | value | any |
 | `./actions` | `PersonalSavedSecretsActionInputById` | type | any |
 | `./actions` | `PersonalSavedSecretsActionResultById` | type | any |
 | `./actions` | `PlansActionInputById` | type | any |

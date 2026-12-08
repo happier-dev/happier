@@ -3,7 +3,7 @@ import {
   DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema,
 } from '@happier-dev/database-protocol';
-import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -15,7 +15,6 @@ import {
   DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
 } from '../../actionIdsDatabaseConnections.js';
-import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { databaseActionSettlement } from '../actionSettlement.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
@@ -244,7 +243,7 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
         if ('secretId' in result && typeof result.secretId === 'string') {
           const secretId = result.secretId;
           const response = await host.executeAction('secrets.list', { secretId }, options);
-          const listed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(response);
+          const listed = PersonalSavedSecretListResultV1Schema.parse(response);
           const entry = listed.secrets.find(candidate => candidate.secretId === secretId);
           if (!controller.signal.aborted) setSecret(entry ?? null);
           return;
