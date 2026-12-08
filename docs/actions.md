@@ -8988,7 +8988,13 @@ original-target owner for both carriers of that root: its signed HTTP reads and
 the signing Machine's Pending admission event. Another Account's Session, a
 hosted requester and a revoked signing Machine stay refused, and a refusal on
 either carrier names Home's refusal phase as a `home.authorization.<phase>`
-failure cause under the published `session_input_unauthorized` code. Role-only
+failure cause under the published `session_input_unauthorized` code. An Agent
+`session.stop` of such a Session is routed by the calling Session's daemon to
+the Machine that owns the Session's runner before Home signs: Home mints that
+Machine's root with the calling Session as its source, the calling Machine
+records the Stop hold and delivers the root, and the Session's Machine runs the
+Stop. Stop decides no Machine reach, so it also works under This machine; another
+Account's Session stays refused by Home. Role-only
 writes retain subtree admission
 without requiring Machine execution. Permission-changing Actions require a person
 decision for Agent and unresolved surfaces, and no waiver answers it. External MCP

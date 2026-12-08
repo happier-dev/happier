@@ -475,6 +475,18 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           targetMachineId = placement.target.machineId;
         }
       }
+      // A Stop runs on the Machine that owns the target Session's runner. Home
+      // mints that Machine's root with this Session as its source, so this host
+      // forwards it like any routed root. Stop decides no Machine reach.
+      const stopSessionId = readRecord(operation.input).sessionId;
+      if (credentials && targetMachineId === undefined && operation.actionId === 'session.stop'
+        && typeof stopSessionId === 'string' && stopSessionId !== authority.sessionId) {
+        const { readSessionStopOwningMachineId } = await import('@/session/services/requestSessionStop');
+        const owner = await readRequesterHomeWithinActionLifetime(() => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
+          () => readSessionStopOwningMachineId({ credentials, sessionId: stopSessionId,
+            ...(authority.signal ? { signal: authority.signal } : {}) })), authority.signal);
+        if (owner && owner !== params.machineId) targetMachineId = owner;
+      }
       // Agent admission (including Machine reach) belongs to this calling Machine.
       // Agent work that runs elsewhere is decided here once, before Home signs: a
       // managed acquire or preset spawn (whose controller cannot read this

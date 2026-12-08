@@ -365,6 +365,53 @@ export function resolveSessionStopEffectActionId(rootActionId: string | undefine
   return rootActionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1 ? SESSION_AGENT_TRANSITION_ACTION_ID_V1 : 'session.stop';
 }
 
+/** The one read of the Machine that currently owns a Session's runner, for Stop. */
+async function readStopOwningMachine(params: Readonly<{
+  credentials: StoredCredentials;
+  rawSession: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>;
+  signal?: AbortSignal;
+  resolveAuthorizationHeaders?: Parameters<typeof recordSessionStopIntent>[0]['resolveAuthorizationHeaders'];
+}>) {
+  const { rawSession, signal } = params;
+  const currentnessHeaders = rawSession.metadataLayoutVersion === 1
+    ? params.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' })
+    : undefined;
+  if (rawSession.metadataLayoutVersion === 1 && params.resolveAuthorizationHeaders && !currentnessHeaders) {
+    throw createExternalActionHeaderRefusalError();
+  }
+  const accountCurrentness = rawSession.metadataLayoutVersion === 1
+    ? await fetchAccountEncryptionCurrentness({
+        credentials: params.credentials, token: params.credentials.token,
+        ...(currentnessHeaders ? { authorizationHeaders: currentnessHeaders } : {}),
+        ...(signal ? { signal } : {}),
+      })
+    : null;
+  const owningMachine = resolveSessionOwningMachineId({
+    credentials: params.credentials,
+    rawSession,
+    ...(accountCurrentness ? { accountEncryptionMode: accountCurrentness.mode } : {}),
+  });
+  return { accountCurrentness, owningMachine };
+}
+
+/**
+ * The Machine that owns an exact Session's runner, read with the caller's own
+ * credentials before any Action root is signed. Null when the Session is not
+ * readable or its owner is not known; the Stop owner then decides as before.
+ */
+export async function readSessionStopOwningMachineId(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  signal?: AbortSignal;
+}>): Promise<string | null> {
+  const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: params.credentials.token,
+    sessionId: params.sessionId, ...(params.signal ? { signal: params.signal } : {}) });
+  if (!rawSession || rawSession.id !== params.sessionId) return null;
+  const { owningMachine } = await readStopOwningMachine({ credentials: params.credentials, rawSession,
+    ...(params.signal ? { signal: params.signal } : {}) });
+  return owningMachine.ok ? owningMachine.machineId : null;
+}
+
 export async function requestSessionStop(params: Readonly<{
   /** Cleanup, handoff, and recovery stop the process without creating a person Stop hold. */
   stopIntent: SessionStopIntent;
@@ -427,25 +474,9 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
     phase = 'read_account_currentness';
-    const currentnessHeaders = rawSession.metadataLayoutVersion === 1
-      ? params.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' })
-      : undefined;
-    if (rawSession.metadataLayoutVersion === 1 && params.resolveAuthorizationHeaders && !currentnessHeaders) {
-      throw createExternalActionHeaderRefusalError();
-    }
-    const accountCurrentness = rawSession.metadataLayoutVersion === 1
-      ? await fetchAccountEncryptionCurrentness({
-          credentials: params.credentials, token: params.credentials.token,
-          ...(currentnessHeaders ? { authorizationHeaders: currentnessHeaders } : {}),
-          ...(signal ? { signal } : {}),
-        })
-      : null;
-    phase = 'resolve_owning_machine';
-    const owningMachine = resolveSessionOwningMachineId({
-      credentials: params.credentials,
-      rawSession,
-      ...(accountCurrentness ? { accountEncryptionMode: accountCurrentness.mode } : {}),
-    });
+    const { accountCurrentness, owningMachine } = await readStopOwningMachine({ credentials: params.credentials, rawSession,
+      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+      ...(signal ? { signal } : {}) });
     if (!owningMachine.ok) {
       return {
         ok: true,

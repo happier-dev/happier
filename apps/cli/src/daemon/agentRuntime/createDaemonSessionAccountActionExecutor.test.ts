@@ -322,6 +322,58 @@ describe('daemon Session Account authority', () => {
     } });
   });
 
+  it.each([
+    { owner: 'other-machine', minted: 'other-machine' },
+    { owner: 'worker', minted: 'worker' },
+    { owner: null, minted: 'worker' },
+  ])('mints an Agent Stop of a Session owned by $owner for $minted, with the calling Session as source', async ({ owner, minted }) => {
+    // #1060 D1: the Stop root was minted for the caller's Machine while its RPC addressed the Session's Machine.
+    const serverId = 'srv_agent_stop';
+    const serverHttpBaseUrl = 'https://agent-stop.test';
+    const machineId = 'worker';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const { credentials, readAccountEncryptionMode } = plainSessionAdmission(token);
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, installationId: 'worker-install', createdAt: 1,
+      publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'person' } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      // Another Account's Session is not readable with this Account's credential.
+      if (path === '/v2/sessions/target-session') return owner === null ? { status: 404, data: { error: 'Session not found' } }
+        : { status: 200, data: { session: { ...ownedSessionRecord({}, token, owner), id: 'target-session' } } };
+      return { status: 200, data: { session: ownedSessionRecord({}, token, machineId) } };
+    });
+    let mint: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (url.endsWith('/execution-authorization')) {
+        mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { status: 403, data: { error: 'access_denied' } };
+      }
+      return { status: 404, data: { error: 'not_found' } };
+    });
+    const execute = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl, machineId, token, credentials,
+      readAccountEncryptionMode,
+      prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
+        credentials, requesterRuntime: null, serverHttpBaseUrl, serverId, machineId,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
+        isRuntimeCurrent: () => true, isSessionCallerCurrent: async () => true, readTrackedSessionAttribution: () => undefined,
+      }),
+      createExecutor: () => { throw new Error('Home declined to sign the Stop'); },
+    });
+    await execute({ ...operation, surface: 'agent', actionId: 'session.stop', input: { sessionId: 'target-session' } },
+      { sessionId: 'bob-session', isCurrent: async () => true });
+    // Stop decides no Machine reach, so nothing is reviewed before Home signs.
+    expect(mint).toMatchObject({ machineId: minted, sessionActionSource: { machineId },
+      envelope: { target: { kind: 'machine', machineId: minted }, input: { sessionId: 'target-session' } } });
+  });
+
   it('returns the owning Voice client result for an admitted active Run without replacing its admission', async () => {
     const child: Operation = { ...operation, executionRun: { runId: 'voice-run', occurrenceId: 'voice-occurrence' } };
     const execute = createDaemonSessionAccountActionExecutor({
