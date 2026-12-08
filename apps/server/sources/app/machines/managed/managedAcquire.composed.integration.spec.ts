@@ -1690,6 +1690,7 @@ describe("managed acquisition durable authority", () => {
             value: { id: 'canceled-cleanup-resource' } };
         await submitManagedAcquire(correlation);
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } });
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'machine.infrastructure_action', targetId: created.machine.id } })).toBe(1);
         await cancelManagedCreation({ actorAccountId: account.id, input: { homeId, managedId: created.machine.id, expectedIntentRevision: 0 } });
         const app = fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -2079,8 +2080,10 @@ describe("managed acquisition durable authority", () => {
         const acquisitionHandle = { contributionRef: resource.contributionRef, schemaVersion: 1, value: { request: 'acquisition-request' } };
         await submitManagedAcquire(correlation);
         await reportManagedAcquire({ ...correlation, result: { kind: 'pending', nativeOperationRef: acquisitionHandle } });
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'machine.infrastructure_action', targetId: created.machine.id } })).toBe(0);
         const bound = await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } }, { requestAuthority: 'intent' });
         expect(bound.machine).toMatchObject({ allocation: 'bound', resource });
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'machine.infrastructure_action', targetId: created.machine.id } })).toBe(1);
         expect(bound.machine.nativeOperationRef).toBeUndefined();
         expect((await getManagedMachine({ actorAccountId: account.id, input: { homeId, managedId: created.machine.id } })).nativeOperationRef).toBeUndefined();
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).nativeOperationRef).toBeNull();
@@ -2321,6 +2324,13 @@ describe("managed acquisition durable authority", () => {
         };
         await expect(report('opaque-native-unproven', other.id)).rejects.toMatchObject({ code: 'resource_mismatch' });
         const firstId = await report('opaque-native-first', fixture.account.id, 'A'.repeat(43));
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'machine.infrastructure_action', targetId: firstId } })).toBe(1);
+        const rejected = await makeRow('opaque-native-rejected', other.id);
+        expect(await reportManagedAcquire({ homeId: fixture.homeId, managedId: rejected.id,
+            expectedIntentRevision: 0, requestId: 'opaque-native-rejected', controller: fixture.controller,
+            result: { kind: 'rejected', code: 'native_refused' }, presetContent: launch.content }))
+            .toMatchObject({ machine: { allocation: 'confirmed-absent' } });
+        expect(await db.homeAdministrationEvent.count({ where: { action: 'machine.infrastructure_action', targetId: rejected.id } })).toBe(0);
         await expect(report('opaque-native-duplicate', other.id, 'A'.repeat(43)))
             .rejects.toMatchObject({ code: 'resource_mismatch' });
         expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,

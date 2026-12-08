@@ -962,6 +962,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
                 const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 await invalidateManagedMachineInTx(tx, updated);
+                if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
                 return { machine: projectManagedMachine(updated) };
             }
             if (row.allocation !== "may-exist") throw new ManagedMachineError("intent_changed");
@@ -980,7 +981,6 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
             const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, updated);
-            if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
             return { machine: projectManagedMachine(updated) };
         }
         if ('presetContent' in canonical) throw new ManagedMachineError('invalid_request');
@@ -1037,6 +1037,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
             const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, updated);
+            if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
             return { machine: projectManagedMachine(updated) };
         }
         if (row.allocation !== "may-exist") throw new ManagedMachineError("intent_changed");
@@ -1045,7 +1046,6 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (!declaration.reconciliation) throw new ManagedMachineError("provider_unavailable");
             const parsed = createManagedMachineRetainedSchema(undefined, declaration.reconciliation.nativeOperationSchema)
                 .safeParse({ ...projectManagedMachine(row), nativeOperationRef: result.nativeOperationRef });
-            if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
             if (!parsed.success) throw new ManagedMachineError("resource_mismatch");
         }
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision, creationState: row.creationState, allocation: "may-exist" }, data: {
