@@ -90,7 +90,10 @@ export function VoiceGlobalConnectedServicesBindingField(props: Readonly<{
   const settingsScope = useAccountSettingsScope();
   const registry = useProjectedConnectedServicesRegistry();
   const connectedServicesDefaultProfileByServiceId = useSetting('connectedServicesDefaultProfileByServiceId');
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: props.bindingVersion !== 2 });
+  const hasLegacyProfiles = legacyAccounts?.some((service) => service.profiles.length > 0) ?? false;
+  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
+    enabled: props.bindingVersion !== 2 && hasLegacyProfiles,
+  });
   const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
   const bundledAgentId = isBundledAgentId(props.agentId)
     ? props.agentId

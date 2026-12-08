@@ -780,7 +780,8 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const gatewayFacts = React.useMemo(() => ({ gateways, addGateway, gatewayContributionChoice, gatewayCountsByContributionKey }),
         [addGateway, gatewayContributionChoice, gatewayCountsByContributionKey, gateways]);
     const gatewaysUnavailable = useConnectedServicesGatewaysUnavailable(gatewayUnavailable, retryGateways);
-    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
+    const hasConnectedEntities = indexModel.sheets.some((sheet) => sheet.accounts.length > 0 || sheet.pools.length > 0);
+    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: hasConnectedEntities });
     const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
     const selection = React.useMemo(() => resolveConnectedServicesSelection(pathname, params), [pathname, params]);
     const onDetail = selection.kind !== 'index';

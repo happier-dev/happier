@@ -98,7 +98,10 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   const { indexModel, agentEntries, agentsKnown, registrySnapshot, appShellProjection } = index;
   const presented = useLayoutPresentationActive();
   const { catalog: purposeCatalog, mutateDefaults, execution: purposeExecution } = useConnectedAccountPurposeDefaults(undefined, { enabled: presented });
-  const labelsByKey = useConnectedMetadataCatalog(activeAccountScope, selectConnectedMetadataLabels);
+  const hasConnectedEntities = indexModel.sheets.some((sheet) => sheet.accounts.length > 0 || sheet.pools.length > 0);
+  const labelsByKey = useConnectedMetadataCatalog(activeAccountScope, selectConnectedMetadataLabels, {
+    enabled: presented && hasConnectedEntities,
+  });
   const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
   const [presentationSetting, setPresentation] = useLocalSettingMutable('connectedServicesIndexViewV1');
   const presentation: ConnectedServicesIndexPresentation = presentationSetting === 'grid' ? 'grid' : 'list';

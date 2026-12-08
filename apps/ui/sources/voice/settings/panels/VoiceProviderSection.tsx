@@ -375,9 +375,12 @@ export function useVoiceConversationsReadinessModel(props: {
   const credentialSelectionAction = useMountedActionExecution(settingsScope);
   const purposes = useConnectedAccountCatalog('purposes', settingsScope);
   const connectedPurposes = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
   // Home's setup tile mounts this model: it consumes only the references its rows resolve.
   const accountProfile = useProfile();
+  const hasConnectedEntities = (accountProfile.connectedAccountsV4?.length ?? 0) > 0
+    || (accountProfile.connectedAccountGroupsV4?.length ?? 0) > 0
+    || (accountProfile.connectedServicesV2?.some((service) => service.profiles.length > 0) ?? false);
+  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: hasConnectedEntities });
   const activeAccountScopeLifetime = captureActiveServerAccountScopeLifetime();
   const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
   const voiceAvailability = resolveFeatureAvailabilityArm(useFeatureDecision('voice', { scopeKind: 'runtime' }));

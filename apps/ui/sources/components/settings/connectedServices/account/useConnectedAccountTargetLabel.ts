@@ -31,6 +31,7 @@ export function useConnectedAccountTargetLabel(
   const labelsByKey = useConnectedMetadataCatalog(
     undefined,
     selectConnectedMetadataLabels,
+    { enabled: account !== null },
   );
   const { present } = useConnectedAccountIdentityPrivacy();
   const ref: QualifiedConnectedAccountRef | null = account?.ref ?? null;
