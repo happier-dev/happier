@@ -1,3 +1,4 @@
+import { ServerAddEnvelopeSchema, ServerCurrentEnvelopeSchema, ServerListEnvelopeSchema } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { readSettings } from '@/persistence';
@@ -39,11 +40,30 @@ describe('server profiles without a default', () => {
     const output = captureConsoleLogAndMuteStdout();
     try {
       await handleServerCommand([command, '--json']);
-      const result = JSON.parse(output.logs.join('\n'));
+      const schema = command === 'list' ? ServerListEnvelopeSchema : ServerCurrentEnvelopeSchema;
+      const result = schema.parse(JSON.parse(output.logs.join('\n')));
       expect(result).toMatchObject({ ok: true, data: command === 'list'
         ? { activeServerId: null, profiles: [] } : { active: null } });
       expect(process.exitCode).toBe(0);
       expect(await listServerProfiles()).toEqual([]);
+    } finally { output.restore(); }
+  });
+
+  it('reports a saved relay and an absent active profile when adding without --use', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    try {
+      await handleServerCommand([
+        'add', '--name', 'Saved', '--server-url', 'https://saved.example.test', '--yes', '--json',
+      ]);
+      const result = ServerAddEnvelopeSchema.parse(JSON.parse(output.logs.join('\n')));
+      expect(result).toMatchObject({
+        ok: true,
+        kind: 'server_add',
+        data: { created: { id: 'Saved' }, active: null, used: false },
+      });
+      expect(process.exitCode).toBe(0);
+      expect(await getActiveServerProfile({ required: false })).toBeNull();
+      expect(await listServerProfiles()).toMatchObject([{ id: 'Saved' }]);
     } finally { output.restore(); }
   });
 

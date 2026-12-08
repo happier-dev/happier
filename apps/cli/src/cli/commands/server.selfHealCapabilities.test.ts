@@ -1,26 +1,29 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
+// Load the settings lock's process inspection dependency during test collection.
+import '@/daemon/doctor';
+import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { handleServerCommand } from './server';
 
-function setTtyMode(stdinIsTTY: boolean, stdoutIsTTY: boolean): () => void {
-  const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
-  const stdoutDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+const { question } = vi.hoisted(() => ({
+  question: vi.fn((_prompt: string, answer: (value: string) => void) => answer('n')),
+}));
 
-  Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinIsTTY });
-  Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: stdoutIsTTY });
-
-  return () => {
-    if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
-    else delete (process.stdin as any).isTTY;
-    if (stdoutDescriptor) Object.defineProperty(process.stdout, 'isTTY', stdoutDescriptor);
-    else delete (process.stdout as any).isTTY;
+vi.mock('node:readline', async (importOriginal) => {
+  const { EventEmitter } = await import('node:events');
+  return {
+    ...await importOriginal<typeof import('node:readline')>(),
+    createInterface: () => {
+      const input = new EventEmitter();
+      return Object.assign(input, { question, close: () => input.emit('close') });
+    },
   };
-}
+});
 
 describe('happier server add (self-heal from /v1/features capabilities)', () => {
   const previousEnv = {
@@ -47,12 +50,13 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
     else process.env.HAPPIER_TAILSCALE_AUTO_PUBLIC_URL = previousEnv.tailscaleAuto;
   });
 
-  it('adopts canonicalServerUrl/webappUrl from the server when the provided server-url is local-only', async () => {
+  it('discovers and saves a local relay without prompts or activation with --yes on a TTY', async () => {
     const app = fastify({ logger: false });
-    const restoreTty = setTtyMode(false, false);
+    const restoreTty = setStdioTtyForTest({ stdin: true, stdout: true });
     const home = await mkdtemp(join(tmpdir(), 'happier-server-selfheal-'));
-
-    app.get('/health', async () => ({ version: '0.3.0-test' }));
+    question.mockClear();
+    const healthProbe = vi.fn(async () => ({ version: '0.3.0-test' }));
+    app.get('/health', healthProbe);
     app.get('/v1/features', async () => {
       return {
         features: {},
@@ -85,10 +89,13 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
         'Local',
         '--server-url',
         `http://127.0.0.1:${port}`,
-        '--use',
+        '--yes',
       ]);
 
       const raw = JSON.parse(await readFile(join(home, 'settings.json'), 'utf-8'));
+      expect(question).not.toHaveBeenCalled();
+      expect(healthProbe).not.toHaveBeenCalled();
+      expect(raw?.activeServerId).not.toBe('Local');
       expect(raw?.servers?.Local?.serverUrl).toBe('https://company.example.test');
       expect(raw?.servers?.Local?.localServerUrl).toBe(`http://127.0.0.1:${port}`);
       expect(raw?.servers?.Local?.webappUrl).toBe('https://app.company.example');
@@ -97,6 +104,6 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
       await app.close();
       await rm(home, { recursive: true, force: true });
     }
-  }, 15_000);
+  });
 });
 

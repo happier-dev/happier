@@ -13,19 +13,19 @@ export const ServerProfileSummarySchema = z.looseObject({
 export type ServerProfileSummary = z.infer<typeof ServerProfileSummarySchema>;
 
 export const ServerListResultSchema = z.looseObject({
-  activeServerId: z.string().check(z.minLength(1)),
+  activeServerId: z.nullable(z.string().check(z.minLength(1))),
   profiles: z.array(ServerProfileSummarySchema),
 });
 export type ServerListResult = z.infer<typeof ServerListResultSchema>;
 
 export const ServerCurrentResultSchema = z.looseObject({
-  active: ServerProfileSummarySchema,
+  active: z.nullable(ServerProfileSummarySchema),
 });
 export type ServerCurrentResult = z.infer<typeof ServerCurrentResultSchema>;
 
 export const ServerAddResultSchema = z.looseObject({
   created: ServerProfileSummarySchema,
-  active: ServerProfileSummarySchema,
+  active: z.nullable(ServerProfileSummarySchema),
   used: z.boolean(),
 });
 export type ServerAddResult = z.infer<typeof ServerAddResultSchema>;

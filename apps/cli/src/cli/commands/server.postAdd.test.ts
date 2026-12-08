@@ -2,13 +2,30 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { readSettings } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
+import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { handleServerCommand } from './server';
+
+const { question } = vi.hoisted(() => ({
+    question: vi.fn((_prompt: string, answer: (value: string) => void) => answer('n')),
+}));
+
+vi.mock('node:readline', async (importOriginal) => {
+    const { EventEmitter } = await import('node:events');
+    return {
+        ...await importOriginal<typeof import('node:readline')>(),
+        createInterface: () => {
+            const input = new EventEmitter();
+            return Object.assign(input, { question, close: () => input.emit('close') });
+        },
+    };
+});
 
 const envKeys = [
     'HAPPIER_HOME_DIR',
@@ -114,10 +131,12 @@ describe('happier server add', () => {
         }
     });
 
-    it('guides to restart a default-following background service after adding and using a new server', async () => {
+    it('prints default-following service guidance without prompting when adding with --yes and --use on a TTY', async () => {
         const home = await createTempDir('happier-server-add-use-followup-');
         const happierHomeDir = join(home, '.happier');
         const output = captureConsoleLogAndMuteStdout();
+        const restoreTty = setStdioTtyForTest({ stdin: true, stdout: true });
+        question.mockClear();
 
         try {
             process.env.HAPPIER_HOME_DIR = happierHomeDir;
@@ -142,10 +161,13 @@ describe('happier server add', () => {
             ]);
 
             const out = output.logs.join('\n');
+            expect(question).not.toHaveBeenCalled();
+            expect((await readSettings()).activeServerId).toBe('Company');
             expect(out).toContain('Authenticate Happier against https://company.example.test');
             expect(out).toContain('happier auth login');
             expect(out).toContain('happier service restart');
         } finally {
+            restoreTty();
             output.restore();
             envScope.restore();
             envScope = createEnvKeyScope(envKeys);
