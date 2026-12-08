@@ -219,7 +219,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                     ...matches.map((match, index) => ({ id: `project-source:${choice.id}:${index}`,
                         label: match.label, subtitle: match.value.source.repository.nameWithOwner,
                         onSelect: () => chooseRepository(match.value) })),
-                    { id: `project-public:${choice.id}`, label: t('localServices.row.useWithoutGitHubAccount'),
+                    { id: `project-public:${choice.id}`, label: t('projects.sources.useWithoutGitHubAccount'),
                         onSelect: () => chooseRepository(choice) },
                 ] };
             },
