@@ -10,6 +10,7 @@ import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { ChartDatum, useChartInteractionAvailable } from './ChartDatum.js';
 import { HappierSkeletonTitle } from '../feedback/Skeleton.js';
 import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
+import { describeHappierDataFact } from './factReading.js';
 
 /** One comparison under a metric ("+18% vs the week before"), coloured only by what it means. */
 export type HappierDataMetricComparison = Readonly<{
@@ -103,11 +104,11 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       : exact;
   const preciseValue = formatHappierDataValueWithPrecision(exact, value);
   const spokenValue = [props.qualifier, preciseValue, props.unit].filter(Boolean).join(' ');
-  const accessibilityLabel = props.pending ? props.label : [
-    `${props.label}: ${spokenValue}`,
+  const accessibilityLabel = props.pending ? props.label : describeHappierDataFact(
+    props.label, spokenValue,
     props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null,
     props.caption,
-  ].filter(Boolean).join(', ');
+  );
   // Only abbreviated or rounded ink needs an exact tooltip. A mounted trigger owns its accessible name.
   const hasExactTooltip = !props.pending && typeof props.value === 'number' && Number.isFinite(props.value) && !value.includes(exact);
   const hideVisual = props.decorative || (hasExactTooltip && chartInteractionAvailable);

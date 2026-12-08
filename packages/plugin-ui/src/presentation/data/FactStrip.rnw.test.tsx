@@ -4,14 +4,29 @@ import { HappierFactStrip, type HappierFactStripTextProps } from './FactStrip.js
 import { ChartInteractionProvider } from './ChartDatum.js';
 
 function RoleText(props: HappierFactStripTextProps) {
-  return <span data-role={props.role}>{props.children}</span>;
+  return <span data-role={props.role} aria-hidden={props['aria-hidden']}>{props.children}</span>;
 }
 
 const facts = [
-  { key: 'status', label: 'Status', value: 'Ready', detail: 'into main' },
+  { key: 'status', label: 'Status', value: 'Ready', detail: <>into <strong>main</strong></> },
   { key: 'checks', label: 'Checks', value: '2 failing', detail: 'Vercel' },
   { key: 'reviewers', label: 'Reviewers', value: 'Waiting on you' },
 ];
+
+it('reads each fact as one named group without separate text stops', () => {
+  const mount = mountThroughReactNativeWeb(<HappierFactStrip facts={facts} Text={RoleText} ruleColor="#ccc" layout="columns" divided reserveDetail />);
+  try {
+    const groups = [...mount.container.querySelectorAll('[role="group"]')];
+    expect(groups.map(group => group.getAttribute('aria-label'))).toEqual([
+      'Status: Ready, into main', 'Checks: 2 failing, Vercel', 'Reviewers: Waiting on you',
+    ]);
+    for (const group of groups) {
+      for (const text of group.querySelectorAll('[data-role]')) {
+        expect(text.closest('[aria-hidden="true"]')).toBeTruthy();
+      }
+    }
+  } finally { mount.unmount(); }
+});
 
 it('holds a quiet line for a late detail side by side, and on a phone ends no card on an empty band', () => {
   const wide = mountThroughReactNativeWeb(<HappierFactStrip facts={facts} Text={RoleText} ruleColor="#ccc" layout="columns" divided reserveDetail />);

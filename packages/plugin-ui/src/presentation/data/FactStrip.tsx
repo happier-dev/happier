@@ -4,10 +4,11 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, type TextProps } from 'react-native';
 
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
+import { describeHappierDataFact } from './factReading.js';
 
 export type HappierFactStripFact = Readonly<{
   key: string;
@@ -31,7 +32,9 @@ export type HappierFactStripFact = Readonly<{
 }>;
 
 /** How a host draws each line of a fact: its own text owner (font scale, faces) and its inks. */
-export type HappierFactStripTextProps = Readonly<{
+export type HappierFactStripTextProps = Readonly<Pick<TextProps,
+  'aria-hidden' | 'accessibilityElementsHidden' | 'importantForAccessibility'
+> & {
   /** `label` quiet over the value; `value` (or `headline` at title size); `detail` the quiet line beneath. */
   role: 'label' | 'value' | 'headline' | 'detail';
   tone?: 'attention' | 'danger';
@@ -67,6 +70,11 @@ export type HappierFactStripProps = Readonly<{
 }>;
 
 const S = HAPPIER_SPACE_STEPS;
+const factInk = {
+  'aria-hidden': true,
+  accessibilityElementsHidden: true,
+  importantForAccessibility: 'no-hide-descendants',
+} as const;
 const withDatum = (fact: HappierFactStripFact, value: ReactElement) => fact.datum
   ? <ChartDatum datum={fact.datum} testID={fact.testID ? `${fact.testID}.detail` : undefined}>{value}</ChartDatum> : value;
 const NO_BREAK_SPACE = '\u00a0';
@@ -135,6 +143,9 @@ export const HappierFactStrip = memo(function HappierFactStrip(
         <View
           key={fact.key}
           testID={fact.testID}
+          accessible
+          role="group"
+          accessibilityLabel={describeHappierDataFact(fact.label, fact.value, fact.detail)}
           style={[
             styles.fact,
             columns
@@ -159,11 +170,12 @@ export const HappierFactStrip = memo(function HappierFactStrip(
               : null,
           ]}
         >
-          <Text role="label" numberOfLines={1}>
+          <Text {...factInk} role="label" numberOfLines={1}>
             {fact.label}
           </Text>
           {fact.lead === undefined || fact.lead === null ? (
             withDatum(fact, <Text
+              {...factInk}
               role={headline ? 'headline' : 'value'}
               {...(fact.tone === undefined ? {} : { tone: fact.tone })}
               {...(fact.mono ? { mono: true } : {})}
@@ -172,8 +184,9 @@ export const HappierFactStrip = memo(function HappierFactStrip(
             </Text>)
           ) : (
             <View style={styles.valueLine}>
-              {fact.lead}
+              <View {...factInk}>{fact.lead}</View>
               {withDatum(fact, <Text
+                {...factInk}
                 role={headline ? 'headline' : 'value'}
                 {...(fact.tone === undefined ? {} : { tone: fact.tone })}
                 {...(fact.mono ? { mono: true } : {})}
@@ -183,9 +196,10 @@ export const HappierFactStrip = memo(function HappierFactStrip(
             </View>
           )}
           {fact.detail === undefined || fact.detail === null ? (
-            props.reserveDetail === true && props.narrow !== true ? <Text role="detail" numberOfLines={1}>{NO_BREAK_SPACE}</Text> : null
+            props.reserveDetail === true && props.narrow !== true ? <Text {...factInk} role="detail" numberOfLines={1}>{NO_BREAK_SPACE}</Text> : null
           ) : (
             <Text
+              {...factInk}
               role="detail"
               // A quiet line that outgrows its column wraps once rather than being cut mid-word (C93-13); a strip that
               // holds one line of room per fact keeps exactly that line.

@@ -15,6 +15,9 @@ export type FactStripFact = HappierFactStripFact;
 function FactStripText(props: HappierFactStripTextProps) {
   return (
     <Text
+      aria-hidden={props['aria-hidden']}
+      accessibilityElementsHidden={props.accessibilityElementsHidden}
+      importantForAccessibility={props.importantForAccessibility}
       variant={props.role === 'headline' ? 'title' : props.role === 'value' ? 'label' : 'meta'}
       style={[
         props.role === 'label' ? styles.label : props.role === 'detail' ? styles.detail : styles.value,
