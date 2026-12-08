@@ -12,6 +12,7 @@ const HOST_ONLY_COMMANDS = new Set([
   'mobile',
   'mobile-dev-client',
   'perf', // Keep CDP endpoints and sample paths on the caller's host.
+  'overlay', // Only the controller checkout owns Git and lane reports.
   'eas',
   'tailscale',
   'service',

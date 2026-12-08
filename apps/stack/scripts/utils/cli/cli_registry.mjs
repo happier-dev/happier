@@ -59,6 +59,13 @@ export function gethstackRegistry() {
       description: 'Maintainer tools (setup-pr, review-pr, import, review, edison)',
     },
     {
+      name: 'overlay',
+      kind: 'node',
+      scriptRelPath: 'scripts/overlay.mjs',
+      rootUsage: 'hstack overlay compute --paths-from <lane-report> [<lane-report> ...] [--json]',
+      description: 'Compute source overlays from lane-owned patch evidence',
+    },
+    {
       name: 'setup-pr',
       aliases: ['setupPR', 'setuppr'],
       kind: 'node',

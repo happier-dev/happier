@@ -98,6 +98,34 @@ Production-like mode:
 hstack stack start exp1
 ```
 
+### Compute a lane's source overlay (0.3 development)
+
+Run `hstack overlay compute --paths-from lane-a.md lane-b.md` from the
+controller checkout. It prints a comma-separated value for `--overlay`; add
+`--json` for the observed HEAD revision and path array. Repeated `--paths-from`
+flags are also accepted. This reads Git and reports without changing the
+checkout, shared index, or running stack.
+
+Reports identify tracked changes with fenced `diff` or `patch` blocks, or
+Markdown links to `.patch` files resolved relative to the report. Record patches
+against HEAD (for example, `git diff HEAD -- path/to/file`). Every current hunk
+of a selected tracked file must match report evidence; otherwise the command
+refuses and names the file. Refresh evidence when a patch no longer applies to
+HEAD. Reports may jointly declare separate hunks of one file; adjacent changes
+that Git merges into one hunk need the combined hunk in their evidence.
+
+Declare whole untracked files with repository-relative backtick bullets in an
+explicit section:
+
+```markdown
+## Overlay paths
+- `apps/stack/scripts/new_module.mjs`
+```
+
+A bare tracked path supplies no hunk ownership. Directories are refused; list
+their files. Clean tracked paths are omitted. Commit or separate foreign hunks
+before using a refused file in an overlay.
+
 For a local background start, the starter owns the runner until readiness
 hands off ownership or the command returns a pending runner. Losing the starter
 during that interval interrupts its runner. A background runner keeps running

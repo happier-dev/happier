@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -15,6 +15,8 @@ import { readStaleServerGeneratedClients, resolveServerGeneratedClients, SERVER_
 import { run } from '../utils/proc/proc.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { extractRevision, isRevisionDependencyInput, prepareRevisionServerClientLayout, readRevisionServerClientRoots } from './source_revision_install.mjs';
+import { parseSourceOverlayPaths } from './source_overlay.mjs';
+export { parseSourceOverlayPaths } from './source_overlay.mjs';
 
 /**
  * QA source captures run one committed revision plus the paths a Stack
@@ -65,19 +67,6 @@ function nulList(buffer) {
  * `HAPPIER_STACK_SOURCE_MIRROR=1`. */
 export function canResolveSourceRevisions({ repoDir, env = process.env }) {
   return env.HAPPIER_STACK_SOURCE_MIRROR !== '1' && existsSync(join(repoDir, '.git'));
-}
-
-/** Overlay paths are repository-relative POSIX paths, from `--overlay` or the
- * Stack's `HAPPIER_STACK_SOURCE_OVERLAY` (comma or newline separated). */
-export function parseSourceOverlayPaths(value) {
-  const entries = (Array.isArray(value) ? value : String(value ?? '').split(/[,\n]/))
-    .map(entry => String(entry).trim().replaceAll('\\', '/').replace(/\/+$/, '')).filter(Boolean);
-  for (const entry of entries) {
-    if (isAbsolute(entry) || /^[A-Za-z]:/.test(entry) || entry.split('/').some(part => part === '..' || part === '.' || !part)) {
-      throw new Error(`[source-revision] overlay paths must be repository-relative: ${entry}`);
-    }
-  }
-  return [...new Set(entries)].sort();
 }
 
 export function gitBlobId(bytes) {

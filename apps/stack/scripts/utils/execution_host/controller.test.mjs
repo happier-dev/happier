@@ -144,7 +144,7 @@ test('SSH primary uses the same Mac delegation admission and host-only exception
   const active = { ...profile, version: 2, activation: 'active', mode: 'ssh-dev-target',
     sshPrimary: { targetName: 'nl2', stackName: 'repo-dev' } };
   assert.equal(shouldDelegateToActiveExecutionHost({ profile: active, argv: ['tui'], platform: 'darwin', env: {} }), true);
-  for (const argv of [['dev-vm', 'primary', 'assign', 'lima'], ['mobile'], ['eas'], ['tools', 'managed-lima']]) {
+  for (const argv of [['dev-vm', 'primary', 'assign', 'lima'], ['mobile'], ['eas'], ['tools', 'managed-lima'], ['overlay', 'compute', '--paths-from=lane.md']]) {
     assert.equal(shouldDelegateToActiveExecutionHost({ profile: active, argv, platform: 'darwin', env: {} }), false);
   }
   for (const env of [{ CI: '1' }, { HAPPIER_STACK_EXECUTION_HOST_REENTRY: '1' }]) {
