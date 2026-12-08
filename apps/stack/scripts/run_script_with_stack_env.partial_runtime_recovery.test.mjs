@@ -1480,26 +1480,31 @@ test('inspectExistingStartLikeRuntime does not short-circuit run when only Expo-
 // A plain start of a stopped Stack that names a revision, or that has never selected
 // source (its first start), selects it like a restart: the controller resolves the
 // committed revision plus declared overlay, never a capture of the shared checkout
-// (P03-QA-BED 2026-11-16). A bare plain start with a recorded selection keeps recovery.
-for (const [selection, prepared, recorded] of [[['--restart'], '1', true], [['--rev=HEAD'], '1', true], [[], '1', false], [[], null, true]]) {
-test(`local source start ${JSON.stringify(selection)}${recorded ? '' : ' (first start)'} ${prepared ? 'attests an admitted replacement' : 'keeps recovery'} to the inner run owner`, async (t) => {
+// (P03-QA-BED 2026-11-16). A bare plain start must refuse rather than recapture
+// unrelated edits when either this host or a remote reload recorded source.
+for (const [selection, prepared, recorded] of [[['--restart'], '1', true], [['--rev=HEAD'], '1', true], [[], '1', false], [[], null, true], [[], null, 'remote'], [['--ui=export'], null, true], [['--reuse-source-runtime'], null, true]]) {
+test(`local source start ${JSON.stringify(selection)}${recorded ? '' : ' (first start)'} ${prepared ? 'attests an admitted replacement' : 'protects the retained selection'}`, async (t) => {
   const temp = await withTempDir();
   const storageDir = join(temp.dir, 'storage');
   const rootDir = join(temp.dir, 'repo');
   const stackName = 'prepared-local-source-restart';
   const baseDir = join(storageDir, stackName);
   const markerPath = join(temp.dir, 'inner-run.json');
-  const restore = withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir });
+  const restore = withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_DEV_TARGET_EXECUTION: '0' });
 
   try {
     await Promise.all([
       mkdir(join(rootDir, 'scripts'), { recursive: true }),
+      mkdir(join(rootDir, 'apps', 'stack', 'scripts'), { recursive: true }),
       mkdir(join(rootDir, 'apps', 'server'), { recursive: true }),
       mkdir(join(rootDir, 'apps', 'cli'), { recursive: true }),
       mkdir(join(rootDir, 'apps', 'ui'), { recursive: true }),
       mkdir(join(baseDir, 'source-runtime'), { recursive: true }),
     ]);
-    if (recorded) {
+    if (recorded === 'remote') {
+      await writeFile(join(baseDir, 'source-runtime', 'reload.json'), JSON.stringify({ status: 'ready',
+        sourceCaptures: { server: { revision: 'recorded-revision', overlayDigest: 'lane-overlay' } } }));
+    } else if (recorded) {
       const entrypoint = join(baseDir, 'source-runtime', 'recorded', 'main.mjs');
       await mkdir(dirname(entrypoint), { recursive: true });
       await writeFile(entrypoint, '', 'utf8');
@@ -1507,6 +1512,9 @@ test(`local source start ${JSON.stringify(selection)}${recorded ? '' : ' (first 
     }
     await Promise.all([
       writeFile(join(rootDir, 'package.json'), '{"private":true}\n', 'utf8'),
+      // The launcher import probe is an OS-process boundary; this fixture
+      // launches a minimal inner runner rather than a real server/daemon.
+      writeFile(join(rootDir, 'apps', 'stack', 'scripts', 'stack.mjs'), '', 'utf8'),
       writeFile(join(rootDir, 'apps', 'server', 'package.json'), '{"name":"@happier-dev/server","private":true}\n', 'utf8'),
       writeFile(join(rootDir, 'apps', 'cli', 'package.json'), '{"name":"@happier-dev/cli","private":true}\n', 'utf8'),
       writeFile(join(rootDir, 'apps', 'ui', 'package.json'), '{"name":"@happier-dev/app","private":true}\n', 'utf8'),
@@ -1520,16 +1528,22 @@ test(`local source start ${JSON.stringify(selection)}${recorded ? '' : ' (first 
       ].join('\n') + '\n', 'utf8'),
     ]);
 
-    await runStackScriptWithStackEnv({
+    const start = () => runStackScriptWithStackEnv({
       rootDir,
       stackName,
       scriptPath: 'run.mjs',
       args: ['--runtime=source', ...selection, '--no-dev-targets', '--no-server',
         '--server-url=http://fixture.invalid', '--no-daemon', '--no-ui', '--no-browser'],
     });
+    if (recorded && !selection.some(arg => arg === '--restart' || arg.startsWith('--rev=') || arg === '--reuse-source-runtime')) {
+      await assert.rejects(start, error => error.code === 'source_start_requires_explicit_selection');
+      await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+      return;
+    }
+    await start();
     const observed = JSON.parse(await readFile(markerPath, 'utf8'));
     assert.equal(observed.prepared, prepared);
-    assert.equal(observed.args.includes('--reuse-source-runtime'), Boolean(prepared));
+    assert.equal(observed.args.includes('--reuse-source-runtime'), Boolean(prepared) || selection.includes('--reuse-source-runtime'));
   } finally {
     restore();
     await temp.cleanup();

@@ -2052,6 +2052,16 @@ mirror lag and fails as capture drift into the existing trailing pass;
 untracked authored paths are dropped; overlay paths must equal their declared
 digest. `sourceCapture` records `revision` and `overlayDigest`.
 
+In 0.3 development, a plain `hstack stack start` of a stopped source Stack
+with a retained component selection or an earlier reload record refuses with
+`source_start_requires_explicit_selection`. This includes remote reloads whose
+component selections live on their execution hosts. Name `--rev=<sha>` and the
+desired `--overlay=<paths>` to select source again, or use `hstack stack reload`
+to request the normal reload selection. An explicitly requested retained-runtime
+recovery continues to consume the existing selection; start never silently
+replaces it with a checkout capture. A fresh source Stack still selects its
+initial revision normally.
+
 For revision-tree reloads in 0.3 development, a described ancestor is a cache
 candidate, not a required build target. If that ancestor fails preparation,
 `source_revision_tree.mjs` prepares the requested commit directly through the

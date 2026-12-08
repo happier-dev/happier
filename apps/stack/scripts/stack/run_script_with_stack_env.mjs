@@ -1027,12 +1027,24 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         // never selected source (its first start), selects source exactly like a
         // restart: the controller resolves the committed revision plus the declared
         // overlay and ships its description to execution hosts, whose mirrors carry no
-        // Git objects. No start path captures other lanes' uncommitted checkout bytes.
+        // Git objects. A stopped Stack with prior source refuses an implicit new
+        // selection: the inner run owner otherwise prepares from moving source.
         const requestedSource = resolveSourceRuntimeReloadArguments({ args });
         const recordedSourceSelection = ['server', 'daemon'].some(component =>
-          existsSync(join(baseDir, 'source-runtime', `selected-${component}.json`)));
+          existsSync(join(baseDir, 'source-runtime', `selected-${component}.json`)))
+          // Placed reloads keep component selections on their execution hosts.
+          || existsSync(join(baseDir, 'source-runtime', 'reload.json'));
+        const explicitSourceSelection = Boolean(requestedSource.rev || requestedSource.revisionDescriptorPath
+          || requestedSource.overlay !== undefined);
+        if (scriptPath === 'run.mjs' && runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot'
+          && !wasRunning && !wantsRestart && !wantsJson && recordedSourceSelection
+          && !explicitSourceSelection && !args.includes('--reuse-source-runtime')
+          && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1') {
+          throw Object.assign(new Error(`[stack] ${stackName}: retained source selection requires explicit recovery or selection; use --rev=<sha> with --overlay=<paths>, or stack reload to select source again`),
+          { code: 'source_start_requires_explicit_selection' });
+        }
         const selectsSource = wantsRestart || (!wasRunning
-          && (Boolean(requestedSource.rev || requestedSource.overlay?.length) || requestedSource.kv.get('--ui') === 'export' || !recordedSourceSelection));
+          && (explicitSourceSelection || requestedSource.kv.get('--ui') === 'export' || !recordedSourceSelection));
         if (selectsSource && !wantsJson) {
           // Recovery explicitly selects the already-recorded source. Only an
           // owner-requested fresh selection may capture and select current source.
