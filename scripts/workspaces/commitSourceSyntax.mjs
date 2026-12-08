@@ -44,7 +44,8 @@ export async function commitSourceSyntax({ repo, base, tree }) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: Infinity });
   // Loaded here: a missing esbuild (in-place dependency refresh) is unavailable, never a refusal.
   const paths = git('diff', '--no-renames', '--diff-filter=ACMRT', '--name-only', '-z', base, tree)
-    .split('\0').filter((path) => Object.hasOwn(LOADERS, extname(path)));
+    // Declaration files hold ambient declarations esbuild cannot transform; the typecheck owns them.
+    .split('\0').filter((path) => Object.hasOwn(LOADERS, extname(path)) && !/\.d\.[cm]?ts$/.test(path));
   if (!paths.length) return { findings: [], parsed: 0 };
   const { transform } = await import('esbuild');
   const findings = [];
