@@ -15,7 +15,7 @@ import { resolveLatestStableReleaseBaseline } from './compute-versioned-componen
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { classifyChangedPaths, deriveVersionedComponentChanges, releaseTargets, versionedComponents } from './component-registry.mjs';
 import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
-import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
+import { classifyReleaseValidationRisks, parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 import { resolveAutomaticReleaseValidationExecution } from '../release-validation/registry.mjs';
 
 /** Artifact scope is a projection of the existing component owner, never a second path classifier.
@@ -275,6 +275,7 @@ export function buildReleaseChangeAnalysis(input) {
 /** @param {ReturnType<typeof buildReleaseChangeAnalysis>} analysis */
 export function renderReleaseChangeAnalysisGitHubOutput(analysis) {
   return [
+    `verification_risks_json=${JSON.stringify(parseReleaseVerificationRisks(analysis.risks))}`,
     `compatibility_analysis_required=${analysis.compatibilityAnalysisRequired}`,
     `public_api_human_review_required=${analysis.publicApiHumanReviewRequired}`,
     `public_sdk_release_approval_required=${analysis.publicSdkReleaseApprovalRequired}`,

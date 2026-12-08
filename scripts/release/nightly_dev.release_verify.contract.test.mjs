@@ -8,6 +8,26 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} replays admitted risk instead of a moved rolling baseline`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
+  const risk = workflow.jobs.resolve_validation_risk;
+  const evaluate = (expression, admitted) => Function('needs', 'steps', 'fromJSON',
+    `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+    { resolve_resume: { outputs: { verification_risks_json: admitted } } },
+    { risk: { outputs: { risk_cli_upgrade: 'true', risk_session_continuity: 'true' } } }, JSON.parse,
+  );
+  for (const admitted of [false, true]) {
+    const proof = JSON.stringify({ cliUpgrade: admitted, sessionContinuity: admitted, relayUpgrade: false });
+    assert.equal(evaluate(risk.outputs.risk_cli_upgrade, proof), String(admitted));
+    assert.equal(evaluate(risk.outputs.risk_session_continuity, proof), String(admitted));
+    const analyze = risk.steps.find(step => step.id === 'risk');
+    assert.equal(evaluate(analyze.if, proof), false, 'resume must not analyze a newly moved baseline');
+  }
+  assert.equal(evaluate(risk.outputs.risk_cli_upgrade, ''), 'true', 'fresh runs use current analysis');
+  assert.equal(evaluate(risk.steps.find(step => step.id === 'risk').if, ''), true);
+  assert.ok(risk.needs.includes('resolve_resume'));
+});
+
 test('nightly-dev verifies exact immutable candidates before promoting any user-consumed dev reference', async () => {
   const [raw, releaseVerifyRaw] = await Promise.all([
     readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8'),

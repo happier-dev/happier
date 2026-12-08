@@ -275,15 +275,16 @@ jobs:
 
   resolve_validation_risk:
     name: Resolve changed-seam validation risk
-    needs: [prepare_release_candidate, verify_source_ci]
+    needs: [prepare_release_candidate, verify_source_ci, resolve_resume]
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
-      risk_cli_upgrade: ${{ steps.risk.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ steps.risk.outputs.risk_session_continuity }}
+      verification_risks_json: ${{ needs.resolve_resume.outputs.verification_risks_json || steps.risk.outputs.verification_risks_json }}
+      risk_cli_upgrade: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.risk.outputs.risk_cli_upgrade }}
+      risk_session_continuity: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.risk.outputs.risk_session_continuity }}
     steps:
       - name: Checkout trusted release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -292,6 +293,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Checkout exact nightly candidate
+        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -303,10 +305,12 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install trusted release tooling dependencies
+        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           release-tooling: 'true'
       - name: Resolve risk since the last fully promoted nightly
+        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
         id: risk
         working-directory: release-source
         env:
@@ -508,7 +512,7 @@ jobs:
   release_status:
     name: Project terminal nightly release status
     if: ${{ always() && needs.prepare_release_candidate.outputs.release_needed != 'false' }}
-    needs: [prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, release_verify, verify_resume_candidates, promote_server, promote_hstack, promote_cli, promote_runner, promote_ui_web, publish_npm, docker, verify_promoted]
+    needs: [resolve_validation_risk, prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, release_verify, verify_resume_candidates, promote_server, promote_hstack, promote_cli, promote_runner, promote_ui_web, publish_npm, docker, verify_promoted]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
@@ -536,6 +540,7 @@ jobs:
           RELEASE_CHANNEL: alpha
           SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha || 'unavailable' }}
           CANDIDATE_RESULT: ${{ needs.prepare_release_candidate.result }}
+          VERIFICATION_RISKS_JSON: ${{ needs.resolve_validation_risk.outputs.verification_risks_json }}
           IMMUTABLE_VERIFICATION_RESULT: ${{ needs.release_verify.result }}
           CLI_CANDIDATE_VERSION: ${{ needs.cli.outputs.version }}
           STACK_CANDIDATE_VERSION: ${{ needs.hstack.outputs.version }}
