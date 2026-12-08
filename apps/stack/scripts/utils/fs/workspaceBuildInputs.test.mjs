@@ -364,6 +364,20 @@ test('workspace observation retains manifest corrections while build input admis
   assert.ok(resolveWorkspaceBuildInputWatchPaths(fixture.root).includes(fixture.path('build.mjs')));
 });
 
+test('a lane temporary tsconfig is not a build input, so deleting it mid-read cannot fail capture', async t => {
+  // 12-07: H61 failed with ENOENT on apps/cli/tsconfig.<lane>.tmp.json created for a scoped compile.
+  const fixture = await createTempFixture(t, { prefix: 'happier-tmp-tsconfig-inputs-' });
+  await mkdir(fixture.path('src'));
+  await writeFile(fixture.path('package.json'), JSON.stringify({ name: 'fixture', scripts: { build: 'tsc' } }));
+  await writeFile(fixture.path('tsconfig.base.json'), JSON.stringify({ compilerOptions: { strict: true } }));
+  await writeFile(fixture.path('tsconfig.json'), JSON.stringify({ extends: './tsconfig.base.json' }));
+  await writeFile(fixture.path('tsconfig.lane-scoped.tmp.json'), JSON.stringify({ extends: './tsconfig.json', include: ['src/a.ts'] }));
+  const inputs = readWorkspaceBuildInputs(fixture.root);
+  assert.ok(inputs.includes('tsconfig.json'));
+  assert.ok(inputs.includes('tsconfig.base.json'));
+  assert.ok(!inputs.includes('tsconfig.lane-scoped.tmp.json'));
+});
+
 test('source web inputs retain dependency patches required by the captured UI preflight', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-web-patch-inputs-' });
   await writeFile(fixture.path('package.json'), '{}');

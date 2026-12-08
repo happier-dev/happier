@@ -451,7 +451,8 @@ export function createWorkspaceBuildInputIgnorePath(packageDirs, { repoDir, host
 function isWorkspaceBuildConfigFile(name) {
   if (name === 'package.json' || name === 'export-aliases.json') return true;
   if (/^tsconfig(?:\.[^.]+)*\.json$/.test(name)) {
-    return !/\.(?:test|tests|type-tests)\.json$/.test(name);
+    // `*.tmp.json` configs are lanes' scoped-compile scratch: never inputs, and they vanish mid-read.
+    return !/\.(?:test|tests|type-tests|tmp)\.json$/.test(name);
   }
   return /^(?:rollup|vite|esbuild|babel|swc|rspack|tsup|happier-plugin-ui)\.config\.(?:js|cjs|mjs|ts|json)$/.test(name);
 }
