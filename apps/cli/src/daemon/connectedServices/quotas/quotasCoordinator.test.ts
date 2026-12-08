@@ -6,7 +6,8 @@ import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
 import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { deriveProviderAccountUsagePace } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
-import { buildProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { ApiClient } from '@/api/api';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerMachineConnectedServiceQuotaRpcHandlers } from '@/api/machine/rpcHandlers.connectedServiceQuotas';
@@ -273,9 +274,15 @@ it.each(['current', 'predecessor'] as const)('batches due quota profiles through
     }
     return { status: 200, data: { summaries: [], missingDays: [] } };
   });
-  const post = vi.spyOn(axios, 'post').mockResolvedValue(home === 'current'
-    ? { status: 200, data: rows.map((body, index) => JSON.stringify({ index, kind: 'quota', value: { status: 200, body } })).join('\n') }
-    : { status: 400, data: { error: 'invalid-params' } });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+    const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(body);
+    if (home === 'predecessor') return { status: 400, data: { error: 'invalid-params' } };
+    const frames = queries.map((query, index) => 'quota' in query
+      ? { index, kind: 'quota', value: { status: 200, body: rows[index] } }
+      : { index, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [],
+          maintenance: { summaries: [], missingDays: [] } } });
+    return { status: 200, data: frames.map(frame => JSON.stringify(frame)).join('\n') };
+  });
   onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
   const coordinator = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -291,9 +298,13 @@ it.each(['current', 'predecessor'] as const)('batches due quota profiles through
 
   await runWithServerHttpBaseUrl('https://quota-batch.test', () => coordinator.tickOnce());
 
-  expect({ batch: post.mock.calls.length, scalar: scalarReads }).toEqual({ batch: 1, scalar: home === 'current' ? 0 : profiles.length });
-  expect(post).toHaveBeenCalledWith(expect.stringContaining('/day-summaries/read-batch'),
-    { queries: profiles.map(({ ref }) => ({ quota: { ref } })) }, expect.any(Object));
+  expect(scalarReads).toBe(home === 'current' ? 0 : profiles.length);
+  expect(post.mock.calls.map(([url, body]) => [new URL(String(url)).pathname, body])).toEqual([
+    [PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, { queries: profiles.map(({ ref }) => ({ quota: { ref } })) }],
+    [PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, { queries: rows.map(({ sourceResolution: { recordId } }) => ({
+      recordId, includeCoverage: true, range: { startAtMs: 0, endAtMs: now + 1 }, maintenance: true,
+    })) }],
+  ]);
   expect(store.listSnapshots().map(row => row.recordId).sort()).toEqual(rows.map(row => row.sourceResolution.recordId).sort());
   expect(fixture.readCredential).toHaveBeenCalledTimes(0);
 });
@@ -556,7 +567,8 @@ describe('provider account status consent', () => {
 
   async function harness(input: Readonly<{ settingOn: boolean; poolMembers: readonly string[]; failing?: true;
     defaultOn?: true; usageReads?: Record<string, boolean>; accountUsageStore?: true;
-    configured?: true; sibling?: true }>) {
+    configured?: true; sibling?: true; siblingService?: QualifiedConnectedAccountProfileV4['ref']['service'];
+    resolveConsentBoundary?: (service: QualifiedConnectedAccountProfileV4['ref']['service']) => Promise<void> }>) {
     let now = 1_000_000;
     let current = input.configured ? { ...profile, configurationRevision: 'exact-source-configuration-1' } : profile;
     let refreshRequestedAt: number | undefined;
@@ -566,7 +578,7 @@ describe('provider account status consent', () => {
       subjectKind: 'account', quotaScope: 'account',
     };
     const recordId = buildProviderAccountUsageRecordId(recordKey);
-    const sibling = { ...current, ref: { ...profile.ref, accountId: 'sibling-quota-account' },
+    const sibling = { ...current, ref: { service: input.siblingService ?? profile.ref.service, accountId: 'sibling-quota-account' },
       providerIdentity: { accountId: 'provider-sibling-quota-account' } };
     const withSibling = input.configured || input.sibling;
     const fixture = await createQualifiedQuotaRuntimeFixture(profile, now,
@@ -581,8 +593,10 @@ describe('provider account status consent', () => {
     });
     onTestFinished(() => get.mockRestore());
     const listGroups = vi.fn(async () => poolMembers.length > 0 ? [pool(poolMembers)] : []);
-    const resolveConsent = vi.fn(async () => input.defaultOn ? usageReader : input.configured
-      ? fixture.resolveConsent(service) : consent);
+    const resolveConsent = vi.fn(async (selected: QualifiedConnectedAccountProfileV4['ref']['service']) => {
+      await input.resolveConsentBoundary?.(selected);
+      return input.defaultOn ? usageReader : input.configured ? fixture.resolveConsent(service) : consent;
+    });
     const readAccountSettings = vi.fn(() => accountSettingsParse({
       ...(input.settingOn ? { connectedAccountStatusEnabledByTargetKey: { 'agent:example.quota-work/agent': true } } : {}),
       ...(input.usageReads ? { connectedServicesAccountUsageReadsByServiceIdV1: input.usageReads } : {}),
@@ -681,6 +695,26 @@ describe('provider account status consent', () => {
     expect(await run.providerReads()).toBe(0);
   });
 
+  it('starts independent service consent reads in one startup wave', async () => {
+    const secondService = { pluginId: 'example.quota-other', localId: 'account' };
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const run = await harness({ settingOn: true, poolMembers: [], sibling: true, siblingService: secondService,
+      async resolveConsentBoundary(selected) {
+        if (selected.pluginId === service.pluginId) {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+        }
+      },
+    });
+    const listing = run.listStatusReadAccounts();
+    await firstStarted.promise;
+    try {
+      expect(run.resolveConsent.mock.calls.map(([selected]) => selected)).toEqual([service, secondService]);
+    } finally { releaseFirst.resolve(); await listing; }
+    await expect(listing).resolves.toEqual([profile.ref, { service: secondService, accountId: 'sibling-quota-account' }]);
+  });
+
   it('skips consent reads for a parked account and reopens it when its pool changes', async () => {
     const run = await harness({ settingOn: false, poolMembers: [] });
     await expect(run.tick()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
@@ -767,7 +801,7 @@ describe('provider account status consent', () => {
   });
 });
 
-it.each([1, 2])('reads one day index per record after processing two due profiles over %i records', async (recordCount) => {
+it.each([1, 2])('reads one day index request after processing two due profiles over %i records', async (recordCount) => {
   const now = 1_000_000;
   const service = { pluginId: 'example.quota-work', localId: 'account' };
   const profiles = [0, 1].map((index): QualifiedConnectedAccountProfileV4 => ({
@@ -789,16 +823,23 @@ it.each([1, 2])('reads one day index per record after processing two due profile
   onTestFinished(() => log.mockRestore());
   const detailWrites: string[] = [];
   const detailsAtDayIndex: string[][] = [];
-  const releaseFirstDayIndex = createDeferred();
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (new URL(String(url)).pathname !== '/v4/connect/qualified/provider-account-usage/day-summaries') {
       throw new Error('Unexpected quota fixture route');
     }
     detailsAtDayIndex.push([...detailWrites]);
-    if (recordCount === 2 && detailsAtDayIndex.length === 1) await releaseFirstDayIndex.promise;
     return { status: 200, data: { summaries: [], missingDays: [] } };
   });
   onTestFinished(() => get.mockRestore());
+  const batch = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(new URL(String(url)).pathname).toBe(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH);
+    const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(body);
+    detailsAtDayIndex.push([...detailWrites]);
+    return { status: 200, data: queries.map((_, index) => JSON.stringify({ index, kind: 'summary', value: {
+      status: 'resolved', summaries: [], missingDays: [], maintenance: { summaries: [], missingDays: [] },
+    } })).join('\n') };
+  });
+  onTestFinished(() => batch.mockRestore());
   const coordinator = new ConnectedServiceQuotasCoordinator({
     credentials: fixture.credentials,
     now: () => now, randomBytes: length => new Uint8Array(length),
@@ -831,17 +872,13 @@ it.each([1, 2])('reads one day index per record after processing two due profile
     },
   });
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
-  const pending = runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
-  try {
-    await vi.waitFor(() => expect(detailsAtDayIndex).toHaveLength(recordCount));
-  } finally {
-    releaseFirstDayIndex.resolve();
-    await pending;
-  }
+  await runWithServerHttpBaseUrl('https://quota-work.test', () => coordinator.tickOnce());
 
   expect(detailWrites).toEqual(recordIds);
-  expect(detailsAtDayIndex).toHaveLength(recordCount);
-  if (recordCount === 1) expect(detailsAtDayIndex[0]).toEqual(recordIds);
+  expect(detailsAtDayIndex).toEqual([recordIds]);
+  if (recordCount === 2) expect(batch.mock.calls[0]?.[1]).toEqual({ queries: recordIds.map(recordId => ({
+    recordId, includeCoverage: true, range: { startAtMs: 0, endAtMs: now + 1 }, maintenance: true,
+  })) });
   expect(trace).toEqual([...new Set(recordIds)].map(recordId => ({
     record: createHash('sha256').update(recordId).digest('hex').slice(0, 10),
     reason: 'due:poll', nextDueDelayMs: null,
@@ -2670,6 +2707,39 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       groupId: 'team',
       groupGeneration: 7,
     })).not.toBeNull();
+  });
+
+  it('hydrates a pool from one qualified quota request and one service identity read', async () => {
+    const now = 1_000_000;
+    const profiles: QualifiedConnectedAccountProfileV4[] = ['primary', 'backup'].map(accountId => ({
+      ref: { service: CODEX_QUALIFIED_SERVICE, accountId }, status: 'connected',
+      authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+      configurationReady: true, configurationRevision: null, scopes: [],
+    }));
+    const group = buildQualifiedConnectedAccountGroupV4Fixture({ groupId: 'team', activeProfileId: 'primary', memberProfileIds: ['primary', 'backup'] });
+    const resolveUsageIdentity = vi.fn(async () => null);
+    const scalar = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404 });
+    const batch = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: profiles.map((_profile, index) =>
+      JSON.stringify({ index, kind: 'quota', value: { status: 404, body: { error: 'connect_quotas_not_found' } } })).join('\n') });
+    const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now);
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
+      credentials: { token: 'happy-token', encryption: null }, now: () => now,
+      randomBytes: length => new Uint8Array(length), accountUsageStore: createProviderAccountUsageStore(),
+      qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+        resolveUsageIdentity, listScheduledAccounts: async () => profiles },
+    });
+    try {
+      await coordinator.hydrateQualifiedGroupQuotaSnapshots({ group, profiles });
+      expect({ scalar: scalar.mock.calls.length, batch: batch.mock.calls.length, identity: resolveUsageIdentity.mock.calls.length })
+        .toEqual({ scalar: 0, batch: 1, identity: 1 });
+      expect(batch.mock.calls[0]?.[1]).toEqual({ queries: profiles.map(({ ref }) => ({ quota: { ref } })) });
+    } finally {
+      scalar.mockRestore();
+      batch.mockRestore();
+      coordinator.disposeInBandQuotaPersistence();
+    }
   });
 
   it('withdraws pool usage only on actual typed read refusal and allows an explicit provider probe to recover', async () => {

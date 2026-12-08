@@ -3,7 +3,7 @@ import { buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySumma
   PROVIDER_ACCOUNT_USAGE_DAY_MS, type ProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { openProviderAccountUsageHistoryPageV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { readQualifiedProviderAccountUsageDaySummariesV4, readQualifiedProviderAccountUsageHistoryV4,
+import { readQualifiedProviderAccountUsageDaySummariesV4, readQualifiedProviderAccountUsageHistoryV4, readQualifiedProviderAccountUsageMaintenanceBatchV4,
   writeQualifiedProviderAccountUsageDaySummaryV4, QualifiedProviderAccountUsageReadConflictError,
   QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 import { readHttpStatus } from '@/api/client/httpStatusError';
@@ -11,11 +11,40 @@ import { logger } from '@/ui/logger';
 
 type SummaryCoverageConflict = Extract<Awaited<ReturnType<typeof writeQualifiedProviderAccountUsageDaySummaryV4>>,
   { status: 'conflict' }>;
+type MaintenanceRead = Readonly<{ recordId: string; range: { startAtMs: number; endAtMs: number } }>;
+type MaintenanceResult = Awaited<ReturnType<typeof readQualifiedProviderAccountUsageDaySummariesV4>>;
+type MaintenanceIndexReader = (query: MaintenanceRead) => Promise<MaintenanceResult>;
+
+function readMaintenanceIndex(input: Readonly<{ token: string; signal?: AbortSignal }>, query: MaintenanceRead) {
+  return readQualifiedProviderAccountUsageDaySummariesV4({ ...input, query: { ...query, includeMissingDays: true,
+    requireClockBounds: true, requireCompact: true }, requestPurpose: 'connected-accounts:usage-persistence' });
+}
+
+/** Batch the actual index reads admitted in one scheduler pass. */
+export function createDaySummaryMaintenanceIndexReader(input: Readonly<{ token: string; signal?: AbortSignal }>): MaintenanceIndexReader {
+  const pending: Array<Readonly<{ query: MaintenanceRead; settle: (result: Promise<MaintenanceResult>) => void }>> = [];
+  return query => new Promise(resolve => {
+    pending.push({ query, settle: resolve });
+    if (pending.length !== 1) return;
+    queueMicrotask(() => {
+      const reads = pending.splice(0);
+      const batch = reads.length > 1
+        ? readQualifiedProviderAccountUsageMaintenanceBatchV4({ ...input, queries: reads.map(read => read.query) })
+        : Promise.resolve(null);
+      for (const [index, read] of reads.entries()) read.settle(batch.then(results => {
+        if (!results) return readMaintenanceIndex(input, read.query);
+        const result = results[index]!;
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+      }));
+    });
+  });
+}
 
 /** The key-holding writer maintains pending days and upgrades legacy clock evidence. */
 export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
   token: string; recordId: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial;
-  randomBytes?: (length: number) => Uint8Array; nowMs: number; signal?: AbortSignal;
+  randomBytes?: (length: number) => Uint8Array; nowMs: number; signal?: AbortSignal; readIndex?: MaintenanceIndexReader;
 }>): Promise<Readonly<{ status: 'written'; days: number }> | Readonly<{ status: 'unsupported'; days: number }>
   | Readonly<SummaryCoverageConflict & { days: number }>
   | Readonly<{ status: 'refused'; days: number;
@@ -28,7 +57,8 @@ export async function maintainProviderAccountUsageDaySummaries(input: Readonly<{
   let operation: 'index' | 'history' | 'put' = 'index';
   const unavailableDays = new Map<number, Readonly<{ dayStartAtMs: number; reason: 'content_unavailable' }>>();
   try {
-    const read = await readQualifiedProviderAccountUsageDaySummariesV4({ ...input, query: { recordId: input.recordId, range, includeMissingDays: true, requireClockBounds: true, requireCompact: true }, requestPurpose: 'connected-accounts:usage-persistence' });
+    const query = { recordId: input.recordId, range };
+    const read = await (input.readIndex ? input.readIndex(query) : readMaintenanceIndex(input, query));
     if (!read) return { status: 'unsupported', days };
     const existingByDay = new Map(read.summaries.map(summary => [summary.dayStartAtMs, summary]));
     let completedPredecessor: ProviderAccountUsageDaySummaryV1 | undefined;

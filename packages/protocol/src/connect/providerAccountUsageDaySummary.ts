@@ -64,7 +64,8 @@ export type ProviderAccountUsageSessionTeamQuotaQueryV1 = z.infer<typeof Provide
 export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() => z.strictObject({
   queries: z.array(z.union([
     z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
-      includeCoverage: z.literal(true), projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema) }),
+      includeCoverage: z.literal(true), projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema),
+      maintenance: z.optional(z.literal(true)) }).check(z.refine(query => !query.maintenance || (query.range !== undefined && !query.projection))),
     z.strictObject({ source: QualifiedConnectedServiceUsageSourceV4Schema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
       includeCurrent: z.optional(z.literal(true)), includeCoverage: z.optional(z.literal(true)),
       projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema),
@@ -103,7 +104,8 @@ export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(()
     z.strictObject({ status: z.literal('resolved'),
       summaries: z.array(z.strictObject({ dayStartAtMs: Day, content: ProviderAccountUsageDaySummaryContentV1Schema,
         coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })),
-      missingDays: z.array(z.strictObject({ dayStartAtMs: Day, coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })) }),
+      missingDays: z.array(z.strictObject({ dayStartAtMs: Day, coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })),
+      maintenance: z.optional(ProviderAccountUsageDaySummaryResponseV1Schema) }),
     z.strictObject({ status: z.enum(['not_found', 'storage_mode_mismatch']) }),
   ]) }),
   z.strictObject({ index: batchIndex, kind: z.literal('projection'), value: z.union([

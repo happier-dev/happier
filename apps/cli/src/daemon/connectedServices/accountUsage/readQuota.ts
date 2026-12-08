@@ -32,6 +32,7 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   /** Reset admission needs B evidence, without an Account-wide Pending read. */
   includePendingWork?: boolean;
   readHistoryWitness?: typeof readProviderAccountUsageHistoryWitnessV4;
+  readPendingResetStarts?: typeof readPendingResetStartsForSource;
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
   authorizePendingReadRequest?: (request: Readonly<{ method: 'POST'; path: string; body: PendingResetStartsReadInputV1 }>) => Readonly<Record<string, string>> | null;
 }>;
@@ -89,10 +90,11 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
       }
       return history;
     })(),
-    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range } }),
+    options.head?.summaries ?? readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range } })
+      .then(result => (result?.summaries ?? []).map(({ dayStartAtMs, payload }) => ({ dayStartAtMs, content: payload.content }))),
   ]).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })) : null;
   const pendingRead = options.includePendingWork === false ? null
-    : readPendingResetStartsForSource({ token: options.credentials.token, source: request.source,
+    : (options.readPendingResetStarts ?? readPendingResetStartsForSource)({ token: options.credentials.token, source: request.source,
       signal: options.signal, authorizeRequest: options.authorizePendingReadRequest })
       .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
   const record = await recordRead;
@@ -103,13 +105,13 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   if (current && resolution && current.recordKey.accountSubjectId !== resolution.providerAccountId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   const history = await historyRead;
   if (history?.ok === false) throw history.error;
-  const [page, summaryRead] = history?.value ?? [null, null];
+  const [page, summaryRead] = history?.value ?? [null, []];
   await options.assertCurrent?.();
   const { nowMs, waitingWork } = pendingRead
     ? await readWaitingWork(await pendingRead, current, options)
     : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
-  const daySummaries = range && resolution ? (summaryRead?.summaries ?? []).map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
-    dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.payload.content })) : undefined;
+  const daySummaries = range && resolution ? summaryRead.map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
+    dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.content })) : undefined;
   return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries,
     history: page ?? (request.history ? { entries: [], nextCursor: null } : undefined),
     nowMs, targets: options.targets, waitingWork });

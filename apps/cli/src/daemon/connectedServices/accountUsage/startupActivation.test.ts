@@ -84,21 +84,24 @@ describe('provider-account usage startup activation', () => {
     const result = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       awaitReadiness: async () => {},
-      hydrate: async ({ accounts }) => (await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-        accounts, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
-        api: {
-          getAccountEncryptionMode: async () => 'plain',
-          listAccounts: async () => ({ service, accounts: ++inventories <= 12 && inventories % 2 === 1 ? [{
-            ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
-            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-            configurationReady: true, configurationRevision: 'cfg-current', kind: 'oauth', expiresAt: null,
-            providerIdentity: { accountId: 'acct-work' }, displayName: 'Work', scopes: [],
-          }] : [] }),
-          listGroups: async () => ({ groups: [] }),
-          resolveSource: async () => null,
-          readProviderAccountUsageRecord: async () => null,
-        },
-      })).hydration,
+      hydrate: async ({ accounts }) => {
+        await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
+          accounts, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
+          api: {
+            getAccountEncryptionMode: async () => 'plain',
+            listAccounts: async () => ({ service, accounts: ++inventories <= 12 && inventories % 2 === 1 ? [{
+              ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
+              revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+              configurationReady: true, configurationRevision: 'cfg-current', kind: 'oauth', expiresAt: null,
+              providerIdentity: { accountId: 'acct-work' }, displayName: 'Work', scopes: [],
+            }] : [] }),
+            listGroups: async () => ({ groups: [] }),
+            resolveSource: async () => null,
+            readProviderAccountUsageRecord: async () => null,
+          },
+        });
+        return {};
+      },
       createCoordinator: () => ({ listStatusReadAccounts: async () => [{ service, accountId: 'work' }] }),
       startLoop: () => ({ stop: () => {} }),
       onActivationError: () => {},

@@ -92,6 +92,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
   quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
+  readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'];
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
@@ -476,6 +477,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
             credentials: params.credentials, accountMode: admitted.mode,
             ...(params.quotaHead ? { head: params.quotaHead } : {}),
             readHistoryWitness: admitted.readHistoryWitness,
+            ...(params.readPendingResetStarts ? { readPendingResetStarts: params.readPendingResetStarts } : {}),
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
             targets: admitted.targets,
             readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),

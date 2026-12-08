@@ -6,6 +6,7 @@ import { buildProviderAccountUsageIdentityFromQualifiedAccount } from '../accoun
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isProviderAccountUsageOwnershipRefusalCode, isProviderAccountUsageSourceLinkFailureCode, createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from '../accountUsage/persistence';
 import type { UsageDaySummaryMaintenance } from '../accountUsage/persistence';
+import { createDaySummaryMaintenanceIndexReader } from '../accountUsage/dailySummaryPersistence';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { isUsageQuotaNotificationEnabled, UsageQuotaNotificationKindV1Schema, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
@@ -157,7 +158,7 @@ import {
 import type { ConnectedServiceAuthGroupGenerationConsumptionOutcome } from '../accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import { hasExactConnectedServiceTargetAdoptionProof } from '../sessionAuthSwitch/resolveCommittedGenerationFromRuntimeAuthRecovery';
 import {
-  readQualifiedConnectedAccountQuotaBatchV4,
+  createQualifiedConnectedAccountQuotaBatchReader,
   readQualifiedConnectedAccountQuotaV4,
   readQualifiedProviderAccountUsageRecordV4,
   writeQualifiedProviderAccountUsageV4,
@@ -3594,18 +3595,21 @@ export class ConnectedServiceQuotasCoordinator {
     group: QualifiedConnectedAccountGroupV4;
     profiles: readonly QualifiedConnectedAccountProfileV4[];
   }>): Promise<void> {
-    const store = this.accountUsageStore;
-    if (!store || this.qualifiedConnectedAccountRuntime?.resolvePeerClass() !== 'advertised_v4') return;
+    const runtime = this.qualifiedConnectedAccountRuntime;
+    if (!this.accountUsageStore || runtime?.resolvePeerClass() !== 'advertised_v4') return;
     const serviceId = buildQualifiedPluginContributionKey(input.group.ref.service);
     const profilesById = new Map(input.profiles.map(profile => [profile.ref.accountId, profile]));
     const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(input.signal);
-    await Promise.all(input.group.members.filter(member => member.enabled).map(async member => {
+    const profiles = input.group.members.flatMap(member => {
       const profile = profilesById.get(member.connectedAccountId);
-      if (!profile || !isConnectedServiceCredentialHealthStatusUsable(profile.status)) return;
+      return member.enabled && profile && isConnectedServiceCredentialHealthStatusUsable(profile.status) ? [profile] : [];
+    });
+    const readQuota = runtime.readQuota ?? createQualifiedConnectedAccountQuotaBatchReader(profiles.map(profile => profile.ref));
+    await Promise.all(profiles.map(async profile => {
       try {
         const usageIdentity = await resolveUsageIdentity(profile.ref.service);
         input.signal?.throwIfAborted();
-        const { response, snapshot } = await this.readStoredQualifiedAccountQuota(profile, usageIdentity, input.signal);
+        const { response, snapshot } = await this.readStoredQualifiedAccountQuota(profile, usageIdentity, input.signal, readQuota);
         if (!response || !snapshot) return;
         await this.recordQualifiedPolledAccountUsageLocally({
           signal: input.signal, profile, usageIdentity, snapshot: buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: profile.ref, quota: snapshot }),
@@ -3615,7 +3619,7 @@ export class ConnectedServiceQuotasCoordinator {
         });
       } catch (error) {
         input.signal?.throwIfAborted();
-        logger.info('[ConnectedServices] Accepted pool quota unavailable', { code: readActionErrorCodeV1(error) ?? 'quota_observation_unavailable', serviceId, profileId: member.connectedAccountId });
+        logger.info('[ConnectedServices] Accepted pool quota unavailable', { code: readActionErrorCodeV1(error) ?? 'quota_observation_unavailable', serviceId, profileId: profile.ref.accountId });
       }
     }));
   }
@@ -3803,13 +3807,9 @@ export class ConnectedServiceQuotasCoordinator {
     if (!runtime) return [];
     const profiles = await runtime.listScheduledAccounts(undefined, signal);
     signal?.throwIfAborted();
-    const accounts: QualifiedConnectedAccountRef[] = [];
-    for (const profile of profiles) {
-      if (!this.shouldRunQualifiedQuotaOperation(profile, 'quota_read')) continue;
-      if (!(await this.resolveQualifiedAccountStatusConsent(profile, signal)).consented) continue;
-      accounts.push(profile.ref);
-    }
-    return accounts;
+    const qualified = profiles.filter(profile => this.shouldRunQualifiedQuotaOperation(profile, 'quota_read'));
+    const consent = await Promise.all(qualified.map(profile => this.resolveQualifiedAccountStatusConsent(profile, signal)));
+    return qualified.filter((_, index) => consent[index]!.consented).map(profile => profile.ref);
   }
 
   /**
@@ -5205,23 +5205,8 @@ export class ConnectedServiceQuotasCoordinator {
       const ready = probes.splice(0).map(({ profile, profileIndex }) => ({ prepared: prepareProfile(profile), profileIndex }));
       subjects.clear();
       const due = runtime.readQuota ? [] : ready.filter(({ prepared }) => prepared.canRead && prepared.due);
-      const offsets = new Map(due.map(({ profileIndex }, offset) => [profileIndex, offset]));
-      let batch: ReturnType<typeof readQualifiedConnectedAccountQuotaBatchV4> | undefined;
-      const poll = ({ prepared, profileIndex }: (typeof ready)[number]) => {
-        const offset = offsets.get(profileIndex);
-        const read = due.length > 1 && offset !== undefined
-          ? async (params: Parameters<typeof readQualifiedConnectedAccountQuotaV4>[0]) => {
-            batch ??= readQualifiedConnectedAccountQuotaBatchV4({ token: params.token, signal: params.signal,
-              refs: due.map(({ prepared }) => prepared.profile.ref) });
-            const rows = await batch;
-            if (!rows) return readQualifiedConnectedAccountQuotaV4(params);
-            const row = rows[offset]!;
-            if (row.status === 'rejected') throw row.reason;
-            return row.value;
-          }
-          : undefined;
-        return pollProfile(prepared, profileIndex, read);
-      };
+      const readQuota = createQualifiedConnectedAccountQuotaBatchReader(due.map(({ prepared }) => prepared.profile.ref));
+      const poll = ({ prepared, profileIndex }: (typeof ready)[number]) => pollProfile(prepared, profileIndex, readQuota);
       // One Home batch can supply several waves of the existing provider concurrency limit.
       for (let offset = 0; offset < ready.length; offset += CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY) {
         const wave = ready.slice(offset, offset + CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY);
@@ -5244,11 +5229,12 @@ export class ConnectedServiceQuotasCoordinator {
     }
     await settleProbes();
 
+    const readIndex = createDaySummaryMaintenanceIndexReader({ token: this.credentials.token, signal: input.signal });
     const summaries = await Promise.allSettled([...summaryWorkByRecord].map(async ([recordId, work]) => {
       input.signal?.throwIfAborted();
       const result = await this.usageDaySummaryAdmission.maintain({
         token: this.credentials.token, recordId, target: work.target, accountMode: input.accountMode, nowMs: work.throughMs,
-        randomBytes: this.randomBytes, signal: input.signal,
+        randomBytes: this.randomBytes, signal: input.signal, readIndex,
         ...(input.accountMode === 'e2ee' ? { material: requireQuotaCredentialOpenMaterial(this.resolveCredentialOpenMaterial()) } : {}),
       });
       const maintained = result.status === 'written' || result.status === 'unsupported'

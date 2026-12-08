@@ -5,6 +5,7 @@ import { getUsageQueryKey, resolveUsageQueryPeriod, type UsageQuery } from '@hap
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, projectUsageQuotaAccountSources, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { readQualifiedProviderAccountUsageHeadsV4, QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import type { createPendingResetStartsBatchReader } from '@/api/session/pendingQueueV2Transport';
 
 type ReadQuota = NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>;
 
@@ -15,8 +16,12 @@ export async function readCliUsageQuota(input: Readonly<{
   nowMs: number;
   context: ActionExecutorContext;
   readQuota: (request: Parameters<ReadQuota>[0], context: ActionExecutorContext,
-    head?: PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>) => ReturnType<ReadQuota>;
-  readQuotaHeads?: (refs: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['refs']) => ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4>;
+    head?: PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>,
+    readPendingResetStarts?: ReturnType<typeof createPendingResetStartsBatchReader>) => ReturnType<ReadQuota>;
+  createPendingResetStartsBatchReader?: (sources: Parameters<typeof createPendingResetStartsBatchReader>[0]) =>
+    ReturnType<typeof createPendingResetStartsBatchReader>;
+  readQuotaHeads?: (refs: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['refs'],
+    range?: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['range']) => ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4>;
 }>): Promise<ReadonlyMap<string, UsageQuotaSourceSnapshot>> {
   const groups = new Map<string, { history?: NonNullable<Parameters<ReadQuota>[0]['history']>; queries: UsageQuery[] }>();
   for (const query of input.queries) {
@@ -46,13 +51,14 @@ export async function readCliUsageQuota(input: Readonly<{
     const descriptor = registry?.connectedAccountDescriptorsById.get(buildQualifiedPluginContributionKey(service))?.definition;
     return descriptor ? descriptor.capabilities ?? [] : undefined;
   });
+  const readPendingResetStarts = input.createPendingResetStartsBatchReader?.(accounts.map(({ ref }) => ({ bindingKind: 'account', ref })));
   const snapshots = await Promise.all([...groups.values()].map(async group => {
-    const heads = !group.history && accounts.length > 1 && input.readQuotaHeads
-      ? await input.readQuotaHeads(accounts.map(({ ref }) => ref)).catch(reason => accounts.map(() => ({ status: 'rejected' as const, reason })))
+    const heads = accounts.length > 1 && input.readQuotaHeads
+      ? await input.readQuotaHeads(accounts.map(({ ref }) => ref), group.history?.range).catch(reason => accounts.map(() => ({ status: 'rejected' as const, reason })))
       : null;
     const rows = await Promise.all(accounts.map(async ({ ref }, index): Promise<UsageQuotaCoverageRead> => {
       const source = { bindingKind: 'account' as const, ref };
-      const result = await input.readQuota({ source, ...(group.history ? { history: group.history } : {}) }, input.context, heads?.[index]);
+      const result = await input.readQuota({ source, ...(group.history ? { history: group.history } : {}) }, input.context, heads?.[index], readPendingResetStarts);
       const settledAtMs = Date.now();
       const sourceKey = `quota:${createCanonicalJsonSigningInput(source)}`;
       if ('ok' in result) return { value: null, state: { source: sourceKey,

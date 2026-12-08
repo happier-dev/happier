@@ -376,11 +376,13 @@ export function readsUnconvertedTranscriptsOnOpen(query: UsageQuery): boolean {
         && ((query.includeTranscriptEvidence && query.session?.length === 1) || (relative !== '90days' && relative !== 'all'));
 }
 
-export function canReadUnconvertedSessionHistory(value: Readonly<{
+export type UsageHistorySummaryAvailability = Readonly<{
     session: Pick<OpenedUsageSession, 'active'>;
     completeMessageCoverage: boolean;
     workFactsPersisted?: boolean;
-}>, available: boolean): boolean {
+}>;
+
+export function canReadUnconvertedSessionHistory(value: UsageHistorySummaryAvailability, available: boolean): boolean {
     return value.session.active !== true && available && (!value.completeMessageCoverage || value.workFactsPersisted === false);
 }
 
@@ -404,10 +406,7 @@ export async function projectUsageHistoryTranscript(input: Readonly<{
 }
 
 /** One admitted read selects summaries before requesting only unfinished, finalized transcripts. */
-export async function readUsageHistorySelection<T extends Readonly<{
-    session: OpenedUsageSession;
-    completeMessageCoverage: boolean;
-}>>(input: Readonly<{
+export async function readUsageHistorySelection<T extends UsageHistorySummaryAvailability>(input: Readonly<{
     query: UsageQuery;
     accounting: Promise<UsageAccountingSourceSnapshot | null>;
     history: UsageHistoryEntry;

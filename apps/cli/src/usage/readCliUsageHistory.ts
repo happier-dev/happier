@@ -10,14 +10,14 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { createUsageHistoryEvidenceAdmission, openCurrentUsageHistoryRecords, openUsageHistorySummaries,
     persistUsageHistoryFacts, projectUsageHistoryTranscript, publishUsageHistoryOperationProgress, readUsageHistorySelection,
-    parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
+    parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, readUsageHistoryTranscript, UsageHistoryEntry, type UsageHistorySummaryAvailability } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { getUsageSessionFactKinds } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
     UsageSessionEvidenceResponseSchema, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readUsageAccountingSnapshots } from '@/api/usageAccountingReads';
+import { readUsageAccountingSnapshots, readUsageCompactBatchSupport } from '@/api/usageAccountingReads';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -30,7 +30,14 @@ import { openSessionStoredContent, resolveCredentialSessionContentCrypto, sealSe
 import { upsertSessionSystemRecordV1 } from '@/session/transport/http/sessionSystemRecordsHttp';
 
 type EvidenceRow = UsageSessionEvidenceResponse['results'][number];
+type ReadPartFailure = Exclude<NonNullable<EvidenceRow['detail']>, { status: 200 }>;
 type Request = Readonly<{ method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown }>;
+type HistoryAccount = Readonly<{
+    credentials: StoredCredentials;
+    serverUrl: string;
+    headers(request: Request): Readonly<Record<string, string>>;
+    readFeatures?: Parameters<typeof readUsageCompactBatchSupport>[0]['readOwner'];
+}>;
 
 const invalidEvidence = () => createHttpStatusError(502, 'Invalid Usage Session evidence', 'invalid_response');
 function failureCode(error: unknown): string {
@@ -39,9 +46,9 @@ function failureCode(error: unknown): string {
             ? error.code : 'usage_session_evidence_read_failed');
 }
 
-function requirePart<T>(part: { status: 200; body: T } | { status: number; body: object } | undefined): T {
+function requirePart<T>(part: { status: 200; body: T } | ReadPartFailure | undefined): T {
     if (!part) throw invalidEvidence();
-    if (part.status === 200) return part.body as T;
+    if (part.status === 200) return part.body;
     throw createHttpStatusError(part.status, 'Usage Session evidence unavailable', readUsageHistoryHttpFailure(part.status, part.body).errorCode);
 }
 
@@ -50,10 +57,7 @@ export function createCliUsageHistoryPort() {
     const entries = new Map<string, UsageHistoryEntry>();
     return async (request: Parameters<NonNullable<UsageActionPorts['history']>>[0],
         context: Parameters<NonNullable<UsageActionPorts['history']>>[1],
-        account: Readonly<{
-            scope: string; credentials: StoredCredentials; serverUrl: string;
-            headers(request: Request): Readonly<Record<string, string>>;
-        }>) => {
+        account: HistoryAccount & Readonly<{ scope: string }>) => {
         const key = JSON.stringify([account.serverUrl, account.scope, getUsageQueryKey(request.query)]);
         let history = entries.get(key);
         if (!history) {
@@ -80,7 +84,7 @@ export function createCliUsageHistoryPort() {
 async function readCliUsageHistory(
     query: Parameters<NonNullable<UsageActionPorts['history']>>[0]['query'],
     history: UsageHistoryEntry,
-    account: Readonly<{ credentials: StoredCredentials; serverUrl: string; headers(request: Request): Readonly<Record<string, string>> }>,
+    account: HistoryAccount,
     signal: AbortSignal,
 ) {
     if (!query.includeAccounting || !query.includeSessionEvidence) return;
@@ -125,8 +129,11 @@ async function readCliUsageHistory(
         return { session, crypto };
     };
     const nowMs = Date.now();
-    const accounting = readUsageAccountingSnapshots({ reads: [{ query, period: resolveUsageQueryPeriod(query, nowMs) }], nowMs,
-        readCompactSupport: async () => false,
+    // History selects Sessions from the accounting membership. Its later
+    // evidence read opens summaries and transcripts for those Sessions.
+    const membershipQuery = { ...query, includeContributions: false, includeCoach: false, includeWorkEvidence: false };
+    const accounting = readUsageAccountingSnapshots({ reads: [{ query: membershipQuery, period: resolveUsageQueryPeriod(query, nowMs) }], nowMs,
+        readCompactSupport: () => readUsageCompactBatchSupport({ serverUrl, signal, readOwner: account.readFeatures }),
         post: async (path, body, accept) => ({ response: await readJson('POST', path, body, accept) }),
     }).then(([snapshot]) => {
         if (!snapshot) return null;
@@ -201,7 +208,7 @@ async function readCliUsageHistory(
     };
     await readUsageHistorySelection({
         query, history, signal, accounting, failureCode,
-        readSummary: (summary, ids) => openUsageHistorySummaries({
+        readSummary: (summary, ids) => openUsageHistorySummaries<UsageHistorySummaryAvailability>({
             read: (consume, fallbackIds) => readEvidence(summary, fallbackIds ?? ids, !fallbackIds, consume),
             openCompact: async row => {
                 const compact = row.workFacts!;

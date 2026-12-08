@@ -10,6 +10,15 @@ import { collectUsageAnalyticsBatchDelivery, formatUsageAnalyticsBatchAccept } f
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
+import type { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
+
+export async function readUsageCompactBatchSupport(input: Parameters<typeof readServerFeaturesSnapshotForRead>[0]): Promise<boolean> {
+  const { readServerFeaturesSnapshotForRead } = await import('@/features/serverFeaturesSnapshotStore');
+  const snapshot = await readServerFeaturesSnapshotForRead(input);
+  if (snapshot?.status !== 'ready') return false;
+  const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+  return readServerEnabledBit(snapshot.features, 'usage.compactBatch') === true;
+}
 
 function admitAccountingBatch(data: unknown): UsageAnalyticsQueryBatchResponse | undefined {
   if (typeof data !== 'string') {

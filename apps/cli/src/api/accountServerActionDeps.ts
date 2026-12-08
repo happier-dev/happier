@@ -614,6 +614,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>) => async (
       request: Parameters<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>>[0], context: ActionExecutorContext,
       head?: PromiseSettledResult<import('./client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4>,
+      readPendingResetStarts?: ReturnType<typeof import('./session/pendingQueueV2Transport').createPendingResetStartsBatchReader>,
     ): ReturnType<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>> => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
         try {
@@ -624,6 +625,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             ...(requirePublishedQuotaSource ? { requirePublishedQuotaSource } : {}),
             ...(quotaAccountRead ? { quotaAccountRead } : {}),
             ...(head ? { quotaHead: head.value } : {}),
+            ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
             credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
             serverId, serverHttpBaseUrl,
             resolveHeaders: (caller, actionId, read) => {
@@ -724,6 +726,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           scope: authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token) ?? '',
           credentials: requester?.credentials ?? credentials,
           serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl,
+          ...(!requester || normalizeServerHttpBaseUrl(requester.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl)
+            ? { readFeatures: input.resolveServerFeaturesSnapshot } : {}),
           headers: operation => requireExternalActionHeaders(resolveRequestHeaders({
             ...operation, context, effectActionId: USAGE_HISTORY_ACTION_IDS.read,
           })),
@@ -775,7 +779,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
             readUsageSharedQuotaByQuery, mergeUsageSharedQuota,
             USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
-            { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
+            { readUsageAccountingSnapshots, readUsageCompactBatchSupport }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
             import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
             import('@happier-dev/protocol/inputs/usageQuery'), import('./usageAccountingReads'), import('@happier-dev/plugin-sdk/usage'),
           ]);
@@ -848,15 +852,9 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };
           })) : undefined;
-          const compactSupport = accountingReads.length > 0 ? settleRead((async () => {
-            const { readServerFeaturesSnapshotForRead } = await import('@/features/serverFeaturesSnapshotStore');
-            const features = await readServerFeaturesSnapshotForRead({
-              serverUrl: serverHttpBaseUrl, signal: context.signal, readOwner: input.resolveServerFeaturesSnapshot,
-            });
-            if (features?.status !== 'ready') return false;
-            const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
-            return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
-          })()) : undefined;
+          const compactSupport = accountingReads.length > 0 ? settleRead(readUsageCompactBatchSupport({
+            serverUrl: serverHttpBaseUrl, signal: context.signal, readOwner: input.resolveServerFeaturesSnapshot,
+          })) : undefined;
           const snapshotsRead = (async () => {
             // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
             // census (an external read principal, or the read failing) the Project's anchor alone.
@@ -902,10 +900,10 @@ export function createAccountServerActionDeps(input: Readonly<{
             if (!profile.ok) throw profile.error;
             return { ...settings.value, profile: profile.value };
           })());
-          const poolsRead = settleRead(connectedAccountInputs.then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
+          const poolsRead = settleRead(Promise.resolve(profileRead).then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
+            if (!result) return [];
             if (!result.ok) throw result.error;
-            if (!result.value) return [];
-            const groups = result.value.profile.connectedAccountGroupsV4.map(group => {
+            const groups = result.value.connectedAccountGroupsV4.map(group => {
               const roster = projectUsagePoolRoster(group.members);
               return {
                 group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
@@ -915,6 +913,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               };
             });
             const canReadSelection = !context.externalActionCredential && !context.externalActionExecutionAuthorization;
+            const { callExactMachineRpc, withSharedMachineRpcTransport } = await import('@/session/transport/rpc/machineRpc');
             const readSelection = async (machineId: string, group: (typeof groups)[number]['group'],
               includeBorrowedQuota: boolean): Promise<UsageQueryPoolSnapshot['selection']> => {
               try {
@@ -927,7 +926,6 @@ export function createAccountServerActionDeps(input: Readonly<{
                   },
                   callMachineAction: async request => {
                     context.signal?.throwIfAborted();
-                    const { callExactMachineRpc } = await import('@/session/transport/rpc/machineRpc');
                     const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
                       ...request, requireCurrentMachine: true });
                     context.signal?.throwIfAborted();
@@ -947,7 +945,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               }
             };
             const selections = new Map<string, ReturnType<typeof readSelection>>();
-            return await Promise.all(poolQueries.map(async query => ({ query,
+            return await withSharedMachineRpcTransport(async () => Promise.all(poolQueries.map(async query => ({ query,
               value: await Promise.all(groups.map(async ({ groupKey, includeBorrowedQuota, ...row }): Promise<UsageQueryPoolSnapshot> => {
                 const machineId = query.machines.length === 1 ? query.machines[0] : undefined;
                 if (!machineId || !canReadSelection) {
@@ -961,8 +959,9 @@ export function createAccountServerActionDeps(input: Readonly<{
                 }
                 return { ...row, selection: await selection };
               })),
-            })));
+            }))));
           }));
+          let appPriceCatalog: Promise<import('@happier-dev/protocol/usage/usageModelPriceSchemas').UsageModelPriceCatalog> | undefined;
           const appAccountingRead = settleRead(Promise.resolve(settingsRead).then(settingsResult => Promise.all(appReads.map(async (plan): Promise<UsageAccountingSourceSnapshot> => {
             const { query, period, environmentIds } = plan;
             if (query.population === 'public_eligible_personal') return { query, period, status: 'unsupported' };
@@ -981,7 +980,15 @@ export function createAccountServerActionDeps(input: Readonly<{
                 execute, serverId: serverIdentityId ?? serverId, request: usageQueryToAnalyticsRequest({ ...query, period }, accountingNowMs),
                 environmentIds,
                 readOverrides: () => overrides,
-                readCatalog: modelIds => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds }, { signal: context.signal }),
+                readCatalog: async modelIds => {
+                  const { selectUsageModelPriceCatalog } = await import('@happier-dev/protocol/usage/usageModelPriceDelivery');
+                  const catalog = await (appPriceCatalog ??= (async () => {
+                    const value = await readPrices(false, context);
+                    if ('ok' in value) throw createActionExecuteFailureError(value);
+                    return value;
+                  })());
+                  return selectUsageModelPriceCatalog(catalog, modelIds);
+                },
                 signal: context.signal,
               });
               return { query, period, status: 'available', value };
@@ -1028,13 +1035,17 @@ export function createAccountServerActionDeps(input: Readonly<{
               credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
               ...(signed ? {} : { readHistoryWitness: createProviderAccountUsageHistoryWitnessReader() }),
             });
+            const pendingBatch = signed ? undefined : (await import('./session/pendingQueueV2Transport')).createPendingResetStartsBatchReader;
             return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
               readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
-              readQuotaHeads: async refs => {
+              ...(pendingBatch ? { createPendingResetStartsBatchReader: sources => pendingBatch(sources, authorizeQuotaRead) } : {}),
+              readQuotaHeads: async (refs, range) => {
                 const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
                 return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
                   refs, token: credentials.token, signal: context.signal,
-                  ...(signed ? { dispatch: dispatchQuotaRead } : {}),
+                  // Signed quota admission allows batch current records and scalar history/coverage proofs.
+                  ...(!signed && range ? { range } : {}),
+                  dispatch: dispatchQuotaRead,
                 }));
               },
             });
@@ -1111,7 +1122,9 @@ export function createAccountServerActionDeps(input: Readonly<{
             },
           });
           const [detail, appAccounting, quotaResult, sharedQuotaResult, poolResult, connectedAccounts, settingsResult, suppressions] = await Promise.all([
-            detailRead, appAccountingRead, quotaRead, sharedQuotaRead, poolsRead, connectedAccountInputs, settingsRead, suppressionsRead,
+            detailRead, appAccountingRead, quotaRead, sharedQuotaRead,
+            Promise.race([poolsRead, connectedAccountInputs.then(result => result.ok ? poolsRead : result)]),
+            connectedAccountInputs, settingsRead, suppressionsRead,
           ]);
           if (!appAccounting.ok) throw appAccounting.error;
           accounting.push(...appAccounting.value);

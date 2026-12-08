@@ -115,6 +115,16 @@ describe('qualified usage day summaries', () => {
             ]);
             expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
+            const maintenance = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers,
+                payload: { queries: [{ ...query, range: { startAtMs: firstDay, endAtMs: nextDay + 86_400_000 }, maintenance: true }] } });
+            expect(maintenance.statusCode).toBe(200);
+            const maintenanceFrames = maintenance.body.trim().split('\n')
+                .map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            expect(maintenanceFrames).toMatchObject([{ index: 0, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [],
+                maintenance: { summaries: [{ dayStartAtMs: firstDay }], missingDays: [
+                    { dayStartAtMs: firstDay, rewriteOnly: true },
+                    { dayStartAtMs: nextDay, precedingSummary: { dayStartAtMs: firstDay }, coverage: { observationCount: 2 } },
+                ] } } }]);
             const rewritten = await read(coalesced.nextCursor);
             expect(readProviderAccountUsageDayChangeV1(rewritten.changes)).toEqual({ recordId: first.recordId, dayStartAtMs: firstDay,
                 afterCursor: coalesced.nextCursor, throughCursor: rewritten.nextCursor,

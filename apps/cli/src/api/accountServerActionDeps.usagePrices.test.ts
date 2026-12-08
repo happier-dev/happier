@@ -57,7 +57,8 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
     const app = fastify();
     const catalog = { v: 1, models: { sample: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
       provenance: { source: 'litellm', origin: 'bundled', asOfMs: 100, revision: 'app-cost', fetchStatus: 'ready' } };
-    app.get('/v1/account/usage/prices', async () => catalog);
+    let catalogReads = 0;
+    app.get('/v1/account/usage/prices', async () => { catalogReads++; return catalog; });
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, signingKeyFingerprint: null,
       contentKeyFingerprint: null, updatedAt: 1 }));
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
@@ -93,19 +94,24 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
             coverage: { callCount: 1, tokenCategoryCallCount: 1, reportedCostCallCount: 1, lostObservations: 0, reason: null } } };
         },
       });
-      const result = await executor.execute('usage.query', { queries: [normalizeUsageQuery({
-        period: { startMs: 100, endMs: 200 }, sources: [usageAppCallsSourceId('env')],
+      const beforeCatalogReads = catalogReads;
+      const result = await executor.execute('usage.query', { queries: [100, 110].map(startMs => normalizeUsageQuery({
+        period: { startMs, endMs: 200 }, sources: [usageAppCallsSourceId('env')],
         costBasis: 'api_equivalent', includeComparison: false, includeQuota: false, includeSessionEvidence: false,
         includeTranscriptEvidence: false, includeWorkEvidence: false,
-      })] }, { surface, serverId: 'home', authority: 'account_automation' });
+      })) }, { surface, serverId: 'home', authority: 'account_automation' });
       expect(result.ok, JSON.stringify(result)).toBe(true);
-      const slice = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined).results[0]!;
-      expect(routed).toEqual([{ actionId: 'action.invoke', target: { kind: 'machine', machineId: 'collector' },
+      const { results } = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
+      expect(results).toHaveLength(2);
+      expect(catalogReads - beforeCatalogReads).toBe(1);
+      expect(routed).toEqual([100, 110].map(since => ({ actionId: 'action.invoke', target: { kind: 'machine', machineId: 'collector' },
         input: { action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1),
-          input: { source, since: 100, until: 200, granularity: 'day' } } }]);
-      const accounting = slice.sources.find(item => item.source === 'accounting');
-      expect(accounting, JSON.stringify(accounting)).toMatchObject({ status: 'available' });
-      return slice.accounting!.totals;
+          input: { source, since, until: 200, granularity: 'day' } } })));
+      for (const slice of results) {
+        expect(slice.sources.find(item => item.source === 'accounting')).toMatchObject({ status: 'available' });
+      }
+      expect(results[0]!.accounting!.totals).toEqual(results[1]!.accounting!.totals);
+      return results[0]!.accounting!.totals;
     };
     try {
       const cli = await read('viewer-a', 'cli');

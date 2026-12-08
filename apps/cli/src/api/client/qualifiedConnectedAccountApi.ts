@@ -17,6 +17,7 @@ import { QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnected
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ProviderAccountUsageDaySummaryBatchFrameV1Schema, ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageSessionTeamQuotaQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -1164,6 +1165,7 @@ export async function readQualifiedProviderAccountUsageRecordV4(
 export type QualifiedProviderAccountUsageHeadV4 = Readonly<{
     resolution: Awaited<ReturnType<typeof resolveQualifiedProviderAccountUsageSourceV4>>;
     record: Awaited<ReturnType<typeof readQualifiedProviderAccountUsageRecordV4>>;
+    summaries?: Extract<Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: 'summary' }>['value'], { status: 'resolved' }>['summaries'];
 }>;
 
 type UsageBatchBody = z.output<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>;
@@ -1176,19 +1178,20 @@ async function readQualifiedUsageBatch(params: Readonly<{
     token: string;
     signal?: AbortSignal;
     dispatch?: UsageBatchDispatch;
+    requestPurpose?: 'connected-accounts:usage-persistence';
     queries: UsageBatchBody['queries'];
 }>) {
     const body = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse({ queries: params.queries });
     const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
     const response = params.dispatch ? await params.dispatch(path, body) : await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
-        headers: requestHeaders(params.token, 'connected-accounts:quota-qualification'),
+        headers: requestHeaders(params.token, params.requestPurpose ?? 'connected-accounts:quota-qualification'),
         timeout: resolveConnectedServicesServerApiTimeoutMs(),
         signal: params.signal,
         validateStatus: status => status === 200 || status === 400 || status === 404 || status === 405 || status === 501,
     });
     if (response.status === 404 || response.status === 405 || response.status === 501) return null;
-    // The predecessor batch schema rejects the locally validated quota arm before executing it.
-    if (response.status === 400 && body.queries.every(query => 'quota' in query || 'teamQuotaForSession' in query)
+    // The predecessor batch schema rejects these locally validated arms before executing them.
+    if (response.status === 400 && body.queries.every(query => 'quota' in query || 'teamQuotaForSession' in query || 'maintenance' in query)
         && z.looseObject({ error: z.literal('invalid-params') }).safeParse(response.data).success) return null;
     if (response.status !== 200) throw createHttpStatusError(response.status, 'Qualified provider-account usage batch read failed');
 
@@ -1205,14 +1208,33 @@ async function readQualifiedUsageBatch(params: Readonly<{
     return frames;
 }
 
+export async function readQualifiedProviderAccountUsageMaintenanceBatchV4(params: Readonly<{
+    token: string; signal?: AbortSignal;
+    queries: readonly { recordId: string; range: NonNullable<z.output<typeof ProviderAccountUsageDaySummaryReadV1Schema>['range']> }[];
+}>): Promise<readonly PromiseSettledResult<z.output<typeof ProviderAccountUsageDaySummaryResponseV1Schema> | null>[] | null> {
+    const frames = await readQualifiedUsageBatch({ ...params, requestPurpose: 'connected-accounts:usage-persistence',
+        queries: params.queries.map(query => ({ ...query, includeCoverage: true, maintenance: true })) });
+    if (!frames) return null;
+    return await Promise.allSettled(frames.map(async row => {
+        const summary = row.get('summary');
+        if (row.has('read_failed') || summary?.kind !== 'summary') throw new Error('Qualified usage maintenance row did not settle');
+        if (summary.value.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
+        if (summary.value.status === 'not_found') return null;
+        if (!('maintenance' in summary.value) || !summary.value.maintenance) throw new Error('Missing qualified usage maintenance evidence');
+        return summary.value.maintenance;
+    }));
+}
+
 export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<{
     token: string;
     refs: readonly QualifiedConnectedAccountRef[];
+    range?: z.output<typeof ProviderAccountUsageDaySummaryReadV1Schema>['range'];
     signal?: AbortSignal;
     dispatch?: UsageBatchDispatch;
 }>): Promise<readonly PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>[] | null> {
     const frames = await readQualifiedUsageBatch({ ...params, queries: params.refs.map(ref => ({
         source: { ref, bindingKind: 'account' }, includeCurrent: true,
+        ...(params.range ? { range: params.range, includeCoverage: true as const } : {}),
     })) });
     if (!frames) return null;
     return await Promise.allSettled(frames.map(async (row, index) => {
@@ -1227,7 +1249,12 @@ export async function readQualifiedProviderAccountUsageHeadsV4(params: Readonly<
         const record = row.get('record');
         if (record?.kind !== 'record') throw new Error('Qualified provider-account usage batch record did not settle');
         if (record.value.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
-        return { resolution, record: record.value.status === 'resolved' ? record.value.body : null };
+        const summaryFrame = row.get('summary');
+        const summary = summaryFrame?.kind === 'summary' ? summaryFrame.value : undefined;
+        if (params.range && !summary) throw new Error('Qualified provider-account usage batch summary did not settle');
+        if (summary?.status === 'storage_mode_mismatch') throw new QualifiedProviderAccountUsageReadConflictError();
+        return { resolution, record: record.value.status === 'resolved' ? record.value.body : null,
+            ...(summary ? { summaries: summary.status === 'resolved' ? summary.summaries : [] } : {}) };
     }));
 }
 
@@ -1261,6 +1288,24 @@ export async function readQualifiedConnectedAccountQuotaBatchV4(params: Readonly
         if (quota.value.status === 409) throwQualifiedProviderAccountUsageReadConflict(quota.value.body);
         return quota.value.body;
     }));
+}
+
+/** A finite quota read shares Home delivery while each consumer retains its own row outcome. */
+export function createQualifiedConnectedAccountQuotaBatchReader(refs: readonly QualifiedConnectedAccountRef[]):
+    typeof readQualifiedConnectedAccountQuotaV4 | undefined {
+    if (refs.length < 2) return undefined;
+    const indices = new Map(refs.map((ref, index) => [buildQualifiedConnectedAccountLocalSubjectId(ref), index]));
+    let batch: ReturnType<typeof readQualifiedConnectedAccountQuotaBatchV4> | undefined;
+    return async params => {
+        const index = indices.get(buildQualifiedConnectedAccountLocalSubjectId(params.ref));
+        if (index === undefined) return readQualifiedConnectedAccountQuotaV4(params);
+        batch ??= readQualifiedConnectedAccountQuotaBatchV4({ token: params.token, signal: params.signal, refs });
+        const rows = await batch;
+        if (!rows) return readQualifiedConnectedAccountQuotaV4(params);
+        const row = rows[index]!;
+        if (row.status === 'rejected') throw row.reason;
+        return row.value;
+    };
 }
 
 type QualifiedProviderAccountUsageHistoryQuery = ReturnType<typeof QualifiedProviderAccountUsageHistoryRequestV4Schema.parse>;

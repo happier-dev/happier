@@ -88,6 +88,7 @@ import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployme
 import { WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
 export function executionRunAuthorityCeiling(opts?: Pick<ActionExecutorContext, 'authority'>): Readonly<{
   authorityCeiling?: 'account_automation';
@@ -646,7 +647,8 @@ export async function callExactMachineRpc(params: Readonly<{
       && !params.reattachOnReconnect
       && !params.authorization
       && !params.prepareRequest
-      && !params.requireCurrentMachine
+      // Pool selections in a finite Usage read share the exact Machine admission.
+      && (!params.requireCurrentMachine || params.method === CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD)
       && !params.requireOnlineIfKnown
       && !params.requiredMachineKind
       && !params.expectedRunnerMachineContentKeyBinding
@@ -660,6 +662,7 @@ export async function callExactMachineRpc(params: Readonly<{
           params.authorityCeiling ?? null,
           effectiveServerUrl,
           machineId,
+          params.requireCurrentMachine === true,
         ])
       : null;
     const runWithSocket = <R>(
@@ -687,6 +690,7 @@ export async function callExactMachineRpc(params: Readonly<{
               machineId,
               serverUrl: effectiveServerUrl,
               timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
+              ...(params.requireCurrentMachine ? { requireCurrentMachine: true } : {}),
               ...(signal ? { signal } : {}),
             }).catch((error) => {
               if (sharedPool.entries.get(sharedKey) === created) sharedPool.entries.delete(sharedKey);

@@ -16,18 +16,20 @@ export const UsageModelPriceReadResultSchema = lazyZodSchema(() => z.union([
 ]));
 type UsageModelPriceReadResult = z.infer<typeof UsageModelPriceReadResultSchema>;
 
-export function projectUsageModelPriceDelivery(catalog: UsageModelPriceCatalog, input: UsageModelPriceReadInput): UsageModelPriceReadResult {
-  if (input.modelIds !== undefined) {
-    const rows: Array<readonly [string, UsageModelPriceCatalog['models'][string]]> = [];
-    for (const id of input.modelIds) {
-      if (Object.hasOwn(catalog.models, id)) rows.push([id, catalog.models[id]!]);
-      else {
-        const selected = resolveUsageModelPrice(id, catalog);
-        if (selected) rows.push([selected.modelId, selected.rates]);
-      }
+export function selectUsageModelPriceCatalog(catalog: UsageModelPriceCatalog, modelIds: readonly string[]): UsageModelPriceCatalog {
+  const rows: Array<readonly [string, UsageModelPriceCatalog['models'][string]]> = [];
+  for (const id of modelIds) {
+    if (Object.hasOwn(catalog.models, id)) rows.push([id, catalog.models[id]!]);
+    else {
+      const selected = resolveUsageModelPrice(id, catalog);
+      if (selected) rows.push([selected.modelId, selected.rates]);
     }
-    return { ...catalog, models: Object.fromEntries(rows) };
   }
+  return { ...catalog, models: Object.fromEntries(rows) };
+}
+
+export function projectUsageModelPriceDelivery(catalog: UsageModelPriceCatalog, input: UsageModelPriceReadInput): UsageModelPriceReadResult {
+  if (input.modelIds !== undefined) return selectUsageModelPriceCatalog(catalog, input.modelIds);
   if (input.includeCatalog) return catalog;
   return { v: 1, modelCount: Object.keys(catalog.models).length, provenance: catalog.provenance };
 }

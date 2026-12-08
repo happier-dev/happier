@@ -1451,6 +1451,15 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         let quotas: ReturnType<typeof readQualifiedConnectedAccountQuotasBatch> | undefined;
         void Promise.all(request.body.queries.map(async (query, index) => {
             try {
+                if ('maintenance' in query && query.maintenance) {
+                    const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId: query.recordId,
+                        range: query.range, includeMissingDays: true, requireClockBounds: true, requireCompact: true });
+                    send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                        status: 'resolved', summaries: [], missingDays: [],
+                        maintenance: { summaries: result.summaries, missingDays: result.missingDays },
+                    } : { status: result.status } });
+                    return;
+                }
                 if ('quota' in query) {
                     quotas ??= readQualifiedConnectedAccountQuotasBatch({ accountId, refs: quotaQueries.map(item => item.ref) });
                     const quota = (await quotas)[quotaOffsets.get(index)!]!;

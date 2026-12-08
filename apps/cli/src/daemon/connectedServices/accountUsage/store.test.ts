@@ -100,9 +100,11 @@ describe('provider account usage store', () => {
         const { readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } = await import('../usageLimitRecovery/readQuotaRecoveryTrigger');
         const store = createProviderAccountUsageStore();
         const basis = createSnapshot({ recordKey: { ...createKey('account-a'), providerId: 'openai-codex' } });
-        const quota = (at: number, used: number) => ({ ...basis, observedAtMs: at, fetchedAtMs: at,
-            meters: [{ meterId: 'weekly', label: 'Weekly', kind: 'window' as const, limitCategory: 'usage_limit' as const,
-                used, limit: 100, unit: 'count' as const, status: 'ok' as const, utilizationPct: used, resetsAt: 12_000 }] });
+        const quota = (at: number, used: number): ProviderAccountUsageSnapshotV1 => ({
+            ...basis, observedAtMs: at, fetchedAtMs: at,
+            meters: [{ meterId: 'weekly', label: 'Weekly', details: { limitCategory: 'usage_limit' },
+                used, limit: 100, unit: 'count', status: 'ok', utilizationPct: used, resetsAt: 12_000 }],
+        });
         const checks: number[] = [];
         const unsubscribe = store.subscribeToAdvancedSnapshots((previous, snapshot) => {
             if (readQuotaRecoveryProviderBindings(snapshot.providerId).includesAgent('codex')

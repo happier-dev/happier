@@ -12,6 +12,7 @@ import { isAuthenticationError, readHttpStatus } from '@/api/client/httpStatusEr
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import { resolveServerHttpBaseUrl } from '../client/serverHttpBaseUrl';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
@@ -33,7 +34,7 @@ import { SessionMessageContentSchema, type SessionMessageContent } from '../type
 import { readKnownPendingQueueState, type KnownPendingQueueState } from './pendingQueueState';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { PendingMessageWithdrawOutcomeV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_START_RECEIVERS_PATH_V1, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartReceiversV1Schema, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 export type PendingMaterializationDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 
@@ -69,6 +70,41 @@ export async function readPendingResetStartsForSource(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}),
     });
     return PendingResetStartsReadResultV1Schema.parse(response.data);
+}
+
+/** Batch one finite Account read, retaining per-source and Account-wide evidence. */
+export function createPendingResetStartsBatchReader(
+    sources: readonly PendingResetStartsReadInputV1['source'][],
+    authorizeBatch: (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>>,
+):
+    typeof readPendingResetStartsForSource | undefined {
+    if (sources.length < 2) return undefined;
+    const body = PendingResetStartsReadBatchInputV1Schema.parse({ sources });
+    let batch: Promise<Readonly<{ bySource: ReadonlyMap<string, PendingResetStartsReadResultV1['entries']>;
+        unboundEntries: PendingResetStartsReadResultV1['unboundEntries'] }> | null> | undefined;
+    return async params => {
+        batch ??= axios.post<unknown>(`${resolveServerHttpBaseUrl()}${PENDING_RESET_STARTS_READ_BATCH_PATH}`, body, {
+            headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                ...authorizeBatch({ method: 'POST', path: PENDING_RESET_STARTS_READ_BATCH_PATH, body }) },
+            ...(params.signal ? { signal: params.signal } : {}),
+            validateStatus: status => [200, 404, 405, 501].includes(status),
+        }).then(response => {
+            if (response.status !== 200) return null;
+            const { entries, unboundEntries } = PendingResetStartsReadResultV1Schema.parse(response.data);
+            const bySource = new Map<string, PendingResetStartsReadResultV1['entries']>();
+            for (const entry of entries) {
+                const key = createCanonicalJsonSigningInput(entry.reset.source);
+                const matching = bySource.get(key);
+                if (matching) matching.push(entry);
+                else bySource.set(key, [entry]);
+            }
+            return { bySource, unboundEntries };
+        });
+        const result = await batch;
+        if (!result) return readPendingResetStartsForSource(params);
+        return { entries: result.bySource.get(createCanonicalJsonSigningInput(params.source)) ?? [],
+            unboundEntries: result.unboundEntries };
+    };
 }
 
 /** Updates exact existing custody, or creates a new input already held for reset. */

@@ -458,6 +458,7 @@ describe('CLI and MCP personal usage Account transport', () => {
   it('starts pool selection alongside Accounting and reads Session evidence before pools settle', async () => {
     const app = fastify();
     const releaseAccounting = createDeferred();
+    const releaseSettings = createDeferred();
     const releasePools = createDeferred();
     const enteredAccounting = createDeferred();
     const machineIds = ['first-machine', 'second-machine'];
@@ -468,6 +469,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     }));
     let accountingRequests = 0;
     let evidenceRequests = 0;
+    let machineReads = 0;
     const poolRequests: string[] = [];
     app.post('/v2/usage/query-batch', async request => {
       accountingRequests++;
@@ -477,12 +479,16 @@ describe('CLI and MCP personal usage Account transport', () => {
       return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
     });
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
-    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v2/account/settings', async () => {
+      await releaseSettings.promise;
+      return { version: 1, content: { t: 'plain', v: {} } };
+    });
     app.get('/v1/account/profile', async () => ({ id: 'account', connectedAccountsV4: [], connectedAccountGroupsV4: groups }));
-    app.get<{ Params: { id: string } }>('/v1/machines/:id', async ({ params }) => ({
-      machine: { ...createAvailableSessionSpawnMachineSnapshot(params.id), storageMode: 'plain',
-        activeAt: Date.now(), presenceProtocolVersion: 1 },
-    }));
+    app.get<{ Params: { id: string } }>('/v1/machines/:id', async ({ params }) => {
+      machineReads++;
+      return { machine: { ...createAvailableSessionSpawnMachineSnapshot(params.id), storageMode: 'plain',
+        activeAt: Date.now(), presenceProtocolVersion: 1 } };
+    });
     app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
       evidenceRequests++;
       const body = UsageSessionEvidenceRequestSchema.parse(request.body);
@@ -522,6 +528,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       })]);
       const poolsBeforeAccounting = await entered(() => poolRequests.length);
       expect.soft(evidenceRequests).toBe(0);
+      releaseSettings.resolve();
       releaseAccounting.resolve();
       const evidenceBeforePools = await entered(() => evidenceRequests);
       releasePools.resolve();
@@ -534,9 +541,12 @@ describe('CLI and MCP personal usage Account transport', () => {
           && pool.selection.errorCode === 'unsupported' && pool.selection.machineId === slice.requestedQuery.machines[0]))).toBe(true);
       expect.soft({ accountingRequests, evidenceRequests, poolRequests: poolRequests.length })
         .toEqual({ accountingRequests: 1, evidenceRequests: 1, poolRequests: machineIds.length * groups.length });
+      expect.soft(socketBoundary).toHaveBeenCalledTimes(1);
+      expect.soft(machineReads).toBe(machineIds.length);
       expect({ poolsBeforeAccounting, evidenceBeforePools }).toEqual({ poolsBeforeAccounting: true, evidenceBeforePools: true });
     } finally {
       releaseAccounting.resolve();
+      releaseSettings.resolve();
       releasePools.resolve();
       await result;
       cleanup?.();
@@ -1677,6 +1687,10 @@ describe('CLI and MCP personal usage Account transport', () => {
     let rangeHistoryReads = 0;
     let pendingWitnessReads = 0;
     let includePendingWitness = false;
+    let quotaDayReads = 0;
+    let pendingScalarReads = 0;
+    let pendingBatchReads = 0;
+    const pendingBatchBodies: unknown[] = [];
     let quotaBatchAvailable = false;
     const quotaHeadReads = { batch: 0, source: 0, record: 0 };
     const cursor = { id: 'history', observedAtMs: 150 };
@@ -1755,14 +1769,17 @@ describe('CLI and MCP personal usage Account transport', () => {
       if (!quotaBatchAvailable) return reply.code(404).send({ error: 'not_found' });
       quotaHeadReads.batch++;
       const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
-      expect(queries).toEqual([source, healthySource].map(source => ({ source, includeCurrent: true })));
       const frames = queries.flatMap<ProviderAccountUsageDaySummaryBatchFrameV1>((query, index) => {
         if (!('source' in query)) throw new Error('Expected an exact quota source');
+        expect(query.source).toEqual([source, healthySource][index]);
+        expect(query.includeCurrent).toBe(true);
+        if (query.includeCoverage) expect(query.range).toEqual(expectedHistoryRequest.range);
         return ownershipRefusal === 'resolve' && query.source.ref.accountId === source.ref.accountId
           ? [{ index, kind: 'source', value: { error: 'ownership_unproven' } }]
           : [{ index, kind: 'source', value: { source: query.source, recordId: snapshot.recordId,
               providerAccountId: 'subject', fetchedAt: 150, staleAfterMs: 1000 } },
-            { index, kind: 'record', value: { status: 'resolved', body: record } }];
+            { index, kind: 'record', value: { status: 'resolved', body: record } },
+            ...(query.includeCoverage ? [{ index, kind: 'summary' as const, value: { status: 'resolved' as const, summaries: [], missingDays: [] } }] : [])];
       });
       return reply.type('application/x-ndjson').send(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
     });
@@ -1787,11 +1804,21 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(requested).toEqual({ recordId: snapshot.recordId, history: expectedHistoryRequest });
       return { entries: [{ id: 'history', observedAtMs: 150, record }], nextCursor: pagedHistory ? cursor : null };
     });
-    app.post('/v2/pending/reset-starts/read', async () => {
-      return { entries: includePendingWitness ? ['pending-a', 'pending-b'].map(localId => ({
+    app.addHook('onRequest', async request => {
+      if (request.method === 'GET' && request.url.startsWith('/v4/connect/qualified/provider-account-usage/day-summaries?')) quotaDayReads++;
+    });
+    const readPendingEntries = () => includePendingWitness ? ['pending-a', 'pending-b'].map(localId => ({
         sessionId: 'session', localId, authorityCurrent: true,
         reset: { source, recordId: snapshot.recordId, meterId: snapshot.meters[0]!.meterId, witness: cursor },
-      })) : [] };
+      })) : [];
+    app.post('/v2/pending/reset-starts/read', async () => {
+      pendingScalarReads++;
+      return { entries: readPendingEntries() };
+    });
+    app.post('/v2/pending/reset-starts/read-batch', async request => {
+      pendingBatchReads++;
+      pendingBatchBodies.push(request.body);
+      return { entries: readPendingEntries() };
     });
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
     const credentials = { token: 'owner-token', encryption: null };
@@ -1888,25 +1915,46 @@ describe('CLI and MCP personal usage Account transport', () => {
     try {
       const headQuery = normalizeUsageQuery({ ...query, includeQuotaHistory: false });
       const before = { ...quotaHeadReads };
+      const beforePending = { scalar: pendingScalarReads, batch: pendingBatchReads };
+      const beforeWitness = pendingWitnessReads;
+      includePendingWitness = true;
       const batched = await read(headQuery);
-      expect(batched.quota).toMatchObject([{ source, current: snapshot }, { source: healthySource, current: snapshot }]);
+      expect(batched.quota).toMatchObject([
+        { source, current: snapshot, waitingWork: { status: 'available', entries: [{ localId: 'pending-a' }, { localId: 'pending-b' }] } },
+        { source: healthySource, current: snapshot, waitingWork: { status: 'available', entries: [] } },
+      ]);
+      expect.soft(pendingWitnessReads - beforeWitness).toBe(1);
+      includePendingWitness = false;
       expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 1 });
+      const beforeDays = quotaDayReads;
+      const beforeHistory = rangeHistoryReads;
+      const batchedHistory = await read(query);
+      expect(batchedHistory.quota).toMatchObject([source, healthySource].map(selected => ({ source: selected, current: snapshot,
+        history: { entries: [{ id: 'history' }] } })));
+      expect.soft(quotaHeadReads).toEqual({ ...before, batch: before.batch + 2 });
+      expect.soft(quotaDayReads - beforeDays).toBe(0);
+      expect.soft(rangeHistoryReads - beforeHistory).toBe(2);
+      expect.soft({ scalar: pendingScalarReads, batch: pendingBatchReads }).toEqual({ ...beforePending, batch: beforePending.batch + 2 });
+      expect(pendingBatchBodies.slice(beforePending.batch)).toEqual([{ sources: [source, healthySource] }, { sources: [source, healthySource] }]);
+      rangeHistoryReads = beforeHistory;
       ownershipRefusal = 'resolve';
       const refused = await read(headQuery);
       expect(refused.quota).toMatchObject([{ source: healthySource, current: snapshot }]);
       expect(refused.sources).toContainEqual(expect.objectContaining({ source: `quota:${createCanonicalJsonSigningInput(source)}`,
         status: 'error', errorCode: 'ownership_unproven' }));
-      expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 2 });
+      expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 3 });
     } finally {
       ownershipRefusal = null;
       includeHealthyAccount = false;
       quotaBatchAvailable = false;
+      includePendingWitness = false;
     }
     expect((await read()).quota).toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
     expect(rangeHistoryReads).toBe(beforeHead + 1);
     // A head-only sibling neither suppresses the later full clause nor widens
     // its history range (the real HTTP route above requires exactly 100–200).
     const beforeMixed = { ...quotaAccountReads };
+    const beforeMixedWitness = pendingWitnessReads;
     includePendingWitness = true;
     const mixed = await executor.execute('usage.query', { queries: [
       normalizeUsageQuery({ ...query, period: { startMs: 0, endMs: 300 }, includeQuotaHistory: false }), query,
@@ -1920,7 +1968,7 @@ describe('CLI and MCP personal usage Account transport', () => {
         { localId: 'pending-a' }, { localId: 'pending-b' },
       ] });
     }
-    expect.soft(pendingWitnessReads).toBe(1);
+    expect.soft(pendingWitnessReads - beforeMixedWitness).toBe(1);
     expect(rangeHistoryReads).toBe(beforeHead + 2);
     expect.soft(quotaAccountReads.settings - beforeMixed.settings).toBe(1);
     // Settings and Coach share the query's admission. Price disclosure checks currentness.
@@ -1928,7 +1976,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect.soft(quotaAccountReads.presentation - beforeMixed.presentation).toBe(1);
     expect.soft(quotaAccountReads.acknowledgements - beforeMixed.acknowledgements).toBe(1);
     expect((await read(normalizeUsageQuery({ ...query, includeQuotaHistory: false }))).quota?.[0]?.waitingWork?.status).toBe('available');
-    expect.soft(pendingWitnessReads).toBe(2);
+    expect.soft(pendingWitnessReads - beforeMixedWitness).toBe(2);
     includePendingWitness = false;
     // Named All has an open accounting start; quota history still spans all
     // retained observations through its existing numeric range contract.

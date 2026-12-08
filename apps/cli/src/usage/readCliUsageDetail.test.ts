@@ -80,7 +80,7 @@ describe('CLI Usage Session evidence demand', () => {
             const result = await readCliUsageDetail({ queries: [query],
                 accounting: [{ query, value: twoSessionAccounting([sessionId]), status: 'available' }],
                 credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-                accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }),
             });
             expect(machineReads).toHaveBeenCalledTimes(legacy ? 0 : 1);
@@ -121,7 +121,7 @@ describe('CLI Usage Session evidence demand', () => {
         const accounting = [{ query, value, status: 'available' as const }];
         const detail = await readCliUsageDetail({ queries: [query], accounting, credentials: { token: 'token', encryption: null },
             serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'plain', allowPrivateRead: true,
-            nowMs: 200, assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+            nowMs: 200, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         const answer = UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries: [query], accounting,
             work: detail.work, nowMs: 200 }, bundledUsageModelPriceCatalog)).results[0];
         expect(answer?.accounting?.totals).toEqual(value.totals);
@@ -157,7 +157,7 @@ describe('CLI Usage Session evidence demand', () => {
             readMachine.mockClear();
             const result = await readCliUsageDetail({ queries, accounting, credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'plain',
-                allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }),
             });
             expect(result.howYouWork[0]).toMatchObject({ errorCode: 'update_required', updateRequired });
@@ -215,7 +215,7 @@ describe('CLI Usage Session evidence demand', () => {
             const pending = readCliUsageDetail({ queries: [query],
                 accounting: [{ query, value: twoSessionAccounting(ids), status: 'available' }],
                 credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-                accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }),
             }).then(detail => ({ detail, elapsed: Date.now() - start }));
             await vi.advanceTimersByTimeAsync(60_000);
@@ -245,7 +245,7 @@ describe('CLI Usage Session evidence demand', () => {
             } }] }, 200, request));
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, value, status: 'available' }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(post).toHaveBeenCalledTimes(1);
         expect(result.work).toMatchObject([{ status: 'error',
@@ -297,7 +297,7 @@ describe('CLI Usage Session evidence demand', () => {
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, value, status: 'available' }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions.map(row => row.id)).toEqual(['real-archived']);
     });
@@ -329,7 +329,7 @@ describe('CLI Usage Session evidence demand', () => {
         try {
             const result = await readCliUsageDetail({ queries: [query], accounting: [], credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: base, accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
-                assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+                resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
             expect(result.howYouWork[0]?.errorCode).toBeUndefined();
             expect(result.sessions.map(row => row.id)).toEqual(records.map(row => row.id));
             expect(result.howYouWork[0]?.detail.facts).toHaveLength(80);
@@ -357,7 +357,7 @@ describe('CLI Usage Session evidence demand', () => {
         try {
             const read = readCliUsageDetail({ queries: [query], accounting: [], credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: base, accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
-                signal: controller.signal, assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+                signal: controller.signal, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
             if (mode === 'cancel') {
                 await expect(read).rejects.toMatchObject({ name: 'AbortError' });
                 return;
@@ -379,7 +379,7 @@ describe('CLI Usage Session evidence demand', () => {
         const result = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
             session: session.id, includeTranscriptEvidence: false, includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'installed-owner', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: request => request.path === USAGE_SESSION_EVIDENCE_PATH ? null : { 'requester-authorization': 'admitted' },
         });
         expect(result.sessions).toEqual([]);
@@ -403,12 +403,13 @@ describe('CLI Usage Session evidence demand', () => {
         const result = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
             session: session.id, includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }),
         });
         expect(result.sessions).toEqual([]);
         expect(result.howYouWork).toMatchObject([{ errorCode, detail: { status: 'unknown' } }]);
-        expect(result.howYouWork[0]?.updateRequired).toEqual(updateRequired);
+        if (updateRequired) expect(result.howYouWork[0]).toHaveProperty('updateRequired', updateRequired);
+        else expect(result.howYouWork[0]).not.toHaveProperty('updateRequired');
         expect(post).toHaveBeenCalledTimes(1);
         expect(get).not.toHaveBeenCalled();
     });
@@ -430,7 +431,7 @@ describe('CLI Usage Session evidence demand', () => {
         }, 200, request));
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, status: 'available', value }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions.map(row => row.id)).toEqual(expectedIds);
         expect(UsageSessionEvidenceRequestSchema.parse(post.mock.calls[0]![1]).requests)
@@ -465,7 +466,7 @@ describe('CLI Usage Session evidence demand', () => {
                 capabilities: { ...projectSessionAccessCapabilitiesV1({ owner: false, grants: [] }), readTranscript: false },
             } } } };
         } else {
-            parts[0]![part] = { status, body: { error: 'bodyError' in row ? row.bodyError : 'unavailable' } };
+            parts[0]![part] = { status, body: { error: row.bodyError ?? 'unavailable' } };
         }
         vi.spyOn(axios, 'post').mockImplementation(async (_url, request) => batchResponse({ results: parts }, 200, request));
         vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new RpcError('Machine offline', 'machine_offline'));
@@ -475,7 +476,7 @@ describe('CLI Usage Session evidence demand', () => {
         const accounting = [{ query, status: 'available' as const, value }];
         const result = await readCliUsageDetail({ queries: [query], accounting,
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }),
         });
         expect(result.sessions.map(row => row.id).sort()).toEqual(retained ? ['available', 'failed'] : ['available']);
@@ -485,7 +486,7 @@ describe('CLI Usage Session evidence demand', () => {
             accounting, work: result.work, howYouWork: result.howYouWork,
             howYouWorkProgress: result.howYouWorkProgress }, bundledUsageModelPriceCatalog)).results[0];
         expect.soft(projected?.accounting?.totals).toEqual(value.totals);
-        expect.soft(projected?.sources.find(source => source.source === 'work')).toMatchObject('workFailure' in row
+        expect.soft(projected?.sources.find(source => source.source === 'work')).toMatchObject(row.workFailure !== undefined
             ? { status: 'error', errorCode: row.workFailure, unreadSessions: { machine_unavailable: 1,
                 ...(['forbidden', 'team_authentication_required'].includes(row.workFailure) ? { not_entitled: 1 } : { failed: 1 }) } }
             : { status: 'unknown', errorCode: 'machine_offline',
@@ -509,7 +510,7 @@ describe('CLI Usage Session evidence demand', () => {
         const sessionRead = vi.spyOn(axios, 'post').mockImplementation(async (_url, request) => batchResponse({ results: [] }, 200, request));
         const detail = await readCliUsageDetail({ queries: [query], accounting,
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }),
         });
         expect(sessionRead).not.toHaveBeenCalled();
@@ -546,7 +547,7 @@ describe('CLI Usage Session evidence demand', () => {
         const result = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
             session: sessions.map(row => row.id), includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }),
         });
         expect(result.sessions.map(row => row.id)).toEqual(['available']);
@@ -565,7 +566,7 @@ describe('CLI Usage Session evidence demand', () => {
             session: 'protected', includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
             accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, signal: controller.signal,
-            assertCurrent: async () => { controller.signal.throwIfAborted(); }, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+            resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         if (disposition === 'cancelled') await expect(read).rejects.toMatchObject({ name: 'AbortError' });
         else {
             const result = await read;
@@ -584,7 +585,7 @@ describe('CLI Usage Session evidence demand', () => {
         }));
         const result = await readCliUsageDetail({ queries: [query], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions).toEqual([]);
         expect(result.howYouWork[0]).toHaveProperty('errorCode');
@@ -609,7 +610,7 @@ describe('CLI Usage Session evidence demand', () => {
         }] });
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, status: 'available', value: accounting }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: request => ({ 'requester-authorization': JSON.stringify(request) }) });
         expect(result.sessions.map(row => row.id)).toEqual([session.id]);
         expect(result.howYouWork).toEqual([]);
@@ -639,7 +640,7 @@ describe('CLI Usage Session evidence demand', () => {
         }, 200, request));
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, status: 'available', value }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions.map(row => row.id)).toEqual([session.id]);
         expect(result.howYouWork[0]?.detail.facts).toContainEqual(expect.objectContaining({
@@ -682,7 +683,7 @@ describe('CLI Usage Session evidence demand', () => {
         });
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, status: 'available', value }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.howYouWork[0]?.detail.facts).toHaveLength(3);
         expect(result.howYouWork[0]?.detail.facts).toContainEqual(expect.objectContaining({
@@ -723,7 +724,7 @@ describe('CLI Usage Session evidence demand', () => {
         const get = vi.spyOn(axios, 'get');
         const result = await readCliUsageDetail({ queries: [query], accounting: [{ query, status: 'available', value }],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions.map(row => row.id)).toEqual(['overlap', 'decision', 'scm-only']);
         const detail = result.howYouWork[0]!.detail;
@@ -749,7 +750,7 @@ describe('CLI Usage Session evidence demand', () => {
         }] }, 200, request));
         const result = await readCliUsageDetail({ queries: [query], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions).toHaveLength(1);
         expect(session.agentState).toBeNull();
@@ -773,7 +774,7 @@ describe('CLI Usage Session evidence demand', () => {
         }] }, 200, request));
         const read = (queries: readonly UsageQuery[]) => readCliUsageDetail({ queries, accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
-            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         const overlappingSummary = normalizeUsageQuery({
             ...withoutTranscript,
@@ -845,7 +846,7 @@ describe('CLI Usage Session evidence demand', () => {
             const data = await readCliUsageDetail({ queries, accounting: [],
                 credentials: { token: 'token', encryption: { type: 'legacy', secret } },
                 serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'e2ee',
-                allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
             return UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries, nowMs: 200,
                 howYouWork: data.howYouWork, howYouWorkProgress: data.howYouWorkProgress }, bundledUsageModelPriceCatalog)).results;
@@ -897,7 +898,7 @@ describe('CLI Usage Session evidence demand', () => {
             credentials: { token: 'token', encryption: { type: 'legacy', secret } },
             serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'e2ee',
             recipientEnvelopeReadiness: 'readiness' in row ? row.readiness : undefined,
-            allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+            allowPrivateRead: true, nowMs: 200, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         expect(result.sessions.map(row => row.id)).toEqual(['available']);
         const answer = UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries: [query], nowMs: 200,
             accounting, work: result.work, howYouWork: result.howYouWork, howYouWorkProgress: result.howYouWorkProgress },
@@ -934,7 +935,7 @@ describe('CLI Usage Session evidence demand', () => {
             session: session.id, includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'token', encryption: available ? { type: 'legacy', secret } : null },
             serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'e2ee',
-            allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {}, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
+            allowPrivateRead: true, nowMs: 200, resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
         if (available) expect(result.howYouWork[0]?.detail.phaseEvents).toEqual([expect.objectContaining({ evidenceId: 'actual-read', kind: 'read' })]);
         else expect(result.sessions).toEqual([]);
         expect(JSON.stringify(result)).not.toContain('server-forged');
@@ -998,7 +999,7 @@ describe('CLI Usage Session evidence demand', () => {
             const result = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
                 includeWorkEvidence: false })], accounting: [], credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'plain',
-                allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }),
             });
             expect(result.sessions).toHaveLength(660);
@@ -1011,7 +1012,7 @@ describe('CLI Usage Session evidence demand', () => {
             const selected = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
                 session: 'usage-659', includeWorkEvidence: false })], accounting: [], credentials: { token: 'token', encryption: null },
                 serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: 'plain',
-                allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
+                allowPrivateRead: true, nowMs: 200,
                 resolveHeaders: () => ({ Authorization: 'Bearer token' }),
             });
             expect(selected.sessions.map(row => row.id)).toEqual(['usage-659']);
