@@ -18,6 +18,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
     buildRedirectUrl,
+    resolveConfiguredWebAppOAuthReturnUrlFromEnv,
     resolveOAuthPendingTtlMsFromEnv,
     resolveWebAppOAuthReturnUrlFromEnv,
 } from "./oauthExternalConfig";
@@ -33,7 +34,7 @@ import {
     resolveGitHubAppInstallationVerificationOAuth,
     verifyGitHubAppInstallationWithAdministratorProfile,
 } from "@/app/integrations/github/githubManagedAppLifecycle";
-import { parseManagedGitHubUserProfile } from "@/app/integrations/github/githubManagedUserOAuth";
+import { MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID, parseManagedGitHubUserProfile } from "@/app/integrations/github/githubManagedUserOAuth";
 import {
     completeGitHubAppManifestSetup,
     isGitHubAppManifestSetupContinuationValue,
@@ -118,6 +119,13 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const callbackProviderId = request.params.provider.toString().trim().toLowerCase();
         const fallbackWebAppUrl = resolveWebAppOAuthReturnUrlFromEnv(requestHomeEnv, callbackProviderId);
+        function sendGitHubAppBrowserResult(result: Record<string, string>, selectedReturnUrl?: string) {
+            const returnUrl = selectedReturnUrl ?? resolveConfiguredWebAppOAuthReturnUrlFromEnv(requestHomeEnv, callbackProviderId);
+            reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+            return returnUrl
+                ? reply.redirect(buildRedirectUrl(returnUrl, result))
+                : reply.code(result.error ? 400 : 200).send(result);
+        }
 
         const { code, state, iss } = request.query;
         const oauthError = (request.query as any)?.error?.toString?.().trim?.() || "";
@@ -126,46 +134,58 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         if (!oauthState || oauthState.provider !== callbackProviderId || oauthState.purpose === "supporter_discord") {
             const stateHash = createHash("sha256").update(state, "utf8").digest("hex").slice(0, 12);
             log({ module: "oauth" }, `Invalid state token (sha256:${stateHash})`);
+            if (callbackProviderId === MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID) {
+                return sendGitHubAppBrowserResult({ error: "invalid_state" });
+            }
             return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { error: "invalid_state" }));
         }
+        const gitHubAppPurpose = oauthState.purpose === "github_app_manifest_setup"
+            || oauthState.purpose === "github_app_installation_verification"
+            ? oauthState.purpose : null;
+        // A managed App belongs to this Home even when it serves no web UI.
+        // Its administration result has no implicit cloud web destination.
+        const callbackFlow = oauthState.flow;
+        function finishGitHubApp(result: Record<string, string>, selectedReturnUrl?: string) {
+            return sendGitHubAppBrowserResult({ flow: callbackFlow, ...(gitHubAppPurpose ? { purpose: gitHubAppPurpose } : {}), ...result }, selectedReturnUrl);
+        }
+        const refuseInvalidState = (error = "invalid_state") => gitHubAppPurpose
+            ? finishGitHubApp({ error })
+            : reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: callbackFlow, error }));
 
         const sid = oauthState.sid?.toString().trim() || "";
         if (!sid) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const pendingAttempt = await db.repeatKey.findUnique({ where: { key: `oauth_state_${sid}` } });
         if (pendingAttempt && isGitHubAppManifestSetupContinuationValue(pendingAttempt.value)) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const attempt = await consumeValidOAuthStateAttempt(sid);
         if (!attempt) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         let attemptJson: unknown;
         try {
             attemptJson = JSON.parse(attempt.value);
         } catch {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const attemptParsed = oauthStateAttemptSchema.safeParse(attemptJson);
         if (!attemptParsed.success) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, {
-                flow: oauthState.flow,
-                error: hasInvalidOAuthSecurityBinding(attemptJson) ? "auth_provider_configuration_changed" : "invalid_state",
-            }));
+            return refuseInvalidState(hasInvalidOAuthSecurityBinding(attemptJson) ? "auth_provider_configuration_changed" : "invalid_state");
         }
         const providerId = attemptParsed.data.provider.toString().trim().toLowerCase();
         const expectedCallbackProviderId = attemptParsed.data.callbackProvider?.toString().trim().toLowerCase()
             ?? providerId;
         if (!providerId || expectedCallbackProviderId !== callbackProviderId) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const attemptAdmission = attemptParsed.data.securityBinding?.admission;
         if (attemptAdmission?.kind === "team_jit_identity" && attemptAdmission.authAttemptId !== sid) {
             // JIT authority is minted by the state-attempt owner. Preserve that
             // exact attempt identity when the callback turns the consumed state
             // into a pending finalization; do not accept a merely same-Team source.
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const attemptPurpose = attemptParsed.data.securityBinding?.purpose
             ?? attemptParsed.data.purpose
@@ -175,14 +195,14 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             && attemptParsed.data.securityBinding.purpose !== (attemptParsed.data.purpose ?? null)
             && attemptParsed.data.purpose !== undefined
         ) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: oauthState.flow, error: "invalid_state" }));
+            return refuseInvalidState();
         }
         const statePurpose = oauthState.purpose ?? null;
         const flowFromState = oauthState.flow;
         if (attemptPurpose === "supporter_github" || statePurpose === "supporter_github") {
             const supporterAttempt = attemptParsed.data.supporterGitHub;
             if (attemptPurpose !== statePurpose || flowFromState !== "connect" || !supporterAttempt) {
-                return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { flow: flowFromState, error: "invalid_state" }));
+                return refuseInvalidState();
             }
             return reply.redirect(await completeSupporterGitHubLink({
                 attempt: supporterAttempt, env: requestHomeEnv, code: oauthError ? undefined : code,
@@ -204,10 +224,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 || oauthState.requestDigest !== attemptParsed.data.requestDigest
             )
         ) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, {
-                flow: oauthState.flow,
-                error: "invalid_state",
-            }));
+            return refuseInvalidState();
         }
         const isIdentityConnectionTest = attemptPurpose === "identity_connection_test";
         const isTeamAdmission = attemptPurpose === "team_admission";
@@ -220,10 +237,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         if (statePurpose === "team_admission"
             ? !isTeamAdmission
             : isTeamAdmission && flowFromState === "auth") {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, {
-                flow: oauthState.flow,
-                error: "invalid_state",
-            }));
+            return refuseInvalidState();
         }
         const isGitHubAppInstallationVerification =
             attemptPurpose === "github_app_installation_verification";
@@ -263,16 +277,14 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             || (isAccountDirectory && !accountDirectoryTarget)
             || (accountDirectoryTarget && !accountDirectoryTargetIsCurrent)
         ) {
-            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, {
-                flow: oauthState.flow,
-                error: "invalid_state",
-            }));
+            return refuseInvalidState();
         }
 
-        const webAppUrl =
+        const selectedReturnUrl =
             typeof attemptParsed.data.webAppOAuthReturnUrl === "string" && attemptParsed.data.webAppOAuthReturnUrl.trim()
                 ? attemptParsed.data.webAppOAuthReturnUrl.trim()
-                : fallbackWebAppUrl;
+                : undefined;
+        const webAppUrl = selectedReturnUrl ?? fallbackWebAppUrl;
 
         const flow = oauthState.flow;
         const authMode = flow === "auth" && oauthState.publicKey ? "keyed" : flow === "auth" ? "keyless" : null;
@@ -328,22 +340,19 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 || !binding
                 || attemptParsed.data.securityBinding !== undefined
             ) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: "invalid_state",
-                }));
+                }, selectedReturnUrl);
             }
             if (oauthError) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: oauthError,
-                }));
+                }, selectedReturnUrl);
             }
             if (!code) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: "missing_code",
-                }));
+                }, selectedReturnUrl);
             }
             const completed = await completeGitHubAppManifestSetup({
                 // The server stamped these facts on the request that started
@@ -351,16 +360,16 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 ...binding.authentication,
                 actorAccountId: userId,
                 owner: binding.owner,
+                registrationId: binding.registrationId,
                 code,
                 env: requestHomeEnv,
             });
             if (completed.status !== "created") {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: completed.status === "forbidden"
                         ? "github_app_forbidden"
                         : completed.status,
-                }));
+                }, selectedReturnUrl);
             }
             const continuationPersisted = await persistGitHubAppManifestSetupContinuation({
                 sid,
@@ -370,17 +379,15 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 ...(binding.authentication ? { authentication: binding.authentication } : {}),
                 registration: completed.registration,
             });
-            if (!continuationPersisted) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+            if (!continuationPersisted && !binding.registrationId) {
+                return finishGitHubApp({
                     error: "github_app_not_configured",
-                }));
+                }, selectedReturnUrl);
             }
-            return reply.redirect(buildRedirectUrl(webAppUrl, {
-                ...redirectBaseParams,
+            return finishGitHubApp({
                 created: "1",
                 registrationId: completed.registration.id,
-            }));
+            }, selectedReturnUrl);
         }
 
         if (isGitHubAppInstallationVerification) {
@@ -393,25 +400,22 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 || !binding
                 || attemptParsed.data.securityBinding !== undefined
             ) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: "invalid_state",
-                }));
+                }, selectedReturnUrl);
             }
             if (oauthError) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: oauthError,
-                }));
+                }, selectedReturnUrl);
             }
             if (!code) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: "missing_code",
-                }));
+                }, selectedReturnUrl);
             }
             if (binding.sharedWebhookRouteId && !await isServerFeatureEnabledForHome("plugins.webhooks", { env: requestHomeEnv, request })) {
-                return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "github_app_forbidden" }));
+                return finishGitHubApp({ error: "github_app_forbidden" }, selectedReturnUrl);
             }
             const resolved = await resolveGitHubAppInstallationVerificationOAuth({
                 ...binding.authentication,
@@ -420,8 +424,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 env: requestHomeEnv,
             });
             if (resolved.status !== "ready") {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: resolved.status === "forbidden" || resolved.status === "not_found"
                         ? "github_app_forbidden"
                         : resolved.status === "github_network_policy_changed"
@@ -429,7 +432,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                             : resolved.status === "github_enterprise_origin_not_approved"
                                 ? resolved.status
                                 : "auth_provider_configuration_changed",
-                }));
+                }, selectedReturnUrl);
             }
             try {
                 const exchanged = await exchangeOAuthCodeForProfile({
@@ -446,13 +449,12 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 if (resolved.authorizeSharedWebhook) {
                     const proved = await resolved.authorizeSharedWebhook(administrator, attempt.expiresAt);
                     reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
-                    return reply.redirect(buildRedirectUrl(webAppUrl, {
-                        ...redirectBaseParams,
+                    return finishGitHubApp({
                         ...(proved.ok ? {
                             providerInstallationId: binding.githubInstallationId,
                             installationAuthorizationRef: proved.authorizationRef,
                         } : { error: proved.code }),
-                    }));
+                    }, selectedReturnUrl);
                 }
                 const verified = await verifyGitHubAppInstallationWithAdministratorProfile({
                     ...binding.authentication,
@@ -468,24 +470,21 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     administrator,
                 });
                 if (verified.status !== "verified") {
-                    return reply.redirect(buildRedirectUrl(webAppUrl, {
-                        ...redirectBaseParams,
+                    return finishGitHubApp({
                         error: verified.status === "registration_revision_conflict"
                             ? "auth_provider_configuration_changed"
                             : verified.status,
-                    }));
+                    }, selectedReturnUrl);
                 }
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     verified: "1",
                     registrationId: binding.registrationId,
                     installationId: verified.installation.id,
-                }));
+                }, selectedReturnUrl);
             } catch {
-                return reply.redirect(buildRedirectUrl(webAppUrl, {
-                    ...redirectBaseParams,
+                return finishGitHubApp({
                     error: "github_administrator_evidence_unavailable",
-                }));
+                }, selectedReturnUrl);
             }
         }
 

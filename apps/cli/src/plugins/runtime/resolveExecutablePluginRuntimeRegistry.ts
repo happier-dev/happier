@@ -3799,7 +3799,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 status: 'executed' as const,
                 value: attempt.result.result,
                 ...(request.captureExecutionOrigin
-                    ? { executionOrigin: attempt.result.executionOrigin }
+                    ? { executionOrigin: attempt.result.executionOrigin,
+                        ...(attempt.result.executionMaterialization ? { executionMaterialization: attempt.result.executionMaterialization } : {}) }
                     : {}),
             });
         }

@@ -4,6 +4,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { getActionSpec as canonicalGetActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 
 import type { JsonValue, PluginContributionRef } from '../identity.js';
+import type { PluginMachineMaterializationRefV1 } from '../invocation.js';
 import type { QualifiedConnectedAccountRef } from '../connectedAccounts.js';
 import type { PluginCancellationOptions } from '../lifecycle.js';
 import type { ActionSessionAddressV1 } from '../sessions/sessionTargets.js';
@@ -324,6 +325,8 @@ export interface ActionsService {
   ): Promise<Readonly<{
     result: TResult;
     executionOrigin: PluginMachineExecutionOriginV1;
+    /** The admitted Machine publisher for a source-backed target, when declared. */
+    executionMaterialization?: PluginMachineMaterializationRefV1;
   }>>;
 }
 

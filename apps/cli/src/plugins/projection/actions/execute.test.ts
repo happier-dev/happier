@@ -251,6 +251,7 @@ async function createExecutableRegistry(params: Readonly<{
   targetActionInvocations?: ReturnType<typeof createTargetActionInvocationRegistry>;
   readPluginOccurrenceId?: ResolvedExecutablePluginRuntimeRegistry['readPluginOccurrenceId'];
   resolveCurrentPluginExecutionOrigin?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginExecutionOrigin'];
+  resolveCurrentPluginMaterializationRef?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginMaterializationRef'];
   resolveCurrentPluginApprovalReplayPlacement?: ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginApprovalReplayPlacement'];
   activateContributionsOnDemand: ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand'];
 }>): Promise<ResolvedExecutablePluginRuntimeRegistry> {
@@ -270,6 +271,9 @@ async function createExecutableRegistry(params: Readonly<{
     activateContributionsOnDemand: params.activateContributionsOnDemand,
     ...(params.resolveCurrentPluginExecutionOrigin
       ? { resolveCurrentPluginExecutionOrigin: params.resolveCurrentPluginExecutionOrigin }
+      : {}),
+    ...(params.resolveCurrentPluginMaterializationRef
+      ? { resolveCurrentPluginMaterializationRef: params.resolveCurrentPluginMaterializationRef }
       : {}),
     ...(params.resolveCurrentPluginApprovalReplayPlacement
       ? { resolveCurrentPluginApprovalReplayPlacement: params.resolveCurrentPluginApprovalReplayPlacement }
@@ -1214,7 +1218,7 @@ describe('executeContributedAction', () => {
     expect(target).not.toHaveBeenCalled();
   });
 
-  it.each(['materialization', 'source', 'bundled'] as const)('returns the admitted %s target execution origin with one origin read per call', async (kind) => {
+  it.each(['materialization', 'source', 'bundled', 'bundledWrongMachine'] as const)('returns the admitted %s origin with its exact publisher if available', async (kind) => {
     const externalAction = createAction('/unused/daemon.mjs', 'publish');
     const action: ResolvedActionContribution = {
       ...externalAction,
@@ -1236,7 +1240,7 @@ describe('executeContributedAction', () => {
         materializationId: 'materialization-target-current',
       }) } : { sourceRef: Object.freeze({
         pluginId: 'acme.target', machineId: 'machine-target',
-        sourceCustody: kind === 'bundled'
+        sourceCustody: kind === 'bundled' || kind === 'bundledWrongMachine'
           ? { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'cli-current' } }
           : { kind: 'development' as const, registeredRootId: 'target-source-root' },
       }) }),
@@ -1244,6 +1248,7 @@ describe('executeContributedAction', () => {
     const resolveCurrentPluginExecutionOrigin = vi.fn(async (pluginId: string) => (
       pluginId === 'acme.target' ? executionOrigin : null
     ));
+    const executionMaterialization = { pluginId: 'acme.target', machineId: 'machine-target', materializationId: 'daemon-selected:acme.target' };
     const target = vi.fn(async () => ({ accepted: true }));
     const targetActionInvocations = createTargetActionInvocationRegistry({
       actions: [createTargetActionRegistration({ action, handler: target })],
@@ -1255,6 +1260,9 @@ describe('executeContributedAction', () => {
         action,
         targetActionInvocations,
         resolveCurrentPluginExecutionOrigin,
+        resolveCurrentPluginMaterializationRef: pluginId => pluginId !== action.pluginId ? null
+          : kind === 'bundled' ? executionMaterialization
+          : kind === 'bundledWrongMachine' ? { ...executionMaterialization, machineId: 'machine-elsewhere' } : null,
         activateContributionsOnDemand: async () => [],
       })),
       actionId: buildQualifiedPluginContributionKey({ pluginId: action.pluginId ?? '', localId: action.definition.id }),
@@ -1282,6 +1290,7 @@ describe('executeContributedAction', () => {
         ok: true,
         result: { accepted: true },
         executionOrigin,
+        ...(kind === 'bundled' ? { executionMaterialization } : {}),
       },
     });
     expect(target).toHaveBeenCalledTimes(1);

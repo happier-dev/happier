@@ -20,6 +20,7 @@ import type { ActionsSettingsV1, ApprovalExecutionOriginV1, JsonValue, MessageAc
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import type { PluginUiSelectedActionInputCarrierV1 } from '@happier-dev/protocol/plugins/ui';
 import type {
   PluginInvocationCaller,
@@ -70,6 +71,7 @@ export type PluginActionExecutorResult = Pick<import('@happier-dev/protocol/acti
     deferredApprovalArtifactId?: string;
     /** Present only for the contributed-Action execution-origin request. */
     executionOrigin?: PluginMachineExecutionOriginV1;
+    executionMaterialization?: PluginMachineMaterializationRefV1;
   }
   | {
     ok: false;
@@ -116,7 +118,7 @@ export type AdmittedTargetedOperationExecutionRequest = Readonly<{
 }>;
 
 type CurrentTargetExecutionOrigin = Readonly<
-  | { status: 'resolved'; origin: PluginMachineExecutionOriginV1 }
+  | { status: 'resolved'; origin: PluginMachineExecutionOriginV1; executionMaterialization?: PluginMachineMaterializationRefV1 }
   | { status: 'aborted' | 'unavailable' }
 >;
 
@@ -160,6 +162,7 @@ async function resolveCurrentTargetExecutionOrigin(
   registry: ResolvedExecutablePluginRuntimeRegistry,
   pluginId: string,
   signal: AbortSignal | undefined,
+  captureMaterialization: boolean,
 ): Promise<CurrentTargetExecutionOrigin> {
   if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
   const resolver = registry.resolveCurrentPluginExecutionOrigin;
@@ -167,10 +170,16 @@ async function resolveCurrentTargetExecutionOrigin(
   try {
     const origin = await resolver(pluginId, signal);
     if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
-    if (!origin || getPluginMachineExecutionOriginRef(origin).pluginId !== pluginId) {
+    const ref = origin && getPluginMachineExecutionOriginRef(origin);
+    if (!origin || ref?.pluginId !== pluginId) {
       return Object.freeze({ status: 'unavailable' as const });
     }
-    return Object.freeze({ status: 'resolved' as const, origin });
+    const materialization = captureMaterialization && 'sourceRef' in origin
+      ? registry.resolveCurrentPluginMaterializationRef?.(pluginId)
+      : null;
+    return Object.freeze({ status: 'resolved' as const, origin,
+      ...(materialization?.pluginId === pluginId && materialization.machineId === ref.machineId
+        ? { executionMaterialization: materialization } : {}) });
   } catch {
     return Object.freeze({
       status: signal?.aborted ? 'aborted' as const : 'unavailable' as const,
@@ -773,6 +782,7 @@ export async function executeContributedAction(params: Readonly<{
           runtimeRegistry,
           pluginId,
           params.context.signal,
+          params.captureExecutionOrigin === true,
         )
       : null;
     if (beforeExecutionOrigin && beforeExecutionOrigin.status !== 'resolved') {
@@ -1204,7 +1214,8 @@ export async function executeContributedAction(params: Readonly<{
           result: validatedResult === null ? targetResult.value : validatedResult.value,
           ...(targetResult.automationNotices ? { automationNotices: targetResult.automationNotices } : {}),
           ...(beforeExecutionOrigin?.status === 'resolved'
-            ? { executionOrigin: beforeExecutionOrigin.origin }
+            ? { executionOrigin: beforeExecutionOrigin.origin,
+              ...(beforeExecutionOrigin.executionMaterialization ? { executionMaterialization: beforeExecutionOrigin.executionMaterialization } : {}) }
             : {}),
         };
       }

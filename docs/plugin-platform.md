@@ -6784,7 +6784,11 @@ the caller retires while it runs, and the next call naming the retired origin is
 refused before any effect. A callback needs a complete host-stamped origin,
 because a materialization alone supplies no Home proof. Full `expectedExecutionOrigin`,
 approval/terminal admission, and durable webhook endpoint exact-materialization
-contracts remain unchanged. Routing continuity does not automatically repair
+contracts remain unchanged. On the targeted Action result, source-backed
+publishers can also carry `executionMaterialization`, obtained from the daemon's
+current publisher registry at Action admission. Channels uses that reference
+for endpoint ensure and correspondence. Home still checks the exact Machine
+publisher and its declared webhook contribution. Routing continuity does not automatically repair
 an endpoint's physical target; real placement/transport/credential/config changes
 retain Channels' transfer and endpoint-convergence owners.
 

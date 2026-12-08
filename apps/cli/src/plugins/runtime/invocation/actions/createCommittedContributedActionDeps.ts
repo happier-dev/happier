@@ -310,7 +310,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       if (!attempt.matched) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
       if (attempt.result.ok) {
         if (attempt.result.executionOrigin) context.contributedActionExecutionOrigin?.onExecuted(attempt.result.executionOrigin);
-        const { executionOrigin: _executionOrigin, deferredApprovalArtifactId: _deferredApprovalArtifactId, ...result } = attempt.result;
+        const { executionOrigin: _executionOrigin, executionMaterialization: _executionMaterialization,
+          deferredApprovalArtifactId: _deferredApprovalArtifactId, ...result } = attempt.result;
         return result;
       }
       if (attempt.result.errorCode === 'client_ambiguous' && attempt.result.actionHandlerInvocation === 'notStarted') {

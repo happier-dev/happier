@@ -136,7 +136,7 @@ type RepositoryInstallationClient = PurposeNarrowedGitHubInstallationClient & Re
     expiresAtMs: number;
 }>;
 
-const CHANNELS_REPOSITORY_PERMISSIONS = { issues: "write", pull_requests: "write", metadata: "read" } as const;
+export const CHANNELS_REPOSITORY_PERMISSIONS = { issues: "write", pull_requests: "write", metadata: "read" } as const;
 const CLONE_REPOSITORY_PERMISSIONS = { contents: "read" } as const;
 const GITHUB_INSTALLATION_TOKEN_LIFETIME_MS = 60 * 60 * 1_000;
 

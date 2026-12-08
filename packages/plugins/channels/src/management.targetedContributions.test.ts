@@ -40,6 +40,7 @@ import {
 } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
+import { GITHUB_PLUGIN_ID, GITHUB_WEBHOOK_CONTRIBUTION_ID } from '../../scm-github/src/observations/githubProviderContracts.js';
 
 const providerSelection = {
   target: {
@@ -113,6 +114,7 @@ type TargetedProviderFixtureSnapshot = Readonly<{
   contributorId?: string;
   contributorImmutableGenerationId: string;
   contributorPluginId?: string;
+  contributorSourceCustody?: PluginTargetedContributionSelectionV1['contributor']['sourceCustody'];
   operations?: unknown;
   targetImmutableGenerationId?: string;
   targetSourceCustody?: PluginTargetedContributionSelectionV1['target']['sourceCustody'];
@@ -145,7 +147,8 @@ function targetedContributionsFixture(input: TargetedProviderFixtureSnapshot & R
                 pluginId: contribution.contributorPluginId ?? providerSelection.contributor.pluginId,
                 contributionId: contribution.contributorId ?? providerSelection.contributor.contributionId,
                 occurrenceId: contribution.contributorImmutableGenerationId,
-                sourceCustody: { kind: 'managed', immutableGenerationId: contribution.contributorImmutableGenerationId, installSource: 'npm' },
+                sourceCustody: contribution.contributorSourceCustody
+                  ?? { kind: 'managed', immutableGenerationId: contribution.contributorImmutableGenerationId, installSource: 'npm' },
               },
               protocol: providerSelection.point.protocol,
               descriptor: { v: 1, displayName: 'Provider fixture', pullRequests: GITHUB_CHANNEL_PULL_REQUESTS },
@@ -610,6 +613,9 @@ const SHARED_SLACK_WEBHOOK_BINDING = { kind: 'slackSharedInstallationV1', teamId
  */
 function durablePushCreateActionExecutor(input: Readonly<{
   contributorPluginId?: string;
+  executionOrigin?: PluginMachineExecutionOriginV1;
+  executionMaterialization?: Extract<PluginMachineExecutionOriginV1, { materializationRef: unknown }>['materializationRef'];
+  webhookContributionId?: string;
   sharedInstallation?: boolean;
   registerWebhook?: (input: unknown) => unknown;
 }>): Readonly<{
@@ -618,7 +624,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
 }> {
   const connectionTestInputs: unknown[] = [];
   const contributorPluginId = input.contributorPluginId ?? providerSelection.contributor.pluginId;
-  const executionOrigin = {
+  const executionOrigin = input.executionOrigin ?? {
     serverIdentityId: 'srv_example',
     materializationRef: {
       pluginId: contributorPluginId,
@@ -641,7 +647,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
           overlapSafety: 'safe',
           replayContinuity: 'none',
           outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
-          webhookContributionRef: { pluginId: contributorPluginId, localId: 'webhook' },
+          webhookContributionRef: { pluginId: contributorPluginId, localId: input.webhookContributionId ?? 'webhook' },
           ...(input.sharedInstallation ? { webhookEndpointBinding: SHARED_SLACK_WEBHOOK_BINDING } : {}),
         },
         executionOrigin,
@@ -656,6 +662,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
           providerConnectionKey: 'example:connection',
         },
         executionOrigin,
+        executionMaterialization: input.executionMaterialization,
       };
     }
     if (action === webhookRegistrationAction && input.registerWebhook !== undefined) {
@@ -683,6 +690,12 @@ function correspondenceReadyExecutor(input: Readonly<{
 function durablePushCreateContext(input: Readonly<{
   stateCollection: unknown;
   contributorPluginId?: string;
+  bundledProvider?: Readonly<{
+    contributorId: string;
+    executionOrigin: Extract<PluginMachineExecutionOriginV1, { sourceRef: unknown }>;
+    executionMaterialization: Extract<PluginMachineExecutionOriginV1, { materializationRef: unknown }>['materializationRef'];
+    webhookContributionId: string;
+  }>;
   sharedInstallation?: boolean;
   correspondence?: ReturnType<typeof correspondenceReadyExecutor>;
   registerWebhook?: (input: unknown) => unknown;
@@ -696,6 +709,9 @@ function durablePushCreateContext(input: Readonly<{
   const correspondenceInputs: unknown[] = [];
   const executor = durablePushCreateActionExecutor({
     contributorPluginId: input.contributorPluginId,
+    ...(input.bundledProvider ? { executionOrigin: input.bundledProvider.executionOrigin,
+      executionMaterialization: input.bundledProvider.executionMaterialization,
+      webhookContributionId: input.bundledProvider.webhookContributionId } : {}),
     ...(input.sharedInstallation === undefined ? {} : { sharedInstallation: input.sharedInstallation }),
     ...(input.registerWebhook === undefined ? {} : { registerWebhook: input.registerWebhook }),
   });
@@ -709,6 +725,8 @@ function durablePushCreateContext(input: Readonly<{
       targetedContributions: targetedContributionsFixture({
         contributorImmutableGenerationId: providerSelection.contributor.sourceCustody.immutableGenerationId,
         contributorPluginId: input.contributorPluginId,
+        ...(input.bundledProvider ? { contributorId: input.bundledProvider.contributorId,
+          contributorSourceCustody: input.bundledProvider.executionOrigin.sourceRef.sourceCustody } : {}),
         operations: {
           setup: setupAction,
           connectionTest: connectionTestAction,
@@ -3536,6 +3554,38 @@ describe('retestConversationConnectionForInvocation', () => {
 });
 
 describe('durablePush connection create endpoint continuation', () => {
+  it('uses the admitted bundled GitHub publisher for endpoint ensure and correspondence', async () => {
+    const pluginId = GITHUB_PLUGIN_ID;
+    const machineId = 'machine-example';
+    const sourceCustody = {
+      kind: 'bundled_first_party',
+      packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-scm-github' },
+    } as const;
+    const selection = { ...providerSelection, contributor: { pluginId, contributionId: 'github-repository', sourceCustody } };
+    const targetMaterialization = { pluginId, machineId, materializationId: `daemon-selected:${pluginId}` };
+    const contextInput = {
+      stateCollection: createMutableConnectionStateCollection(),
+      contributorPluginId: pluginId,
+      bundledProvider: {
+        contributorId: selection.contributor.contributionId,
+        executionOrigin: { serverIdentityId: 'srv_example', sourceRef: { pluginId, machineId, sourceCustody } },
+        executionMaterialization: targetMaterialization,
+        webhookContributionId: GITHUB_WEBHOOK_CONTRIBUTION_ID,
+      },
+    };
+    const first = durablePushCreateContext(contextInput);
+    const planned = await createConversationConnectionForInvocation(durablePushCreateInput({ providerSelection: selection }), first.context);
+    expect(planned).toMatchObject({ kind: 'endpointRequired', targetMaterialization,
+      webhookContribution: { pluginId, localId: GITHUB_WEBHOOK_CONTRIBUTION_ID } });
+    if (planned.kind !== 'endpointRequired') throw new Error('Expected the endpointRequired arm.');
+
+    const second = durablePushCreateContext(contextInput);
+    await expect(createConversationConnectionForInvocation(durablePushCreateInput({ providerSelection: selection,
+      endpointContinuation: { connectionId: planned.connectionId, webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID },
+    }), second.context)).resolves.toEqual({ kind: 'created', connectionId: planned.connectionId });
+    expect(second.correspondenceInputs).toEqual([expect.objectContaining({ targetMaterialization })]);
+  });
+
   it('uses the tested shared installation for endpoint setup and continues without the one-shot authorization', async () => {
     const collection = createMutableConnectionStateCollection();
     const first = durablePushCreateContext({ stateCollection: collection, sharedInstallation: true });

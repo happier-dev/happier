@@ -187,16 +187,19 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
         {
             schema: {
                 querystring: z.strictObject({
-                    state: z.string().check(z.minLength(1)),
+                    state: z.optional(z.string().check(z.minLength(1))),
+                    registration_id: z.optional(z.uuid()),
                     installation_id: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
                     setup_action: z.optional(z.string()),
                 }),
             },
         },
         async (request, reply) => {
+            reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
             const requestHomeEnv = await readRequestHomeEnv(request);
             const result = await completeGitHubAppManifestInstallationSetup({
                 state: request.query.state,
+                registrationId: request.query.registration_id,
                 githubInstallationId: BigInt(request.query.installation_id),
                 env: requestHomeEnv,
             });

@@ -393,6 +393,7 @@ export type CreateHomeGitHubAppRegistrationResult =
     | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" }>;
 
 export async function createGitHubAppRegistration(params: GitHubAppManagementAuthorizationInput & Readonly<{
+    registrationId?: string;
     input: Readonly<{
         githubHost: string;
         githubAppId: bigint;
@@ -417,7 +418,7 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
         if (!isManagedGitHubHostApprovedByHome(await readHomeGovernancePolicyInTx(tx), githubHost)) {
             return { status: "github_enterprise_origin_not_approved" };
         }
-        const id = randomUUID();
+        const id = params.registrationId ?? randomUUID();
         const secrets = params.input.secrets;
         const row = await tx.gitHubAppRegistration.create({
             data: {

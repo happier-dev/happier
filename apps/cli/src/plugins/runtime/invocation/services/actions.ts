@@ -8,6 +8,7 @@ import {
     type PluginInvocationCaller,
     type PluginInvocationContributionIdentity,
     type PluginInvocationOriginSurface,
+    type PluginMachineMaterializationRefV1,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/cli-common/plugins/errors';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
@@ -131,6 +132,7 @@ export type ContributedActionInvocationResult = Readonly<
         value: JsonValue | null;
         /** Present only for the host-private execution-origin request. */
         executionOrigin?: PluginMachineExecutionOriginV1;
+        executionMaterialization?: PluginMachineMaterializationRefV1;
     }
     | {
         status: 'unavailable' | 'invalid' | 'failed';
@@ -1053,6 +1055,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
     ): Promise<Readonly<{
         result: TResult;
         executionOrigin: PluginMachineExecutionOriginV1;
+        executionMaterialization?: PluginMachineMaterializationRefV1;
     }>> => {
         const signal = composeActionSignal(params.seed.signal, options?.signal);
         const binding = requireAdmittedTargetedOperationExecutionBinding(operation, params.seed,
@@ -1084,6 +1087,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         return Object.freeze({
             result: result.value as TResult,
             executionOrigin: result.executionOrigin,
+            ...(result.executionMaterialization ? { executionMaterialization: result.executionMaterialization } : {}),
         });
     };
 

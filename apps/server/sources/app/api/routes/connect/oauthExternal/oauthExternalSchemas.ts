@@ -77,6 +77,7 @@ export const oauthStateAttemptSchema = z.strictObject({
     })),
     githubAppManifestSetup: z.optional(z.strictObject({
         owner: ManagedGitHubAppOwnerV1Schema,
+        registrationId: z.optional(z.uuid()),
         authentication: mini.optional(GitHubAppManagementAuthenticationV1Schema),
     })),
     endpointUrl: z.optional(z.string().check(z.url())),

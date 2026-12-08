@@ -2,7 +2,7 @@ import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHo
 import { getReleaseRingCatalogEntry, PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { resolveUiConfig } from "@/app/api/uiConfig";
-import { DEFAULT_WEBAPP_URL, resolveEffectiveWebappBaseUrl } from "../../../../serverUrls/effectiveServerUrls";
+import { DEFAULT_WEBAPP_URL, resolveEffectiveWebappBaseUrl, resolveEffectiveWebappUrl } from "../../../../serverUrls/effectiveServerUrls";
 
 export function isProviderResetEnabled(env: NodeJS.ProcessEnv): boolean {
     return isServerFeatureEnabledForRequest("auth.recovery.providerReset", env);
@@ -157,7 +157,7 @@ export function resolveWebAppOAuthReturnUrlFromRequestHeaders(params: {
     return null;
 }
 
-export function resolveWebAppOAuthReturnUrlFromEnv(env: NodeJS.ProcessEnv, providerId: string): string {
+export function resolveConfiguredWebAppOAuthReturnUrlFromEnv(env: NodeJS.ProcessEnv, providerId: string): string | null {
     const normalizedProvider = providerId.toString().trim().toLowerCase();
     const encodedProvider = encodeURIComponent(normalizedProvider);
 
@@ -180,9 +180,9 @@ export function resolveWebAppOAuthReturnUrlFromEnv(env: NodeJS.ProcessEnv, provi
         if (normalized) return normalized;
     }
 
-    const base = resolveWebAppBaseUrlFromEnv(env).trim();
+    const base = resolveEffectiveWebappUrl(env);
+    if (!base) return null;
     const suffix = `/oauth/${encodedProvider}`;
-    if (!base) return `${DEFAULT_WEBAPP_URL}${suffix}`;
     let candidate: string;
     if (new RegExp(`${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\/?$`).test(base)) {
         candidate = base;
@@ -192,10 +192,12 @@ export function resolveWebAppOAuthReturnUrlFromEnv(env: NodeJS.ProcessEnv, provi
         candidate = `${base.replace(/\/+$/, "")}${suffix}`;
     }
 
-    const normalized = tryNormalizeSafeWebRedirectUrl(env, candidate);
-    if (normalized) return normalized;
+    return tryNormalizeSafeWebRedirectUrl(env, candidate);
+}
 
-    return `${DEFAULT_WEBAPP_URL}${suffix}`;
+export function resolveWebAppOAuthReturnUrlFromEnv(env: NodeJS.ProcessEnv, providerId: string): string {
+    return resolveConfiguredWebAppOAuthReturnUrlFromEnv(env, providerId)
+        ?? `${DEFAULT_WEBAPP_URL}/oauth/${encodeURIComponent(providerId.trim().toLowerCase())}`;
 }
 
 export function buildRedirectUrl(baseUrl: string, params: Record<string, string>): string {
