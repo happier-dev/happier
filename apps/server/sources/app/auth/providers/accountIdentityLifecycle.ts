@@ -8,6 +8,7 @@ import { fetchLinkedProvidersForAccounts } from '@/app/auth/providers/linkedProv
 import { buildUpdateAccountUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { buildAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { PreparedIdentityConnection } from './identityProviders/types';
 import { buildLinkedIdentityManagementProjectionInTx } from './accountLinkedIdentityManagement';
 import { isAccountIdentityEligibleForGenericPresentation } from '@/app/auth/methods/registry';
@@ -72,11 +73,13 @@ export interface IdentityLinkIntent {
 async function publishIdentityChanges(tx: Tx, accountIdsInput: readonly string[]): Promise<void> {
     const accountIds = [...new Set(accountIdsInput)].sort();
     if (accountIds.length === 0) return;
-    const accounts = await tx.account.findMany({
-        where: { id: { in: accountIds } },
+    const accountChunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 });
+    const accountRows = await Promise.all(accountChunks.map(ids => tx.account.findMany({
+        where: { id: { in: [...ids] } },
         select: { id: true, name: true, username: true, avatar: true },
         orderBy: { id: 'asc' },
-    });
+    })));
+    const accounts = accountRows.flat();
     if (accounts.length !== accountIds.length) throw new Error('account-not-found');
     const linkedProvidersByAccountId = await fetchLinkedProvidersForAccounts({
         tx,
