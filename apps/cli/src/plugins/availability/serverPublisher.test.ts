@@ -9,7 +9,9 @@ import {
 
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import * as persistence from '@/persistence';
+import { createDeferred } from '@/testkit/async/deferred';
 
+import { createDaemonPluginAvailabilityReporter } from './daemonReporter';
 import {
   createServerPluginAvailabilityPublisher,
   PluginAvailabilityReleaseContentConflictError,
@@ -60,6 +62,64 @@ describe('server plugin Availability publisher', () => {
     vi.mocked(axios.post).mockReset();
     vi.mocked(axios.isAxiosError).mockReset();
     vi.mocked(createDefaultPluginInstallationPublisherHeader).mockReset();
+  });
+
+  it('resends the latest full snapshot after a conflict even when it matches an earlier acknowledgement', async () => {
+    vi.mocked(createDefaultPluginInstallationPublisherHeader).mockResolvedValue(null);
+    const changedReportArrived = createDeferred();
+    const resumeChangedReport = createDeferred();
+    let homeRevision = 0;
+    let homeMaterializationIds: string[] = [];
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      expect(String(url)).toContain('/materializations/report');
+      const request = PluginAvailabilityMaterializationsReportActionInputV1Schema.parse(body);
+      const ids = request.snapshot.materializations.map(row => row.materializationId);
+      if (ids.includes('local-candidate')) {
+        changedReportArrived.resolve();
+        await resumeChangedReport.promise;
+      }
+      if (request.expectedRevision !== null && request.expectedRevision !== homeRevision) {
+        return { data: { revision: homeRevision, outcome: 'conflict' } };
+      }
+      homeMaterializationIds = ids;
+      return { data: { revision: ++homeRevision, outcome: 'replaced' } };
+    });
+    const reporter = createDaemonPluginAvailabilityReporter({
+      credentials: { token: 'account-token', encryption: null },
+      getHomeServerIdentityId: () => 'srv_availabilityPublisherFixture',
+      getMachineId: () => 'machine-publisher-fixture',
+    });
+    const initial = { revision: 1, releasePublications: [], materializations: [] };
+    await reporter.report(initial);
+    const changed = reporter.report({
+      ...initial,
+      revision: 2,
+      materializations: [{
+        materializationId: 'local-candidate',
+        pluginId: releaseInput.facts.ref.pluginId,
+        version: releaseInput.facts.ref.version,
+        sourceClass: 'registryPackage',
+        portableRelease: true,
+        archiveDigestSha256: releaseInput.facts.archiveDigestSha256,
+        uiArtifacts: [],
+        enabled: true,
+        trustState: 'trusted',
+        observedAt: 12,
+      }],
+    });
+    await Promise.race([changedReportArrived.promise, changed.then(() => {
+      throw new Error('The changed report settled before reaching Home');
+    })]);
+    homeRevision += 1;
+    homeMaterializationIds = ['another-accepted-body'];
+    const latest = reporter.report({ ...initial, revision: 3 });
+    resumeChangedReport.resolve();
+    await Promise.all([changed, latest]);
+
+    expect(homeMaterializationIds).toEqual([]);
+    expect(homeRevision).toBe(3);
+    await reporter.report({ ...initial, revision: 4 });
+    expect(axios.post).toHaveBeenCalledTimes(3);
   });
 
   it('keeps release publication, reporting and removal preflight live beyond the session-control cutoff', async () => {

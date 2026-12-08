@@ -111,9 +111,9 @@ export function createDaemonPluginAvailabilityReporter(params: Readonly<{
         return;
       }
 
-      // A conflict refreshes only this report seam's CAS token. If a newer
-      // local commit arrived while this request was in flight, resend that
-      // complete body rather than the superseded candidate.
+      // The new Home revision invalidates the previously acknowledged body.
+      // Resend the latest full body, even if it matches an earlier revision.
+      lastAcknowledgedBody = null;
       if (pendingLatest) {
         current = pendingLatest;
         pendingLatest = null;
