@@ -8,6 +8,11 @@ on:
         description: The channel's canonical terminal release status is complete or published
         value: ${{ jobs.release_status.outputs.release_complete }}
     inputs:
+      shared_desktop_prepared:
+        description: "Exact-source unsigned desktop candidates already prepared in this run"
+        required: false
+        default: false
+        type: boolean
       validation_profile:
         required: true
         type: string
@@ -709,7 +714,7 @@ jobs:
       source_ci_result: ${{ inputs.shared_ci_result }}
       deploy_web: false
       expo_action: ${{ needs.plan.outputs.deploy_ui_expo_action }}
-      desktop_mode: ${{ needs.plan.outputs.deploy_ui_desktop_mode }}
+      desktop_mode: ${{ inputs.shared_desktop_prepared && 'none' || needs.plan.outputs.deploy_ui_desktop_mode }}
       release_notes_id: ${{ inputs.release_notes_id }}
       resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
@@ -757,12 +762,35 @@ jobs:
       release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
+  finalize_ui:
+    name: Finalize and validate prepared desktop candidates
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && needs.plan.outputs.deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || needs.plan.outputs.publish_cli_binaries_needed != 'true') }}
+    needs: [plan, prepare_ui, publish_cli_binaries]
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/build-tauri.yml
+    secrets: inherit
+    with:
+      environment: ${{ inputs.environment }}
+      source_ref: ${{ needs.plan.outputs.source_sha }}
+      use_prepared: true
+      publish_release: false
+      candidate_cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
+      release_message: ${{ needs.plan.outputs.release_notes_github_markdown }}
+      release_notes_id: ${{ inputs.release_notes_id }}
+      resume_desktop_artifacts: ${{ needs.plan.outputs.resume_desktop_artifacts }}
+      resume_desktop_finalized_artifacts: ${{ needs.plan.outputs.resume_desktop_finalized_artifacts }}
+      resume_desktop_run_number: ${{ needs.plan.outputs.resume_desktop_run_number }}
+      resume_source_sha: ${{ needs.plan.outputs.resume_source_sha }}
+
   deploy_ui:
-    if: ${{ inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_requested == 'true' && (needs.plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
+    if: ${{ (needs.finalize_ui.result == 'success' || (needs.plan.outputs.deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && needs.plan.outputs.deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.outputs.deploy_ui_requested == 'true' && (needs.plan.outputs.deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
     needs:
       - plan
       - publish_cli_binaries
       - prepare_ui
+      - finalize_ui
       - verify_candidates
     permissions:
       packages: write
@@ -778,6 +806,7 @@ jobs:
       bump: none
       run_tests: false
       source_ci_result: ${{ inputs.shared_ci_result }}
+      publication_only: ${{ needs.finalize_ui.result == 'success' }}
       use_prepared: ${{ needs.prepare_ui.result == 'success' }}
       deploy_web: ${{ needs.plan.outputs.deploy_ui_web == 'true' }}
       expo_action: ${{ needs.plan.outputs.deploy_ui_expo_action == 'full' && 'ota' || needs.plan.outputs.deploy_ui_expo_action == 'ota' && 'ota' || 'none' }}

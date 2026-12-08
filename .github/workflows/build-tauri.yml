@@ -67,6 +67,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      publication_only:
+        description: "Consume desktop assets already finalized and setup-validated in this workflow run"
+        required: false
+        default: false
+        type: boolean
       preparation_only:
         description: "Build unsigned same-run candidates without finalizing or publishing"
         required: false
@@ -375,7 +380,7 @@ jobs:
 
   build:
     name: Build desktop candidate (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.use_prepared && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
+    if: ${{ !inputs.publication_only && !cancelled() && !inputs.use_prepared && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     needs: [resolve_source]
@@ -535,7 +540,7 @@ jobs:
 
   finalize:
     name: Finalize desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !inputs.publication_only && !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     needs: [resolve_source, build]
@@ -810,7 +815,7 @@ jobs:
 
   reuse_finalized:
     name: Restore finalized desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.reuse_needed == 'true' }}
+    if: ${{ !inputs.publication_only && !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.reuse_needed == 'true' }}
     needs: [resolve_source]
     runs-on: ubuntu-24.04
     # Reuse the desktop artifact-consumer budget; download retries alone can exceed 30 minutes.
@@ -860,7 +865,7 @@ jobs:
 
   prepare_assets:
     name: Prepare latest.json + publish assets
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && (inputs.publication_only || (!cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [resolve_source, finalize, reuse_finalized]
@@ -872,6 +877,7 @@ jobs:
       target_sha: ${{ needs.resolve_source.outputs.source_sha }}
     steps:
       - name: Checkout trusted workflow control bytes
+        if: ${{ !inputs.publication_only }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
@@ -880,14 +886,17 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
+        if: ${{ !inputs.publication_only }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
       - name: Install minisign
+        if: ${{ !inputs.publication_only }}
         uses: ./.github/actions/bootstrap-minisign
 
       - name: Download updater assets artifacts
+        if: ${{ !inputs.publication_only }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: tauri-updates-${{ inputs.environment }}-*
@@ -895,6 +904,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate latest.json
+        if: ${{ !inputs.publication_only }}
         env:
           GITHUB_RUN_NUMBER: ${{ needs.resolve_source.outputs.release_run_number }}
           REPO: ${{ env.UI_REPO }}
@@ -912,6 +922,7 @@ jobs:
             --publish-dir "dist/tauri/publish"
 
       - name: Verify latest.json updater signatures
+        if: ${{ !inputs.publication_only }}
         env:
           ENVIRONMENT: ${{ inputs.environment }}
         run: |
@@ -922,6 +933,7 @@ jobs:
             --artifacts-dir "dist/tauri/updates"
 
       - name: Upload publish assets artifact
+        if: ${{ !inputs.publication_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ui-desktop-assets-${{ inputs.environment }}
@@ -934,7 +946,7 @@ jobs:
     # publish. The release-validation registry decides whether it applies (a production desktop)
     # and which CLI it installs (the candidate, else the published channel CLI); otherwise it
     # reports the skip reason and succeeds without running.
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
+    if: ${{ !inputs.publication_only && !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && (needs.finalize.result == 'success' || (needs.resolve_source.outputs.finalize_needed == 'false' && needs.finalize.result == 'skipped')) && (needs.reuse_finalized.result == 'success' || (needs.resolve_source.outputs.reuse_needed == 'false' && needs.reuse_finalized.result == 'skipped')) }}
     needs: [resolve_source, finalize, reuse_finalized]
     # Linux desktop bundles ship for x86_64 only; hosted ubuntu runners are x86_64 with Docker.
     runs-on: ubuntu-24.04
@@ -1068,7 +1080,7 @@ jobs:
       clobber: true
 
   publish_stable_release:
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && needs.desktop_setup.result == 'success' && inputs.publish_release == true && inputs.environment == 'production' && needs.resolve_source.outputs.retry_version == '' }}
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && (inputs.publication_only || needs.desktop_setup.result == 'success') && inputs.publish_release == true && inputs.environment == 'production' && needs.resolve_source.outputs.retry_version == '' }}
     needs: [prepare_assets, resolve_source, desktop_setup]
     uses: ./.github/workflows/publish-ui-release.yml
     secrets: inherit
@@ -1112,16 +1124,8 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Enable trusted control Yarn
-        uses: ./.github/actions/enable-corepack-yarn
-
-      - name: Install artifact verifier dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: 'false'
-          npm_config_production: 'false'
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: '0'
+      - name: Install isolated artifact verifier dependencies
+        uses: ./.github/actions/install-signing-dependencies
 
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign

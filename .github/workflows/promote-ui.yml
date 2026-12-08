@@ -71,6 +71,11 @@ on:
           - build_and_publish
   workflow_call:
     inputs:
+      publication_only:
+        description: "Publish desktop assets finalized and setup-validated in this workflow run"
+        required: false
+        default: false
+        type: boolean
       source_ci_result:
         description: Exact-source canonical CI result admitted by the release owner
         required: false
@@ -737,6 +742,7 @@ jobs:
       source_ref: ${{ needs.apply_bump.outputs.release_sha }}
       preparation_only: ${{ inputs.preparation_only }}
       use_prepared: ${{ inputs.use_prepared }}
+      publication_only: ${{ inputs.publication_only }}
       publish_release: ${{ inputs.desktop_mode == 'build_and_publish' }}
       candidate_cli_version: ${{ inputs.candidate_cli_version }}
       release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
