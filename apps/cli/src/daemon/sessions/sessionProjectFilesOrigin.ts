@@ -51,6 +51,7 @@ export async function retainManagedGitCheckoutWorkspace(input: Readonly<{
   credentials: StoredCredentials;
   creation: SessionManagedCreationV1;
   checkoutPath: string;
+  repository: SessionManagedGitCheckoutV1['repository'];
   sessionCustody?: ProjectAccountSessionCustody;
   signal?: AbortSignal;
 }>) {
@@ -62,7 +63,8 @@ export async function retainManagedGitCheckoutWorkspace(input: Readonly<{
   let workspace: SessionManagedGitCheckoutV1['targetWorkspace'] | undefined;
   const result = await mutate(snapshot => {
     const target = materializeWorkspaceRefForManagedRoot(snapshot.workspaceRefs, { serverId, managedId,
-      controller, rootPath: input.checkoutPath, nowMs: Date.now(), createId: randomUUID });
+      controller, rootPath: input.checkoutPath, repositoryIdentity: input.repository,
+      nowMs: Date.now(), createId: randomUUID });
     workspace = workspaceAddressFromRefV2(target.workspaceRef);
     return { ...snapshot, workspaceRefs: target.workspaceRefs };
   }, input.signal);

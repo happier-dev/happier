@@ -117,7 +117,7 @@ export function materializeWorkspaceRefForManagedRoot(
         parentWorkspace?: WorkspaceAddressV2;
         nowMs: number;
         createId: () => string;
-    }>,
+    }> & Pick<WorkspaceProjectFactsV1, 'repositoryIdentity'>,
 ): Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; workspaceRef: ManagedWorkspaceRefV2; created: boolean }> {
     const serverId = input.serverId.trim();
     const managedId = input.managedId.trim();
@@ -128,8 +128,15 @@ export function materializeWorkspaceRefForManagedRoot(
         throw Object.assign(new Error('Workspace scope has multiple Account identities'), { code: 'workspace_ref_ambiguous' });
     }
     if (resolution.kind === 'invalid') throw Object.assign(new Error(resolution.reason), { code: 'workspace_ref_invalid' });
+    const repositoryIdentity = input.repositoryIdentity;
     if (resolution.kind === 'resolved' && isManagedWorkspaceRefV2(resolution.ref)) {
-        return { workspaceRefs, workspaceRef: resolution.ref, created: false };
+        const existing = resolution.ref;
+        if (!repositoryIdentity || existing.repositoryIdentity) {
+            return { workspaceRefs, workspaceRef: existing, created: false };
+        }
+        const workspaceRef = ManagedWorkspaceRefV2WriteSchema.parse({ ...existing, repositoryIdentity });
+        const next = workspaceRefs.map(ref => ref === existing ? workspaceRef : ref);
+        return { workspaceRefs: Object.freeze(next), workspaceRef, created: false };
     }
     const id = input.createId();
     let projectKey = id;
@@ -141,6 +148,7 @@ export function materializeWorkspaceRefForManagedRoot(
         projectKey = parent.ref.projectKey ?? parent.ref.id;
     }
     const workspaceRef = ManagedWorkspaceRefV2WriteSchema.parse({ id, serverId, v: 2, kind: 'managed',
-        managedId, controller, rootPath, projectKey, createdAtMs: input.nowMs });
+        managedId, controller, rootPath, projectKey, createdAtMs: input.nowMs,
+        ...(repositoryIdentity ? { repositoryIdentity } : {}) });
     return { workspaceRefs: Object.freeze([...workspaceRefs, workspaceRef]), workspaceRef, created: true };
 }

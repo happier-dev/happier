@@ -8,7 +8,7 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin, withSessionProjectFilesOrigin,
   retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from './sessionProjectFilesOrigin';
@@ -60,19 +60,38 @@ function createHome() {
 }
 
 describe('native copied Project files retained by the existing Session recipe owner', () => {
-  it('retains the exact native Git checkout path and target address in private Session metadata', async () => {
+  it.each(['new', 'legacy'] as const)('retains the exact native Git checkout and repository for a %s ref', async (refKind) => {
     const serverId = 'srv_native_git';
     await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: 'https://native-git.invalid' });
     const raw = createHome();
-    const rows: unknown[] = [];
-    vi.mocked(axios.post).mockImplementation(createProjectAccountRowsHttpBoundary(rows));
     const creation = { homeId: serverId, managedId: 'native-resource',
       controller: { machineId: 'controller', installationId: 'installation' } };
+    const checkoutPath = '/guest/workspaces/session-1';
+    const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/project' };
+    const legacy = { v: 2 as const, kind: 'managed' as const, serverId, id: 'legacy-checkout',
+      managedId: creation.managedId, controller: creation.controller, rootPath: checkoutPath, createdAtMs: 1 };
+    const rows: unknown[] = refKind === 'legacy' ? [createPlainProjectAccountRefRow(legacy)] : [];
+    let writes = 0;
+    vi.mocked(axios.post).mockImplementation(createProjectAccountRowsHttpBoundary(rows, {
+      beforeMutation: request => { writes += request.mutations.length; },
+    }));
     try {
-      const targetWorkspace = await retainManagedGitCheckoutWorkspace({ credentials, creation,
-        checkoutPath: '/guest/workspaces/session-1' });
-      const checkout = { repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/project' },
-        targetWorkspace, checkoutPath: '/guest/workspaces/session-1' };
+      const admission = { credentials, creation, checkoutPath, repository };
+      const targetWorkspace = await retainManagedGitCheckoutWorkspace(admission);
+      const checkout = { repository, targetWorkspace, checkoutPath };
+      const workspaceRows = rows.filter(row => (row as { key?: { kind?: string } }).key?.kind === 'workspace-ref');
+      expect(workspaceRows).toEqual([
+        expect.objectContaining({ key: { kind: 'workspace-ref', serverId, id: targetWorkspace.workspaceId },
+          content: expect.objectContaining({ v: expect.objectContaining({
+            value: expect.objectContaining({ repositoryIdentity: repository }),
+          }) }) }),
+      ]);
+      if (refKind === 'legacy') expect(targetWorkspace.workspaceId).toBe(legacy.id);
+      // A new ref also initializes the Account relationship graph.
+      const firstAcceptanceWrites = refKind === 'new' ? 2 : 1;
+      expect(writes).toBe(firstAcceptanceWrites);
+      expect(await retainManagedGitCheckoutWorkspace(admission)).toEqual(targetWorkspace);
+      expect(writes).toBe(firstAcceptanceWrites);
       const retained = await persistSessionManagedGitCheckout({ credentials, sessionId: 'same-session', checkout });
       expect(retained.checkout).toEqual(checkout);
       expect(retained.snapshot.ownerMetadata).toMatchObject({ system: { sessionCreationCorrespondenceV1: {

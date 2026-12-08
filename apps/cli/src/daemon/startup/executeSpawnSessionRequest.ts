@@ -1819,7 +1819,7 @@ export async function executeSpawnSessionRequest(
                         if (repository) {
                             const bootstrap = requesterRuntime?.bootstrap;
                             const targetWorkspace = await retainManagedGitCheckoutWorkspace({ credentials: params.credentials,
-                                creation: committedRecipe.managedCreation, checkoutPath: sessionTargetGitCheckoutPath,
+                                creation: committedRecipe.managedCreation, checkoutPath: sessionTargetGitCheckoutPath, repository,
                                 ...(bootstrap ? { sessionCustody: {
                                     accountId: bootstrap.attribution.accountId,
                                     serverId: bootstrap.homeServerIdentityId ?? bootstrap.attribution.serverId,
