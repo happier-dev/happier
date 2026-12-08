@@ -375,7 +375,8 @@ export async function startApi(params: Readonly<{
     enableContentTypeParsers(app);
     await enableApiCompression(app);
     app.register(import('@fastify/cors'), createApiCorsOptions(process.env));
-    app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
+    // Install the limiter's onRoute hook before registering API routes.
+    await app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
 
     enableOptionalStatics(app);
 
