@@ -154,8 +154,47 @@ export async function admitMachineMaintenanceForMachineInTx(
     };
 }
 
+const CONSUMED_OCCURRENCE_KEY_PREFIX = 'machine.maintenance.consumed.v1:';
+const consumedOccurrencePrefix = (accountId: string) => `${CONSUMED_OCCURRENCE_KEY_PREFIX}${accountId}:`;
+const consumedOccurrenceKey = (accountId: string, machineId: string) => `${consumedOccurrencePrefix(accountId)}${machineId}`;
+
+/** Reads the persisted maintenance window occurrence start dates already consumed for a Machine. */
+export async function readConsumedMaintenanceOccurrencesInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; machineId: string }>,
+): Promise<readonly string[]> {
+    const row = await tx.simpleCache.findUnique({
+        where: { key: consumedOccurrenceKey(input.accountId, input.machineId) },
+        select: { value: true },
+    });
+    if (!row) return [];
+    try {
+        const parsed: unknown = JSON.parse(row.value);
+        return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+/** Records a consumed maintenance window occurrence start date so the same occurrence cannot fire twice. */
+export async function recordConsumedMaintenanceOccurrenceInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; machineId: string; occurrenceStartDate: string }>,
+): Promise<void> {
+    const existing = await readConsumedMaintenanceOccurrencesInTx(tx, input);
+    if (existing.includes(input.occurrenceStartDate)) return;
+    const next = [...existing, input.occurrenceStartDate].slice(-32);
+    const key = consumedOccurrenceKey(input.accountId, input.machineId);
+    const value = JSON.stringify(next);
+    await tx.simpleCache.upsert({
+        where: { key },
+        create: { key, value },
+        update: { value },
+    });
+}
+
 /**
- * Clears persisted maintenance policies for all Machines owned by an Account during erasure.
+ * Clears persisted maintenance policies and consumed occurrence markers for all Machines owned by an Account during erasure.
  */
 export async function eraseMachineMaintenancePoliciesForAccountInTx(
     tx: Tx,
@@ -164,5 +203,8 @@ export async function eraseMachineMaintenancePoliciesForAccountInTx(
     await tx.machine.updateMany({
         where: { accountId },
         data: { maintenancePolicyV1: Prisma.DbNull },
+    });
+    await tx.simpleCache.deleteMany({
+        where: { key: { startsWith: consumedOccurrencePrefix(accountId) } },
     });
 }

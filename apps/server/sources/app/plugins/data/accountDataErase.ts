@@ -19,6 +19,8 @@ import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountE
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
+import { eraseMachineMaintenancePoliciesForAccountInTx } from '@/app/machines/machineMaintenancePolicy';
+import { eraseManagedServerRepairCredentialsInTx } from '@/app/machines/repairCredential';
 import { readMachineAccessKeySessionBindingsByMachineInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
 import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx, readMachineAccessGrantsForAccountErasureInTx } from "@/app/machines/machineAccessEffects";
@@ -1106,6 +1108,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const removedMachineGrants = await tx.machineGrant.deleteMany({ where: { OR: [
             { accountId: input.accountId }, { createdByAccountId: input.accountId },
         ] } });
+        await eraseManagedServerRepairCredentialsInTx(tx, input.accountId);
+        await eraseMachineMaintenancePoliciesForAccountInTx(tx, input.accountId);
         await tx.machine.deleteMany({ where: { accountId: input.accountId } });
         await applyMachineAccessImpactsInTx(tx, {
             impacts: machineAccessImpacts.values(),

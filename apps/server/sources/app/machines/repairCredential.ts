@@ -4,10 +4,15 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeMachineRepairSetupReceiptDigestV1, type MachineRepairSetupReceiptV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
-import { encryptString } from '@/modules/encrypt';
+import { decryptString, encryptString } from '@/modules/encrypt';
 import type { Tx } from '@/storage/inTx';
 import { hasManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { repairSetupStatusForMachine } from './repairCredentialState';
+
+function formatRepairTrustedHostKey(address: string, port: number | null, hostKey: string): string {
+    const host = port && port !== 22 ? `[${address}]:${port}` : address;
+    return `${host} ${hostKey}`;
+}
 
 /** Enrollment prepares a dedicated identity; only a signed setup receipt may activate its target. */
 export async function readOrCreateRepairPublicKeyInTx(tx: Tx, machineId: string): Promise<string | undefined> {
@@ -46,4 +51,131 @@ export async function activateRepairCredentialInTx(tx: Tx, accountId: string,
     }, data: { installationId: receipt.installationId, address: receipt.address, port: receipt.port,
         hostKey: receipt.hostKey, activatedAt: new Date() } });
     return updated.count === 1 ? 'activated' : 'refused';
+}
+
+export type RotateRepairCredentialResult =
+    | Readonly<{ ok: true; publicKey: string }>
+    | Readonly<{ ok: false; error: 'machine_unavailable' | 'repair_not_enrolled' }>;
+
+/** Replaces the dedicated repair identity and clears activation until a new signed receipt lands. */
+export async function rotateRepairCredentialInTx(
+    tx: Tx,
+    accountId: string,
+    machineId: string,
+): Promise<RotateRepairCredentialResult> {
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: { accountId: true, revokedAt: true, replacedByMachineId: true },
+    });
+    if (!machine || machine.accountId !== accountId || machine.revokedAt !== null || machine.replacedByMachineId !== null) {
+        return { ok: false, error: 'machine_unavailable' };
+    }
+    if (!await hasManagedServerEnrollmentInTx(tx, accountId, machineId)) {
+        return { ok: false, error: 'repair_not_enrolled' };
+    }
+    const pair = createManagedBootstrapSshKeyPair({ randomBytes });
+    const encryptedPrivateKey = encryptString(['machine-repair', machineId], pair.privateKey);
+    await tx.machineRepairCredential.upsert({
+        where: { machineId },
+        create: { machineId, publicKey: pair.publicKey, encryptedPrivateKey },
+        update: {
+            publicKey: pair.publicKey,
+            encryptedPrivateKey,
+            installationId: null,
+            address: null,
+            port: null,
+            hostKey: null,
+            activatedAt: null,
+        },
+    });
+    return { ok: true, publicKey: pair.publicKey };
+}
+
+export type RevokeRepairCredentialResult =
+    | Readonly<{ ok: true; revoked: boolean }>
+    | Readonly<{ ok: false; error: 'machine_unavailable' }>;
+
+/** Idempotently deletes the dedicated repair credential for an owned Machine. */
+export async function revokeRepairCredentialInTx(
+    tx: Tx,
+    accountId: string,
+    machineId: string,
+): Promise<RevokeRepairCredentialResult> {
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: { accountId: true },
+    });
+    if (!machine || machine.accountId !== accountId) {
+        return { ok: false, error: 'machine_unavailable' };
+    }
+    const deleted = await tx.machineRepairCredential.deleteMany({
+        where: { machineId, machine: { accountId } },
+    });
+    return { ok: true, revoked: deleted.count > 0 };
+}
+
+/** Deletes all MachineRepairCredential rows for Machines owned by an Account during erasure. */
+export async function eraseManagedServerRepairCredentialsInTx(
+    tx: Tx,
+    accountId: string,
+): Promise<number> {
+    const deleted = await tx.machineRepairCredential.deleteMany({
+        where: { machine: { accountId } },
+    });
+    return deleted.count;
+}
+
+export type OpenedRepairCredentialResult =
+    | Readonly<{
+        ok: true;
+        address: string;
+        port?: number;
+        privateKey: string;
+        trustedHostKey: string;
+    }>
+    | Readonly<{ ok: false; error: 'machine_unavailable' | 'repair_not_enrolled' | 'repair_credential_not_ready' }>;
+
+/** Opens the sealed repair credential only when the current installation has activated its target and pin. */
+export async function openActiveRepairCredentialInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; machineId: string }>,
+): Promise<OpenedRepairCredentialResult> {
+    const machine = await tx.machine.findUnique({
+        where: { id: input.machineId },
+        select: {
+            accountId: true,
+            installationId: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+            repairCredential: {
+                select: {
+                    installationId: true,
+                    encryptedPrivateKey: true,
+                    address: true,
+                    port: true,
+                    hostKey: true,
+                    activatedAt: true,
+                },
+            },
+        },
+    });
+    if (!machine || machine.accountId !== input.accountId || machine.revokedAt !== null || machine.replacedByMachineId !== null) {
+        return { ok: false, error: 'machine_unavailable' };
+    }
+    if (!await hasManagedServerEnrollmentInTx(tx, input.accountId, input.machineId)) {
+        return { ok: false, error: 'repair_not_enrolled' };
+    }
+    const credential = machine.repairCredential;
+    if (!credential || repairSetupStatusForMachine(credential, machine.installationId) !== 'ready'
+        || !credential.address || !credential.hostKey) {
+        return { ok: false, error: 'repair_credential_not_ready' };
+    }
+    const privateKey = decryptString(['machine-repair', input.machineId], credential.encryptedPrivateKey);
+    return {
+        ok: true,
+        address: credential.address,
+        ...(credential.port !== null ? { port: credential.port } : {}),
+        privateKey,
+        trustedHostKey: formatRepairTrustedHostKey(credential.address, credential.port, credential.hostKey),
+    };
 }

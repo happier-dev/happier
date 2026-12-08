@@ -1,9 +1,17 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { runOpenSshRemoteCommand } from '../../ssh/openSshRunner.js';
 import { runServerRepairReboot } from './serverRepairTransport.js';
 
-vi.mock('../../ssh/openSshRunner.js', () => ({ runOpenSshRemoteCommand: vi.fn() }));
+vi.mock('node:fs/promises', async (original) => ({
+  ...await original<typeof import('node:fs/promises')>(),
+  rm: vi.fn((await original<typeof import('node:fs/promises')>()).rm),
+}));
+vi.mock('../../ssh/openSshRunner.js', async (original) => ({
+  ...await original<typeof import('../../ssh/openSshRunner.js')>(),
+  runOpenSshRemoteCommand: vi.fn(),
+}));
 const ssh = vi.mocked(runOpenSshRemoteCommand);
 const trustedHostKey = 'host.example ssh-ed25519 Zml4dHVyZS1ob3N0LWtleQ==';
 
@@ -46,6 +54,23 @@ it('removes the repair credential when SSH refuses the connection', async () => 
     .rejects.toThrow('SSH refused the connection');
   await expect(readFile(keyPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(readFile(knownHostsPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('retains the confirmed reboot when removing the staging directory fails', async () => {
+  let directory = '';
+  ssh.mockImplementation(async request => {
+    if (request.auth.mode !== 'keyFile') throw new Error('Expected key-file authentication');
+    directory = dirname(request.auth.privateKeyPath);
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  vi.mocked(rm).mockRejectedValueOnce(new Error('Private staging path could not be removed'));
+
+  try {
+    await expect(runServerRepairReboot({ address: 'host.example', privateKey: 'fixture-private-key', trustedHostKey }))
+      .resolves.toEqual({ kind: 'dispatched', cleanupFailure: 'repair_key_cleanup_failed' });
+  } finally {
+    if (directory) await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it('refuses a pin for another host before opening SSH', async () => {

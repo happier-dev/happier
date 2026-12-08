@@ -39,6 +39,7 @@ export {
 export { normalizeRemoteBootstrapCliJsonResult, readRemoteBootstrapAuthStatusRefusal } from './executors/remoteEnrollMachineFlowExecutor.js';
 export { installRemoteFirstPartyComponentPayload } from './kinds/remoteFirstPartyPayloadInstaller.js';
 export { createOpenSshRemoteCliTransport } from './ssh/openSshRemoteCliTransport.js';
+export { runServerRepairReboot } from './ssh/serverRepairTransport.js';
 export { sshCommandError, sshCommandFailure } from './ssh/sshCommandFailure.js';
 export { materializeSshIdentityPrivateKeyToTempFile } from './ssh/materializeSshIdentityPrivateKeyToTempFile.js';
 export {

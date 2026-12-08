@@ -1,8 +1,9 @@
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runOpenSshRemoteCommand } from '../../ssh/openSshRunner.js';
+import { OpenSshExecutionError, runOpenSshRemoteCommand } from '../../ssh/openSshRunner.js';
 import { parseSshKnownHostLine } from '../kinds/sshKnownHostLine.js';
+import { sshCommandFailure } from './sshCommandFailure.js';
 
 /** Use the daemon-observed host key and the dedicated repair identity for one reboot. */
 export async function runServerRepairReboot(input: Readonly<{
@@ -11,7 +12,7 @@ export async function runServerRepairReboot(input: Readonly<{
   privateKey: string;
   trustedHostKey: string;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<Readonly<{ kind: 'dispatched'; cleanupFailure?: 'repair_key_cleanup_failed' }>> {
   const host = input.port && input.port !== 22 ? `[${input.address}]:${input.port}` : input.address;
   let trusted: ReturnType<typeof parseSshKnownHostLine>;
   try { trusted = parseSshKnownHostLine(input.trustedHostKey); }
@@ -29,6 +30,7 @@ export async function runServerRepairReboot(input: Readonly<{
   const keyPath = join(root, 'identity');
   const knownHostsPath = join(root, 'known_hosts');
   let dispatchError: unknown;
+  let cleanupFailure: 'repair_key_cleanup_failed' | undefined;
   try {
     await writeFile(keyPath, input.privateKey, { mode: 0o600 });
     await chmod(keyPath, 0o600);
@@ -43,13 +45,16 @@ export async function runServerRepairReboot(input: Readonly<{
       includeStdoutInError: false,
     });
   } catch (error) {
-    dispatchError = error;
-    throw error;
+    dispatchError = error instanceof OpenSshExecutionError && error.code === 'command_failed'
+      ? sshCommandFailure(error)
+      : error;
+    throw dispatchError;
   } finally {
     try { await rm(root, { recursive: true, force: true }); }
-    catch (cleanupError) {
-      if (dispatchError === undefined) throw cleanupError;
-      if (dispatchError instanceof Error) Object.defineProperty(dispatchError, 'cleanupError', { value: cleanupError });
+    catch {
+      cleanupFailure = 'repair_key_cleanup_failed';
+      if (dispatchError instanceof Error) Object.defineProperty(dispatchError, 'cleanupFailure', { value: cleanupFailure });
     }
   }
+  return cleanupFailure ? { kind: 'dispatched', cleanupFailure } : { kind: 'dispatched' };
 }

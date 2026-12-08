@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { runServerRepairReboot } from './serverRepairTransport.js';
 
@@ -35,4 +36,24 @@ it('gives OpenSSH only the daemon pin and repair identity, independent of host c
   const configOption = args?.indexOf('-F') ?? -1;
   expect(configOption).toBeGreaterThanOrEqual(0);
   expect(args?.[configOption + 1]).toBe('none');
+});
+
+it('preserves a changed host key as a typed refusal and drops the native diagnostic', async () => {
+  const child = Object.assign(new EventEmitter(), { stderr: new PassThrough() });
+  const nativeDiagnostic = 'REMOTE HOST IDENTIFICATION HAS CHANGED! Offending key for private.example';
+  spawn.mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      child.stderr.write(nativeDiagnostic);
+      child.emit('close', 255, null);
+    });
+    return child;
+  });
+
+  const result = runServerRepairReboot({
+    address: 'repair.example.test',
+    privateKey: 'fixture-private-key',
+    trustedHostKey: 'repair.example.test ssh-ed25519 Zml4dHVyZS1ob3N0LWtleQ==',
+  });
+  await expect(result).rejects.toMatchObject({ code: 'ssh_host_key_changed' });
+  await expect(result).rejects.not.toThrow(nativeDiagnostic);
 });
