@@ -73,6 +73,7 @@ export async function readVoiceDayCorrections(
         for (;;) {
             const after = cursor ? sql.sql`WHERE (${createdAt}, v.${id('id')}) > (${timestamp(cursor.createdAt)}, ${cursor.id})`
                 : sql.empty;
+            // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- Fetch bounded keyset pages for each batch of uncovered Account days.
             const rows = await tx.$queryRaw<VoicePayloadRow[]>(sql.sql`
                 WITH uncoveredDays AS (${sql.join(dateRanges, ' UNION ALL ')})
                 SELECT v.${id('id')}, v.${id('accountId')}, d.${id('dayKey')}, ${createdAt},
