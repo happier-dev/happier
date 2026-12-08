@@ -628,6 +628,67 @@ test('scoped coherence is admitted below the full floor using the maximum exact 
   assert.equal(row.coherenceScope, 'scoped');
 });
 
+test('pooled coherence compares concurrent isolated worktrees with the same verdicts as serial runs',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { repo, write, commitOnly, git } = await checkout(t);
+    const { withExactGateWorktree } = await import('./commitPackageTypecheck.mjs');
+    const { requestAdmissionSample } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+    const base = git('rev-parse', 'HEAD').trim();
+    await write('producer.ts', 'export const original = "broken";\n');
+    const broken = commitOnly('producer.ts');
+    await write('producer.ts', 'export const original = 2;\n');
+    const valid = commitOnly('producer.ts');
+    const native = await installNativeAdmissionControllerFixture(t, repo);
+    const root = native.admissionRoot;
+    const machine = (await readFile('/etc/machine-id', 'utf8')).trim();
+    const floor = resolveHeavyweightMemoryFloorKiB(COMMIT_TYPE_COHERENCE_ADMISSION_CLASS);
+    const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: floor * 2, totalMemoryKiB: floor * 2 }),
+      readCpuCapacity: () => 128, admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const pool = join(repo, 'pool');
+    const entry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
+    const compile = (worktree, tree, env) => new Promise((resolve, reject) => {
+      const script = `import { checkCommitTypeCoherence } from ${JSON.stringify(entry)};
+        const { fresh, unowned } = checkCommitTypeCoherence(${JSON.stringify({ repo: worktree, base, tree })});
+        console.log(JSON.stringify({ fresh: fresh.map(({file,line,code}) => ({file,line,code})), unowned }));`;
+      const child = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-e', script],
+        { cwd: worktree, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '', stderr = '';
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.once('error', reject);
+      child.once('close', status => {
+        if (status !== 0) { reject(new Error(`fixture coherence exited ${status}: ${stderr}`)); return; }
+        try { resolve(JSON.parse(stdout)); } catch (error) { reject(error); }
+      });
+    });
+    const options = { root, className: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB: floor, machine,
+      repoDir: repo, cacheBaseDir: root, env: { ...native.env, HAPPIER_DEV_TARGET_EXECUTION: '' } };
+    const serial = await runAdmittedTask(options, async env =>
+      [await compile(repo, broken, env), await compile(repo, valid, env)]);
+    assert.equal(serial[0].fresh[0].code, 2322);
+    assert.deepEqual(serial[1].fresh, []);
+    const ready = Promise.withResolvers();
+    const worktrees = new Set();
+    const run = tree => withExactGateWorktree(pool, async (state, slot) => {
+      const worktree = join(state, 'worktree');
+      execFileSync('git', ['clone', '--quiet', '--shared', repo, worktree]);
+      return await runAdmittedTask({ ...options, repoDir: worktree,
+        env: { ...options.env, HAPPIER_COMMIT_COHERENCE_SLOT: String(slot) } }, async env => {
+        worktrees.add(worktree);
+        if (worktrees.size === 2) ready.resolve();
+        await ready.promise;
+        assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+        assert.equal(Number(env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB), floor);
+        return await compile(worktree, tree, env);
+      });
+    });
+    assert.deepEqual(await Promise.all([run(broken), run(valid)]), serial);
+    assert.equal(worktrees.size, 2);
+  });
+
 test('full coherence transfers both unpublished trees and rejects a verdict for another candidate', async t => {
   const { repo, write, git } = await checkout(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-worker-coherence-'));

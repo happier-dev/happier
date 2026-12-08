@@ -11,7 +11,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -195,11 +195,24 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   treeIds = [], selectedFiles = [], commandArgs = process.argv,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
-  // Acquire the host-global coherence lease jointly with memory. A queued
+  // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
     || (className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_COMPILE === '1');
-  const coherenceLocks = coherence ? [{ path: resolve(root, 'commit-type-coherence.lock') }] : [];
+  const coherenceSlot = Number(env.HAPPIER_COMMIT_COHERENCE_SLOT || 1);
+  if (coherence && (!Number.isSafeInteger(coherenceSlot) || coherenceSlot < 1
+    || coherenceSlot > COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS)) {
+    throw Object.assign(new Error('Coherence requires an exact worker pool slot'),
+      { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
+  }
+  // Slot one retains the incumbent lease path while older worker turns drain.
+  const coherenceLocks = coherence ? [{ path: resolve(root,
+    coherenceSlot === 1 ? 'commit-type-coherence.lock' : `commit-type-coherence-${coherenceSlot}.lock`) }] : [];
+  const resourceClass = coherence ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : className;
+  if (resourceClass !== className) {
+    floorKiB = Math.max(floorKiB ?? 0, HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
+    cpuCost = resolveAdmissionCpuCost(resourceClass);
+  }
   locks = [...coherenceLocks, ...locks];
   const cancellation = new AbortController();
   const onExternalAbort = () => cancellation.abort(signal.reason);
@@ -299,7 +312,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ? Math.min(now, gateArrival) : now;
     const autoHostMemoryFloorKiB = Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
     const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
-    const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass: className, floorKiB,
+    const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass, floorKiB,
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
       ...(className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_WRITER_PRIORITY === '1' ? { commitWriterPriority: true } : {}),
@@ -434,13 +447,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
             const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
             const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-            const compilerScope = ownsWorkerScope && isTypeScriptCompilationClass(className)
-              ? await limitWorkerCompilerScope(className, { env: acquiredEnv, machine, signal: cancellation.signal })
+            const compilerScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+              ? await limitWorkerCompilerScope(resourceClass, { env: acquiredEnv, machine, signal: cancellation.signal })
               : null;
             if (ownsWorkerScope) {
               const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();
               // Size the heap only under a real cgroup ceiling; a class envelope alone is a reservation.
-              const heapMiB = Number.isFinite(jobScope?.bytes) && resolveNodeOldSpaceMiB(className, jobScope.bytes);
+              const heapMiB = Number.isFinite(jobScope?.bytes) && resolveNodeOldSpaceMiB(resourceClass, jobScope.bytes);
               if (heapMiB > 0) {
                 // The final singleton NODE_OPTIONS value wins, including over
                 // an inherited heap flag. Keep other caller options intact.

@@ -19,6 +19,7 @@ import { createAdmissionBroker, readAdmissionMemorySample } from './admission_br
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
 import * as admissionClient from './admission_client.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
 
 // Finite cutover coverage consumes an explicitly selected pre-broker producer.
 // Remove with the old admitted cohort; never reinterpret the current checkout
@@ -143,10 +144,14 @@ test('compile-bearing gate preparation admits its nested coherence phase with on
     await broker.start();
     t.after(() => broker.close());
     const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
-      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '1' },
+      machine: 'fixture', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_GATE_COMPILE: '1', HAPPIER_COMMIT_COHERENCE_SLOT: '2' },
       repoDir: fixture.root };
     await admissionClient.runAdmittedTask(options, async env => {
       const slot = env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
+      await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
+        requireInherited: true, env: { ...env, HAPPIER_COMMIT_COHERENCE_SLOT: '3' } },
+      async () => assert.fail('a different slot must not authenticate with this lease')),
+      { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
       assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
         requireInherited: true, env }, async nestedEnv => {
         assert.equal(nestedEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, slot);
@@ -179,6 +184,64 @@ test('non-compiling gate preparation holds no coherence lease and cannot admit a
     await assert.rejects(admissionClient.runAdmittedTask({ ...options, className: 'gate-type-coherence',
       requireInherited: true }, async () => assert.fail('unadmitted compiler ran')),
     { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
+  });
+
+test('coherence slots admit two isolated worktrees and queue a third until host memory releases',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const floor = HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB;
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: floor * 2, totalMemoryKiB: floor * 2 }),
+      readCpuCapacity: () => 128 });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root: fixture.native.admissionRoot, className: 'gate-type-coherence', floorKiB: 1,
+      machine: 'fixture', repoDir: fixture.root };
+    const entered = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+    const release = [Promise.withResolvers(), Promise.withResolvers()];
+    const worktrees = new Set();
+    const launch = (index, slot) => admissionClient.runAdmittedTask({ ...options,
+      env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_COHERENCE_SLOT: String(slot) } }, async env => {
+      const worktree = join(fixture.root, `slot-${slot}`, 'worktree');
+      assert.ok(!worktrees.has(worktree), 'live jobs cannot share a slot worktree');
+      worktrees.add(worktree);
+      entered[index].resolve(env);
+      if (index < 2) await release[index].promise;
+      worktrees.delete(worktree);
+      return slot;
+    });
+    const first = launch(0, 1);
+    const second = launch(1, 2);
+    // Observe the broker's queue directly: this also makes the pre-fix failure settle without a timer.
+    const { watchAdmissionSamples } = admissionClient;
+    const stop = new AbortController();
+    const watch = watchAdmissionSamples(fixture.native.admissionRoot, { signal: stop.signal });
+    let third;
+    try {
+      await entered[0].promise;
+      let decision;
+      for await (const sample of watch) {
+        if (sample.activeCount === 2 || sample.waitingCount === 1) { decision = sample; break; }
+      }
+      // Both callbacks must enter while neither one has released its lease.
+      assert.equal(decision.activeCount, 2, 'a second slot must not queue behind a singleton lock');
+      await entered[1].promise;
+      third = launch(2, 3);
+      for await (const sample of watch) {
+        if (sample.waitingCount === 1) break;
+      }
+      assert.equal(worktrees.size, 2);
+      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 2);
+      release[0].resolve();
+      await entered[2].promise;
+      assert.equal(await third, 3);
+    } finally {
+      release.forEach(item => item.resolve());
+      await Promise.allSettled([first, second, third]);
+      stop.abort();
+      await watch.return();
+    }
   });
 
 test('a Node payload in the jobs slice skips the launcher reentry while retaining process custody',

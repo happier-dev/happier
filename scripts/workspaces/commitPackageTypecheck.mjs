@@ -42,7 +42,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -88,7 +88,6 @@ function exactWorkerTurnRef(ref, lane) {
 
 const acceptsExactWorkerRef = (ref, lane) => ref === `rolling-${lane}` || exactWorkerTurnRef(ref, lane);
 
-const EXACT_GATE_WORKTREE_SLOTS = 4;
 const COHERENCE_CHECKER = 'scripts/workspaces/checkCommitTypeCoherence.mjs';
 export const COMMIT_COHERENCE_RESULT = 'HAPPIER_COMMIT_COHERENCE ';
 const COHERENCE_TOOL_PATHS = ['apps/ui/scripts/uiTypedRoutesDeclaration.mjs'];
@@ -2508,7 +2507,7 @@ export async function withExactGateWorktree(state, run) {
   const slots = Array.from({ length: EXACT_GATE_WORKTREE_SLOTS }, (_, index) => {
     const dir = index === 0 ? state : join(state, `slot-${index + 1}`);
     const lockPath = join(state, index === 0 ? 'worktree.lock' : `worktree-${index + 1}.lock`);
-    return { dir, lockPath };
+    return { dir, lockPath, slot: index + 1 };
   });
   const lockNames = new Set(slots.map(slot => basename(slot.lockPath)));
   const observer = createFileChangeObserver([state], {
@@ -2518,9 +2517,9 @@ export async function withExactGateWorktree(state, run) {
   const available = () => slots.filter(({ lockPath }) => !isWorkspaceBundleLockActive(lockPath));
   try {
     for (;;) {
-      for (const { dir, lockPath } of available()) {
+      for (const { dir, lockPath, slot } of available()) {
         try {
-          return await withWorkspaceBundleLock(() => run(dir), { lockPath, timeoutMs: null, wait: false });
+          return await withWorkspaceBundleLock(() => run(dir, slot), { lockPath, timeoutMs: null, wait: false });
         } catch (error) {
           if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
         }
@@ -2563,7 +2562,7 @@ export async function workerPrepareCommitGate(argv, entry) {
   const runner = resolve(dirname(entry), '../..');
   const stopProgress = startWorkerRowsCpuProgress();
   try {
-    return await withExactGateWorktree(pool, async state => {
+    return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
       const dependencyEntry = join(dirname(entry), 'commitPackageTypecheck.mjs');
       const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: toolingTree, entry: dependencyEntry });
       symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
@@ -2572,7 +2571,8 @@ export async function workerPrepareCommitGate(argv, entry) {
         `--repo-dir=${worktree}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs',
         '--exec-admitted', '--', process.execPath, join(runner, 'scripts/workspaces/commitGate.mjs'), '--worker-prepare-packet'],
       { cwd: worktree, stdio: 'inherit', env: { ...process.env,
-        HAPPIER_COMMIT_GATE_COMPILE: compileBearing ? '1' : '' } });
+        HAPPIER_COMMIT_GATE_COMPILE: compileBearing ? '1' : '',
+        HAPPIER_COMMIT_COHERENCE_SLOT: String(coherenceSlot) } });
       const [status] = await once(child, 'close');
       return status ?? 75;
     });
@@ -2701,7 +2701,7 @@ async function workerCoherence(argv, entry) {
   for (const id of [base, tree]) {
     if (git(['cat-file', '-t', id]).trim() !== 'tree') throw new Error(`Missing requested coherence tree ${id}`);
   }
-  return await withExactGateWorktree(pool, async state => {
+  return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
     const worktree = await prepareExactGateWorktree({ repo, state, ref, tree, entry });
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== tree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, tree);
@@ -2712,12 +2712,13 @@ async function workerCoherence(argv, entry) {
     symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
     const launcher = join(runner, 'apps/stack/bin/hstack-exec');
     const child = spawn(launcher, ['--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`,
-      '--machine=worker', '--no-wait', `--projects=${projects}`, `--repo-dir=${worktree}`,
+      '--machine=worker', `--projects=${projects}`, `--repo-dir=${worktree}`,
       `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
       '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),
       ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
-    { cwd: worktree, stdio: 'inherit' });
+    { cwd: worktree, stdio: 'inherit', env: { ...process.env,
+      HAPPIER_COMMIT_COHERENCE_SLOT: String(coherenceSlot) } });
     const [status] = await once(child, 'close');
     return status ?? 75;
   });
