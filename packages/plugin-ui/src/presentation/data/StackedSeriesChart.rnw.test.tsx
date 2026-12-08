@@ -719,6 +719,35 @@ describe('neutral series dataset', () => {
       expect(view.container.querySelectorAll('circle')).toHaveLength(0);
     } finally { view.unmount(); }
   });
+  it('draws a lone stacked bucket between unrecorded buckets as a column a bar wide, whole inside the plot', () => {
+    // USAGE-DESIGN-R4-1208: Usage flow drew a lone recorded day as a 3 px sliver and the period's busiest day, alone at
+    // the plot's end, as nothing, while that day still set the scale.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'claude', label: 'Claude', points: [3, 4, null, 6, null, null, 5].map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'codex', label: 'Codex', points: [1, 1, null, 2, null, null, 1].map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} variant="area" size="tile" testID="lone-stack" />);
+    try {
+      const extents = [...view.container.querySelectorAll('path')]
+        .filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none')
+        .map((path) => {
+          const xs = (path.getAttribute('d')!.match(/-?[\d.]+/gu) ?? []).map(Number).filter((_, index) => index % 2 === 0);
+          return { left: Math.min(...xs), right: Math.max(...xs) };
+        });
+      const step = 200 / 6;
+      const column = Math.min(28, step - 6);
+      for (const centre of [3 * step, 200]) {
+        const lone = extents.filter((extent) => extent.left > centre - step && extent.right < centre + step / 2);
+        expect(lone, `bucket at ${centre}`).toHaveLength(2);
+        for (const extent of lone) {
+          expect(extent.right - extent.left).toBeCloseTo(column, 1);
+          expect(extent.left).toBeGreaterThanOrEqual(0);
+          expect(extent.right).toBeLessThanOrEqual(200);
+        }
+      }
+    } finally { view.unmount(); }
+  });
   it('tones only geometry above the threshold and keeps missing samples as separate paths', () => {
     const input = [{ id: 'memory', label: 'Memory', points: [2, 8, null, 9, 3].map((y, x) => ({ id: String(x), x, y })) }];
     const options = { threshold: { value: 6, label: 'Critical', tone: 'error' as const } };

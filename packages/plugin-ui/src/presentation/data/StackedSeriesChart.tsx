@@ -765,7 +765,15 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       const upper = indexes.map((bucketIndex) => ({ x: geometry.xAt(bucketIndex), y: inset + geometry.yAt(geometry.buckets[bucketIndex]!.values[seriesIndex]!.upper, props.series[seriesIndex]?.axis) }));
       if (indexes.length === 1) {
         const center = upper[0]!;
-        upper.splice(0, 1, { x: geometry.buckets.length === 1 ? 0 : Math.max(0, center.x - stroke), y: center.y }, { x: geometry.buckets.length === 1 ? plotWidth : Math.min(plotWidth, center.x + stroke), y: center.y });
+        // A whole stack alone between unrecorded buckets is one bucket's reading: it stands as a column a bar wide,
+        // whole inside the plot, as the daily bars draw that day. A sliver reads as a stray stroke, and at the plot's
+        // end the seam covers it, while its value still sets the scale (USAGE-DESIGN-R4-1208).
+        const half = geometry.buckets.length === 1 ? plotWidth / 2
+          : stackedArea && runLength === 1
+            ? Math.max(stroke, Math.min(HAPPIER_DATA_METRICS.barMaxWidthPx, plotWidth / (geometry.buckets.length - 1) - HAPPIER_DATA_METRICS.barGapPx) / 2)
+            : stroke;
+        const middle = stackedArea && runLength === 1 ? Math.min(Math.max(half, center.x), Math.max(half, plotWidth - half)) : center.x;
+        upper.splice(0, 1, { x: Math.max(0, middle - half), y: center.y }, { x: Math.min(plotWidth, middle + half), y: center.y });
       }
       // A stack's edges ease between samples on level tangents, so a thinning band never dips under the one beneath (78 N10).
       const tangents = stackedArea ? 'level' as const : 'monotone' as const;
