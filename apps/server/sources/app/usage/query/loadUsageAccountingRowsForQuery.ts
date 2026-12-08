@@ -7,6 +7,7 @@ import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect, type UsageQueryEvent } from './loadUsageEventsForQuery';
 import type { ScopedUsageEvidenceDbRow } from './scopedUsageEventRow';
 import { legacyUsageReportAgentId, legacyUsageReportCanonicalOrder } from '../legacyUsageReportSchema';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export type CapturedUsageAccountingRow = ({ captureKind: 'body' } & UsageQueryEvent)
     | ({ captureKind: 'evidence' } & ScopedUsageEvidenceDbRow)
@@ -38,7 +39,8 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     queries: readonly UsageAnalyticsQueryRequest[]): Promise<PackedUsageAccountingRow[]> {
     const endMs = queries.reduce((latest, query) => Math.max(latest, query.dateRange?.endMs ?? Infinity), -Infinity);
     const end = Number.isFinite(endMs)
-        ? prismaRuntime.sql`AND "observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)` : prismaRuntime.empty;
+        ? prismaRuntime.sql`AND ("observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)
+            OR "scope" = ${usageRetentionBoundaryScope})` : prismaRuntime.empty;
     const reportEnd = Number.isFinite(endMs)
         ? prismaRuntime.sql`AND "updatedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)` : prismaRuntime.empty;
     const windows = prismaRuntime.join(queries.map(query => {
@@ -131,7 +133,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     // Only the candidate arm hydrates bodies. For the remaining observations,
     // keep the Session and native subject operands for coverage membership.
     // Legacy bridges and runtime stream slots still need individual evidence.
-    const canGroup = prismaRuntime.sql`"source" <> 'legacy_usage_report'
+    const canGroup = prismaRuntime.sql`"source" <> 'legacy_usage_report' AND "scope" <> ${usageRetentionBoundaryScope}
         AND ("metadata" IS NULL OR (jsonb_typeof("metadata") = 'object'
             AND ("metadata" #> '{usageAccounting,runtimeEventOrder}') IS NULL))`;
     // An out-of-window row can still precede one query's end and follow another's.

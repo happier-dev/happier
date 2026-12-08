@@ -7,7 +7,7 @@ import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usag
 import { resolveUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
-import type { ScopedUsageContribution, ScopedUsageEventRow } from "./resolveScopedUsageContributions";
+import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
 import { projectUsageCoverageEvidence, type UsageCoverageEvidence } from './projectUsageCoverageEvidence';
 
@@ -40,10 +40,10 @@ export function resolveUsageContributionProviderAttribution(row: ScopedUsageCont
 
 export interface UsageResultProjectionInput {
     contributions: readonly ScopedUsageContribution[];
-    evidenceRows: readonly Pick<ScopedUsageEventRow,
-        'source' | 'machineId' | 'metadata' | 'accountingEvidence'>[];
+    evidenceRows: Parameters<typeof projectUsageCoverageEvidence>[0];
     coverageEvidence?: UsageCoverageEvidence;
     coverageReasons: readonly UsageAccountingCoverageReason[];
+    missingDimensions?: UsageAnalyticsBreakdownDimension[];
     request: UsageAnalyticsQueryRequest;
     ranked?: readonly RankedCoverage[];
     timelineTruncated?: boolean;
@@ -86,15 +86,41 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
     return [...new Set<UsageAnalyticsBreakdownDimension>(['model', 'machine', ...request.breakdowns ?? []])];
 }
 
-function projectCoverageFacts(rows: readonly Parameters<typeof resolveUsageContributionDimensionKey>[0][],
-    categories: readonly (UsageObservationTokens | null)[], request: UsageAnalyticsQueryRequest,
-    coverageReasons: readonly UsageAccountingCoverageReason[]): UsageResultCoverageFacts {
-    return {
-        coverageReasons: [...new Set(coverageReasons)],
-        missingDimensions: coverageDimensions(request).filter(dimension =>
-            rows.some(row => !resolveUsageContributionDimensionKey(row, dimension))),
-        unknownTokenCategories: categories.some(value => value === null),
-    };
+export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribution[], request: UsageAnalyticsQueryRequest,
+    ranked: ReadonlySet<UsageAnalyticsBreakdownDimension>,
+    scope: ReadonlySet<UsageAnalyticsBreakdownDimension>) {
+    const coverage = new Set(coverageDimensions(request));
+    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
+    const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
+    const missing = new Set<UsageAnalyticsBreakdownDimension>();
+    for (const dimension of new Set([...ranked, ...scope, ...coverage])) {
+        const includeScope = scope.has(dimension);
+        const includeCoverage = coverage.has(dimension);
+        const keys = ranked.has(dimension) || includeScope ? new Set<string>() : undefined;
+        const projectMachines = includeScope && dimension === 'project' ? new Map<string, Set<string>>() : undefined;
+        for (const row of rows) {
+            const resolved = resolveUsageContributionDimensionKey(row, dimension);
+            if (includeCoverage && !resolved) {
+                missing.add(dimension);
+                if (!keys) break;
+            }
+            const key = resolved ?? 'unknown';
+            keys?.add(key);
+            if (projectMachines && row.projectKey && row.machineId) {
+                let machines = projectMachines.get(key);
+                if (!machines) projectMachines.set(key, machines = new Set());
+                machines.add(row.machineId);
+            }
+        }
+        if (keys) dimensionCounts.set(dimension, keys.size);
+        if (includeScope && keys) scopeKeys.push({
+            dimension, keys: [...keys], ...(projectMachines && {
+                projectMachines: Array.from(projectMachines, ([key, ids]) => ({ key, machineIds: [...ids] })),
+            }),
+        });
+        yield;
+    }
+    return { dimensionCounts, scopeKeys, missingDimensions: [...coverage].filter(dimension => missing.has(dimension)) };
 }
 
 function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evidence: UsageCoverageEvidence,
@@ -122,10 +148,21 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
 } {
     const perContributionCategories = input.contributions.map((row) =>
         resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
-    const coverageFacts = projectCoverageFacts(input.contributions, perContributionCategories, input.request, input.coverageReasons);
+    let missingDimensions = input.missingDimensions;
+    if (!missingDimensions) {
+        const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set(), new Set());
+        let next = dimensions.next();
+        while (!next.done) next = dimensions.next();
+        missingDimensions = next.value.missingDimensions;
+    }
+    const coverageFacts: UsageResultCoverageFacts = {
+        coverageReasons: [...new Set(input.coverageReasons)],
+        missingDimensions,
+        unknownTokenCategories: perContributionCategories.some(value => value === null),
+    };
     const tokenCategories = projectUsageContributionTokenCategories(perContributionCategories.map(tokenCategories => ({ tokenCategories: tokenCategories ?? undefined })));
     const ranked = [...input.ranked ?? []];
-    const evidence = input.coverageEvidence ?? projectUsageCoverageEvidence(input.evidenceRows);
+    const evidence = input.coverageEvidence ?? projectUsageCoverageEvidence(input.evidenceRows, input.request.dateRange);
     // Monetary facts and selection belong to the protocol pricing projection.
     const projectCoverage = createUsageResultCoverageProjector(coverageFacts, evidence, input.request);
     return {

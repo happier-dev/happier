@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { buildUsageEngineTimeline, buildUsageInsights, buildUsageModelTimeline } from "./buildUsagePremiumSections";
-import { resolveScopedUsageContributions } from "./resolveScopedUsageContributions";
+import { buildUsageLeaderList, type UsageLeaderContribution } from "@happier-dev/protocol/usage/usageLeaderProjection";
+
+import { buildUsageInsights } from "./buildUsagePremiumSections";
+import { resolveScopedUsageContributions, resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
+
+function rankModels(rows: readonly (Omit<UsageLeaderContribution, "eventCount"> & { contributingEventIds: readonly string[] })[],
+    mode: "auto" | "reported" = "auto") {
+    return buildUsageLeaderList(rows.map(row => ({ ...row, eventCount: row.contributingEventIds.length })), "model", 10, mode);
+}
 
 describe("buildUsagePremiumSections", () => {
     it("ranks insight labels by per-contribution measured tokens while preserving reported zero", () => {
@@ -32,23 +39,6 @@ describe("buildUsagePremiumSections", () => {
         expect(result.favoriteModel?.key).toBe("z-zero");
     });
 
-    it("defers timeline money reads until pricing, except to preserve a truncated token tie", () => {
-        for (const count of [2, 128]) {
-            let moneyReads = 0;
-            const rows = Array.from({ length: count }, (_, index) => ({ sessionId: "session",
-                observedAt: new Date(100), agentId: "codex", backendMode: null, modelId: `model-${index % 2}`,
-                projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: [String(index)],
-                tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
-                cost: { get reportedUsd() { moneyReads++; return index % 2 ? 2 : 1; }, estimatedUsd: 0, currency: "USD" },
-            }));
-            const prepared = buildUsageModelTimeline(rows, "day", 2, 0, "auto", true);
-            expect(moneyReads, "timeline preparation must not price money that the canonical pricing pass rebuilds").toBe(0);
-            expect(prepared?.[0]?.leaders.map(leader => leader.key).sort()).toEqual(["model-0", "model-1"]);
-            const truncated = buildUsageModelTimeline(rows, "day", 1, 0, "auto", true);
-            expect(moneyReads).toBeGreaterThan(0);
-            expect(truncated?.[0]?.leaders.map(leader => leader.key)).toEqual(["model-1"]);
-        }
-    });
     it("does not count the real QA snapshot alias as a different model or model switch", () => {
         const rows = ["claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"].map((modelId, index) => ({
             sessionId: "session", observedAt: new Date(1791720000000 + index), agentId: "claude", backendMode: null,
@@ -74,8 +64,10 @@ describe("buildUsagePremiumSections", () => {
             { ...base, id: "outside", sessionId: null, source: "native", metadata: { accountingSubject: { ...subject, nativeSessionKey: "outside" }, usageAccounting: { path: "native", inferenceId: "three" } } },
             { ...base, id: "unknown", sessionId: null, source: "old-source", metadata: {} },
         ]);
-        const timeline = buildUsageEngineTimeline(resolved.totalContributions, "day", 10, 0, "reported");
-        expect(timeline?.[0]?.leaders[0]).toMatchObject({ key: "codex", tokens: { total: 40 }, sources: [
+        const leaders = buildUsageLeaderList(resolved.totalContributions.map(row => ({
+            ...row, eventCount: row.contributingEventIds.length, sourceContext: resolveUsageContributionSourceContext(row),
+        })), "engine", 10, "reported", undefined, true);
+        expect(leaders?.[0]).toMatchObject({ key: "codex", tokens: { total: 40 }, sources: [
             { source: "native", path: "native", execution: "happier", tokens: { total: 10 } },
             { source: "native", path: "native", execution: "outside", tokens: { total: 10 } },
             { source: "old-source", path: "unknown", execution: "unknown", tokens: { total: 10 } },
@@ -92,10 +84,10 @@ describe("buildUsagePremiumSections", () => {
             { ...base, modelId: "known", tokens: { ...base.tokens, input: 2, total: 2 }, cost: { reportedUsd: 2, estimatedUsd: 0, costSource: "provider_reported" as const, currency: "USD" } },
             { ...base, modelId: null, cost: { reportedUsd: 0, estimatedUsd: 0, costSource: "none" as const, currency: "USD" } },
         ];
-        const automatic = buildUsageModelTimeline(rows, "day", 10)?.[0].leaders;
+        const automatic = rankModels(rows);
         expect(automatic?.map((row) => row.key)).toEqual(["mixed", "known", "unknown"]);
         expect(automatic?.[0]?.cost).toMatchObject({ reportedUsd: 10, estimatedUsd: 10, effectiveUsd: 20, costSource: "none" });
-        const reported = buildUsageModelTimeline(rows, "day", 10, 0, "reported")?.[0].leaders;
+        const reported = rankModels(rows, "reported");
         expect(reported?.map((row) => row.key)).toEqual(["mixed", "known", "unknown"]);
         expect(reported?.find((row) => row.key === "mixed")?.cost?.effectiveUsd).toBe(10);
     });
@@ -129,8 +121,7 @@ describe("buildUsagePremiumSections", () => {
             },
         ];
 
-        const timeline = buildUsageModelTimeline(rows, "day", 10);
-        expect(timeline?.[0]).toMatchObject({
+        expect({ leaders: rankModels(rows) }).toMatchObject({
             leaders: [
                 {
                     key: "claude-sonnet-4-6",

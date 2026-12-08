@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 import { createEmptyUsageTokens } from './usageAggregation.js';
-import { mergeUsageCalendarAccountingFacts, projectUsageCalendarAccountingFacts, projectUsageAgentAccountingCalendar,
+import { projectUsageAgentAccountingCalendar,
     projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
 
 describe('measured calendar accounting', () => {
@@ -63,18 +63,11 @@ describe('measured calendar accounting', () => {
             eventCount: 1, sessionId: 'session', turnId: null, agentId: index === 1 ? 'claude' : 'codex',
             modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
             cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } }));
-        const facts = projectUsageCalendarAccountingFacts(rows);
-        expect(facts).toMatchObject({ tokens: 1150, tokensFromParts: true });
-        expect(mergeUsageCalendarAccountingFacts(rows.map(row => projectUsageCalendarAccountingFacts([row]))))
-            .toEqual(facts);
         const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions: rows,
             totals: { eventCount: 4, tokens, cost: rows[0]!.cost } });
         const input = { accounting, period: { startMs: 0, endMs: 86_400_000 }, timeZoneOffsetMinutes: 0 };
         const carried = projectUsageAgentAccountingCalendar(input);
-        const retained = projectUsageAgentAccountingCalendar({ ...input, accounting: { ...accounting, contributions: undefined },
-            accountingHourFacts: [{ startMs: 0, agents: ['codex', 'claude'].map(agentId => ({ agentId,
-                facts: projectUsageCalendarAccountingFacts(rows.filter(row => row.agentId === agentId)) })) }] });
-        for (const calendar of [carried.projection, retained.projection, projectUsageAgentCalendar({ ...input, accountingCalendar: carried,
+        for (const calendar of [carried.projection, projectUsageAgentCalendar({ ...input, accountingCalendar: carried,
             steering: { inputsObserved: true, coverage: 'partial', hourly: [] } })]) {
             const parsed = UsageAgentCalendarSchema.parse(calendar);
             for (const cell of [parsed.periodSummary, ...parsed.days, ...parsed.weeks, ...parsed.hours,
@@ -84,8 +77,6 @@ describe('measured calendar accounting', () => {
                     .toMatchObject({ tokens: 150, tokensFromParts: true });
             }
         }
-        expect(projectUsageCalendarAccountingFacts([rows[2]!])).toMatchObject({ tokens: null });
-        expect(projectUsageCalendarAccountingFacts([rows[3]!])).toMatchObject({ tokens: 0 });
     });
 });
 

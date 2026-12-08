@@ -1,8 +1,8 @@
-import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
-import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
+import { overlapsUsageRetentionLoss, usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageCoverageEvidence {
     sources: UsageAnalyticsCoverage['sources'];
@@ -39,13 +39,13 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
 }
 
 type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
-    & Partial<Pick<ScopedUsageEventRow, 'scope'>>
+    & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt'>>
     & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>
     & ({ captureKind?: undefined } | Pick<Exclude<CapturedUsageAccountingRow, { captureKind: 'report' }>,
         'captureKind' | 'observedAt' | 'createdAt' | 'id'>);
 
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
-export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): UsageCoverageEvidence {
+export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[], dateRange?: UsageAnalyticsQueryRequest['dateRange']): UsageCoverageEvidence {
     const compareWitnesses = (leftIndex: number, rightIndex: number): number => {
         const left = rows[leftIndex]!;
         const right = rows[rightIndex]!;
@@ -68,7 +68,13 @@ export function projectUsageCoverageEvidence(rows: readonly CoverageWitness[]): 
 
     for (let index = 0; index < rows.length; index++) {
         const row = rows[index]!;
-        if (row.scope === usageRetentionBoundaryScope) continue;
+        if (row.scope === usageRetentionBoundaryScope) {
+            if (row.observedAt && overlapsUsageRetentionLoss({ observedAt: row.observedAt, metadata: row.metadata }, dateRange)
+                && (firstIncompleteHistory === undefined || compareWitnesses(index, firstIncompleteHistory) < 0)) {
+                firstIncompleteHistory = index;
+            }
+            continue;
+        }
         const { accounting } = readScopedUsageAccountingEvidence(row);
         const source = row.source ?? 'unknown';
         const path = accounting?.path ?? 'unknown';

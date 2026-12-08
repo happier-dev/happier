@@ -122,6 +122,35 @@ describe("accountRoutes v2 usage", () => {
         });
     });
 
+    it('subtracts cumulative money only from checkpoints of the same kind and currency', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-checkpoints' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-reported-checkpoints', metadata: '{}', agentState: '{}' } });
+        const checkpoints = [
+            [100, 10, 2, 'provider_reported_api_equivalent', 'USD'],
+            [200, 20, 3, 'provider_reported', 'USD'],
+            [300, 30, 5, 'provider_reported', 'EUR'],
+            [400, 40, 4, 'provider_reported', 'USD'],
+        ] as const;
+        await db.usageEvent.createMany({ data: checkpoints.map(([observedAt, totalTokens, reportedCostUsd, costSource, currency]) => ({
+            accountId: account.id, sessionId: session.id, observedAt: new Date(observedAt), agentId: 'claude', source: 'runtime',
+            scope: 'session_cumulative', isCumulative: true, inputTokens: totalTokens, totalTokens, reportedCostUsd, costSource, currency,
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+        })) });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const query = async (startMs: number, endMs: number) => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
+                    headers: { 'x-test-user-id': account.id }, payload: { costMode: 'reported', dateRange: { startMs, endMs } } });
+                expect(response.statusCode).toBe(200);
+                return UsageAnalyticsQueryResponseSchema.parse(response.json());
+            };
+            const first = await query(200, 300);
+            expect(first.totals).toMatchObject({ tokens: { total: 10 }, cost: { reportedUsd: 3, effectiveUsd: 3, currency: 'USD' } });
+            expect(first.coverage?.range.complete).toBe(true);
+            expect((await query(300, 400)).totals.cost).toMatchObject({ reportedUsd: 5, effectiveUsd: 5, currency: 'EUR' });
+            expect((await query(400, 500)).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
+        });
+    });
+
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
         'reads raw Usage without building a projection through %s', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });

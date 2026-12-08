@@ -88,8 +88,6 @@ export interface UsageAgentCalendarInput {
     accounting?: UsageAnalyticsQueryResponse;
     /** Selected money admitted once for these ordered rows; calendar still owns every partition and merge. */
     accountingSelectedCosts?: (rows: readonly UsageAnalyticsContribution[], mode: UsageCostMode) => readonly UsageSelectedCostAccumulator[];
-    /** Canonical accounting operands retained without historical contribution bodies. */
-    accountingHourFacts?: readonly UsageAgentAccountingHourFacts[];
     intervals?: UsageWorkIntervalsProjection | null;
     detailStatus?: 'available' | 'partial' | 'unknown';
     costMode?: UsageCostMode;
@@ -115,10 +113,6 @@ export interface UsageCalendarAccountingFacts {
     eventCount: number | null;
     sessionIds: string[] | null;
     sources: Array<{ source: UsageAnalyticsContribution['source']; path: string; machineId: string | null }>;
-}
-export interface UsageAgentAccountingHourFacts {
-    startMs: number;
-    agents: Array<{ agentId: string | null; facts: UsageCalendarAccountingFacts }>;
 }
 
 /** The same distinct membership and measurement-presence reducer serves rows and retained cells. */
@@ -177,10 +171,6 @@ function reduceCalendarAccountingOperands<Row>(rows: readonly Row[],
         eventCount, sessionIds: knownSessions ? [...sessionIds] : null, sources: [...sources.values()] };
 }
 
-export function projectUsageCalendarAccountingFacts(rows: readonly UsageAnalyticsContribution[]): UsageCalendarAccountingFacts {
-    return reduceCalendarAccountingOperands(rows, admitCalendarAccountingOperand);
-}
-
 function reduceAdmittedCalendarAccounting(rows: readonly UsageCalendarAccountingOperand[]): UsageCalendarAccountingFacts {
     return reduceCalendarAccountingOperands(rows, row => row);
 }
@@ -226,14 +216,14 @@ export function resolveUsageAccountingCalendarPeriod(input: {
 }
 
 export function projectUsageAgentAccountingCalendar(input: Pick<UsageAgentCalendarInput,
-    'accounting' | 'period' | 'timeZoneOffsetMinutes' | 'costMode' | 'accountingSelectedCosts' | 'accountingHourFacts'>): UsageAgentAccountingCalendar {
+    'accounting' | 'period' | 'timeZoneOffsetMinutes' | 'costMode' | 'accountingSelectedCosts'>): UsageAgentAccountingCalendar {
     const carried = input.accounting?.contributions === undefined ? input.accounting?.summary?.accountingCalendar?.value : undefined;
     const projection = carried?.period.startMs === input.period.startMs && carried.period.endMs === input.period.endMs
         && carried.timeZoneOffsetMinutes === input.timeZoneOffsetMinutes && carried.costMode === (input.costMode ?? 'auto') ? carried : undefined;
     return { accounting: input.accounting, period: { ...input.period }, timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,
         costMode: input.costMode ?? 'auto', projection: projection ?? projectUsageAgentCalendarPopulation({ accounting: input.accounting,
             period: input.period, timeZoneOffsetMinutes: input.timeZoneOffsetMinutes, costMode: input.costMode,
-            accountingSelectedCosts: input.accountingSelectedCosts, accountingHourFacts: input.accountingHourFacts }) };
+            accountingSelectedCosts: input.accountingSelectedCosts }) };
 }
 
 type BusyFigures = { busyMs: number; peakParallel: number };
@@ -446,7 +436,7 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
     // Wider calendars re-use admitted measurements and coverage keys in their
     // witnessed row order. Regrouping decimal addition changes public Numbers.
     const accountingOperands = rows?.map(admitCalendarAccountingOperand);
-    const hasAccountingInput = rows !== undefined || input.accountingHourFacts !== undefined;
+    const hasAccountingInput = rows !== undefined;
     const intervals = input.detailStatus !== 'unknown' && input.intervals && input.intervals.period.startMs <= period.startMs
         && input.intervals.period.endMs === period.endMs && input.intervals.timeZoneOffsetMinutes === timeZoneOffsetMinutes ? input.intervals : null;
     const busyCoverage: CalendarCoverage = intervals === null ? 'unavailable'
@@ -454,12 +444,10 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
     const steering = input.detailStatus === 'unknown' ? null : input.steering;
     const steeringCoverage: CalendarCoverage = steering?.inputsObserved ? steering.coverage : 'unavailable';
     const sourceIndex = createCoverageSourceLookup(input.accounting);
-    const allAccounting = input.accountingHourFacts
-        ? mergeUsageCalendarAccountingFacts(input.accountingHourFacts.flatMap(hour => hour.agents.map(agent => agent.facts)))
-        : accountingOperands && reduceAdmittedCalendarAccounting(accountingOperands);
+    const allAccounting = accountingOperands && reduceAdmittedCalendarAccounting(accountingOperands);
     // Nonnegative safe integers can be regrouped exactly when their whole
     // sum is safe. Keep witnessed row order for fractional or legacy operands.
-    const regroupHours = !input.accountingHourFacts && !!accountingOperands
+    const regroupHours = !!accountingOperands
         && Number.isSafeInteger(allAccounting?.tokens ?? 0)
         && Number.isSafeInteger(allAccounting?.eventCount ?? 0)
         && accountingOperands.every(({ measured, eventCount }) =>
@@ -523,11 +511,6 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
         if (hours) for (const hour of hours) appendBucketPopulation(bucketAt(hour.startMs)!, hour, costMode);
         else {
         const busySpans = new Map<BucketFacts, Map<string | null, UsageWorkIntervalSegment[]>>();
-        for (const hour of input.accountingHourFacts ?? []) {
-            const bucket = bucketAt(Math.max(hour.startMs, period.startMs));
-            if (!bucket) continue;
-            for (const agent of hour.agents) bucket.accounting.set(agent.agentId, [...bucket.accounting.get(agent.agentId) ?? [], agent.facts]);
-        }
         for (const [index, row] of (rows ?? []).entries()) {
             const bucket = bucketAt(row.observedAtMs)!;
             bucket.rows.push(accountingOperands![index]!);

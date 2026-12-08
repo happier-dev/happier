@@ -8,9 +8,19 @@ import { readUsageMoney } from './usageMoney.js';
 export type UsageLeaderDimension = Parameters<typeof resolveUsageContributionDimensionKey>[1];
 export type UsageLeaderContribution = Pick<UsageAnalyticsContribution,
     'sessionId' | 'agentId' | 'backendMode' | 'modelId' | 'projectKey' | 'workspaceId' | 'source' | 'tokens' | 'cost'>
-    & Pick<UsageAnalyticsContribution, 'sourceContext'> & { id?: string; machineId?: string | null; eventCount: number };
+    & Partial<Pick<UsageAnalyticsContribution, 'context'>> & Pick<UsageAnalyticsContribution, 'sourceContext'>
+    & { id?: string; machineId?: string | null; eventCount: number };
 type UsageLeader = NonNullable<NonNullable<UsageAnalyticsQueryResponse['leaders']>['models']>[number];
 type UsageRankedLeader = UsageLeader & { tokens: UsageLeaderContribution['tokens']; cost: UsageLeaderContribution['cost'] };
+type UsageRankContext = Pick<UsageAnalyticsBreakdownEntry, 'context' | 'latestContextUsedTokens' | 'latestContextWindowTokens'>;
+
+function recordUsageRankContext(decoration: UsageRankContext, context: UsageAnalyticsContribution['context'], dimension: UsageLeaderDimension): void {
+    if (context?.usedTokens != null || context?.windowTokens != null) decoration.context = context;
+    if (dimension === 'session') {
+        if (context?.usedTokens != null) decoration.latestContextUsedTokens = context.usedTokens;
+        if (context?.windowTokens != null) decoration.latestContextWindowTokens = context.windowTokens;
+    }
+}
 
 export interface UsagePricedRows {
     cost: UsageObservationCost;
@@ -18,7 +28,7 @@ export interface UsagePricedRows {
 }
 export interface UsagePricingRank {
     totalEntries: number;
-    candidates: Array<{ value: UsageRankedLeader; population: UsagePricingPopulation;
+    candidates: Array<{ value: UsageRankedLeader; population: UsagePricingPopulation; decoration?: UsageRankContext;
         sources?: Array<{ value: Omit<UsageAnalyticsTimelineSource, 'cost'>; population: UsagePricingPopulation }> }>;
 }
 /** Operands produced by this ranking, consumed directly by compact delivery. */
@@ -68,8 +78,8 @@ export function selectUsageLeaderTokenFrontier<T extends UsageLeaderContribution
 }
 
 function prepareUsageLeaderTokenFrontier<T extends UsageLeaderContribution>(rows: readonly T[],
-    dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined>) {
-    type Group = { value: Omit<UsageRankedLeader, 'cost'> & { label: string }; rows: T[] };
+    dimension: UsageLeaderDimension, topLimit: number, labels: ReadonlyMap<string, string | undefined>, collectContext = false) {
+    type Group = { value: Omit<UsageRankedLeader, 'cost'> & { label: string }; rows: T[]; decoration?: UsageRankContext };
     const groups = new Map<string, Group>();
     for (const row of rows) {
         const key = resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
@@ -81,6 +91,9 @@ function prepareUsageLeaderTokenFrontier<T extends UsageLeaderContribution>(rows
         group.rows.push(row);
         group.value.eventCount += row.eventCount;
         group.value.tokens = addUsageMeasuredTokens(group.value.tokens, row.tokens);
+        if (collectContext && row.context != null) {
+            recordUsageRankContext(group.decoration ??= {}, row.context, dimension);
+        }
     }
     // Context-only observations remain accounting facts, but do not imply
     // unattributed usage. Preserve unknown measurements and monetary witnesses.
@@ -145,7 +158,7 @@ export function* buildUsageLeaderListSteps<T extends UsageLeaderContribution>(ro
     mode: UsageCostMode, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false,
     pricing?: { price: (rows: readonly T[]) => Generator<void, UsagePricedRows, void>; admit: (rank: UsagePricingRank) => void },
     onPopulation?: (totalEntries: number) => void): Generator<void, UsageRankedLeader[] | undefined, void> {
-    const { candidates, totalEntries } = prepareUsageLeaderTokenFrontier(rows, dimension, topLimit, labels);
+    const { candidates, totalEntries } = prepareUsageLeaderTokenFrontier(rows, dimension, topLimit, labels, pricing !== undefined);
     onPopulation?.(totalEntries);
     const sourceRows = includeSources ? new Map(candidates.map(group => [group.value.key, group.rows])) : undefined;
     if (!candidates.length) {
@@ -167,7 +180,8 @@ export function* buildUsageLeaderListSteps<T extends UsageLeaderContribution>(ro
         admitted.push({ value: { ...group.value, cost: withEffectiveUsageCost(part.cost, mode),
             ...(sources ? { sources: [...sources].sort((left, right) => left.key.localeCompare(right.key))
                 .map(source => ({ ...source.value, cost: withEffectiveUsageCost(source.cost, mode) })) } : {}) },
-            population: part.population, ...(sources ? { sources: sources.map(({ cost: _cost, key: _key, ...source }) => source) } : {}) });
+            population: part.population, decoration: group.decoration,
+            ...(sources ? { sources: sources.map(({ cost: _cost, key: _key, ...source }) => source) } : {}) });
     }
     if (admitted) {
         pricing!.admit({ totalEntries, candidates: admitted });
@@ -210,17 +224,13 @@ export function buildUsageBreakdownList(rows: readonly (UsageLeaderContribution 
 export function decorateUsageBreakdownList<T extends Omit<UsageAnalyticsBreakdownEntry, 'cost'>>(entries: readonly T[],
     rows: readonly (UsageLeaderContribution & Pick<UsageAnalyticsContribution, 'context'>)[],
     dimension: UsageLeaderDimension, previous: readonly UsageAnalyticsBreakdownEntry[] = []): T[] {
-    const decorations = new Map<string, Pick<UsageAnalyticsBreakdownEntry, 'context' | 'latestContextUsedTokens' | 'latestContextWindowTokens'>>();
+    const decorations = new Map<string, UsageRankContext>();
     for (const entry of previous) decorations.set(entry.key, { context: entry.context,
         latestContextUsedTokens: entry.latestContextUsedTokens, latestContextWindowTokens: entry.latestContextWindowTokens });
     for (const row of rows) {
         const key = resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
         const decoration = decorations.get(key) ?? {};
-        if (row.context?.usedTokens != null || row.context?.windowTokens != null) decoration.context = row.context;
-        if (dimension === 'session') {
-            if (row.context?.usedTokens != null) decoration.latestContextUsedTokens = row.context.usedTokens;
-            if (row.context?.windowTokens != null) decoration.latestContextWindowTokens = row.context.windowTokens;
-        }
+        recordUsageRankContext(decoration, row.context, dimension);
         decorations.set(key, decoration);
     }
     return entries.map(leader => ({ ...leader, ...decorations.get(leader.key) }));
@@ -311,7 +321,8 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         if (!entries) return undefined;
         if (hasUsageEventCounts(rows)) {
-            return (yield* rank(rows, dimension, entries.length,
+            const limit = range && rankingDemand ? rankingDemand.topLimit : entries.length;
+            return (yield* rank(rows, dimension, limit,
                 new Map(entries.map(entry => [entry.key, entry.label])), includeSources, range, partition)) ?? [];
         }
         incomplete = true;

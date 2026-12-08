@@ -7,7 +7,7 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { usageAccountingSubjectIdentity } from '@/app/usage/query/resolveScopedUsageContributions';
 import { toScopedUsageEvidenceRow } from '@/app/usage/query/scopedUsageEventRow';
-import { usageRetentionBoundaryScope } from '@/app/usage/usageRetentionBoundary';
+import { readUsageRetentionAffectedSinceMs, usageRetentionBoundaryScope } from '@/app/usage/usageRetentionBoundary';
 
 const retentionRowSelect = {
     id: true, accountId: true, sessionId: true, teamCredentialResourceId: true, observedAt: true, createdAt: true,
@@ -21,8 +21,10 @@ function nativeBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { 
     const identity = usageAccountingSubjectIdentity(admitted);
     if (identity[0] === 'unidentified') return undefined;
     const { status, nativeSessionId, nativeSessionKey, counterEpoch, inputIncludesCache, outputIncludesReasoning } = accounting;
-    const captureOrigin = admitted.metadata?.captureOrigin;
+    const { metadata } = admitted;
+    const captureOrigin = metadata && typeof metadata === 'object' && 'captureOrigin' in metadata ? metadata.captureOrigin : undefined;
     return { subjectKey: JSON.stringify(identity),
+        retentionAffectedSinceMs: readUsageRetentionAffectedSinceMs(admitted),
         ...(subject ? { accountingSubject: subject } : {}),
         ...(captureOrigin === 'native' ? { captureOrigin } : {}),
         usageAccounting: { path: accounting.path, status, nativeSessionId, nativeSessionKey,
@@ -69,24 +71,42 @@ export function createUsageEventRetentionRule(): RetentionRule {
                         where: { accountId, id: { in: ids }, observedAt: { lt: cutoff }, scope: { not: usageRetentionBoundaryScope } },
                         select: retentionRowSelect,
                     });
-                    const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof nativeBoundary>> }>();
+                    const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof nativeBoundary>>;
+                        affectedSinceMs: number | null }>();
                     const removed = new Map(rows.map(row => [row.id, row]));
                     for (const row of rows) {
                         if (row.teamCredentialResourceId) continue;
                         const metadata = nativeBoundary(row);
                         if (!metadata) continue;
                         const previous = boundaries.get(metadata.subjectKey);
-                        if (!previous || compareBoundaryRows(previous.row, row) < 0) boundaries.set(metadata.subjectKey, { row, metadata });
+                        const affectedSinceMs = Math.min(row.observedAt.getTime(), previous?.affectedSinceMs ?? Infinity);
+                        if (!previous || compareBoundaryRows(previous.row, row) < 0) {
+                            boundaries.set(metadata.subjectKey, { row, metadata, affectedSinceMs });
+                        } else {
+                            previous.affectedSinceMs = affectedSinceMs;
+                        }
                     }
                     for (const keys of portableQueryChunks({ values: [...boundaries.keys()], bindingsPerValue: 2, fixedBindings: 2 })) {
                         const previousRows = await tx.usageEvent.findMany({ where: { accountId, scope: usageRetentionBoundaryScope,
                             OR: keys.map(key => ({ metadata: jsonPathEquals(['retentionSubject'], key) })) }, select: retentionRowSelect });
                         for (const previous of previousRows) {
-                            const key = nativeBoundary(previous)?.subjectKey;
-                            const next = key && boundaries.get(key);
+                            const prior = nativeBoundary(previous);
+                            if (!prior) continue;
+                            const next = boundaries.get(prior.subjectKey);
                             if (!next) continue;
-                            if (compareBoundaryRows(previous, next.row) < 0) removed.set(previous.id, previous);
-                            else boundaries.delete(key);
+                            const priorStart = prior.retentionAffectedSinceMs;
+                            next.affectedSinceMs = priorStart === null || next.affectedSinceMs === null
+                                ? null : Math.min(priorStart, next.affectedSinceMs);
+                            if (compareBoundaryRows(previous, next.row) < 0) {
+                                removed.set(previous.id, previous);
+                            } else {
+                                boundaries.delete(prior.subjectKey);
+                                if (!dryRun && priorStart !== next.affectedSinceMs) {
+                                    const { subjectKey, ...retained } = prior;
+                                    await tx.usageEvent.update({ where: { id: previous.id },
+                                        data: { metadata: { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: next.affectedSinceMs } } });
+                                }
+                            }
                         }
                     }
                     if (dryRun) {
@@ -99,12 +119,12 @@ export function createUsageEventRetentionRule(): RetentionRule {
                         }
                         return removed.size - newlyRetained;
                     }
-                    for (const { row, metadata } of boundaries.values()) {
+                    for (const { row, metadata, affectedSinceMs } of boundaries.values()) {
                         const { subjectKey, ...retained } = metadata;
                         await tx.usageEvent.update({ where: { id: row.id }, data: {
                             scope: usageRetentionBoundaryScope, externalKey: null, requestCount: 0, turnId: null, executionRunId: null,
                             contextUsedTokens: null, contextWindowTokens: null,
-                            metadata: { ...retained, retentionSubject: subjectKey },
+                            metadata: { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: affectedSinceMs },
                         } });
                         removed.delete(row.id);
                     }

@@ -48,13 +48,13 @@ it('reuses packed row layouts across body, evidence and report rows', () => {
     ]);
 });
 
-it('retains exact imported accounting operands in one read without transferring ingestion keys', async () => {
+it('retains exact imported accounting and later retention coverage in one read without transferring ingestion keys', async () => {
     const postgres = new PGlite();
     const eventCount = 128;
     const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
     try {
         await postgres.exec('BEGIN READ ONLY');
-        const capture = async (externalKeyWidth: number) => {
+        const capture = async (externalKeyWidth: number, sessionId?: string) => {
             let statements = 0;
             const tx = {
                 $queryRaw: async (sql: Prisma.Sql) => {
@@ -65,18 +65,20 @@ it('retains exact imported accounting operands in one read without transferring 
                     const columns = [...eventFields].map(field => {
                         const value = ({
                             id: "'native-' || n", agentId: "'codex'", source: "'codex-native-accounting'",
-                            observedAt: "TIMESTAMP '1970-01-01 00:00:00.150'",
+                            sessionId: "CASE WHEN n = 0 THEN 'session-0' WHEN n = 1 THEN 'session-1' ELSE 'session-2' END",
+                            observedAt: "CASE WHEN n = 0 THEN TIMESTAMP '1970-01-01 00:00:00.220' ELSE TIMESTAMP '1970-01-01 00:00:00.150' END",
                             createdAt: "TIMESTAMP '1970-01-01 00:00:00.151'",
                             externalKey: "repeat('a', " + externalKeyWidth + ") || n",
-                            requestCount: '1', totalTokens: '7', scope: "'session_cumulative'",
+                            requestCount: '1', totalTokens: '7', scope: "CASE WHEN n = 0 THEN 'retention_boundary' ELSE 'session_cumulative' END",
                             isCumulative: 'true', currency: "'USD'",
-                            metadata: "jsonb_build_object('usageAccounting', jsonb_build_object('path', 'native', 'nativeSessionKey', 'source-' || n))",
+                            metadata: "jsonb_build_object('usageAccounting', jsonb_build_object('path', 'native', 'nativeSessionKey', 'source-' || n))"
+                                + " || CASE WHEN n = 0 THEN jsonb_build_object('retentionAffectedSinceMs', 130) ELSE '{}'::jsonb END",
                         } as Record<string, string>)[field] ?? 'NULL::text';
                         return `${value} AS "${field}"`;
                     });
                     const fixture = `"UsageEvent" AS (
                         SELECT 'fixture-account'::text AS "accountId", ${columns.join(', ')}
-                        FROM generate_series(1, ${eventCount}) n
+                        FROM generate_series(0, ${eventCount}) n
                     ), "UsageReport" AS (
                         SELECT NULL::text AS "id", NULL::text AS "accountId", NULL::text AS "sessionId",
                             NULL::text AS "key", NULL::jsonb AS "data", NULL::timestamp AS "createdAt",
@@ -85,7 +87,8 @@ it('retains exact imported accounting operands in one read without transferring 
                     return (await postgres.query(sql.text.replace(/^\s*WITH /, `WITH ${fixture}, `), sql.values)).rows;
                 },
             } as unknown as Tx;
-            const packed = await readPackedUsageAccountingRows(tx, 'fixture-account', [request]);
+            const packed = await readPackedUsageAccountingRows(tx, 'fixture-account', [sessionId === undefined ? request
+                : UsageAnalyticsQueryRequestSchema.parse({ ...request, filters: { sessionIds: [sessionId] } })]);
             const decoded = decodePackedUsageAccountingRows(packed, Infinity).next();
             if (!decoded.done) throw new Error('Expected the unsliced accounting result');
             return { rows: decoded.value, statements, bytes: packed.reduce((sum, row) => sum + Buffer.byteLength(row.payload), 0) };
@@ -94,10 +97,19 @@ it('retains exact imported accounting operands in one read without transferring 
         const longKey = await capture(128);
         expect(longKey.statements).toBe(1);
         expect(shortKey.statements).toBe(1);
-        expect(longKey.rows).toHaveLength(eventCount);
-        expect(longKey.rows.every(row => row.captureKind === 'body' && row.totalTokens === 7)).toBe(true);
+        const marker = longKey.rows.find(row => row.id === 'native-0');
+        expect(marker).toMatchObject({ captureKind: 'evidence', scope: 'retention_boundary',
+            metadata: { retentionAffectedSinceMs: 130 } });
+        const bodies = longKey.rows.filter(row => row.id !== 'native-0');
+        expect(bodies).toHaveLength(eventCount);
+        expect(bodies.every(row => row.captureKind === 'body' && row.totalTokens === 7)).toBe(true);
         expect(longKey.bytes).toBe(shortKey.bytes);
         expect(longKey.rows).toEqual(shortKey.rows);
+        const scoped = await capture(16, 'session-0');
+        expect(scoped.statements).toBe(1);
+        expect(scoped.rows.map(row => row.id)).toEqual(['native-0']);
+        const unrelated = await capture(16, 'session-2');
+        expect(unrelated.rows.some(row => row.id === 'native-0')).toBe(false);
     } finally {
         await postgres.close();
     }

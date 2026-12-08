@@ -7,6 +7,7 @@ import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, p
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './projectUsageAnalyticsDemands';
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
+import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
@@ -54,7 +55,7 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
         next = advance();
     }
     const population = next.value;
-    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows), evidenceRows: [] };
+    return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows, query.dateRange), evidenceRows: [] };
 }
 
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
@@ -263,13 +264,14 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
 export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<typeof captureUsageAnalyticsBatchInTx>>,
     queries: readonly UsageAnalyticsQueryRequest[], includeContributions: boolean, prepareSummary = false,
     timing?: UsageQueryTiming,
-    deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries'>,
+    deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>,
     isReaderClosed?: () => boolean, onProgress?: (batch: UsageAnalyticsQueryBatchResponse) => void): Promise<UsageAnalyticsQueryBatchResponse> {
     const startedAt = performance.now();
     await admitUsageBatchMetadata(snapshot, queries, timing, isReaderClosed);
     const priceCatalog = resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog);
     const contributionQueries = deliveryDemand?.contributionQueries;
     const pricedDetail = contributionQueries && new Set(contributionQueries.map(getUsageAnalyticsQueryRequestKey));
+    const projectCompactResult = deliveryDemand && prepareUsageAnalyticsBatchResultDelivery(deliveryDemand);
     const canGroupPrices = (group: readonly UsageAnalyticsQueryRequest[]) => prepareSummary && pricedDetail !== undefined
         && !group.some(query => pricedDetail.has(getUsageAnalyticsQueryRequestKey(query)));
     // Output flags do not change the admitted accounting population. Share its
@@ -357,7 +359,10 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
             }
             const value = await project(query, captured);
             const { priceCatalog: _catalog, contributions, ...facts } = value;
-            batch.results.push({ query, value: includeContributions ? { ...facts, contributions } : facts });
+            const result = { query, value: includeContributions ? { ...facts, contributions } : facts };
+            // Only detail slices need row bodies after their summary and membership settle.
+            batch.results.push(projectCompactResult && pricedDetail && !pricedDetail.has(requestKey)
+                ? projectCompactResult(result) : result);
         } catch {
             assertUsageReaderOpen(isReaderClosed);
             // A projection failure belongs to this slice; the shared database

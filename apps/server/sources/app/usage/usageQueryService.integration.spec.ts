@@ -725,7 +725,11 @@ describe("usageQueryService scoped aggregation", () => {
         await db.usageEvent.createMany({ data: [event('2026-06-30T10:00:00Z', 50, scope), event('2026-07-01T10:00:00Z', 100, scope),
             event('2026-07-03T10:00:00Z', nextTokens, nextScope)] });
         const period = { dateRange: { startMs: Date.parse('2026-07-02'), endMs: Date.parse('2026-07-04') } };
+        const olderPeriod = { dateRange: { startMs: Date.parse('2026-06-30'), endMs: Date.parse('2026-07-01') } };
         expect((await querySession(owner.accountId, owner.sessionId, period)).totals.tokens.total).toBe(20);
+        expect((await querySession(owner.accountId, owner.sessionId, olderPeriod))).toMatchObject({
+            totals: { tokens: { total: 50 } }, coverage: { range: { complete: true } },
+        });
         const policy = readRetentionPolicyFromEnv({});
         const sweep = (rule = createUsageEventRetentionRule(), dryRun = false, batchSize = 10) => rule.run({ policy: { ...policy, enabled: true,
             domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
@@ -740,6 +744,18 @@ describe("usageQueryService scoped aggregation", () => {
         const boundary = await db.usageEvent.findFirstOrThrow({ where: { accountId: owner.accountId, observedAt: { lt: new Date('2026-07-02') } } });
         expect(boundary.observedAt).toEqual(new Date('2026-07-01T10:00:00Z'));
         expect(boundary.metadata).not.toHaveProperty('privateFixtureDiagnostic');
+        const earlier = await querySession(owner.accountId, owner.sessionId, olderPeriod);
+        expect(earlier).toMatchObject({ totals: { eventCount: 0, tokens: { total: 0 } },
+            coverage: { range: { complete: false }, reasons: expect.arrayContaining(['incomplete_history']) } });
+        if (scope === 'session_cumulative') {
+            const throughEarlier = await querySession(owner.accountId, owner.sessionId, { dateRange: { endMs: olderPeriod.dateRange.endMs } });
+            expect(throughEarlier).toMatchObject({ totals: earlier.totals,
+                coverage: { range: { complete: false }, reasons: expect.arrayContaining(['incomplete_history']) } });
+        }
+        const beforeLoss = await querySession(owner.accountId, owner.sessionId, {
+            dateRange: { startMs: Date.parse('2026-06-29'), endMs: Date.parse('2026-06-30T10:00:00Z') },
+        });
+        expect(beforeLoss.coverage?.reasons).not.toContain('incomplete_history');
         const retained = await querySession(owner.accountId, owner.sessionId, period);
         expect(retained.totals.tokens.total).toBe(retainedTotal);
         if (retainedTotal === null) expect(retained.coverage?.range.complete).toBe(false);

@@ -17,27 +17,7 @@ const moneyFields = ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const;
 export type UsagePricingOperand = Pick<UsageAnalyticsContribution,
     'id' | 'modelId' | 'tokenCategories' | 'tokens' | 'cost' | 'eventCount' | 'observedAtMs'>;
 export type UsagePricingPopulationStates = ReadonlyMap<UsageCostMode, ReadonlyMap<UsagePricingOperand, UsageObservationCost>>;
-export type UsagePricingOperandSelection = Group['selection'];
-
-/** Resolve the whole admitted subject before storing any dated subset. */
-export function projectUsagePricingOperandSelections(rows: readonly UsagePricingOperand[]): ReadonlyMap<UsagePricingOperand, UsagePricingOperandSelection> {
-    const shared = resolveUsagePricingPopulationStates(rows);
-    return new Map(rows.map(row => {
-        const cost = row.cost;
-        return [row, readUsagePricingSelection(cost, resolveUsagePricingReportCosts(row, cost, shared))];
-    }));
-}
-
-/** Retained selection states enter the existing group accumulator, never another money fold. */
-export function buildUsageAdmittedPricingPopulation(rows: readonly UsagePricingOperand[],
-    selections: ReadonlyMap<UsagePricingOperand, UsagePricingOperandSelection>, complete = true): UsagePricingPopulation {
-    const noReportCosts: UsagePricingPopulationStates = new Map();
-    const steps = prepareUsagePricingPopulationSteps(rows, complete, row =>
-        prepareUsagePricingOperand(row, noReportCosts, undefined, selections.get(row)));
-    let next = steps.next();
-    while (!next.done) next = steps.next();
-    return next.value.population;
-}
+type UsagePricingOperandSelection = Group['selection'];
 
 export function resolveUsagePricingPopulationStates(rows: readonly UsagePricingOperand[]): UsagePricingPopulationStates {
     // Ordinary observed money has no identity-scoped overlap. Do not build
@@ -122,13 +102,13 @@ function readUsagePricingSelection(cost: UsageObservationCost, resolved: Record<
 }
 
 function prepareUsagePricingOperand(row: UsagePricingOperand, shared: UsagePricingPopulationStates,
-    mode?: UsageCostMode, admittedSelection?: UsagePricingOperandSelection) {
+    mode?: UsageCostMode) {
     const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
     const cost = row.cost;
     const { apiEquivalentUsd: _api, pricingSource: _price, effectiveUsd: _effective, selectedBasis: _selected,
         reportedTotalId: _total, reportedTotalContributionIds: _scope, ...raw } = cost;
-    const reports = admittedSelection ? undefined : resolveUsagePricingReportCosts(row, cost, shared);
-    const states = admittedSelection ?? readUsagePricingSelection(cost, reports ?? { auto: cost, reported: cost, estimated: cost });
+    const reports = resolveUsagePricingReportCosts(row, cost, shared);
+    const states = readUsagePricingSelection(cost, reports ?? { auto: cost, reported: cost, estimated: cost });
     const signature = groupKey(row.modelId, categories, raw, states);
     const selected = mode === undefined ? undefined
         : selectResolvedUsageCost(mode === 'api_equivalent' ? cost : reports?.[mode] ?? cost, mode);

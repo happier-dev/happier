@@ -90,7 +90,7 @@ export function* projectUsageAnalyticsBatchDelivery(batch: UsageAnalyticsQueryBa
 }
 
 /** Settle one slice independently while retaining the same compact delivery for JSON and NDJSON. */
-export function prepareUsageAnalyticsBatchResultDelivery(input: UsageAnalyticsQueryBatchRequest) {
+export function prepareUsageAnalyticsBatchResultDelivery(input: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>) {
   const sessions = new Set(input.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
   return (result: UsageAnalyticsQueryBatchResponse['results'][number], catalog?: UsageAnalyticsQueryBatchResponse['priceCatalog']):
     UsageAnalyticsQueryBatchResponse['results'][number] => {

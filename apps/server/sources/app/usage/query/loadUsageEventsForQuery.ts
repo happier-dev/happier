@@ -7,6 +7,7 @@ import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { legacyUsageReportCanonicalOrder } from '../legacyUsageReportSchema';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ScopedUsageEventDbRow, ScopedUsageEvidenceDbRow } from './scopedUsageEventRow';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export const usageEventSelect = {
     id: true,
@@ -62,19 +63,23 @@ export const usageEventEvidenceSelect = {
     teamCredentialExternalApiKeyId: true, teamCredentialSourceCredentialId: true,
 } as const satisfies Record<Exclude<keyof ScopedUsageEvidenceDbRow, 'accountingEvidence' | 'historicalEventCount'>, true>;
 
-function usageEventWhere(accountId: string, endMs: number | undefined): Prisma.UsageEventWhereInput {
-    return { accountId, observedAt: endMs === undefined ? undefined : { lt: new Date(endMs) },
-        source: { notIn: [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES] } };
+function usageEventWhere(accountId: string, endMs: number | undefined, includeLaterBoundaries: boolean): Prisma.UsageEventWhereInput {
+    const beforeEnd = endMs === undefined ? {} : { observedAt: { lt: new Date(endMs) } };
+    const time = endMs !== undefined && includeLaterBoundaries
+        ? { OR: [beforeEnd, { scope: usageRetentionBoundaryScope }] } : beforeEnd;
+    return { accountId, ...time, source: { notIn: [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES] } };
 }
 
 function usageEventReadSql(accountId: string, endMs: number | undefined,
-    select: typeof usageEventSelect | typeof usageEventEvidenceSelect, eventIds?: readonly string[], days?: readonly number[]) {
+    select: typeof usageEventSelect | typeof usageEventEvidenceSelect, includeLaterBoundaries: boolean,
+    eventIds?: readonly string[], days?: readonly number[]) {
     const columns = prismaRuntime.join(Object.keys(select).map(key => key === 'metadata'
         // Root text admits both JSON objects and stored JSON strings through the canonical parser.
         ? prismaRuntime.raw('"metadata" #>> \'{}\' AS "metadata"') : prismaRuntime.raw(`"${key}"`)));
     // Timestamp-without-time-zone bounds must not depend on the connection's time zone.
-    const end = endMs === undefined ? prismaRuntime.empty
-        : prismaRuntime.sql`AND "observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)`;
+    const beforeEnd = endMs === undefined ? null : prismaRuntime.sql`"observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)`;
+    const end = beforeEnd === null ? prismaRuntime.empty : includeLaterBoundaries
+        ? prismaRuntime.sql`AND (${beforeEnd} OR "scope" = ${usageRetentionBoundaryScope})` : prismaRuntime.sql`AND ${beforeEnd}`;
     // One array bind uses the existing primary key without a provider parameter-count ceiling.
     const ids = eventIds === undefined ? prismaRuntime.empty
         : prismaRuntime.sql`AND "id" = ANY(CAST(${[...eventIds]} AS text[]))`;
@@ -92,9 +97,9 @@ export async function loadUsageEventEvidenceForQuery(tx: Tx, accountId: string,
     request: Pick<UsageAnalyticsQueryRequest, 'dateRange'>): Promise<ScopedUsageEvidenceDbRow[]> {
     const endMs = request.dateRange?.endMs;
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
-        return await tx.$queryRaw<ScopedUsageEvidenceDbRow[]>(usageEventReadSql(accountId, endMs, usageEventEvidenceSelect));
+        return await tx.$queryRaw<ScopedUsageEvidenceDbRow[]>(usageEventReadSql(accountId, endMs, usageEventEvidenceSelect, true));
     }
-    return await tx.usageEvent.findMany({ where: usageEventWhere(accountId, endMs),
+    return await tx.usageEvent.findMany({ where: usageEventWhere(accountId, endMs, true),
         orderBy: { observedAt: 'asc' }, select: usageEventEvidenceSelect });
 }
 
@@ -115,11 +120,14 @@ export async function loadUsageEventsForQuery(tx: Tx, accountId: string,
     // producers before the canonical reconciler has compared their evidence.
     const endMs = request.dateRange?.endMs;
     if (eventIds?.length === 0 || days?.length === 0) return [];
+    // Explicit body selections already captured their coverage evidence.
+    const includeLaterBoundaries = eventIds === undefined && days === undefined;
     const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres';
-    // Exact emitted binds: Account, optional end, excluded sources, and Prisma's
+    // Exact emitted binds: Account, optional end and retention scope, excluded sources, and Prisma's
     // LIMIT/OFFSET operands. Raw PostgreSQL SELECTs have no pagination operands;
     // its existing ID array occupies one bind regardless of ID count.
-    const fixedBindings = 1 + Number(endMs !== undefined) + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length + (postgres ? 0 : 2);
+    const fixedBindings = 1 + (endMs === undefined ? 0 : 1 + Number(includeLaterBoundaries))
+        + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length + (postgres ? 0 : 2);
     const selectedDays = days === undefined ? undefined : [...new Set(days)];
     const minimumIdBindings = Number(eventIds !== undefined);
     const dayPartitions = selectedDays === undefined ? [undefined] : portableQueryChunks({
@@ -133,12 +141,13 @@ export async function loadUsageEventsForQuery(tx: Tx, accountId: string,
     for (let index = 0; index < dayPartitions.length; index++) {
         const selected = selectedDays?.slice(index * daysPerPartition, (index + 1) * daysPerPartition);
         if (postgres) {
-            const page = await tx.$queryRaw<UsageQueryEvent[]>(usageEventReadSql(accountId, endMs, usageEventSelect, eventIds, selected));
+            const page = await tx.$queryRaw<UsageQueryEvent[]>(usageEventReadSql(accountId, endMs, usageEventSelect,
+                includeLaterBoundaries, eventIds, selected));
             for (const row of page) rows.push(row);
             reads++;
             continue;
         }
-        const where: Prisma.UsageEventWhereInput = { ...usageEventWhere(accountId, endMs),
+        const where: Prisma.UsageEventWhereInput = { ...usageEventWhere(accountId, endMs, includeLaterBoundaries),
             ...(selected === undefined ? {} : { OR: selected.map(day => ({ observedAt: { gte: new Date(day), lt: new Date(day + 86_400_000) } })) }) };
         const idPartitions = eventIds === undefined ? [undefined] : portableQueryChunks({
             values: eventIds, bindingsPerValue: 1, fixedBindings: fixedBindings + 2 * (selected?.length ?? 0),

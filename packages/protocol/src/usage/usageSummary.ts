@@ -15,8 +15,6 @@ import { buildUsageSummaryCalendarPricing, repriceUsageSummaryCalendarPricing } 
 import { hasCompleteUsageCostEvidence, repriceUsageAnalyticsCoverage } from './usageAnalyticsDemandProjection.js';
 import { countUsageSummaryUnknownAccounts, groupUsageSummaryAccounts, projectUsageSummaryObservationRange } from './usageActivityProjectionFacts.js';
 import { createUsagePricingReuse, type UsagePricingReuse } from './usagePricingReuse.js';
-export { projectUsageActivitySubjectProjectionFacts, projectUsageActivityProjectionDayFacts, mergeUsageActivityProjectionFacts, readUsageActivityProjectionOperand,
-    type UsageActivityProjectionOperand, type UsageActivitySubjectProjectionDay, type UsageActivityProjectionDayFacts } from './usageActivityProjectionFacts.js';
 
 type RankedPricing = NonNullable<UsageAnalyticsSummary['rankedPricing']>;
 type RankedPricingDemand = { key: string; entries: readonly UsageAnalyticsBreakdownEntry[] };
@@ -46,24 +44,32 @@ function buildRankedPricing(readRows: () => readonly UsageAnalyticsContribution[
     const selections = demands.map(({ key, entries: previous }) => {
         const witnessedAll = (admitted?.totalEntries ?? groups.size) === previous.length
             && previous.every(entry => admittedCandidates?.has(entry.key) ?? groups.has(entry.key));
-        const labels = new Map(previous.map(entry => [entry.key, entry.label]));
-        const admittedValues = admitted?.candidates.map(candidate => {
-            const { cost: _cost, sources: _sources, ...value } = candidate.value;
-            return { ...value, label: labels.get(value.key) ?? value.key };
-        }).sort((left, right) => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(left.tokens).total, resolveUsageMeasuredTokens(right.tokens).total));
-        const admittedBoundary = admittedValues?.[Math.min(previous.length, admittedValues.length) - 1];
-        const admittedFrontier = admittedBoundary ? resolveUsageMeasuredTokens(admittedBoundary.tokens).total : undefined;
-        const contextRows = witnessedAll ? undefined : readRows();
-        const candidates = contextRows && hasUsageEventCounts(contextRows)
-            ? decorateUsageBreakdownList(admittedValues?.filter(entry => admittedFrontier !== undefined && compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(entry.tokens).total, admittedFrontier) <= 0)
-                ?? selectUsageLeaderTokenFrontier(contextRows, dimension, previous.length, labels).map(group => group.value),
-                contextRows, dimension, previous)
-            : previous;
+        type TokenRank = Omit<UsageAnalyticsBreakdownEntry, 'cost'>;
+        const compareTokens = (left: TokenRank, right: TokenRank) =>
+            compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(left.tokens).total, resolveUsageMeasuredTokens(right.tokens).total);
+        let candidates: readonly TokenRank[] = previous;
+        if (!witnessedAll && admitted) {
+            const previousByKey = new Map(previous.map(entry => [entry.key, entry]));
+            candidates = admitted.candidates.map(candidate => {
+                const { sources: _sources, ...value } = candidate.value;
+                const prior = previousByKey.get(value.key);
+                return { ...value, label: prior?.label ?? value.key, context: prior?.context,
+                    latestContextUsedTokens: prior?.latestContextUsedTokens, latestContextWindowTokens: prior?.latestContextWindowTokens,
+                    ...candidate.decoration };
+            }).sort(compareTokens);
+        } else if (!witnessedAll) {
+            const rows = readRows();
+            if (hasUsageEventCounts(rows)) {
+                const labels = new Map(previous.map(entry => [entry.key, entry.label]));
+                candidates = decorateUsageBreakdownList(
+                    selectUsageLeaderTokenFrontier(rows, dimension, previous.length, labels).map(group => group.value), rows, dimension, previous);
+            }
+        }
         const boundary = candidates[Math.min(previous.length, candidates.length) - 1];
         const frontier = boundary ? resolveUsageMeasuredTokens(boundary.tokens).total : undefined;
         // Compact operands have no selected price yet; private repricing owns tie ordering.
         return { key, entries: candidates.filter(entry => frontier !== undefined && compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(entry.tokens).total, frontier) <= 0)
-            .sort((left, right) => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(left.tokens).total, resolveUsageMeasuredTokens(right.tokens).total) || left.key.localeCompare(right.key)) };
+            .sort((left, right) => compareTokens(left, right) || left.key.localeCompare(right.key)) };
     });
     // One dimension admits each candidate's money once for all consuming outputs.
     // Labels, context and requested frontiers still belong to each output.

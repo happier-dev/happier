@@ -25,6 +25,9 @@ async function deliver(capture: Awaited<ReturnType<typeof captureUsageAnalyticsB
     const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [query], includeContributions: false,
         contributionQueries: [], sessionQueries: [query] });
     const batch = await projectUsageAnalyticsBatch(capture, [query], true, true, undefined, input);
+    for (const result of batch.results) if ('value' in result) {
+        expect(result.value.contributions).toBeUndefined();
+    }
     const delivery = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false));
     return { delivery, serialized: JSON.stringify(delivery) };
 }
@@ -134,6 +137,7 @@ describe('compact Usage activity delivery', () => {
         expect(result.value.totals.tokens.total).toBe(15);
         expect(resolveUsageMeasuredTokens(result.value.totals.tokens)).toEqual({ total: 165, fromParts: true });
         expect(result.value.summary?.execution).toMatchObject({ totalTokens: 165, tokensFromParts: true });
+        expect(result.value.sessionIds).toEqual(sessions.map(session => session.id));
         expect(result.value.summary?.accountingCalendar?.value.periodSummary.totals)
             .toMatchObject({ tokens: 165, tokensFromParts: true });
     });

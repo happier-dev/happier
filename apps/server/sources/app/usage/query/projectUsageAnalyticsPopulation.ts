@@ -9,6 +9,7 @@ import { isPublicEligibleUsageRow, readKeyedUsageThread, readScopedUsageAccounti
     type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { resolveUsageCostMode } from './resolveUsageCostMode';
 import type { UsageCoverageEvidence } from './projectUsageCoverageEvidence';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 export interface UsageLegacyBridgeFact {
     sessionId: string | null;
@@ -98,23 +99,31 @@ function* prepareUsageAnalyticsHistorySteps(snapshot: UsageAnalyticsSnapshot, re
     const sessions = sessionIds?.length ? new Set(sessionIds) : undefined;
     const historicalRows = historicalUsageRows(snapshot);
     const isMember = (sessionId: string | null) => !sessions || (sessionId !== null && sessions.has(sessionId));
-    const rows = end === undefined ? historicalRows : historicalRows.filter(row => row.observedAt.getTime() < end);
     const legacyReports = snapshot.legacyReports.filter(report => (end === undefined || report.updatedAt.getTime() < end)
         && isMember(report.sessionId));
     const normalized: ScopedUsageEvidenceRow[] = [];
+    const laterBoundaries: ScopedUsageEvidenceRow[] = [];
     const normalizedEvidenceById = new Map<string, ScopedUsageEvidenceRow>();
-    for (const row of rows) {
+    for (const row of historicalRows) {
+        const beforeEnd = end === undefined || row.observedAt.getTime() < end;
+        if (!beforeEnd && row.scope !== usageRetentionBoundaryScope) continue;
         const evidence = snapshot.normalizedEvidenceById?.get(row.id)
             ?? (row.accountingEvidence ? { ...row, accountingEvidence: row.accountingEvidence } : toScopedUsageEvidenceRow(row));
         // An opaque key correlates accounting rows without conferring Session membership.
         if (isMember(evidence.sessionId) || !readKeyedUsageThread(evidence)) {
-            normalized.push(evidence);
-            normalizedEvidenceById.set(evidence.id, evidence);
+            if (beforeEnd) {
+                normalized.push(evidence);
+                normalizedEvidenceById.set(evidence.id, evidence);
+            } else {
+                laterBoundaries.push(evidence);
+            }
         }
         if (shouldYield()) yield;
     }
     const evidenceRows = normalizeUsageAnalyticsEvidenceRows(normalized, legacyReports);
-    return { legacyReports, evidenceRows, normalizedEvidenceById, basis: prepareScopedUsageReplayBasis(evidenceRows) };
+    const basis = prepareScopedUsageReplayBasis(evidenceRows);
+    return { legacyReports, evidenceRows: laterBoundaries.length ? [...evidenceRows, ...laterBoundaries] : evidenceRows,
+        normalizedEvidenceById, basis };
 }
 
 export type UsageAnalyticsReplayPreparation = typeof prepareUsageAnalyticsHistorySteps;
@@ -194,6 +203,7 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
         const start = request.dateRange?.startMs;
         evidenceRows = evidenceRows.filter(row => (!publicPopulation || isPublicEligibleUsageRow(row))
             && (selectedEventIds.has(row.id)
+                || (row.scope === usageRetentionBoundaryScope && matchesUsageFilters(row, filters))
                 // A reconciled keyed source witnesses its own window even with zero usage.
                 || (resolved.reconciledEvidenceIds?.has(row.id)
                     && (start === undefined || row.observedAt.getTime() >= start)

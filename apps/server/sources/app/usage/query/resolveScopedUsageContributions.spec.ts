@@ -404,6 +404,17 @@ describe("resolveScopedUsageContributions", () => {
         expect(result.totalContributions.map(row => [row.id, row.tokens.total])).toEqual([['legacy', 7], ['after', 5]]);
         expect(result.coverageReasons).toContain('missing_baseline');
     });
+    it.each([
+        { prior: 'provider_reported', currency: 'USD', residual: 1 },
+        { prior: 'provider_reported_api_equivalent', currency: 'USD', residual: 3 },
+        { prior: 'provider_reported', currency: 'EUR', residual: 3 },
+    ] as const)('subtracts $prior $currency from released USD only for the same monetary fact', ({ prior, currency, residual }) => {
+        const legacy = { ...row('legacy', 2, 'turn_delta', 10), source: 'legacy_usage_report', agentId: 'legacy',
+            cost: { ...createEmptyUsageCost('USD'), reportedUsd: 3, costSource: 'provider_reported' as const } };
+        const modern = { ...row('modern', 1, 'turn_delta', 3), cost: { ...createEmptyUsageCost(currency), reportedUsd: 2, costSource: prior } };
+        const result = resolveScopedUsageContributions([modern, legacy], { startMs: 2, endMs: 3 });
+        expect(result.totalContributions).toMatchObject([{ id: 'legacy', tokens: { total: 7 }, cost: { reportedUsd: residual } }]);
+    });
     it('keeps released zero cache reads and zero reported USD when modern measurements are absent', () => {
         const legacy = { ...row('legacy', 2, 'turn_delta', 100), source: 'legacy_usage_report', agentId: 'legacy',
             tokens: { ...createEmptyUsageTokens(), input: 100, cacheRead: 0, total: 100 },

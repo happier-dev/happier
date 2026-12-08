@@ -6,7 +6,7 @@ import { projectUsageCostBucket, serializeUsageCostBasis } from './usageCostFact
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageObservationCostSchema, type UsageAnalyticsQueryResponse, type UsageObservationCost } from './usageAnalyticsContracts.js';
 import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
 import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
-import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFacts, projectUsageActivitySubjectProjectionFacts, projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
+import { projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
 import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
@@ -68,20 +68,20 @@ it('admits shared coverage once for all individual price facts', () => {
   expect(reasons).toHaveBeenCalledTimes(2);
 });
 
-it('derives each recorded event’s weekday and day bounds together across local midnight', () => {
+it('formats each occupied local day once across local midnight', () => {
   const earlier = Date.parse('2026-12-03T22:59:00Z');
   const later = Date.parse('2026-12-03T23:00:00Z');
   const rows = Array.from({ length: 64 }, (_, index) => ({ observedAtMs: index % 2 ? later : earlier, eventCount: 1 }));
-  const utc = vi.spyOn(Date, 'UTC');
+  const iso = vi.spyOn(Date.prototype, 'toISOString');
   let activity: ReturnType<typeof projectUsageRecordedActivity>;
   let conversions: number;
   try {
     activity = projectUsageRecordedActivity(rows, 'both', 60);
-    conversions = utc.mock.calls.length;
-  } finally { utc.mockRestore(); }
+    conversions = iso.mock.calls.length;
+  } finally { iso.mockRestore(); }
   expect(activity).toEqual({ calendarDays: [{ date: '2026-12-03', eventCount: 32 }, { date: '2026-12-04', eventCount: 32 }],
     weekdayHourBuckets: [{ weekday: 4, hour: 23, eventCount: 32 }, { weekday: 5, hour: 0, eventCount: 32 }] });
-  expect(conversions).toBe(rows.length * 2);
+  expect(conversions).toBe(2);
 });
 
 it('reuses grouped observed money while selecting each priced operand in witnessed order', () => {
@@ -150,13 +150,6 @@ it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
     const missing = priceUsagePricingPopulation(buildUsagePricingPopulation(rows), bundledUsageModelPriceCatalog, {}, mode);
     expect(missing.selected).toBeNull();
     expect(missing.cost.reportedUsd).toBeNull();
-    const query = UsageAnalyticsQueryRequestSchema.parse({ costMode: mode, dateRange: { startMs: 0, endMs: 10 } });
-    const days = projectUsageActivitySubjectProjectionFacts(rows, query)
-      .map(day => projectUsageActivityProjectionDayFacts(day.operands, query));
-    const merged = mergeUsageActivityProjectionFacts([projectUsageActivityProjectionDayFacts([], query), ...days], query,
-      { status: 'unknown', reasons: [], missingDimensions: [], ranked: [], sources: [], range: { startMs: 0, endMs: 10, complete: false } });
-    expect(merged.totals.tokens).toEqual(unknown);
-    expect(resolveEffectiveUsageCostUsd(repriceUsageAnalyticsResponse(merged, bundledUsageModelPriceCatalog, {}, mode).totals.cost, mode)).toBeNull();
   });
 
 it.each([

@@ -1,10 +1,12 @@
 import { UsageObservationTokensSchema, type UsageAccountingCoverageReason, type UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { readUsageMoney, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
+import { readUsageMoney, subtractUsageMoney, transferUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import { addUsageMeasuredTokens, projectDeclaredUsageMeasuredTokens, resolveUsageMeasuredTokens, sumKnownUsageTokenParts } from '@happier-dev/protocol/usage/usageAggregation';
 import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTokens, subtractUsageCost, subtractUsageTokens, usageHasAnyValue } from '../usageMetrics';
 import type { ResolvedScopedUsageContributions, ScopedUsageContribution, ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { isScopedUsageTurnDelta, readKeyedUsageThread, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
+import { comparableScopedUsageCost, createScopedUsageCheckpointCost, scopedReportedUsageCostKind } from './scopedUsageCheckpointCost';
+import { resolveUsageCostFacts, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 
 function scopedUsageInferenceId(row: ScopedUsageEventRow): string | undefined {
     if (!isScopedUsageTurnDelta(row)) return undefined;
@@ -61,6 +63,7 @@ function withAdmittedUsageEstimate(row: ScopedUsageEventRow, own: UsageMeasureme
 /** A missing category is no new counter reading, so retain its last measured baseline. */
 function retainSnapshotMeasurements(row: ScopedUsageEventRow, previous?: ScopedUsageEventRow): ScopedUsageEventRow {
     if (!previous) return row;
+    const previousCost = comparableScopedUsageCost(row.cost, previous.cost);
     return { ...row, tokens: {
         input: row.tokens.input ?? previous.tokens.input,
         output: row.tokens.output ?? previous.tokens.output,
@@ -69,11 +72,11 @@ function retainSnapshotMeasurements(row: ScopedUsageEventRow, previous?: ScopedU
         cacheWrite: row.tokens.cacheWrite ?? previous.tokens.cacheWrite,
         total: row.tokens.total ?? previous.tokens.total,
     }, cost: { ...row.cost,
-        reportedUsd: row.cost.reportedUsd ?? previous.cost.reportedUsd,
-        estimatedUsd: row.cost.estimatedUsd ?? previous.cost.estimatedUsd,
-        invoiceUsd: row.cost.invoiceUsd ?? previous.cost.invoiceUsd,
-        breakdown: row.cost.breakdown || previous.cost.breakdown
-            ? { ...previous.cost.breakdown, ...row.cost.breakdown } : undefined,
+        reportedUsd: row.cost.reportedUsd ?? previousCost?.reportedUsd ?? null,
+        estimatedUsd: row.cost.estimatedUsd ?? previousCost?.estimatedUsd ?? null,
+        invoiceUsd: row.cost.invoiceUsd ?? previousCost?.invoiceUsd ?? null,
+        breakdown: row.cost.breakdown || previousCost?.breakdown
+            ? { ...previousCost?.breakdown, ...row.cost.breakdown } : undefined,
     } };
 }
 
@@ -158,7 +161,7 @@ function createExactUsageReplay(diagnostics: UsageDiagnostics) {
             fact.amount.add(row);
             return { identity, fact, increment: row, first: true, increased: true };
         }
-        const previous = fact.amount.read(row.cost.currency);
+        const previous = fact.amount.read(row.cost.currency, scopedReportedUsageCostKind(row.cost));
         if (fact.modelId !== row.modelId || differsOnKnownMeasurements(row, previous)) {
             diagnostics.note(row, 'ambiguous_overlap');
         }
@@ -202,7 +205,7 @@ function createSameSourceUsageIncrements() {
             const first = !identity || !state.exact.has(identity);
             if (identity) {
                 const exact = state.exact.get(identity) ?? createUsageSeries();
-                increment = admitThreadUsageIncrement(measured, exact.read(row.cost.currency));
+                increment = admitThreadUsageIncrement(measured, exact.read(row.cost.currency, scopedReportedUsageCostKind(row.cost)));
                 exact.add(increment);
                 state.exact.set(identity, exact);
             }
@@ -216,9 +219,9 @@ function createSameSourceUsageIncrements() {
             const empty = emptyUsageMeasurements(row.cost.currency);
             const previous = reset ? undefined : state.previous;
             const baseline = previous ?? empty;
-            const costBaseline = baseline.cost.currency === row.cost.currency ? baseline.cost : empty.cost;
+            const costBaseline = comparableScopedUsageCost(row.cost, baseline.cost) ?? empty.cost;
             const pending = reset ? state.interval : addUsageMeasurements(state.pending, state.interval);
-            const pendingCost = pending.cost.currency === row.cost.currency ? pending.cost : empty.cost;
+            const pendingCost = comparableScopedUsageCost(row.cost, pending.cost) ?? empty.cost;
             const rawIncrease = subtractUsageTokens(subtractUsageTokens(row.tokens, baseline.tokens), pending.tokens);
             const increment = {
                 tokens: trackMeasured ? withThreadTokenIncrease(rawIncrease, row.tokens,
@@ -290,7 +293,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     let previousSnapshot: ScopedUsageEventRow | undefined;
     let previousTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined;
     let pendingTokenDeltas = createEmptyUsageTokens();
-    let pendingCostDeltas = createEmptyUsageCost();
+    let checkpointCost: ReturnType<typeof createScopedUsageCheckpointCost> | undefined;
     let pending: ScopedUsageEventRow[] = [];
     let intervalStartIndex = 0;
     let reportedCoverageStartIndex = 0;
@@ -322,14 +325,10 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
         }
         if (latestFinal && compare(row, latestFinal) > 0) continue;
         const intervalTokens = pending.reduce((sum, delta) => addUsageTokens(sum, delta.tokens), createEmptyUsageTokens());
-        const intervalCost = pending.reduce((sum, delta) => addUsageCost(sum, delta.cost),
-            createEmptyUsageCost(row.cost.currency));
-        pending = [];
         const hasTokenSnapshot = hasMeasuredTokens
             && ((row.contextUsedTokens == null && row.contextWindowTokens == null)
                 || usageHasAnyValue(row.tokens, createEmptyUsageCost(row.cost.currency)));
         pendingTokenDeltas = addUsageTokens(pendingTokenDeltas, intervalTokens);
-        pendingCostDeltas = addUsageCost(pendingCostDeltas, intervalCost);
         const epoch = row.accountingEvidence?.accounting?.counterEpoch;
         const previousEpoch = previousSnapshot?.accountingEvidence?.accounting?.counterEpoch;
         const witnessedReset = previousSnapshot && epoch !== undefined && previousEpoch !== undefined && epoch !== previousEpoch;
@@ -341,12 +340,10 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             // A new epoch cannot settle deltas retained across older snapshots.
             // Keep only this interval, as with an ordinary counter reset.
             pendingTokenDeltas = intervalTokens;
-            pendingCostDeltas = intervalCost;
         }
         if (reset) reportedCoverageStartIndex = intervalStartIndex;
         if (reset && !witnessedReset) snapshotReasons.add('counter_discontinuity');
         const baselineTokens: UsageAnalyticsTokens = previousTokenSnapshot && !reset ? previousTokenSnapshot.tokens : createEmptyUsageTokens();
-        const baselineCost = previousSnapshot && !reset ? previousSnapshot.cost : createEmptyUsageCost(row.cost.currency);
         const missingBaseline = hasTokenSnapshot && !previousTokenSnapshot
             && row.tokens.total !== null
             && (pendingTokenDeltas.total === null ? row.tokens.total > 0 : row.tokens.total > pendingTokenDeltas.total)
@@ -373,9 +370,9 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             }
             if (level.measured) nextTokenSnapshot = { ...nextTokenSnapshot, tokens: { ...nextTokenSnapshot.tokens, measured: level.measured } };
         }
-        const cost = subtractUsageCost(subtractUsageCost(row.cost, baselineCost), pendingCostDeltas);
-        const hasReportedTotal = (row.cost.reportedUsd !== null && row.cost.reportedUsd > 0) || row.cost.costSource === 'provider_reported'
-            || row.cost.costSource === 'provider_reported_api_equivalent';
+        const { cost, newlyMeasured } = (checkpointCost ??= createScopedUsageCheckpointCost())(row.cost, pending, Boolean(reset));
+        pending = [];
+        const hasReportedTotal = resolveUsageCostFacts(row.cost).some(fact => fact.kind === scopedReportedUsageCostKind(row.cost));
         const coveredIds: string[] = [];
         const hasMeasuredIncrease = (tokens.measured?.total ?? 0) > 0;
         const hasResidual = hasMeasuredIncrease || usageHasAnyValue(tokens, { ...cost, reportedUsd: 0, invoiceUsd: 0 });
@@ -384,8 +381,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
         if (hasReportedTotal) {
             for (let index = reportedCoverageStartIndex; index < base.length; index++) {
                 const item = base[index]!;
-                const reported = (item.cost.reportedUsd !== null && item.cost.reportedUsd > 0) || item.cost.costSource === 'provider_reported'
-                    || item.cost.costSource === 'provider_reported_api_equivalent';
+                const reported = resolveUsageCostFacts(item.cost).some(fact => fact.kind === scopedReportedUsageCostKind(item.cost));
                 if (!reported && item.cost.currency === row.cost.currency) {
                     coveredIds.push(item.id);
                     base[index] = { ...item, cost: { ...item.cost, reportedTotalId: totalId } };
@@ -417,9 +413,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             || tokens.cacheRead !== null && previousTokenSnapshot?.tokens.cacheRead == null
             || tokens.cacheWrite !== null && previousTokenSnapshot?.tokens.cacheWrite == null
             || tokens.total !== null && previousTokenSnapshot?.tokens.total == null
-            || cost.reportedUsd !== null && previousSnapshot?.cost.reportedUsd == null
-            || cost.estimatedUsd !== null && previousSnapshot?.cost.estimatedUsd == null
-            || cost.invoiceUsd != null && previousSnapshot?.cost.invoiceUsd == null) {
+            || newlyMeasured) {
             const residual = contribution({ ...row, modelId: residualModelId, turnId: null }, tokens, cost);
             const item = { ...residual, coverageReasons };
             base.push(item);
@@ -438,14 +432,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
                 total: row.tokens.total === null ? pendingTokenDeltas.total : null,
             };
         }
-        pendingCostDeltas = reset ? createEmptyUsageCost(row.cost.currency) : { ...pendingCostDeltas,
-            reportedUsd: row.cost.reportedUsd === null ? pendingCostDeltas.reportedUsd : null,
-            estimatedUsd: row.cost.estimatedUsd === null ? pendingCostDeltas.estimatedUsd : null,
-            invoiceUsd: row.cost.invoiceUsd == null ? pendingCostDeltas.invoiceUsd : null,
-            breakdown: pendingCostDeltas.breakdown ? Object.fromEntries(Object.entries(pendingCostDeltas.breakdown)
-                .filter(([key]) => !Object.hasOwn(row.cost.breakdown ?? {}, key))) : undefined,
-        };
-        previousSnapshot = retainSnapshotMeasurements(row, reset ? undefined : previousSnapshot);
+        previousSnapshot = row;
         intervalStartIndex = base.length;
     }
     const globalReasons = new Set<UsageAccountingCoverageReason>();
@@ -504,9 +491,11 @@ function admitUsageSeriesIncrement<T extends UsageMeasurements>(row: T, own: Usa
     for (const facet of tokenFacets) {
         tokens[facet] = uncoveredIncrement(row.tokens[facet], own.tokens[facet], other.tokens[facet]);
     }
-    const cost = uncoveredCostMeasurements(row.cost, own.cost, other.cost, costFacets);
+    const ownCost = comparableScopedUsageCost(row.cost, own.cost);
+    const otherCost = comparableScopedUsageCost(row.cost, other.cost);
+    const cost = uncoveredCostMeasurements(row.cost, ownCost, otherCost, costFacets);
     if (row.cost.breakdown) {
-        cost.breakdown = uncoveredCostMeasurements(row.cost.breakdown, own.cost.breakdown, other.cost.breakdown,
+        cost.breakdown = uncoveredCostMeasurements(row.cost.breakdown, ownCost?.breakdown, otherCost?.breakdown,
             Object.keys(row.cost.breakdown));
     }
     return { ...row, tokens, cost };
@@ -535,45 +524,82 @@ function admitThreadUsageIncrement(row: UsageMeasurements, covered: UsageMeasure
 function retainsUncoveredMeasurement(row: UsageMeasurements, covered: UsageMeasurements): boolean {
     const uncovered = (value: number | null | undefined, previous: number | null | undefined) =>
         value != null && (value > 0 || previous == null);
+    const cost = comparableScopedUsageCost(row.cost, covered.cost);
     return tokenFacets.some(facet => uncovered(row.tokens[facet], covered.tokens[facet]))
-        || costFacets.some(facet => uncovered(row.cost[facet], covered.cost[facet]))
-        || Object.entries(row.cost.breakdown ?? {}).some(([key, value]) => uncovered(value, covered.cost.breakdown?.[key]));
+        || costFacets.some(facet => uncovered(row.cost[facet], cost?.[facet]))
+        || Object.entries(row.cost.breakdown ?? {}).some(([key, value]) => uncovered(value, cost?.breakdown?.[key]));
 }
 
-type UsageSeriesView = {
-    read(currency: string): UsageMeasurements;
-    currencies(): Iterable<string>;
-};
+type ScopedUsageCost = UsageMeasurements['cost'];
+type ScopedReportedCostKind = ReturnType<typeof scopedReportedUsageCostKind>;
+type UsageSeriesView = { operands(): Iterable<UsageMeasurements> };
 
 function createUsageSeries() {
     let tokens: UsageAnalyticsTokens = createEmptyUsageTokens();
-    const costs = new Map<string, ScopedUsageEventRow['cost']>();
-    const read = (currency: string) => ({ tokens, cost: costs.get(currency) ?? createEmptyUsageCost(currency) });
+    const costs = new Map<string, Partial<Record<ScopedReportedCostKind, ScopedUsageCost>>>();
+    function read(currency: string, kind: ScopedReportedCostKind, includeInvoice = true): UsageMeasurements {
+        const parts = costs.get(currency);
+        let cost = parts?.[kind] ?? createEmptyUsageCost(currency);
+        if (kind === 'api_equivalent') {
+            // The invoice is an independent monetary fact on both raw report forms.
+            cost = { ...cost, costSource: vendorApiEquivalentUsageCostSource };
+            const reported = parts?.reported;
+            if (includeInvoice && reported?.invoiceUsd != null) {
+                cost = transferUsageMoney(reported, 'invoiceUsd', reported.invoiceUsd,
+                    { ...cost, invoiceUsd: reported.invoiceUsd }, 'invoiceUsd');
+            }
+        } else if (!includeInvoice) {
+            cost = { ...cost, invoiceUsd: null };
+        }
+        return { tokens, cost };
+    }
     const add = (row: UsageMeasurements) => {
         tokens = addUsageMeasuredTokens(tokens, row.tokens);
-        const { currency } = row.cost;
-        costs.set(currency, addUsageCost(read(currency).cost, row.cost));
+        const { cost } = row;
+        const { currency } = cost;
+        const parts = costs.get(currency) ?? {};
+        const kind = scopedReportedUsageCostKind(cost);
+        if (kind === 'reported') {
+            parts.reported = addUsageCost(parts.reported ?? createEmptyUsageCost(currency), cost);
+        } else {
+            parts.api_equivalent = addUsageCost(parts.api_equivalent ?? createEmptyUsageCost(currency),
+                { ...cost, estimatedUsd: null, invoiceUsd: null });
+            if (cost.invoiceUsd != null || cost.estimatedUsd !== null) {
+                parts.reported = addUsageCost(parts.reported ?? createEmptyUsageCost(currency),
+                    { ...cost, costSource: 'none', reportedUsd: null, breakdown: undefined });
+            }
+        }
+        costs.set(currency, parts);
     };
     const includeMaximum = (row: UsageMeasurements) => {
-        const { currency } = row.cost;
-        add(admitThreadUsageIncrement(row, read(currency)));
+        add(admitThreadUsageIncrement(row, read(row.cost.currency, scopedReportedUsageCostKind(row.cost))));
     };
     return {
         read,
         add,
+        *operands(): Iterable<UsageMeasurements> {
+            for (const parts of costs.values()) {
+                if (parts.reported) yield { tokens, cost: parts.reported };
+                if (parts.api_equivalent) yield { tokens, cost: { ...parts.api_equivalent, costSource: vendorApiEquivalentUsageCostSource } };
+            }
+        },
         addSeries(other: UsageSeriesView) {
             let first = true;
-            for (const currency of other.currencies()) {
-                const value = other.read(currency);
+            for (const value of other.operands()) {
                 add(first ? value : { ...value, tokens: createEmptyUsageTokens() });
                 first = false;
             }
         },
         includeMaximum,
         includeSeriesMaximum(other: UsageSeriesView) {
-            // Token facets share a stream. Cost facets retain their currency.
-            for (const currency of other.currencies()) includeMaximum(other.read(currency));
+            // Token facets share a stream. Money retains its denomination and report kind.
+            for (const value of other.operands()) includeMaximum(value);
         },
+        hasVendorEquivalent: (currency: string) => {
+            const vendor = costs.get(currency)?.api_equivalent;
+            return vendor?.reportedUsd != null || vendor?.breakdown !== undefined;
+        },
+        hasReported: (currency: string) => costs.get(currency)?.reported?.reportedUsd != null,
         currencies: () => costs.keys(),
     };
 }
@@ -742,8 +768,9 @@ function normalizeThreadCheckpoint(row: ThreadUsageObservation, counter: UsageCo
         counter.level = createUsageSeries();
         if (!witnessedReset) diagnostics.note(row, 'counter_discontinuity');
     }
-    const level = addUsageMeasurements(counter.epochBase.read(row.cost.currency), checkpoint);
-    const exactTokens = counter.exact.read(row.cost.currency).tokens;
+    const costKind = scopedReportedUsageCostKind(row.cost);
+    const level = addUsageMeasurements(counter.epochBase.read(row.cost.currency, costKind), checkpoint);
+    const exactTokens = counter.exact.read(row.cost.currency, costKind).tokens;
     const exact = measured ? resolveUsageMeasuredTokens(exactTokens).total : exactTokens.total;
     const increase = measured ? resolveUsageMeasuredTokens(level.tokens).total
         : row.tokens.total === null ? null : level.tokens.total;
@@ -828,7 +855,7 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
             keepDetail = first;
         } else if (!isUsageOccupancyOnly(row) && retainsUncoveredMeasurement(row, empty)) {
             const hasCheckpoint = [...checkpoints.values()].some(bounds => bounds.maximum);
-            const firstCheckpointFloor = hasCheckpoint ? undefined : exactFloor.read(currency);
+            const firstCheckpointFloor = hasCheckpoint ? undefined : exactFloor.read(currency, scopedReportedUsageCostKind(row.cost));
             const normalized = normalizeThreadCheckpoint(row, counter, firstCheckpointFloor, diagnostics);
             trackMeasured ||= normalized.checkpoint.tokens.measured !== undefined;
             ownIncrement = sourceIncrements.checkpoint({ ...observed, tokens: normalized.checkpoint.tokens },
@@ -852,24 +879,34 @@ function foldNativeThread(rows: readonly ScopedUsageEventRow[], ranks: Map<strin
         };
         let admittedMeasurement = false;
         const firstOutput = result.length;
+        const costKind = scopedReportedUsageCostKind(row.cost);
         for (const outputCurrency of new Set([currency, ...maximum.currencies()])) {
-            const covered = admitted.read(outputCurrency);
-            const bound = maximum.read(outputCurrency);
-            const primary = outputCurrency === currency;
-            const increase = admitThreadUsageIncrement(primary ? bound : { ...bound, tokens: createEmptyUsageTokens() }, covered);
-            const tokens = trackMeasured ? increase.tokens : rawUsageTokens(increase.tokens);
-            const hasIncrease = retainsUncoveredMeasurement(increase, covered)
-                || trackMeasured && (increase.tokens.measured?.total ?? 0) > 0;
-            admitted.add(increase);
-            admittedMeasurement ||= hasIncrease;
-            if (!(hasIncrease || primary && (keepDetail || row.contextUsedTokens != null || row.contextWindowTokens != null))) continue;
-            const id = primary ? row.id : `${row.id}:currency:${outputCurrency}`;
-            if (!primary) ranks.set(id, ranks.get(row.id)!);
-            const cost = { ...increase.cost, billingContext: row.cost.billingContext,
-                costSource: increase.cost.costSource === 'none' ? row.cost.costSource : increase.cost.costSource };
-            result.push(contribution({ ...details, id, requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
-                tokens, primary ? withAdmittedUsageEstimate(observed, ownIncrement, tokens, cost, keepDetail) : cost,
-                primary && (keepDetail || hasIncrease && !isExact) ? [row.id] : []));
+            const preferred = outputCurrency === currency ? costKind
+                : maximum.hasVendorEquivalent(outputCurrency) && !maximum.hasReported(outputCurrency) ? 'api_equivalent' : 'reported';
+            const kinds: ScopedReportedCostKind[] = [preferred];
+            if (preferred === 'reported' ? maximum.hasVendorEquivalent(outputCurrency) : maximum.hasReported(outputCurrency)) {
+                kinds.push(preferred === 'reported' ? 'api_equivalent' : 'reported');
+            }
+            for (const kind of kinds) {
+                const primaryKind = kind === preferred;
+                const primary = primaryKind && outputCurrency === currency;
+                const covered = admitted.read(outputCurrency, kind, primaryKind);
+                const bound = maximum.read(outputCurrency, kind, primaryKind);
+                const increase = admitThreadUsageIncrement(primary ? bound : { ...bound, tokens: createEmptyUsageTokens() }, covered);
+                const tokens = trackMeasured ? increase.tokens : rawUsageTokens(increase.tokens);
+                const hasIncrease = retainsUncoveredMeasurement(increase, covered)
+                    || trackMeasured && (increase.tokens.measured?.total ?? 0) > 0;
+                admitted.add(increase);
+                admittedMeasurement ||= hasIncrease;
+                if (!(hasIncrease || primary && (keepDetail || row.contextUsedTokens != null || row.contextWindowTokens != null))) continue;
+                const id = primary ? row.id : primaryKind ? `${row.id}:currency:${outputCurrency}` : `${row.id}:cost:${kind}:${outputCurrency}`;
+                if (!primary) ranks.set(id, ranks.get(row.id)!);
+                const cost = { ...increase.cost, billingContext: row.cost.billingContext,
+                    costSource: increase.cost.costSource === 'none' && kind === costKind ? row.cost.costSource : increase.cost.costSource };
+                result.push(contribution({ ...details, id, requestCount: primary && (keepDetail || !isExact) ? row.requestCount : 0 },
+                    tokens, primary ? withAdmittedUsageEstimate(observed, ownIncrement, tokens, cost, keepDetail) : cost,
+                    primary && (keepDetail || hasIncrease && !isExact) ? [row.id] : []));
+            }
         }
         if (scoped) {
             const hasIncrement = result[firstOutput]?.id === row.id;
@@ -954,10 +991,11 @@ export function foldScopedUsageContributions(rows: readonly ScopedUsageEventRow[
         if (!previous || ranks.get(row.id)! < ranks.get(previous.id)!) firstCheckpoints.set(path, row);
     }
     for (const checkpoint of firstCheckpoints.values()) {
-        if (baseline && baseline.cost.currency === checkpoint.cost.currency && threadUsageSource(checkpoint) === threadUsageSource(baseline)
+        const baselineCost = baseline && comparableScopedUsageCost(checkpoint.cost, baseline.cost);
+        if (baseline && baselineCost && threadUsageSource(checkpoint) === threadUsageSource(baseline)
             && tokenFacets.every(facet => checkpoint.tokens[facet] === null || baseline.tokens[facet] !== null)
-            && costFacets.every(facet => checkpoint.cost[facet] == null || baseline.cost[facet] != null)
-            && Object.keys(checkpoint.cost.breakdown ?? {}).every(key => baseline.cost.breakdown?.[key] !== undefined)) continue;
+            && costFacets.every(facet => checkpoint.cost[facet] == null || baselineCost[facet] != null)
+            && Object.keys(checkpoint.cost.breakdown ?? {}).every(key => baselineCost.breakdown?.[key] !== undefined)) continue;
         withheld.add(ranks.get(checkpoint.id));
         diagnostics.note(checkpoint, 'missing_baseline');
     }

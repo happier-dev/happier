@@ -2,11 +2,8 @@ import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@h
 
 import type { UsageMessageCounts } from "./loadUsageMessageStatsForQuery";
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
-import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
-import { buildUsageLeaderList, selectUsageLeaderTokenFrontier, type UsageLeaderDimension } from '@happier-dev/protocol/usage/usageLeaderProjection';
-import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
+import { createUsageFixedBucketResolver, resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
-import { resolveUsageCostMode } from "./resolveUsageCostMode";
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
@@ -30,11 +27,8 @@ type UsageEventRow = Pick<
     | "contributingEventIds"
 >;
 
-type UsageLeaderGroup = NonNullable<UsageAnalyticsQueryResponse["leaders"]>;
-type UsageAnalyticsLeader = NonNullable<NonNullable<UsageLeaderGroup["agents"]>[number]>;
 type UsageInsights = NonNullable<UsageAnalyticsQueryResponse["insights"]>;
 type UsageActivity = NonNullable<UsageAnalyticsQueryResponse["activity"]>;
-type UsageTimeline = NonNullable<UsageAnalyticsQueryResponse["modelTimeline"]>;
 
 const MINUTES_TO_MILLISECONDS = 60_000;
 
@@ -54,29 +48,36 @@ function getLocalBucketKey(
     return localBucketStart.toISOString().slice(0, 10);
 }
 
-export function deriveEngineKey(row: UsageEventRow): string | null {
-    return resolveUsageContributionDimensionKey(row, "engine");
+export interface UsageContributionBucketGroup<Row> {
+    bucketStartMs: number;
+    bucketEndMs: number;
+    rows: Row[];
 }
 
-function buildLeaderList(
-    rows: UsageEventRow[],
-    topLimit: number,
-    dimension: UsageLeaderDimension,
-    requestedMode: UsageAnalyticsQueryRequest["costMode"],
-    includeSources = false,
-    deferPricing = false,
-): UsageAnalyticsLeader[] | undefined {
-    const admitted = rows.map(row => ({ ...row, eventCount: row.contributingEventIds.length,
-        sourceContext: resolveUsageContributionSourceContext(row) }));
-    if (deferPricing) {
-        const candidates = selectUsageLeaderTokenFrontier(admitted, dimension, topLimit);
-        // The pricing owner rebuilds these leaders from the complete bucket.
-        // Only membership/count and labels survive this preparation. Money is
-        // needed here solely when a frontier tie changes witnessed membership.
-        if (candidates.length <= topLimit) return candidates.map(candidate => candidate.value);
+export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, "observedAt">>(
+    rows: readonly Row[],
+    granularity: UsageAnalyticsQueryRequest["granularity"],
+    timeZoneOffsetMinutes = 0,
+): UsageContributionBucketGroup<Row>[] {
+    if (rows.length === 0) return [];
+    const resolveBounds = granularity === "month"
+        ? (timestampMs: number) => resolveBucketBounds("month", timestampMs, timeZoneOffsetMinutes)
+        : createUsageFixedBucketResolver(granularity, rows[0]!.observedAt.getTime(), timeZoneOffsetMinutes);
+    const buckets = new Map<number, UsageContributionBucketGroup<Row>>();
+    for (const row of rows) {
+        const bounds = resolveBounds(row.observedAt.getTime());
+        let bucket = buckets.get(bounds.bucketStartMs);
+        if (!bucket) {
+            bucket = {
+                bucketStartMs: bounds.bucketStartMs,
+                bucketEndMs: bounds.bucketEndMs,
+                rows: [],
+            };
+            buckets.set(bounds.bucketStartMs, bucket);
+        }
+        bucket.rows.push(row);
     }
-    return buildUsageLeaderList(admitted, dimension, topLimit, resolveUsageCostMode(requestedMode), undefined,
-        includeSources && !deferPricing);
+    return Array.from(buckets.values()).sort((left, right) => left.bucketStartMs - right.bucketStartMs);
 }
 
 export function buildUsageActivity(
@@ -170,65 +171,4 @@ export function buildUsageInsights(
         busiestHour: buildTopKeyedLabel(hours),
         ...(cacheSavingsUsd > 0 ? { cacheSavingsUsd } : {}),
     };
-}
-
-function buildTimeline(
-    rows: UsageEventRow[],
-    granularity: UsageAnalyticsQueryRequest["granularity"],
-    topLimit: number,
-    dimension: UsageLeaderDimension,
-    timeZoneOffsetMinutes: number,
-    requestedMode: UsageAnalyticsQueryRequest["costMode"],
-    deferPricing = false,
-): UsageTimeline | undefined {
-    const buckets = new Map<number, {
-        bucketStartMs: number;
-        bucketEndMs: number;
-        rows: UsageEventRow[];
-    }>();
-
-    for (const row of rows) {
-        const bounds = resolveBucketBounds(granularity, row.observedAt.getTime(), timeZoneOffsetMinutes);
-        const bucket = buckets.get(bounds.bucketStartMs) ?? {
-            bucketStartMs: bounds.bucketStartMs,
-            bucketEndMs: bounds.bucketEndMs,
-            rows: [],
-        };
-        bucket.rows.push(row);
-        buckets.set(bounds.bucketStartMs, bucket);
-    }
-
-    if (buckets.size === 0) {
-        return undefined;
-    }
-
-    return Array.from(buckets.values())
-        .sort((left, right) => left.bucketStartMs - right.bucketStartMs)
-        .map((bucket) => ({
-            bucketStartMs: bucket.bucketStartMs,
-            bucketEndMs: bucket.bucketEndMs,
-            leaders: buildLeaderList(bucket.rows, topLimit, dimension, requestedMode, true, deferPricing) ?? [],
-        }));
-}
-
-export function buildUsageModelTimeline(
-    rows: UsageEventRow[],
-    granularity: UsageAnalyticsQueryRequest["granularity"],
-    topLimit: number,
-    timeZoneOffsetMinutes = 0,
-    requestedMode?: UsageAnalyticsQueryRequest["costMode"],
-    deferPricing = false,
-): UsageTimeline | undefined {
-    return buildTimeline(rows, granularity, topLimit, "model", timeZoneOffsetMinutes, requestedMode, deferPricing);
-}
-
-export function buildUsageEngineTimeline(
-    rows: UsageEventRow[],
-    granularity: UsageAnalyticsQueryRequest["granularity"],
-    topLimit: number,
-    timeZoneOffsetMinutes = 0,
-    requestedMode?: UsageAnalyticsQueryRequest["costMode"],
-    deferPricing = false,
-): UsageTimeline | undefined {
-    return buildTimeline(rows, granularity, topLimit, "engine", timeZoneOffsetMinutes, requestedMode, deferPricing);
 }

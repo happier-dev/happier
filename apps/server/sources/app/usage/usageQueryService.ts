@@ -1,22 +1,20 @@
 import { getUsageAnalyticsRankedDimensions, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
-import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageAnalyticsTotals, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageAnalyticsTotals, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from "@/storage/inTx";
 import {
     buildUsageActivity,
-    buildUsageEngineTimeline,
     buildUsageInsights,
-    buildUsageModelTimeline,
-    deriveEngineKey,
+    groupUsageContributionsByBucket,
+    type UsageContributionBucketGroup,
 } from "./query/buildUsagePremiumSections";
-import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { hasCompleteUsageCostEvidence, projectUsageAnalyticsSummarySteps, readUsagePageCostProjectionBasis, repriceUsageAnalyticsCoverage, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import type { ScopedUsageContribution, ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
-import { buildUsageResultProjection } from "./query/buildUsageResultProjection";
-import { addUsageMeasuredTokens, aggregateUsageCosts } from '@happier-dev/protocol/usage/usageAggregation';
+import { buildUsageResultProjection, projectUsageResultDimensions } from "./query/buildUsageResultProjection";
+import { addUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { projectUsageAnalyticsPopulation, type UsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
@@ -34,46 +32,32 @@ function readContributionContext(row: ScopedUsageContribution): UsageObservation
     };
 }
 
-function toUsageTotals(rows: ScopedUsageContribution[], deferCost: boolean): UsageAnalyticsTotals {
-    // The rich pricing owner selects money after admitting tariffs and report scope.
-    const cost = deferCost ? createEmptyUsageCost() : aggregateUsageCosts(rows.map(row => row.cost));
+function toUsageTotals(rows: ScopedUsageContribution[]): UsageAnalyticsTotals {
     return projectUsageContributionTotals(rows.map(row => ({ tokens: row.tokens,
-        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), cost);
+        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), createEmptyUsageCost());
 }
 
-function buildSeries(
-    rows: ScopedUsageContribution[],
-    granularity: UsageAnalyticsQueryRequest['granularity'],
-    timeZoneOffsetMinutes: number,
+function buildSeriesFromGrouped(
+    groupedBuckets: readonly UsageContributionBucketGroup<ScopedUsageContribution>[],
 ): UsageAnalyticsSeriesBucket[] {
-    const buckets = new Map<number, { value: UsageAnalyticsSeriesBucket; rows: ScopedUsageContribution[] }>();
-
-    for (const row of rows) {
-        const { bucketStartMs, bucketEndMs } = resolveBucketBounds(
-            granularity,
-            row.observedAt.getTime(),
-            timeZoneOffsetMinutes,
-        );
-        const group: { value: UsageAnalyticsSeriesBucket; rows: ScopedUsageContribution[] } = buckets.get(bucketStartMs) ?? { rows: [], value: {
+    return groupedBuckets.map(({ bucketStartMs, bucketEndMs, rows }) => {
+        let eventCount = 0;
+        let tokens = createEmptyUsageTokens();
+        let context: UsageObservationContext | undefined;
+        for (const row of rows) {
+            eventCount += row.contributingEventIds.length;
+            tokens = addUsageMeasuredTokens(tokens, row.tokens);
+            context = readContributionContext(row) ?? context;
+        }
+        return {
             bucketStartMs,
             bucketEndMs,
-            eventCount: 0,
-            tokens: createEmptyUsageTokens(),
+            eventCount,
+            tokens,
             cost: createEmptyUsageCost(),
-        } };
-        const current = group.value;
-        current.eventCount += row.contributingEventIds.length;
-        current.tokens = addUsageMeasuredTokens(current.tokens, row.tokens);
-        current.context = readContributionContext(row) ?? current.context;
-        group.rows.push(row);
-        buckets.set(bucketStartMs, group);
-    }
-
-    // Publish exact monetary operands once per bucket rather than rebuilding
-    // an accumulator and its numeric/provenance output for every input row.
-    return Array.from(buckets.values(), ({ value, rows }) => ({ ...value,
-        cost: aggregateUsageCosts(rows.map(row => row.cost)),
-    })).sort((left, right) => left.bucketStartMs - right.bucketStartMs);
+            ...(context !== undefined ? { context } : {}),
+        };
+    });
 }
 
 export async function queryUsageAnalytics(
@@ -171,10 +155,8 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const { totalContributions, evidenceRows, costMode } = population;
     const publicPopulation = request.population === 'public_eligible_personal';
     const rankedDimensions = getUsageAnalyticsRankedDimensions(request);
-    // Compact pricing replaces these money outputs before any result leaves
-    // this owner. Do not first aggregate event-money facts that it discards.
     const grouped = groupPrices && !publicPopulation && rankedDimensions.size === 0 && !hasUsageTimelineDemand(request);
-    const totals = toUsageTotals(totalContributions, grouped);
+    const totals = toUsageTotals(totalContributions);
     yield;
     const sessionIds = Array.from(
         new Set(
@@ -194,25 +176,28 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         : undefined;
     yield;
     const breakdowns: UsageAnalyticsBreakdowns | undefined = request.breakdowns?.length ? {} : undefined;
-    const modelTimeline = request.includeModelTimeline ? buildUsageModelTimeline(totalContributions,
-        request.granularity, request.topLimit, request.timeZoneOffsetMinutes, request.costMode, true) : undefined;
-    if (request.includeModelTimeline) yield;
     const includeEngineTimeline = hasUsageEngineTimelineDemand(request);
-    const engineTimeline = includeEngineTimeline ? buildUsageEngineTimeline(totalContributions,
-        request.granularity, request.topLimit, request.timeZoneOffsetMinutes, request.costMode, true) : undefined;
-    if (includeEngineTimeline) yield;
+    const needsTimeBuckets = request.includeSeries || request.includeModelTimeline || includeEngineTimeline;
+    // Bucket rows once per projection using fixed-width arithmetic where valid;
+    // series, model timeline, engine timeline, and cardinality checks all reuse this partition.
+    const groupedBuckets = needsTimeBuckets
+        ? groupUsageContributionsByBucket(totalContributions, request.granularity, request.timeZoneOffsetMinutes)
+        : undefined;
+    const timelineBuckets = groupedBuckets?.length ? groupedBuckets.map(({ bucketStartMs, bucketEndMs }) => ({
+        bucketStartMs, bucketEndMs, leaders: [],
+    })) : undefined;
+    const modelTimeline = request.includeModelTimeline ? timelineBuckets : undefined;
+    const engineTimeline = includeEngineTimeline ? timelineBuckets : undefined;
     const timelineCardinalities = new Map<number, { models?: Set<string>; engines?: Set<string> }>();
-    if (hasUsageTimelineDemand(request)) {
-        for (const row of totalContributions) {
-            const { bucketStartMs } = resolveBucketBounds(request.granularity, row.observedAt.getTime(), request.timeZoneOffsetMinutes);
-            let counts = timelineCardinalities.get(bucketStartMs);
-            if (!counts) {
-                counts = { models: request.includeModelTimeline ? new Set() : undefined,
-                    engines: includeEngineTimeline ? new Set() : undefined };
-                timelineCardinalities.set(bucketStartMs, counts);
+    if (hasUsageTimelineDemand(request) && groupedBuckets) {
+        for (const bucket of groupedBuckets) {
+            const models = request.includeModelTimeline ? new Set<string>() : undefined;
+            const engines = includeEngineTimeline ? new Set<string>() : undefined;
+            for (const row of bucket.rows) {
+                models?.add(resolveUsageContributionDimensionKey(row, 'model') ?? 'unknown');
+                engines?.add(resolveUsageContributionDimensionKey(row, 'engine') ?? 'unknown');
             }
-            counts.models?.add(resolveUsageContributionDimensionKey(row, 'model') ?? 'unknown');
-            counts.engines?.add(deriveEngineKey(row) ?? 'unknown');
+            timelineCardinalities.set(bucket.bucketStartMs, { models, engines });
         }
         yield;
     }
@@ -223,55 +208,36 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
             selected.includeModelTimeline && (counts.models?.size ?? 0) > selected.topLimit
             || engines && (counts.engines?.size ?? 0) > selected.topLimit);
     };
-    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
-    const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
     const scopeDemand = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
-    for (const dimension of new Set([...rankedDimensions, ...scopeDemand, ...(request.includeModelTimeline ? ['model' as const] : [])])) {
-        const includeScope = scopeDemand.has(dimension);
-        const projectMachines = includeScope && dimension === 'project' ? new Map<string, Set<string>>() : undefined;
-        const keys = new Set<string>();
-        for (const row of totalContributions) {
-            const key = resolveUsageContributionDimensionKey(row, dimension) ?? 'unknown';
-            keys.add(key);
-            if (projectMachines && row.projectKey && row.machineId) {
-                let ids = projectMachines.get(key);
-                if (!ids) projectMachines.set(key, ids = new Set());
-                ids.add(row.machineId);
-            }
-        }
-        dimensionCounts.set(dimension, keys.size);
-        // The private filter inventory needs all identities, never a ranked frontier or rich event rows.
-        if (includeScope) {
-            scopeKeys.push({ dimension, keys: [...keys], ...(projectMachines && {
-                projectMachines: Array.from(projectMachines, ([key, ids]) => ({ key, machineIds: [...ids] })),
-            }) });
-        }
-        yield;
-    }
-    const rankedFor = (selected: UsageAnalyticsQueryRequest) => {
+    const countedDimensions = new Set([...rankedDimensions, ...scopeDemand]);
+    if (request.includeModelTimeline) countedDimensions.add('model');
+    const { dimensionCounts, scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(
+        totalContributions, request, countedDimensions, scopeDemand);
+    const rankedFor = (selected: UsageAnalyticsQueryRequest,
+        pricedModels: UsageAnalyticsQueryResponse['modelTimeline'] = modelTimeline) => {
         const dimensions = getUsageAnalyticsRankedDimensions(selected);
         const ranked = [...dimensions].map((dimension) => {
             const totalEntries = dimensionCounts.get(dimension)!;
             const returnedEntries = Math.min(totalEntries, selected.topLimit);
             return { dimension, totalEntries, returnedEntries, complete: totalEntries === returnedEntries };
         });
-        if (selected.includeModelTimeline && modelTimeline && !dimensions.has('model')) {
+        if (selected.includeModelTimeline && pricedModels && !dimensions.has('model')) {
             ranked.push({ dimension: 'model',
                 totalEntries: dimensionCounts.get('model')!,
-                returnedEntries: new Set(modelTimeline.flatMap((bucket) => bucket.leaders.slice(0, selected.topLimit).map((leader) => leader.key))).size,
+                returnedEntries: new Set(pricedModels.flatMap((bucket) => bucket.leaders.slice(0, selected.topLimit).map((leader) => leader.key))).size,
                 complete: [...timelineCardinalities.values()].every((counts) => (counts.models?.size ?? 0) <= selected.topLimit),
             });
         }
         return ranked;
     };
     const { projectCoverage, ...projection } = buildUsageResultProjection({
-        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence,
+        contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence, missingDimensions,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
     });
     yield;
-    const series = request.includeSeries
-        ? buildSeries(totalContributions, request.granularity, request.timeZoneOffsetMinutes)
+    const series = request.includeSeries && groupedBuckets
+        ? buildSeriesFromGrouped(groupedBuckets)
         : undefined;
     if (request.includeSeries) yield;
     const activity = request.includeActivity
@@ -314,13 +280,17 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // The delivery owner still consumes admitted row identity for Session/turn
     // membership. These unpriced rows cannot reach a requested detail page.
     const value = grouped ? { ...priced.value, contributions: raw.contributions } : priced.value;
+    if (value.coverage && modelTimeline && !rankedDimensions.has('model')) {
+        // The coverage reason is known before pricing; the displayed frontier belongs to pricing.
+        value.coverage.ranked = rankedFor(request, value.modelTimeline);
+    }
     const pricingPartitions = readUsagePageCostProjectionBasis(value)?.partitions;
     // Compact delivery must also release the detail held by the private pricing witness.
     // Summaries and requested detail keep these operands until their consumers finish.
     if (!retainContributions) delete value.contributions;
     return { value, pricingPartitions,
         select(selected: UsageAnalyticsQueryRequest, selectedSnapshot: UsageAnalyticsProjectionContext): UsageAnalyticsQueryResponse {
-        const selectedCoverage = projectCoverage(selected, rankedFor(selected), timelineTruncatedFor(selected));
+        const selectedCoverage = projectCoverage(selected, rankedFor(selected, value.modelTimeline), timelineTruncatedFor(selected));
         const coverage = repriceUsageAnalyticsCoverage(selectedCoverage, selectedCoverage,
             value.costFacts?.some(fact => fact.kind === 'unpriced') ?? false);
         const complete = hasCompleteUsageCostEvidence({ ...value, coverage });

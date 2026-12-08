@@ -69,6 +69,30 @@ function row(id: string, total: number, metadata: CapturedRow['metadata'], optio
 }
 
 describe('captured usage query projection', () => {
+    it.each([false, true])('subtracts cumulative money only from checkpoints of the same kind and currency (keyed thread %s)', keyed => {
+        const checkpoints = [
+            [100, 10, 2, 'provider_reported_api_equivalent', 'USD'],
+            [200, 20, 3, 'provider_reported', 'USD'],
+            [300, 30, 5, 'provider_reported', 'EUR'],
+            [400, 40, 4, 'provider_reported', 'USD'],
+        ] as const;
+        const rows = checkpoints.map(([at, tokens, amount, costSource, currency], index) => {
+            const path = keyed && index % 2 === 0 ? 'native' : 'runtime';
+            return {
+                ...row(`checkpoint-${index}`, tokens, { usageAccounting: { path, status: 'available', historyComplete: true,
+                    ...(keyed ? { nativeSessionKey: 'a'.repeat(64) } : {}) } }, { source: path }),
+                scope: 'session_cumulative', isCumulative: true, observedAt: new Date(at), reportedCostUsd: amount, costSource, currency,
+            };
+        });
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const read = (startMs: number, endMs: number) => projectUsageAnalytics(snapshot,
+            UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs, endMs }, costMode: 'reported' }));
+        expect(read(200, 300).totals).toMatchObject({ tokens: { total: 10 }, cost: { reportedUsd: 3, effectiveUsd: 3, currency: 'USD' } });
+        expect(read(300, 400).totals.cost).toMatchObject({ reportedUsd: 5, effectiveUsd: 5, currency: 'EUR' });
+        expect(read(400, 500).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
+    });
+
     function readSessionUsageWithPageAndAction(pageReadMs: number, observedAtMs: readonly number[]) {
         const nowMs = 1000;
         const rows = observedAtMs.map((at, index) => ({
@@ -106,8 +130,12 @@ describe('captured usage query projection', () => {
             const builds = (name: string) => profile.result.filter(script => script.url.includes('buildUsagePremiumSections.'))
                 .flatMap(script => script.functions).filter(fn => fn.functionName === name)
                 .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
-            expect(builds('buildUsageEngineTimeline')).toBe(1);
+            expect(builds('buildUsageEngineTimeline')).toBe(0);
             expect(builds('buildUsageModelTimeline')).toBe(0);
+            const rawMoneyFolds = profile.result.filter(script => script.url.includes('/usage/usageAggregation.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === 'aggregateUsageCosts')
+                .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
+            expect(rawMoneyFolds).toBe(0);
             expect(engine.modelTimeline).toBeUndefined();
             expect(rich.modelTimeline?.[0]?.leaders).toHaveLength(8);
             expect(engine.engineTimeline).toEqual(rich.engineTimeline);
@@ -148,6 +176,64 @@ describe('captured usage query projection', () => {
             .filter(key => /Timeline:/.test(key));
         expect(timelinePricingKeys(models)).toEqual(['modelTimeline:0']);
         expect(timelinePricingKeys(engines)).toEqual(['engineTimeline:0']);
+    });
+
+    it('contracts a truncated model timeline using the admitted frontier without revisiting bucket rows', async () => {
+        const rows = Array.from({ length: 64 }, (_, index) => ({
+            ...row(String(index), index + 1, null), modelId: 'model-' + (index % 8),
+            contextUsedTokens: 96, contextWindowTokens: 1024,
+        }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ includeModelTimeline: true, topLimit: 1 });
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+                snapshots: new Map([[getUsageAnalyticsQueryRequestKey(query), snapshot]]) },
+            [query], true, true, undefined, { contributionQueries: [] });
+            const result = batch.results[0]!;
+            if ('error' in result) throw new Error(result.error);
+            expect(result.value.summary?.rankedPricing?.['modelTimeline:0']?.[0]?.value)
+                .toMatchObject({ context: { usedTokens: 96, windowTokens: 1024 } });
+            const profile = await inspector.post('Profiler.takePreciseCoverage');
+            const rescans = profile.result.filter(script => script.url.includes('/usage/usageLeaderProjection.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === 'decorateUsageBreakdownList')
+                .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
+            expect(rescans).toBe(0);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
+    });
+
+    it('reads each scope and coverage dimension once when projecting scope keys', async () => {
+        const rows = Array.from({ length: 64 }, (_, index) => ({
+            ...row(String(index), index + 1, null), modelId: 'gpt-5', projectKey: 'project',
+        }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ includeSeries: false, includeMessageStats: false,
+            scopeKeyDimensions: ['machine', 'project', 'agent'] });
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            const result = projectUsageAnalytics(snapshot, query);
+            expect(result.scopeKeys?.map(entry => entry.dimension)).toEqual(['machine', 'project', 'agent']);
+            expect(result.coverage?.missingDimensions).toEqual([]);
+            const profile = await inspector.post('Profiler.takePreciseCoverage');
+            const resolutions = profile.result.filter(script => script.url.includes('/usage/usageCostFacts.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === 'resolveUsageContributionDimensionKey')
+                .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
+            expect(resolutions).toBe(rows.length * 4);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
     });
 
     it('matches Session Usage to the no-period Usage Read for events before the page read', () => {
@@ -201,6 +287,22 @@ describe('captured usage query projection', () => {
             }
         },
     );
+    it.each([undefined, 120])('marks an earlier period incomplete when its retained checkpoint falls after the range (affected since %s)', retentionAffectedSinceMs => {
+        const runtime = { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } };
+        const rows: UsageAnalyticsSnapshot['rows'] = [
+            { ...row('survivor', 10, runtime), observedAt: new Date(150) },
+            { ...row('aged', 50, { accountingSubject: subject, ...(retentionAffectedSinceMs === undefined ? {} : { retentionAffectedSinceMs }),
+                usageAccounting: { path: 'native', status: 'available' } }, { source: 'native' }),
+                scope: 'retention_boundary', isCumulative: true, observedAt: new Date(220) },
+        ];
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 140, endMs: 200 },
+            filters: { sessionIds: ['session'] } });
+        expect(projectUsageAnalytics(snapshot, request)).toMatchObject({ totals: { eventCount: 1, tokens: { total: 10 } },
+            coverage: { range: { complete: false }, reasons: expect.arrayContaining(['incomplete_history']) } });
+    });
+
     it('preserves nonempty missing measurements, measured zero and witnessed coverage failures', () => {
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 }, includeSeries: false });
         const snapshot: UsageAnalyticsSnapshot = { rows: [], legacyReports: [],

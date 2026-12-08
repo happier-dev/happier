@@ -2193,9 +2193,12 @@ The inspected 0.2 frontier above has no matching Usage analytics contract.
 
 A configured Usage-event sweep retains the newest aged observation for each
 native accounting stream as a baseline. The existing Usage event stores its
-accounting identity, counters, and ordinary attribution. The sweep removes
-private metadata and execution details. The retained row supplies no period
-totals, event counts, or transcript activity. When it cannot establish a
+accounting identity, counters, ordinary attribution, and the earliest affected
+observation separately from its checkpoint time. Bounded queries report
+incomplete history when that affected interval overlaps the request. Older
+markers lacking the first affected observation leave the interval's start
+unknown. The sweep removes private metadata and execution details. The retained
+row supplies no period totals, event counts, or transcript activity. When it cannot establish a
 cumulative baseline, the query marks coverage incomplete and withholds the
 unwitnessed amount. Native source deletion and Account erasure also remove the
 retained row. Upgrade the Home reader and sweeper together because earlier 0.3
