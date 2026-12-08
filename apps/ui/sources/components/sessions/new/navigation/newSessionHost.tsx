@@ -240,6 +240,10 @@ export function useNewSessionHostNavigation(): Readonly<{
     const ordinaryDraft = host?.params.draftOrigin === 'ordinary';
     const hostDraftId = typeof host?.params.draftId === 'string'
         ? host.params.draftId : null;
+    // Imperative picker pushes read the current draft identity through a ref so settling
+    // `draftId` / `draftOrigin` on mount does not invalidate downstream memo/callback identities.
+    const hostDraftRef = React.useRef({ hostDraftId, ordinaryDraft });
+    hostDraftRef.current = { hostDraftId, ordinaryDraft };
 
     return React.useMemo(() => {
         if (!setParams || !openHostDraft || !onHandedOff) {
@@ -260,13 +264,14 @@ export function useNewSessionHostNavigation(): Readonly<{
             ...router,
             setParams: (patch: Readonly<Record<string, unknown>>) => setParams(patch ?? {}),
             push: ((href: Parameters<RouterLike['push']>[0], options?: Parameters<RouterLike['push']>[1]) => {
-                if (hostDraftId && (docked || !presentsInPlace)) {
+                const { hostDraftId: currentHostDraftId, ordinaryDraft: isOrdinaryDraft } = hostDraftRef.current;
+                if (currentHostDraftId && (docked || !presentsInPlace)) {
                     let pickerHref: HrefObject | string = href;
                     let isPicker = false;
                     if (typeof href === 'object' && isNewSessionPickerSubflowPath(href.pathname)) {
                         isPicker = true;
-                        if (!docked) router.setParams({ newSessionHostDraftId: hostDraftId });
-                        pickerHref = { pathname: href.pathname, params: { ...href.params, newSessionHostDraftId: hostDraftId } };
+                        if (!docked) router.setParams({ newSessionHostDraftId: currentHostDraftId });
+                        pickerHref = { pathname: href.pathname, params: { ...href.params, newSessionHostDraftId: currentHostDraftId } };
                     }
                     // A picker opens inside the pane that holds the page whose composer opened it, docked or inline, so its
                     // return steps that pane back to that composer with the choice applied (UI refinements rulings
@@ -274,7 +279,7 @@ export function useNewSessionHostNavigation(): Readonly<{
                     // picker-return marker is added.
                     const pane = isPicker ? readOriginPaneNavigation(workspace) : null;
                     // Home's ordinary composer leaves with its pane; its next mount resumes this draft for the return.
-                    if (pane && !docked && ordinaryDraft) noteOrdinaryNewSessionPickerOrigin(hostDraftId);
+                    if (pane && !docked && isOrdinaryDraft) noteOrdinaryNewSessionPickerOrigin(currentHostDraftId);
                     if (pane) pane.push(pickerHref as Parameters<RouterLike['push']>[0]);
                     else router.push(pickerHref as Parameters<RouterLike['push']>[0], options);
                     return;
@@ -308,7 +313,7 @@ export function useNewSessionHostNavigation(): Readonly<{
             navigation: embeddedNavigation,
             openDraft: (entry: NewSessionHostDraftEntry) => openHostDraft(entry),
         };
-    }, [hostDraftId, docked, navigation, onHandedOff, openHostDraft, ordinaryDraft, presentsInPlace, router, setParams, workspace]);
+    }, [docked, navigation, onHandedOff, openHostDraft, presentsInPlace, router, setParams, workspace]);
 }
 
 /** Applies a `router.setParams`-style patch: `undefined` removes a key. */

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { createGlyphFrameSampler } from '@happier-dev/brand/glyph-scene';
+import { createGlyphFrameSampler, type GlyphLayer } from '@happier-dev/brand/glyph-scene';
 
 import { registerWebCanvasReplay, releaseCanvasBackingStore } from '@/components/ui/media/canvasBackingStore';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -24,6 +24,52 @@ const atlasGrid = (w: number, h: number, dpr: number) => ({
     cell: [Math.round(w * dpr), Math.round(h * dpr)] as const,
     cols: 0, rows: 0, origin: [0, 0] as const,
 });
+
+function appendVisualSignature(parts: string[], value: unknown, depth: number): boolean {
+    if (depth > 8) return false;
+    if (value === null) { parts.push('null'); return true; }
+    if (value === undefined) { parts.push('undef'); return true; }
+    const kind = typeof value;
+    if (kind === 'number') {
+        parts.push(Number.isFinite(value as number) ? String(value) : 'NaN');
+        return true;
+    }
+    if (kind === 'boolean') { parts.push(value ? '1' : '0'); return true; }
+    if (kind === 'string') { parts.push(JSON.stringify(value)); return true; }
+    if (kind !== 'object') return false;
+    if (Array.isArray(value)) {
+        parts.push('[');
+        for (let i = 0; i < value.length; i += 1) {
+            if (i > 0) parts.push(',');
+            if (!appendVisualSignature(parts, value[i], depth + 1)) return false;
+        }
+        parts.push(']');
+        return true;
+    }
+    if (ArrayBuffer.isView(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    parts.push('{');
+    let wrote = false;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const entry = record[key];
+        if (entry === undefined) continue;
+        if (wrote) parts.push(',');
+        wrote = true;
+        parts.push(key, ':');
+        if (!appendVisualSignature(parts, entry, depth + 1)) return false;
+    }
+    parts.push('}');
+    return true;
+}
+
+function buildStaticLayersSignature(layers: readonly GlyphLayer[]): string | null {
+    const parts: string[] = [];
+    return appendVisualSignature(parts, layers, 0) ? parts.join('') : null;
+}
 
 export function warmGlyphSurface(): WebGlyphSurfaceWarmup {
     const dpr = readPixelRatio();
@@ -58,6 +104,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         state: Prepared;
         target: HTMLCanvasElement;
         scene: GlyphSurfaceProps['scene'];
+        layersKey: string | null;
         seconds: number;
         digitSeconds: number;
         width: number;
@@ -158,17 +205,45 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         }
         const start = performance.now();
         const layers = typeof scene === 'function' ? scene(seconds, readiness ?? undefined, digitSeconds) : scene;
+        const layersKey = state && (canReuseStaticFrame || !state.painter.ready)
+            ? buildStaticLayersSignature(layers)
+            : null;
+        if (state && expectedTarget && canReuseStaticFrame && layersKey !== null && lastPaint
+            && lastPaint.state === state
+            && lastPaint.target === expectedTarget
+            && lastPaint.layersKey === layersKey
+            && lastPaint.seconds === seconds
+            && lastPaint.width === width
+            && lastPaint.height === height
+            && lastPaint.pixelWidth === pixelWidth
+            && lastPaint.pixelHeight === pixelHeight
+            && lastPaint.dpr === dpr
+            && lastPaint.theme === theme
+            && lastPaint.cellW === cellW
+            && lastPaint.cellH === cellH
+            && lastPaint.readiness === readiness
+            && expectedTarget.width === pixelWidth
+            && expectedTarget.height === pixelHeight) {
+            return;
+        }
         let target: HTMLCanvasElement | null = null;
         if (state) {
-            const frame = sample({ view: { w: width, h: height }, dpr, theme, layers, cell: [cellW, cellH] }, { time: seconds });
-            if (copyLastWebFrame) lastWebFrame.current = frame;
             target = expectedTarget!;
             if (target.width !== pixelWidth) target.width = pixelWidth;
             if (target.height !== pixelHeight) target.height = pixelHeight;
-            if (state.painter.ready) state.painter.paint(frame, state.atlas);
-            else state.backend.paintWebStill(target, frame, state.atlas);
+            const stillSceneKey = !state.painter.ready && !copyLastWebFrame && layersKey !== null
+                ? `${pixelWidth}x${pixelHeight}:${dpr}:${theme}:${cellW}x${cellH}:${seconds}:${state.backend.readWebGlyphAtlasDigest(state.atlas)}:${layersKey}`
+                : undefined;
+            if (stillSceneKey && state.backend.paintCachedWebStill(target, stillSceneKey, pixelWidth, pixelHeight)) {
+                // Reused cached offscreen still bitmap directly, skipping both glyph-scene sampling and CPU rasterization.
+            } else {
+                const frame = sample({ view: { w: width, h: height }, dpr, theme, layers, cell: [cellW, cellH] }, { time: seconds });
+                if (copyLastWebFrame) lastWebFrame.current = frame;
+                if (state.painter.ready) state.painter.paint(frame, state.atlas);
+                else state.backend.paintWebStill(target, frame, state.atlas, stillSceneKey);
+            }
             lastPaintRef.current = canReuseStaticFrame ? {
-                state, target, scene, seconds, digitSeconds, width, height, pixelWidth, pixelHeight, dpr, theme, cellW, cellH, readiness,
+                state, target, scene, layersKey, seconds, digitSeconds, width, height, pixelWidth, pixelHeight, dpr, theme, cellW, cellH, readiness,
             } : null;
         } else {
             lastPaintRef.current = null;

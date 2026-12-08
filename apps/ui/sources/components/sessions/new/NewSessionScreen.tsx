@@ -66,6 +66,7 @@ import { DestinationBodyLoading } from '@/components/appShell/workspace/Destinat
 import { SessionDraftHydrationBoundary } from '@/components/sessions/drafts/SessionDraftHydrationBoundary';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 
 const NewSessionWizard = retryableLazy(async () => ({
     default: (await import('./components/NewSessionWizard')).NewSessionWizard,
@@ -81,6 +82,7 @@ export type NewSessionScreenPresentation = 'screen' | 'embedded';
 
 const EMPTY_BINDING_SERVER_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_STATUS_BADGES: ReadonlyArray<AgentInputStatusBadge> = Object.freeze([]);
+const NEW_SESSION_INVENTORY_DEMAND = Object.freeze(['sessions', 'machines', 'projectRows'] as const);
 
 const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: Readonly<{
     presentation: NewSessionScreenPresentation;
@@ -108,12 +110,18 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     // An embedding page's placeholder rides the composer's own input; the props keep their identity. A Bot draft
     // keeps its own identity (name, face, picker) wherever it opens, embedded or on its route.
     const botCreation = model.botCreation;
-    const embeddedPanelProps = React.useMemo(
+    const isEmbeddedPresentation = props.presentation === 'embedded';
+    const intro = props.intro;
+    const resolvedSimplePanelProps = React.useMemo(
         () => {
-            const panelProps = simpleProps && inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
-            return panelProps ? withBotDraftPresentation(panelProps, botCreation) : panelProps;
+            if (!simpleProps) return null;
+            if (isEmbeddedPresentation) {
+                const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
+                return withDraftIntroPresentation(withBotDraftPresentation(panelProps, botCreation), intro);
+            }
+            return withBotDraftPresentation(simpleProps, botCreation);
         },
-        [botCreation, inputPlaceholder, simpleProps],
+        [botCreation, inputPlaceholder, intro, isEmbeddedPresentation, simpleProps],
     );
 
     if (model.variant === 'simple') {
@@ -122,13 +130,13 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
                 temporaryComputerLaunch={model.temporaryComputerLaunch}
                 presentation={props.presentation}
             >
-                {props.presentation === 'embedded'
+                {isEmbeddedPresentation
                     // On web, /new is the dock: a seeded draft's first screen stands inside the card's frosted top content.
                     ? <NewSessionEmbeddedComposerCard
-                        panelProps={withDraftIntroPresentation(embeddedPanelProps ?? model.simpleProps, props.intro)}
+                        panelProps={resolvedSimplePanelProps ?? model.simpleProps}
                         creationProfile={creationProfile}
                         controlPreset={props.composerControlPreset} />
-                    : <NewSessionSimplePanel {...withBotDraftPresentation(model.simpleProps, model.botCreation)} intro={props.intro} />}
+                    : <NewSessionSimplePanel {...(resolvedSimplePanelProps ?? model.simpleProps)} intro={intro} />}
             </NewSessionLaunchSurface>
         );
     }
@@ -313,7 +321,7 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
     }>();
     const presented = useLayoutPresentationActive();
     // New Session picks a Machine, a Project and a recent Session folder: a launch to it reads them with it.
-    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], presented);
+    useAccountInventoryDemand(NEW_SESSION_INVENTORY_DEMAND, presented);
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();
@@ -331,7 +339,7 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
         : null;
     const bindingServerIds = React.useMemo(() => bindingServerId ? [bindingServerId] : EMPTY_BINDING_SERVER_IDS, [bindingServerId]);
     const requestedDraftScopeBindings = useServerCredentialAccountScopeBindings(bindingServerIds);
-    const requestedDraftScopeBinding = draftScope
+    const requestedDraftScopeBinding = bindingServerId !== null && draftScope
         ? [...requestedDraftScopeBindings.values()].find((binding) => (
             areServerAccountScopesEqual(binding.scope, draftScope)
         )) ?? null
@@ -454,22 +462,22 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     const launchHandOffRef = React.useRef<(() => void) | null>(null);
     const focusNextDraftRef = React.useRef(false);
     const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
-    const openAnother = React.useCallback((focus: boolean) => {
+    const openAnother = useEventCallback((focus: boolean) => {
         // The launch in flight, if any, was asked for: it keeps running behind the new draft.
         launchHandOffRef.current?.();
         focusNextDraftRef.current = focus;
         openDraft(resolveOrdinaryEntry({ forceFresh: true }));
-    }, [openDraft, resolveOrdinaryEntry]);
+    });
     // Pressing Start another is asking to write the next one. After a Send, the next draft takes the keyboard only
     // when the composer's pin keeps it across sends, as a Session's composer does.
-    const startAnother = React.useCallback(() => openAnother(true), [openAnother]);
-    const startAnotherAfterSend = React.useCallback(() => openAnother(keepFocusAfterSend), [keepFocusAfterSend, openAnother]);
+    const startAnother = useEventCallback(() => openAnother(true));
+    const startAnotherAfterSend = useEventCallback(() => openAnother(keepFocusAfterSend));
     React.useEffect(() => {
         if (!focusNextDraftRef.current) return;
         focusNextDraftRef.current = false;
         return focusNewSessionComposerWhenPresented(draftIdentity.draftId);
     }, [draftIdentity.draftId]);
-    const deleteDraft = React.useCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
+    const deleteDraft = useEventCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
         const deleted = await deleteNewSessionDraft({
             execute: draftAction.execute,
             draftId: draftIdentity.draftId,
@@ -479,12 +487,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         if (committedDraftIdRef.current === draftIdentity.draftId) {
             openDraft(resolveOrdinaryEntry({ forceFresh: true }));
         }
-    }, [
-        draftIdentity.draftId,
-        draftScope,
-        openDraft,
-        resolveOrdinaryEntry,
-    ]);
+    });
 
     const draftConflictBanner = useSessionDraftConflictComposerBanner(exactDraft?.conflict ?? null);
     const draftSyncStatusBadge = React.useMemo(
@@ -492,7 +495,16 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         [exactDraft?.badgeStatus],
     );
     const authoringOriginValue = exactDraft?.authoringOrigin;
-    const authoringOriginKey = authoringOriginValue === undefined ? null : JSON.stringify(authoringOriginValue);
+    const authoringOriginCacheRef = React.useRef<{ value: unknown; key: string | null }>({ value: undefined, key: null });
+    let authoringOriginKey: string | null;
+    if (authoringOriginValue === undefined) {
+        authoringOriginKey = null;
+    } else if (authoringOriginCacheRef.current.value === authoringOriginValue) {
+        authoringOriginKey = authoringOriginCacheRef.current.key;
+    } else {
+        authoringOriginKey = JSON.stringify(authoringOriginValue);
+        authoringOriginCacheRef.current = { value: authoringOriginValue, key: authoringOriginKey };
+    }
     // The draft's Project origin keeps its identity until its stored value changes.
     const authoringOrigin = React.useMemo(() => {
         if (authoringOriginValue === undefined) return null;
@@ -541,14 +553,16 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         ?? (subjectLabel ? t('newSession.seededInputPlaceholder', { subject: subjectLabel }) : undefined);
     // Start another stays available mid-launch: the launch outlives this draft's screen.
     // Delete waits for the whole launch, including before the daemon publishes custody.
-    const renderStatusTrailingActions = React.useCallback<NewSessionStatusTrailingActions>((state) => (
-        showDraftActions ? (
-            <NewSessionDraftComposerActions
-                deleteDisabled={launchInCustody || state.isCreating}
-                onStartAnother={startAnother}
-                onDelete={() => deleteDraft(state.draftAction)}
-            />
-        ) : null
+    const renderStatusTrailingActions = React.useMemo<NewSessionStatusTrailingActions | undefined>(() => (
+        showDraftActions
+            ? (state) => (
+                <NewSessionDraftComposerActions
+                    deleteDisabled={launchInCustody || state.isCreating}
+                    onStartAnother={startAnother}
+                    onDelete={() => deleteDraft(state.draftAction)}
+                />
+            )
+            : undefined
     ), [deleteDraft, launchInCustody, showDraftActions, startAnother]);
 
     return (

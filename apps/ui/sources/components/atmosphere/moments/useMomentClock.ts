@@ -83,7 +83,6 @@ export function useGlyphClock(
             const visible = presented && inViewport !== 'hidden';
             if (!visible && motion?.kind === 'sequence') motion.onSuspended?.();
             if (!readiness) { hiddenWarm.current = null; lastDrawn.current = null; return; }
-            if (!visible) lastDrawn.current = null;
             if (!presented && warmWhenHidden) {
                 if (hiddenWarm.current !== readiness) {
                     hiddenWarm.current = readiness;

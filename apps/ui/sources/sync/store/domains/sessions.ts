@@ -2184,8 +2184,10 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const previousRows = previousRowsByServerId[serverId] ?? {};
             const ordinaryMembership = state.ordinarySessionListMembershipByServerId?.[serverId] ?? [];
             const archivedMembership = state.archivedSessionListMembershipByServerId?.[serverId] ?? [];
-            const ordinaryMembershipSet = new Set(ordinaryMembership);
-            const archivedMembershipSet = new Set(archivedMembership);
+            let ordinaryMembershipSet: Set<string> | null = null;
+            let archivedMembershipSet: Set<string> | null = null;
+            const getOrdinaryMembershipSet = () => (ordinaryMembershipSet ??= new Set(ordinaryMembership));
+            const getArchivedMembershipSet = () => (archivedMembershipSet ??= new Set(archivedMembership));
             let nextOrdinaryMembership = ordinaryMembership;
             let nextArchivedMembership = archivedMembership;
             let didArchivalMembershipChange = false;
@@ -2199,6 +2201,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const addedOrdinarySessionIds = new Set<string>();
             const removedOrdinarySessionIds = new Set<string>();
             const touchedSessionIds = new Set<string>();
+            const multiTouchedSessionIds = new Set<string>();
             let missingCount = 0;
             let noopPatchCount = 0;
             let listViewFieldChangeCount = 0;
@@ -2226,36 +2229,43 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 next = retainDeep(previous, next);
                 if (nextRows === previousRows) nextRows = { ...previousRows };
                 nextRows[sessionId] = next;
-                touchedSessionIds.add(sessionId);
+                if (touchedSessionIds.has(sessionId)) {
+                    multiTouchedSessionIds.add(sessionId);
+                } else {
+                    touchedSessionIds.add(sessionId);
+                }
             }
             // Projectors see each preceding admitted row, but only their final
             // state owns publication, membership, index and persistence impact.
+            // Single-touched rows already ran equality + retainDeep against previousRows[sessionId] above.
             for (const sessionId of touchedSessionIds) {
                 const previous = previousRows[sessionId];
                 let next = nextRows[sessionId];
-                if (areSessionPublicationFactsEqual(previous, next)) {
-                    nextRows[sessionId] = previous;
-                    continue;
+                if (multiTouchedSessionIds.has(sessionId)) {
+                    if (areSessionPublicationFactsEqual(previous, next)) {
+                        nextRows[sessionId] = previous;
+                        continue;
+                    }
+                    next = retainDeep(previous, next);
+                    nextRows[sessionId] = next;
                 }
-                next = retainDeep(previous, next);
-                nextRows[sessionId] = next;
                 changedCount += 1;
                 changedSessionIds.push(sessionId);
                 const didArchivalStateChange = (previous.archivedAt ?? null) !== (next.archivedAt ?? null);
-                if (didArchivalStateChange && next.archivedAt != null && ordinaryMembershipSet.delete(sessionId)) {
+                if (didArchivalStateChange && next.archivedAt != null && getOrdinaryMembershipSet().delete(sessionId)) {
                     if (!addedOrdinarySessionIds.delete(sessionId)) removedOrdinarySessionIds.add(sessionId);
-                    archivedMembershipSet.add(sessionId);
+                    getArchivedMembershipSet().add(sessionId);
                     didArchivalMembershipChange = true;
                     needsOrdinaryIndexRebuild = true;
                     didAnyWarmCacheRelevantRenderableChange = true;
-                } else if (didArchivalStateChange && next.archivedAt == null && archivedMembershipSet.delete(sessionId)) {
+                } else if (didArchivalStateChange && next.archivedAt == null && getArchivedMembershipSet().delete(sessionId)) {
                     if (!removedOrdinarySessionIds.delete(sessionId)) addedOrdinarySessionIds.add(sessionId);
-                    ordinaryMembershipSet.add(sessionId);
+                    getOrdinaryMembershipSet().add(sessionId);
                     didArchivalMembershipChange = true;
                     needsOrdinaryIndexRebuild = true;
                     didAnyWarmCacheRelevantRenderableChange = true;
                 }
-                if (ordinaryMembershipSet.has(sessionId)) {
+                if (getOrdinaryMembershipSet().has(sessionId)) {
                     const impact = resolveSessionListRenderableChangeImpact(previous, next, {
                         sessionListIndexSettings: settings,
                     });
@@ -2270,8 +2280,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             }
             if (changedCount === 0) nextRows = previousRows;
             if (didArchivalMembershipChange) {
-                nextOrdinaryMembership = Array.from(ordinaryMembershipSet);
-                nextArchivedMembership = Array.from(archivedMembershipSet);
+                nextOrdinaryMembership = Array.from(getOrdinaryMembershipSet());
+                nextArchivedMembership = Array.from(getArchivedMembershipSet());
             }
             syncPerformanceTelemetry.count('sync.store.sessions.renderables.patch', {
                 patches: patches.length,

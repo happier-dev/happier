@@ -375,3 +375,63 @@ test('every exported web script registers its debug id under the URL Sentry reso
     assert.ok(script.source.includes(createDebugIdSnippet(debugIdOf(script))), `${script.filename} keeps Sentry's own registration`);
   }
 });
+
+test('production web export narrows document script preloads to root/group layouts and omits nested feature layouts (W24-D)', async () => {
+  const { serializer } = require('../metro.config.js');
+  const { serializeHtmlWithAssets } = require('@expo/cli/build/src/start/server/metro/serializeHtml');
+  const modules = [
+    makeModule('index', [
+      ['sources/app/_layout', 'async'],
+      ['sources/app/(app)/_layout', 'async'],
+      ['sources/app/(app)/settings/_layout', 'async'],
+      ['sources/app/(app)/dev/_layout', 'async'],
+      ['sources/app/(app)/settings/page', 'async'],
+      ['sources/app/(app)/dev/page', 'async'],
+      ['sources/app/(app)/home', 'async'],
+    ], 'global.entryRan = true;'),
+    makeModule('sources/app/_layout', [['rootShared']]),
+    makeModule('sources/app/(app)/_layout', [['shellShared']]),
+    makeModule('sources/app/(app)/home', [['rootShared'], ['shellShared']]),
+    makeModule('sources/app/(app)/settings/_layout', [['settingsShared']]),
+    makeModule('sources/app/(app)/settings/page', [['settingsShared']]),
+    makeModule('sources/app/(app)/dev/_layout', [['devShared']]),
+    makeModule('sources/app/(app)/dev/page', [['devShared']]),
+    makeModule('rootShared', [], paddedBody('rootShared')),
+    makeModule('shellShared', [], paddedBody('shellShared')),
+    makeModule('settingsShared', [], paddedBody('settingsShared')),
+    makeModule('devShared', [], paddedBody('devShared')),
+  ];
+  const ids = new Map();
+  const graph = {
+    dependencies: new Map(modules.map((module) => [module.path, module])),
+    entryPoints: new Set([modules[0].path]),
+    transformOptions: { platform: 'web', dev: false, customTransformOptions: { baseUrl: '/app' } },
+  };
+  const { artifacts } = await serializer.customSerializer(modules[0].path, [], graph, {
+    projectRoot: '/serializer-fixture', serverRoot: '/serializer-fixture', dev: false,
+    runModule: true, modulesOnly: false, includeAsyncPaths: false,
+    processModuleFilter: () => true, shouldAddToIgnoreList: () => false,
+    createModuleId: (file) => { if (!ids.has(file)) ids.set(file, ids.size); return ids.get(file); },
+    getRunModuleStatement: (id) => `__r(${JSON.stringify(id)});`,
+    sourceMapUrl: 'https://app.test/app/index.js.map',
+    serializerOptions: { output: 'static', splitChunks: true, exporting: true, includeSourceMaps: false },
+  });
+  const jsAssets = artifacts.filter((asset) => asset.type === 'js');
+  const rootShared = chunkOf(jsAssets, 'rootShared');
+  const shellShared = chunkOf(jsAssets, 'shellShared');
+  const settingsShared = chunkOf(jsAssets, 'settingsShared');
+  const devShared = chunkOf(jsAssets, 'devShared');
+  assert.ok(rootShared && shellShared && settingsShared && devShared);
+
+  const html = serializeHtmlWithAssets({
+    resources: jsAssets,
+    template: '<html><head></head><body></body></html>',
+    baseUrl: '/app',
+    isExporting: true,
+  });
+  const head = html.slice(0, html.indexOf('</head>'));
+  assert.ok(head.includes(`href="/app/${rootShared.filename}"`), 'root _layout shared chunk stays preloaded');
+  assert.ok(head.includes(`href="/app/${shellShared.filename}"`), 'app group (app)/_layout shared chunk stays preloaded');
+  assert.ok(!head.includes(`href="/app/${settingsShared.filename}"`), 'nested settings/_layout shared chunk must NOT be preloaded on cold boot');
+  assert.ok(!head.includes(`href="/app/${devShared.filename}"`), 'nested dev/_layout shared chunk must NOT be preloaded on cold boot');
+});

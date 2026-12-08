@@ -78,11 +78,27 @@ export function AtmosphereSurfaceFrame(props: Readonly<{
             setColumnOrigin(previous => previous.x === origin.x && previous.y === origin.y && previous.frame?.width === origin.frame?.width
                 && previous.frame?.height === origin.frame?.height ? previous : origin);
             const band = tabs ? projectAtmosphereBand({ pane, tabs }) : 0;
-            setGeometry(previous => previous && writing.current && previous.rect.width === pane.width
-                && previous.rect.height === pane.height
-                ? { ...previous, rect: pane }
-                : { rect: pane, band, horizonAt: 0.86,
-                    focus: { x: pane.width / 2, y: tabs ? tabs.y + tabs.height / 2 - pane.y : pane.height / 2 } });
+            const focusX = pane.width / 2;
+            const focusY = tabs ? tabs.y + tabs.height / 2 - pane.y : pane.height / 2;
+            setGeometry(previous => {
+                if (previous && writing.current && previous.rect.width === pane.width
+                    && previous.rect.height === pane.height) {
+                    return previous.rect.x === pane.x && previous.rect.y === pane.y
+                        ? previous
+                        : { ...previous, rect: pane };
+                }
+                if (previous
+                    && previous.rect.x === pane.x
+                    && previous.rect.y === pane.y
+                    && previous.rect.width === pane.width
+                    && previous.rect.height === pane.height
+                    && previous.band === band
+                    && previous.focus.x === focusX
+                    && previous.focus.y === focusY) {
+                    return previous;
+                }
+                return { rect: pane, band, horizonAt: 0.86, focus: { x: focusX, y: focusY } };
+            });
         });
     }, [props.session, column]);
     React.useEffect(() => {

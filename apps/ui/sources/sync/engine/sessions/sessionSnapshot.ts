@@ -337,9 +337,10 @@ export function buildRenderableFromRowAndCache(
     currentRenderable?: SessionListRenderableSession | null | undefined,
     admissionScope?: SessionListDocumentAdmissionScopes,
     ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>,
+    precomputedAdmission?: SessionListDocumentAdmission,
 ): SessionListRenderableSession {
     if (isCompactSessionListRow(row)) {
-        const admission = documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
+        const admission = precomputedAdmission ?? documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
             currentRenderable?.serverId ?? existingSession?.serverId, credentials, accountCurrentness));
         const existingAdmission = (existingSession as HydratedSession | undefined)?.[SESSION_LIST_DOCUMENT_ADMISSION];
         const existingRenderable = existingSession && sameDocumentAdmission(existingAdmission, admission)
@@ -435,7 +436,7 @@ export function buildRenderableFromRowAndCache(
     // The Session key and shared content stay unopened, while the Account-owned envelope
     // can independently prove visibility. Keep same-layout readable details from the matching
     // cache/Session projection or the applied row, retaining their truthful metadata revision.
-    const admission = documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
+    const admission = precomputedAdmission ?? documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
         currentRenderable?.serverId ?? existingSession?.serverId, credentials, accountCurrentness));
     const admittedCurrent = sameDocumentAdmission(currentRenderable?.[SESSION_LIST_DOCUMENT_ADMISSION], admission)
         ? currentRenderable : undefined;
@@ -502,12 +503,13 @@ function needsWarmHydration(params: {
     isRequiredHydrationRow?: boolean;
     isAttentionHydrationRow?: boolean;
     admissionScope: SessionListDocumentAdmissionScopes;
+    precomputedAdmission?: SessionListDocumentAdmission;
     fullDocumentDemand?: boolean;
     ownerMetadataDemand?: Readonly<{ credentials: AuthCredentials; accountCurrentness: AccountEncryptionIdentity; isCurrent: () => boolean }>;
 }): boolean {
     const { row, cachedEntry, existingSession } = params;
     if (isCompactSessionListRow(row)) {
-        const admission = documentAdmission(row, params.admissionScope);
+        const admission = params.precomputedAdmission ?? documentAdmission(row, params.admissionScope);
         const existing = existingSession as HydratedSession | undefined;
         const current = params.currentRenderable
             ?? (existing && sameDocumentAdmission(existing[SESSION_LIST_DOCUMENT_ADMISSION], admission)
@@ -1535,7 +1537,13 @@ export async function fetchAndApplySessions(params: {
     const sessions: V2SessionListResponse['sessions'] = [];
     const seenSessionIds = new Set<string>();
     const concurrencyLimit = Math.max(1, Math.trunc(params.sessionListHydrationConcurrencyLimit ?? 4));
-    const backgroundHydrationConcurrencyLimit = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationConcurrencyLimit ?? 1));
+    const backgroundHydrationConcurrencyLimit = Math.max(
+        1,
+        Math.trunc(
+            params.sessionListBackgroundHydrationConcurrencyLimit
+            ?? (isListProjectionDemand && params.awaitSessionListHydration === true ? concurrencyLimit : 1),
+        ),
+    );
     const backgroundHydrationYieldEveryRows = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationYieldEveryRows ?? 1));
     const backgroundHydrationApplyBatchSize = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationApplyBatchSize ?? 1));
     const backgroundHydrationApplyFlushDelayMs = Math.max(0, Math.trunc(params.sessionListBackgroundHydrationApplyFlushDelayMs ?? 16));
@@ -1868,10 +1876,18 @@ export async function fetchAndApplySessions(params: {
     if (!isQuerySource) {
         params.onSnapshotFetched?.([...sessions.map((row) => row.id), ...retainedCachedSessionIds]);
     }
+    const admissionByRow = new WeakMap<SessionListRow, SessionListDocumentAdmission>();
+    const readRowAdmission = (row: SessionListRow): SessionListDocumentAdmission => {
+        const cached = admissionByRow.get(row);
+        if (cached) return cached;
+        const computed = documentAdmission(row, admissionScope);
+        admissionByRow.set(row, computed);
+        return computed;
+    };
     const observedSessions = sessions.flatMap(row => {
         const existing = params.getExistingSession?.(row.id);
         const previous = existing?.[SESSION_LIST_DOCUMENT_ADMISSION];
-        const descriptor = documentAdmission(row, admissionScope);
+        const descriptor = readRowAdmission(row);
         if (!existing || !previous || !sameDocumentAdmission(previous, descriptor)) return [];
         const observed = mergeSessionListDocumentObservations(previous, descriptor);
         if (observed.observedMetadataVersion === previous.observedMetadataVersion
@@ -1891,7 +1907,7 @@ export async function fetchAndApplySessions(params: {
         const staged = queryDisplayBases?.get(row.id);
         if (staged && staged.previous === previous) return staged.renderable;
         const renderable = buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
-            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
+            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader, readRowAdmission(row));
         queryDisplayBases?.set(row.id, { renderable, previous });
         return renderable;
     };
@@ -1974,13 +1990,21 @@ export async function fetchAndApplySessions(params: {
     const dataKeyHydrationScope: EncryptionScopeInput = { ...encryptionScope, signal: dataKeyHydrationSignal,
         shouldContinue: isDataKeyHydrationCurrent };
     // Both display and full-document demand use the same speculative key publication owner.
-    const stagedSessionDataKeys = new Map(sessionDataKeys);
-    const stagedSessionDataKeyEnvelopes = sessionDataKeyEnvelopes ? new Map(sessionDataKeyEnvelopes) : undefined;
+    // Clone lazily on the first non-empty key-hydration pass so cache-warm / plain lists skip Map copies.
+    let stagedSessionDataKeys: Map<string, Uint8Array> | undefined;
+    let stagedSessionDataKeyEnvelopes: SessionDataKeyEnvelopeCache | undefined;
+    const getStagedSessionDataKeys = () => (stagedSessionDataKeys ??= new Map(sessionDataKeys));
+    const getStagedSessionDataKeyEnvelopes = () => (
+        sessionDataKeyEnvelopes
+            ? (stagedSessionDataKeyEnvelopes ??= new Map(sessionDataKeyEnvelopes))
+            : undefined
+    );
     const displayCandidates = sessions.flatMap(row => {
         if (!shouldApplyRenderables || !isCompactSessionListRow(row) || !isSessionCurrent(row.id)
             || row.displayProjectionV1 == null
             || !needsWarmHydration({ row, cachedEntry: cachedSessionListEntries[row.id],
-                existingSession: params.getExistingSession?.(row.id), currentRenderable: readInlineDisplayBase(row), admissionScope })) return [];
+                existingSession: params.getExistingSession?.(row.id), currentRenderable: readInlineDisplayBase(row),
+                admissionScope, precomputedAdmission: readRowAdmission(row) })) return [];
         const admitted = validateSessionDisplayProjectionV1({ projection: row.displayProjectionV1,
             metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
             sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', accountMode: accountCurrentness?.mode });
@@ -1993,7 +2017,7 @@ export async function fetchAndApplySessions(params: {
     for (const { row, projection } of displayCandidates) {
         if (!isDataKeyHydrationCurrent()) return buildFetchResult();
         if (!isSessionCurrent(row.id)) continue;
-        const descriptor = documentAdmission(row, admissionScope);
+        const descriptor = readRowAdmission(row);
         const readPrevious = () => {
             const incumbent = readInlineDisplayBase(row);
             return sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
@@ -2087,7 +2111,7 @@ export async function fetchAndApplySessions(params: {
         && shouldApplyRenderables && needsWarmHydration({ row,
             cachedEntry: cachedSessionListEntries[row.id], existingSession: params.getExistingSession?.(row.id),
             currentRenderable: readCurrentDisplay(row.id),
-            admissionScope }));
+            admissionScope, precomputedAdmission: readRowAdmission(row) }));
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
     const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)
@@ -2095,7 +2119,7 @@ export async function fetchAndApplySessions(params: {
                 cachedEntry: cachedSessionListEntries[row.id], existingSession: params.getExistingSession?.(row.id),
                 currentRenderable: readCurrentDisplay(row.id),
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
-                fullDocumentDemand: !isListProjectionDemand, admissionScope, ownerMetadataDemand }))));
+                fullDocumentDemand: !isListProjectionDemand, admissionScope, precomputedAdmission: readRowAdmission(row), ownerMetadataDemand }))));
     if (compactDemand.length) {
         const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.serverId);
         const parts = await readSessionParts({ request: (path, init) => request(path, { ...init,
@@ -2162,6 +2186,14 @@ export async function fetchAndApplySessions(params: {
     const { missingEncryptedDataKeySessionIds, hydrationStates } = hydratedKeys;
 
     async function hydrateDataKeyRows(rows: readonly SessionListRow[]) {
+    if (rows.length === 0) {
+        return {
+            missingEncryptedDataKeySessionIds: new Set<string>() as ReadonlySet<string>,
+            hydrationStates: new Map<string, SessionDataKeyHydrationState>() as ReadonlyMap<string, SessionDataKeyHydrationState>,
+        };
+    }
+    const stagedKeys = getStagedSessionDataKeys();
+    const stagedEnvelopes = getStagedSessionDataKeyEnvelopes();
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
@@ -2174,8 +2206,8 @@ export async function fetchAndApplySessions(params: {
             viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
         })),
         credentialKind: readSessionDataKeyCredentialKind(credentials),
-        sessionDataKeys: stagedSessionDataKeys,
-        sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+        sessionDataKeys: stagedKeys,
+        sessionDataKeyEnvelopes: stagedEnvelopes,
     });
     let missingEncryptedDataKeySessionIds: ReadonlySet<string>;
     let hydrationStates: ReadonlyMap<string, SessionDataKeyHydrationState>;
@@ -2193,8 +2225,8 @@ export async function fetchAndApplySessions(params: {
             async () => hydrateSessionDataKeys({
                 plan: dataKeyHydrationPlan,
                 encryption,
-                sessionDataKeys: stagedSessionDataKeys,
-                sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+                sessionDataKeys: stagedKeys,
+                sessionDataKeyEnvelopes: stagedEnvelopes,
                 scope: dataKeyHydrationScope,
                 capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,
@@ -2221,11 +2253,11 @@ export async function fetchAndApplySessions(params: {
 
         for (const entry of dataKeyHydrationPlan.entries) {
             if (!isSessionCurrent(entry.sessionId)) continue;
-            const stagedKey = stagedSessionDataKeys.get(entry.sessionId);
+            const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);
             if (sessionDataKeyEnvelopes) {
-                const stagedEnvelope = stagedSessionDataKeyEnvelopes?.get(entry.sessionId);
+                const stagedEnvelope = stagedEnvelopes?.get(entry.sessionId);
                 if (stagedEnvelope) sessionDataKeyEnvelopes.set(entry.sessionId, stagedEnvelope);
                 else sessionDataKeyEnvelopes.delete(entry.sessionId);
             }
@@ -2242,19 +2274,19 @@ export async function fetchAndApplySessions(params: {
             encryption: {
                 decryptEncryptionKeys: async (values) => values.map(() => null),
             },
-            sessionDataKeys: stagedSessionDataKeys,
-            sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+            sessionDataKeys: stagedKeys,
+            sessionDataKeyEnvelopes: stagedEnvelopes,
             scope: dataKeyHydrationScope,
             shouldContinue,
         });
         if (keyHydration.stale || !shouldContinue()) return null;
         for (const entry of dataKeyHydrationPlan.entries) {
             if (!isSessionCurrent(entry.sessionId)) continue;
-            const stagedKey = stagedSessionDataKeys.get(entry.sessionId);
+            const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);
             if (sessionDataKeyEnvelopes) {
-                const stagedEnvelope = stagedSessionDataKeyEnvelopes?.get(entry.sessionId);
+                const stagedEnvelope = stagedEnvelopes?.get(entry.sessionId);
                 if (stagedEnvelope) sessionDataKeyEnvelopes.set(entry.sessionId, stagedEnvelope);
                 else sessionDataKeyEnvelopes.delete(entry.sessionId);
             }
@@ -2359,6 +2391,7 @@ export async function fetchAndApplySessions(params: {
                     isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                     isAttentionHydrationRow: isSessionListRowAttentionHydrationPriority(row),
                     admissionScope,
+                    precomputedAdmission: readRowAdmission(row),
                     fullDocumentDemand: !isListProjectionDemand,
                     ownerMetadataDemand,
                 }),
@@ -2429,8 +2462,14 @@ export async function fetchAndApplySessions(params: {
                 rejectRequiredHydration(error);
             };
             // Cold Home can already render the display page while its full documents open.
+            // Awaited list-projection reads settle their whole required slice before returning:
+            // hold intermediate timer flushes while required rows remain in flight so all hydrated
+            // summaries commit in one batched store update instead of N fragmented index rebuilds.
             let holdHydrationPublication = params.publishHydrationWhenComplete === true
                 && params.awaitSessionListHydration !== true;
+            const holdAwaitedListProjectionFlushes = params.awaitSessionListHydration === true
+                && isListProjectionDemand
+                && pendingRequiredHydrationIds.size > 0;
             const hydratedSessionBatcher = createHydratedSessionApplyBatcher({
                 applySessions,
                 applySessionListRenderablePatches,
@@ -2441,7 +2480,8 @@ export async function fetchAndApplySessions(params: {
                 batchSize: backgroundHydrationApplyBatchSize,
                 flushDelayMs: backgroundHydrationApplyFlushDelayMs,
                 coalesceRequiredRows: params.awaitSessionListHydration === true,
-                shouldScheduleFlush: () => !holdHydrationPublication,
+                shouldScheduleFlush: () => !holdHydrationPublication
+                    && !(holdAwaitedListProjectionFlushes && pendingRequiredHydrationIds.size > 0),
             });
             const hydrationAttribution = createBackgroundHydrationAttribution();
             const hydrationPromise = syncPerformanceTelemetry.measureAsync(
@@ -2608,11 +2648,16 @@ export async function fetchAndApplySessions(params: {
                                             decryptedSession.updatedAt,
                                         )) {
                                             pendingStaleBeforeEnqueueSessions.push(decryptedSession);
-                                            // Required list-projection rows immediately inspect the patched renderable below;
-                                            // ordinary background stale rows coalesce into batches to avoid per-row index rebuilds.
+                                            const shouldDeferStaleFlush = holdAwaitedListProjectionFlushes
+                                                && pendingRequiredHydrationIds.size > 1;
+                                            // Required list-projection rows evaluate completeness against the projected patch;
+                                            // deferring the store write until the awaited batch completes avoids N per-row rebuilds.
                                             if (
-                                                (isListProjectionDemand && isRequiredHydrationRow)
-                                                || pendingStaleBeforeEnqueueSessions.length >= backgroundHydrationApplyBatchSize
+                                                !shouldDeferStaleFlush
+                                                && (
+                                                    (isListProjectionDemand && isRequiredHydrationRow)
+                                                    || pendingStaleBeforeEnqueueSessions.length >= backgroundHydrationApplyBatchSize
+                                                )
                                             ) {
                                                 flushPendingStaleBeforeEnqueuePatches();
                                             }
@@ -2627,11 +2672,21 @@ export async function fetchAndApplySessions(params: {
                                             // List-projection demand owns the settled summary, not an opened
                                             // Session entity. A heartbeat may supersede the snapshot while
                                             // its tuple-current summary patch still satisfies that demand.
-                                            const currentRenderable = params.getCurrentSessionListRenderable?.(row.id);
+                                            let currentRenderable = params.getCurrentSessionListRenderable?.(row.id);
+                                            if (isListProjectionDemand && isRequiredHydrationRow && currentRenderable && shouldDeferStaleFlush) {
+                                                const previewPatch = buildHydratedSessionRenderablePatch(decryptedSession, currentRenderable);
+                                                if (previewPatch) {
+                                                    currentRenderable = applySessionListRenderablePatch(currentRenderable, previewPatch.patch);
+                                                }
+                                            }
                                             if (isListProjectionDemand && isRequiredHydrationRow && currentRenderable
                                                 && readSessionContentAvailability(currentRenderable) !== null
                                                 && isCurrentRenderableCompleteForWarmHydration(row, currentRenderable)) {
                                                 markRequiredHydrationResult(row, decryptedSession);
+                                                if (pendingRequiredHydrationIds.size === 0) {
+                                                    flushPendingStaleBeforeEnqueuePatches();
+                                                    hydratedSessionBatcher.flush('required');
+                                                }
                                                 return null;
                                             }
                                             // A newer opened Session may already have satisfied this
@@ -2664,6 +2719,7 @@ export async function fetchAndApplySessions(params: {
                                             && params.awaitSessionListHydration === true
                                             && pendingRequiredHydrationIds.size === 0
                                         ) {
+                                            flushPendingStaleBeforeEnqueuePatches();
                                             hydratedSessionBatcher.flush('required');
                                         }
                                         return decryptedSession;
@@ -2743,7 +2799,7 @@ export async function fetchAndApplySessions(params: {
                     return results;
                 },
             ).catch((error) => {
-                if (holdHydrationPublication) {
+                if (holdHydrationPublication || holdAwaitedListProjectionFlushes) {
                     // Keep successful siblings, including workers still finishing after the failure.
                     holdHydrationPublication = false;
                     flushPendingStaleBeforeEnqueuePatches();

@@ -271,8 +271,12 @@ export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => v
 
 const MAX_STILL_CACHE_ENTRIES = 16;
 const MAX_STILL_CACHE_BYTES = 32 * 1024 * 1024;
-type StillCacheEntry = Readonly<{ canvas: HTMLCanvasElement; bytes: number }>;
-type StillDocumentCache = { entries: Map<string, StillCacheEntry>; totalBytes: number };
+type StillCacheEntry = Readonly<{ canvas: HTMLCanvasElement; bytes: number; sceneKeys: Set<string> }>;
+type StillDocumentCache = {
+    entries: Map<string, StillCacheEntry>;
+    sceneKeyToFrameKey: Map<string, string>;
+    totalBytes: number;
+};
 const stillCacheByDocument = new WeakMap<Document, StillDocumentCache>();
 const atlasPixelDigestCache = new WeakMap<Uint8Array, string>();
 
@@ -375,38 +379,97 @@ function stillFrameCacheKey(frame: GlyphFrame, atlas: Atlas): string {
     return `${frame.width}x${frame.height}:${frame.grid.cell[0]}x${frame.grid.cell[1]}:${atlasDigest(atlas)}:${state.h1.toString(36)}:${state.h2.toString(36)}`;
 }
 
+export function readWebGlyphAtlasDigest(atlas: Atlas): string {
+    return atlasDigest(atlas);
+}
+
 function getStillDocumentCache(doc: Document): StillDocumentCache {
     let cache = stillCacheByDocument.get(doc);
     if (!cache) {
-        cache = { entries: new Map(), totalBytes: 0 };
+        cache = { entries: new Map(), sceneKeyToFrameKey: new Map(), totalBytes: 0 };
         stillCacheByDocument.set(doc, cache);
     }
     return cache;
 }
 
-function storeStillCacheEntry(doc: Document, key: string, canvas: HTMLCanvasElement, bytes: number): boolean {
+function detachStillEntrySceneKeys(cache: StillDocumentCache, entry: StillCacheEntry): void {
+    for (const sceneKey of entry.sceneKeys) {
+        cache.sceneKeyToFrameKey.delete(sceneKey);
+    }
+    entry.sceneKeys.clear();
+}
+
+function bindStillSceneKey(cache: StillDocumentCache, frameKey: string, entry: StillCacheEntry, sceneKey: string | undefined): void {
+    if (!sceneKey) return;
+    const previousFrameKey = cache.sceneKeyToFrameKey.get(sceneKey);
+    if (previousFrameKey !== undefined && previousFrameKey !== frameKey) {
+        cache.entries.get(previousFrameKey)?.sceneKeys.delete(sceneKey);
+    }
+    cache.sceneKeyToFrameKey.set(sceneKey, frameKey);
+    entry.sceneKeys.add(sceneKey);
+}
+
+function storeStillCacheEntry(
+    doc: Document,
+    key: string,
+    canvas: HTMLCanvasElement,
+    bytes: number,
+    sceneKey?: string,
+): boolean {
     if (bytes <= 0 || bytes > MAX_STILL_CACHE_BYTES) return false;
     const cache = getStillDocumentCache(doc);
     const existing = cache.entries.get(key);
+    let sceneKeys: Set<string>;
     if (existing) {
         cache.totalBytes -= existing.bytes;
         cache.entries.delete(key);
+        sceneKeys = existing.sceneKeys;
         if (existing.canvas !== canvas) releaseCanvasBackingStore(existing.canvas);
+    } else {
+        sceneKeys = new Set<string>();
     }
-    cache.entries.set(key, { canvas, bytes });
+    const entry: StillCacheEntry = { canvas, bytes, sceneKeys };
+    cache.entries.set(key, entry);
+    bindStillSceneKey(cache, key, entry, sceneKey);
     cache.totalBytes += bytes;
     while (cache.entries.size > MAX_STILL_CACHE_ENTRIES || cache.totalBytes > MAX_STILL_CACHE_BYTES) {
         const oldestKey = cache.entries.keys().next().value;
         if (oldestKey === undefined || oldestKey === key) break;
         const oldest = cache.entries.get(oldestKey)!;
         cache.entries.delete(oldestKey);
+        detachStillEntrySceneKeys(cache, oldest);
         cache.totalBytes -= oldest.bytes;
         releaseCanvasBackingStore(oldest.canvas);
     }
     return true;
 }
 
-export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atlas: Atlas) {
+export function paintCachedWebStill(
+    canvas: HTMLCanvasElement,
+    sceneKey: string,
+    width: number,
+    height: number,
+): boolean {
+    if (!sceneKey || width <= 0 || height <= 0) return false;
+    const cache = stillCacheByDocument.get(canvas.ownerDocument);
+    if (!cache) return false;
+    const frameKey = cache.sceneKeyToFrameKey.get(sceneKey);
+    if (frameKey === undefined) return false;
+    const cached = cache.entries.get(frameKey);
+    if (!cached || cached.canvas.width !== width || cached.canvas.height !== height) {
+        cache.sceneKeyToFrameKey.delete(sceneKey);
+        return false;
+    }
+    const target = canvas.getContext('2d');
+    if (!target) return false;
+    cache.entries.delete(frameKey);
+    cache.entries.set(frameKey, cached);
+    target.clearRect(0, 0, width, height);
+    target.drawImage(cached.canvas, 0, 0);
+    return true;
+}
+
+export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atlas: Atlas, sceneKey?: string) {
     const target = canvas.getContext('2d');
     const { width, height } = frame;
     if (!target || width <= 0 || height <= 0) return;
@@ -418,6 +481,7 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
         // Promote hit to MRU and blit directly without re-running CPU sprite rasterization.
         cache.entries.delete(cacheKey);
         cache.entries.set(cacheKey, cached);
+        bindStillSceneKey(cache, cacheKey, cached, sceneKey);
         target.clearRect(0, 0, width, height);
         target.drawImage(cached.canvas, 0, 0);
         return;
@@ -429,7 +493,7 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
         if (!rasterGlyphFrame(canvases, frame, atlas)) return;
         target.clearRect(0, 0, width, height);
         target.drawImage(composed, 0, 0);
-        retainedInCache = storeStillCacheEntry(doc, cacheKey, composed, width * height * 4);
+        retainedInCache = storeStillCacheEntry(doc, cacheKey, composed, width * height * 4, sceneKey);
     } finally {
         releaseGlyphRasterScratch(canvases);
         if (!retainedInCache) releaseCanvasBackingStore(composed);
