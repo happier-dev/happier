@@ -54,6 +54,15 @@ async function main() {
     process.exit((await hasAuthFile()) ? 0 : 1);
   }
 
+  if (argv[0] === 'login' && argv[1] === '--device-auth') {
+    process.stdout.write('Open https://example.test/fake-codex-device-auth and enter code TEST-1234\n');
+    await new Promise((resolve) => process.stdin.once('data', resolve));
+    process.stdin.pause();
+    await writeAuthFile();
+    process.stdout.write('Authentication complete\n');
+    process.exit(0);
+  }
+
   if (argv[0] === 'login') {
     process.stdout.write('Open this URL to authenticate:\n');
     process.stdout.write('https://example.test/fake-codex-auth\n');

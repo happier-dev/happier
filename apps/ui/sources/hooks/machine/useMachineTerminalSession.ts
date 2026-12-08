@@ -37,6 +37,7 @@ export type { EmbeddedTerminalPaneStatus as TerminalStatus } from '@/components/
 export function useMachineTerminalSession(params: Readonly<{
     active?: boolean;
     machineId: string | null;
+    serverId?: string | null;
     cwd: string | null;
     launch?: DaemonTerminalLaunchIntent | null;
     machineReachable?: boolean;
@@ -69,6 +70,7 @@ export function useMachineTerminalSession(params: Readonly<{
     const autoRetryTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const clearNonceRef = React.useRef(0);
 
+    const terminalLifetime = React.useMemo(() => ({ closed: false }), [params.machineId, params.serverId, params.terminalKey]);
     const terminalIdRef = React.useRef<string | null>(initialSurfaceState.terminalId);
     const cursorRef = React.useRef(initialSurfaceState.cursor);
     const terminalRendererHandleRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
@@ -91,6 +93,7 @@ export function useMachineTerminalSession(params: Readonly<{
     });
     const { initialTerminalSize, latestTerminalSizeRef, onInput, onResize, onReady } = useEmbeddedTerminalTransportHandlers({
         machineId: params.machineId,
+        serverId: params.serverId,
         terminalIdRef,
     });
 
@@ -211,11 +214,17 @@ export function useMachineTerminalSession(params: Readonly<{
                 };
             const restartRequested = restartRequestedRef.current;
             restartRequestedRef.current = false;
+            const scope = params.serverId ? { serverId: params.serverId } : undefined;
             const ensured = restartRequested
-                ? await machineTerminalRestart(params.machineId, request)
-                : await machineTerminalEnsure(params.machineId, request);
+                ? await machineTerminalRestart(params.machineId, request, scope)
+                : await machineTerminalEnsure(params.machineId, request, scope);
 
-            if (canceled) return;
+            if (canceled) {
+                if (terminalLifetime.closed && ensured.ok) {
+                    await machineTerminalClose(params.machineId, { terminalId: ensured.terminalId }, scope);
+                }
+                return;
+            }
             if (!ensured.ok) {
                 if (isRecoverableTerminalSessionErrorCode(ensured.errorCode) && scheduleAutoRetry()) {
                     return;
@@ -261,7 +270,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 const read = await machineTerminalStreamRead(params.machineId, {
                     terminalId,
                     cursor: cursorRef.current,
-                });
+                }, scope);
                 if (canceled) return;
 
                 if (!read.ok) {
@@ -344,6 +353,7 @@ export function useMachineTerminalSession(params: Readonly<{
         params.machineId,
         params.machineReachable,
         params.machineRpcTargetAvailable,
+        params.serverId,
         params.terminalKey,
         params.terminalRef,
         replaceSurfaceState,
@@ -351,16 +361,21 @@ export function useMachineTerminalSession(params: Readonly<{
         scheduleAutoRetry,
         setDetectedUrl,
         syncDetectedUrl,
+        terminalLifetime,
         updateSurfaceState,
         writeTerminalOutput,
     ]);
 
     React.useEffect(() => {
+        terminalLifetime.closed = false;
         return () => {
-            if (!params.closeOnUnmount || !params.machineId || !terminalIdRef.current) return;
-            void machineTerminalClose(params.machineId, { terminalId: terminalIdRef.current });
+            if (!params.closeOnUnmount || !params.machineId) return;
+            terminalLifetime.closed = true;
+            if (!terminalIdRef.current) return;
+            void machineTerminalClose(params.machineId, { terminalId: terminalIdRef.current },
+                params.serverId ? { serverId: params.serverId } : undefined);
         };
-    }, [params.closeOnUnmount, params.machineId]);
+    }, [params.closeOnUnmount, params.machineId, params.serverId, terminalLifetime]);
 
     const dismissDetectedUrl = React.useCallback(() => {
         syncDetectedUrl(null);

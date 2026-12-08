@@ -90,6 +90,26 @@ describe('useMachineCapabilitiesCache (hook)', () => {
         expect(getMachineCapabilitiesCacheState('m1', 'server-b')?.status).toBe('loaded');
     });
 
+    it('keeps a late refresh for the previous machine out of the selected machine state', async () => {
+        vi.resetModules();
+        vi.doMock('@/sync/ops', () => ({
+            machineCapabilitiesDetect: vi.fn(async () => ({ supported: true, response: { protocolVersion: 1, results: {} } })),
+        }));
+        const { prefetchMachineCapabilities, useMachineCapabilitiesCache } = await import('./useMachineCapabilitiesCache');
+        const request = newSessionRequest();
+        await prefetchMachineCapabilities({ machineId: 'old', serverId: 'old-server', request });
+        const hook = await renderHook(({ machineId, serverId }: { machineId: string; serverId: string }) =>
+            useMachineCapabilitiesCache({ machineId, serverId, enabled: false, request }),
+        { initialProps: { machineId: 'old', serverId: 'old-server' } });
+        expect(hook.getCurrent().state.status).toBe('loaded');
+        const refreshPreviousMachine = hook.getCurrent().refresh;
+        await hook.rerender({ machineId: 'new', serverId: 'new-server' });
+        expect(hook.getCurrent().state.status).toBe('idle');
+        await act(async () => refreshPreviousMachine());
+        expect(hook.getCurrent().state.status).toBe('idle');
+        await hook.unmount();
+    });
+
     it('does not leave the cache stuck in loading when detection throws', async () => {
         vi.resetModules();
 

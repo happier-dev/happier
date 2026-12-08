@@ -59,6 +59,12 @@ What happens:
 
 When the login flow exits, Happier refreshes the provider auth state automatically.
 
+### Use device code
+
+On desktop, web, and mobile, Codex, Copilot, and Grok offer **Use device code** in **Settings → Providers → Authentication** and in guided provider setup. It runs the provider's device-code login (`codex login --device-auth`, `copilot login --device-code`, `grok login --device-auth`), which prints a short code and a URL instead of opening a browser on the machine. Use it when the machine is headless or remote: open the URL on any device, enter the code, and the login on the machine completes.
+
+For Codex, enable device-code login in your ChatGPT security settings. If you use a managed ChatGPT workspace, a workspace admin must allow it. You can also use regular browser sign-in if you can access the browser on the machine. See [OpenAI’s Codex authentication guide](https://learn.chatgpt.com/docs/auth#device-code-authentication).
+
 ### Check now
 
 **Check now** forces an immediate auth refresh for the selected provider on the selected machine.

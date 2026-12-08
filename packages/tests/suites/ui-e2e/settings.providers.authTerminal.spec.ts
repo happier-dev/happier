@@ -153,7 +153,7 @@ test.describe('ui e2e: provider settings auth status', () => {
     }
   });
 
-  test('shows provider auth status in web settings and refreshes auth state', async ({ page }) => {
+  test('signs in with a device code in web provider settings and refreshes auth state', async ({ page }) => {
     test.setTimeout(180_000);
     if (!server || !uiBaseUrl) throw new Error('missing fixtures');
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -200,6 +200,7 @@ test.describe('ui e2e: provider settings auth status', () => {
           ...process.env,
           CI: '1',
           HOME: cliHomeDir,
+          USERPROFILE: cliHomeDir,
           HAPPIER_HOME_DIR: cliHomeDir,
           HAPPIER_SERVER_URL: server.baseUrl,
           HAPPIER_WEBAPP_URL: uiBaseUrl,
@@ -230,10 +231,20 @@ test.describe('ui e2e: provider settings auth status', () => {
       await expect
         .poll(async () => (await authStatus.textContent()) ?? '', { timeout: 120_000 })
         .toMatch(/Unknown|Logged out/);
-      await expect(page.getByTestId('settings-provider-auth-check-now')).toHaveCount(0, { timeout: 60_000 });
-      await expect(page.getByTestId('settings-provider-auth-login')).toHaveCount(0, { timeout: 60_000 });
+      await expect(page.getByTestId('settings-provider-auth-check-now')).toBeVisible();
+      await expect(page.getByTestId('settings-provider-auth-login')).toBeVisible();
+      await page.setViewportSize({ width: 390, height: 1000 });
+      await page.getByTestId('settings-provider-auth-device-code').click();
+      await expect(page.getByTestId('multi-pane-bottom-dock')).toBeVisible();
+      await expect(page.getByTestId('provider-auth-terminal-url-banner'))
+        .toContainText('https://example.test/fake-codex-device-auth', { timeout: 60_000 });
+      await page.setViewportSize({ width: 390, height: 590 });
+      await expect(page.getByTestId('multi-pane-bottom-overlay-pane')).toBeVisible();
+      await expect(page.getByTestId('provider-auth-terminal-url-banner'))
+        .toContainText('https://example.test/fake-codex-device-auth');
+      await page.getByTestId('provider-auth-terminal-surface').locator('.xterm-helper-textarea').press('Enter');
       await expect(page.getByTestId('provider-auth-terminal-root')).toHaveCount(0, { timeout: 30_000 });
-      await expect(page.getByTestId('settings-provider-auth-reason')).toContainText('Missing credentials', { timeout: 60_000 });
+      await expect(authStatus).toContainText('Logged in', { timeout: 60_000 });
     } finally {
       await cliLogin?.stop().catch(() => {});
     }

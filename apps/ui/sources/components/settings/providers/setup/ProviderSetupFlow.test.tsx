@@ -1,12 +1,12 @@
 import * as React from 'react';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createModalModuleMock, renderScreen } from '@/dev/testkit';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const tauriDesktopState = vi.hoisted(() => ({ value: true }));
+const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 const capabilitiesState = vi.hoisted(() => ({
     invoke: vi.fn(async () => ({
         supported: true as const,
@@ -18,6 +18,7 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         View: 'View',
+        Platform: { get OS() { return platformState.os; } },
     });
 });
 
@@ -49,7 +50,7 @@ vi.mock('@/agents/registry/AgentIcon', () => ({
 }));
 
 vi.mock('@/utils/platform/tauri', () => ({
-    isTauriDesktop: () => tauriDesktopState.value,
+    isTauriDesktop: () => false,
 }));
 
 const modalMock = createModalModuleMock({
@@ -88,16 +89,13 @@ vi.mock('../ProviderCliInstallItem', () => ({
     ProviderCliInstallItem: (props: Record<string, unknown>) => React.createElement('ProviderCliInstallItem', props),
 }));
 
-vi.mock('../authentication/ProviderAuthenticationCard', () => ({
-    ProviderAuthenticationCard: (props: Record<string, unknown>) => React.createElement('ProviderAuthenticationCard', props),
-}));
-
 vi.mock('../authentication/ProviderAuthenticationTerminalPane', () => ({
     ProviderAuthenticationTerminalPane: (props: Record<string, unknown>) => React.createElement('ProviderAuthenticationTerminalPane', props),
 }));
 
 vi.mock('@/components/settings/server/hooks/usePrimaryMachineFromActiveSelection', () => ({
     usePrimaryMachineFromActiveSelection: () => 'machine-1',
+    usePrimaryMachineTargetFromActiveSelection: () => ({ machineId: 'machine-1', serverId: 'server-b' }),
 }));
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
@@ -119,13 +117,14 @@ vi.mock('@/sync/domains/server/serverProfiles', () => ({
 }));
 
 const cliRefresh = vi.fn();
+let codexInstalled = false;
 
 vi.mock('@/hooks/auth/useCLIDetection', () => ({
     useCLIDetection: () => ({
-        available: { codex: false, claude: false },
+        available: { codex: codexInstalled, claude: false },
         login: { codex: null, claude: null },
         authStatus: { codex: null, claude: null },
-        resolvedPath: { codex: null, claude: null },
+        resolvedPath: { codex: codexInstalled ? '/opt/tools/codex' : null, claude: null },
         resolvedCommand: { codex: null, claude: null },
         resolutionSource: { codex: null, claude: null },
         tmux: null,
@@ -139,36 +138,12 @@ vi.mock('@/hooks/machine/useCapabilityInstallability', () => ({
     useCapabilityInstallability: () => null,
 }));
 
-vi.mock('../authentication/useProviderAuthenticationState', () => ({
-    useProviderAuthenticationState: () => ({
-        authStatus: null,
-        cliAvailable: false,
-        machineId: 'machine-1',
-        machineHomeDir: null,
-        canCheckNow: false,
-        supportsLoginTerminal: false,
-        canLaunchAuth: false,
-        authLaunches: [],
-        loginActionKind: 'login',
-        docsUrl: null,
-        support: 'unsupported',
-        statusHelpText: null,
-    }),
-}));
-
-vi.mock('@/agents/providers/registry/providerLocalAuthRegistry', () => ({
-    getProviderLocalAuthPlugin: () => null,
-}));
-
 describe('ProviderSetupFlow', () => {
     beforeEach(() => {
-        tauriDesktopState.value = true;
+        platformState.os = 'web';
+        codexInstalled = false;
         modalMock.spies.confirm.mockClear();
         capabilitiesState.invoke.mockClear();
-    });
-
-    afterEach(() => {
-        tauriDesktopState.value = true;
     });
 
     it('starts the queue from the providers that remain selected', async () => {
@@ -196,12 +171,13 @@ describe('ProviderSetupFlow', () => {
         expect(capabilitiesState.invoke).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps provider install setup controls available on browser web', async () => {
-        tauriDesktopState.value = false;
+    it.each(['web', 'ios'] as const)('starts machine device-code sign-in from guided setup on %s', async (os) => {
+        platformState.os = os;
+        codexInstalled = true;
 
         const { ProviderSetupFlow } = await import('./ProviderSetupFlow');
         const screen = await renderScreen(React.createElement(ProviderSetupFlow, {
-            providerIds: ['codex', 'claude'],
+            providerIds: ['codex'],
         }));
 
         expect(screen.findByTestId('settings.providers.setup.desktopOnlyNotice')).toBeNull();
@@ -211,8 +187,16 @@ describe('ProviderSetupFlow', () => {
         await screen.pressByTestIdAsync('provider-setup-start-card');
 
         expect(screen.findByTestId('provider-setup-active-codex')).toBeTruthy();
-        expect(screen.findByType('ProviderAuthenticationCard').props.showActions).toBe(false);
         expect(screen.findAllByType('ProviderAuthenticationTerminalPane')).toHaveLength(0);
+
+        await screen.pressByTestIdAsync('settings-provider-auth-device-code');
+
+        const terminal = screen.findByType('ProviderAuthenticationTerminalPane');
+        expect(terminal.props).toMatchObject({
+            machineId: 'machine-1',
+            serverId: 'server-b',
+            authLaunch: { kind: 'device_code', initialCommand: '/opt/tools/codex login --device-auth' },
+        });
     });
 
     it('renders provider setup rows through AgentIcon', async () => {

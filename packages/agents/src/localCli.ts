@@ -67,10 +67,10 @@ export const AGENT_LOCAL_CLI_CONFIG: Readonly<Record<AgentId, AgentLocalCliConfi
   codex: createAgentLocalCliConfig('codex', {
     machineLoginKey: 'codex',
     authSupport: 'login_terminal',
-    authLaunches: [{
-      kind: 'primary',
-      args: ['login'],
-    }],
+    authLaunches: [
+      { kind: 'primary', args: ['login'] },
+      { kind: 'device_code', args: ['login', '--device-auth'] },
+    ],
   }),
   opencode: createAgentLocalCliConfig('opencode', {
     machineLoginKey: 'opencode',
@@ -151,10 +151,10 @@ export const AGENT_LOCAL_CLI_CONFIG: Readonly<Record<AgentId, AgentLocalCliConfi
   copilot: createAgentLocalCliConfig('copilot', {
     machineLoginKey: 'copilot',
     authSupport: 'login_terminal',
-    authLaunches: [{
-      kind: 'primary',
-      args: ['login'],
-    }],
+    authLaunches: [
+      { kind: 'primary', args: ['login'] },
+      { kind: 'device_code', args: ['login', '--device-code'] },
+    ],
   }),
   cursor: createAgentLocalCliConfig('cursor', {
     machineLoginKey: 'cursor-agent',

@@ -8,6 +8,7 @@ export type TerminalSize = Readonly<{ cols: number; rows: number }>;
 
 export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
     machineId: string | null;
+    serverId?: string | null;
     terminalIdRef: React.MutableRefObject<string | null>;
 }>) {
     const [initialTerminalSize, setInitialTerminalSize] = React.useState<TerminalSize | null>(null);
@@ -30,14 +31,14 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
             if (!data) return;
 
             try {
-                await machineTerminalInput(params.machineId, { terminalId, data });
+                await machineTerminalInput(params.machineId, { terminalId, data }, params.serverId ? { serverId: params.serverId } : undefined);
             } catch {
                 // The read-loop owns error surfaces; ignore transient input failures.
             }
         }).catch(() => {
             // Defensive: keep the drain chain alive if surrounding logic unexpectedly throws.
         });
-    }, [params.machineId, params.terminalIdRef]);
+    }, [params.machineId, params.serverId, params.terminalIdRef]);
     const sendBufferedInputRef = React.useRef(sendBufferedInput);
 
     React.useEffect(() => {
@@ -89,9 +90,10 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
             resizeDebounceTimeoutRef.current = null;
             const pending = pendingResizeRef.current;
             if (!pending) return;
-            void machineTerminalResize(machineId, { terminalId, cols: pending.cols, rows: pending.rows }).catch(() => {});
+            void machineTerminalResize(machineId, { terminalId, cols: pending.cols, rows: pending.rows },
+                params.serverId ? { serverId: params.serverId } : undefined).catch(() => {});
         }, 120);
-    }, [params.machineId, params.terminalIdRef]);
+    }, [params.machineId, params.serverId, params.terminalIdRef]);
 
     const onReady = React.useCallback((cols: number, rows: number) => {
         const nextSize: TerminalSize = { cols, rows };
