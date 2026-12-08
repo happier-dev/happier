@@ -10,7 +10,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createCodexNativeAppServerSessionRuntime } from './native.js';
-import { startCodexAppServerRuntime } from './runtime.js';
+import { startCodexAppServerRuntime, type CodexAppServerRuntimeHost } from './runtime.js';
 import {
   withCodexNativeAttachFixture as withFixture,
   codexNativePreparationFailureCases,
@@ -2705,6 +2705,180 @@ describe('native Codex attachment preparation', () => {
       });
     },
   );
+
+  it('projects an assistant reply retained only in the terminal turn summary', async () => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await startCodexAppServerRuntime(runtime);
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'session-terminal-summary');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+
+      await session.send({
+        inputIds: ['summary-input'],
+        input: { text: 'Return the terminal summary reply' },
+        delivery: { kind: 'newTurn', turnId: 'summary-turn' },
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          id: 'provider-turn-1',
+          status: 'completed',
+          items: [{ id: 'summary-reply', type: 'agentMessage', text: 'Retained terminal reply' }],
+        },
+      });
+
+      await expect.poll(() => events.some((event) => event.kind === 'turn-complete')).toBe(true);
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'message-delta',
+        channel: 'assistant',
+        text: 'Retained terminal reply',
+        turnId: 'summary-turn',
+      }));
+    });
+  });
+
+  it('does not duplicate a typed assistant final repeated in the terminal turn summary', async () => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await startCodexAppServerRuntime(runtime);
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'session-terminal-summary-repeat');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+
+      await session.send({
+        inputIds: ['summary-repeat-input'],
+        input: { text: 'Return one reply' },
+        delivery: { kind: 'newTurn', turnId: 'summary-repeat-turn' },
+      });
+      const reply = { id: 'summary-repeat-reply', type: 'agentMessage', text: 'One retained reply' };
+      emitNotification('item/completed', {
+        threadId: 'fresh-thread', turnId: 'provider-turn-1', item: reply,
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: { id: 'provider-turn-1', status: 'completed', items: [reply] },
+      });
+
+      await expect.poll(() => events.some((event) => event.kind === 'turn-complete')).toBe(true);
+      expect(events.filter((event) => event.kind === 'message-delta' && event.channel === 'assistant'
+        && event.text === reply.text)).toHaveLength(1);
+    });
+  });
+
+  it('projects only assistant finals from a completed terminal turn summary', async () => {
+    const askQuestions = vi.fn(async () => ({
+      requestId: 'terminal-summary-question',
+      kind: 'questions' as const,
+      status: 'userCancelled' as const,
+    }));
+    const sendUserMessage = vi.fn(async () => {});
+    const terminalSummaryInteractionHost: Pick<CodexAppServerRuntimeHost,
+      'nativeHome' | 'refreshRuntimeAuth' | 'sendUserMessage'> = { sendUserMessage };
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await startCodexAppServerRuntime(runtime);
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'session-terminal-summary-effects');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+
+      await session.send({
+        inputIds: ['summary-effects-input'],
+        input: { text: 'Return the terminal summary reply' },
+        delivery: { kind: 'newTurn', turnId: 'summary-effects-turn' },
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          id: 'provider-turn-1',
+          status: 'completed',
+          items: [
+            { id: 'summary-reasoning', type: 'reasoning', text: 'Do not publish this reasoning' },
+            {
+              id: 'summary-question',
+              type: 'agentMessage',
+              delivery: 'async',
+              text: 'Choose an environment',
+              questions: [{ title: 'Choose an environment', options: ['Staging', 'Production'] }],
+            },
+            { id: 'summary-reply', type: 'agentMessage', text: 'Retained terminal reply' },
+          ],
+        },
+      });
+
+      await expect.poll(() => events.some((event) => event.kind === 'turn-complete')).toBe(true);
+      expect(askQuestions).not.toHaveBeenCalled();
+      expect(sendUserMessage).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.kind === 'message-delta' && event.channel === 'assistant')).toEqual([
+        expect.objectContaining({ text: 'Retained terminal reply', turnId: 'summary-effects-turn' }),
+      ]);
+      expect(events).not.toContainEqual(expect.objectContaining({
+        kind: 'message-delta', channel: 'reasoning', text: 'Do not publish this reasoning',
+      }));
+    }, {
+      interactions: { askQuestions, requestApproval: vi.fn() },
+      runtimeAuthHost: terminalSummaryInteractionHost,
+    });
+  });
+
+  it.each([
+    { title: 'failed', terminal: { id: 'provider-turn-1', status: 'failed', error: { message: 'terminal failure' } }, event: 'turn-failed' },
+    { title: 'interrupted', terminal: { id: 'provider-turn-1', status: 'interrupted' }, event: 'turn-cancelled' },
+  ] as const)('does not project an assistant terminal summary from a $title turn', async ({ terminal, event }) => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await startCodexAppServerRuntime(runtime);
+      const session = createCodexNativeAppServerSessionRuntime(runtime, `session-terminal-summary-${terminal.status}`);
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((received) => events.push(AgentSessionRuntimeEventSchema.parse(received)));
+
+      await session.send({
+        inputIds: [`summary-${terminal.status}-input`],
+        input: { text: 'Do not replay the terminal summary' },
+        delivery: { kind: 'newTurn', turnId: `summary-${terminal.status}-turn` },
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          ...terminal,
+          items: [{ id: `summary-${terminal.status}-reply`, type: 'agentMessage', text: 'Do not publish this reply' }],
+        },
+      });
+
+      await expect.poll(() => events.some((received) => received.kind === event)).toBe(true);
+      expect(events).not.toContainEqual(expect.objectContaining({
+        kind: 'message-delta', channel: 'assistant', text: 'Do not publish this reply',
+      }));
+    });
+  });
+
+  it('does not project a stale completed terminal summary before the current turn is interrupted', async () => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await startCodexAppServerRuntime(runtime);
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'session-terminal-summary-stale');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+
+      await session.send({
+        inputIds: ['summary-stale-input'],
+        input: { text: 'Do not replay a stale summary' },
+        delivery: { kind: 'newTurn', turnId: 'summary-stale-turn' },
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          id: 'stale-provider-turn',
+          status: 'completed',
+          items: [{ id: 'stale-summary-reply', type: 'agentMessage', text: 'Do not publish stale reply' }],
+        },
+      });
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: { id: 'provider-turn-1', status: 'interrupted' },
+      });
+
+      await expect.poll(() => events.some((event) => event.kind === 'turn-cancelled')).toBe(true);
+      expect(events).not.toContainEqual(expect.objectContaining({
+        kind: 'message-delta', channel: 'assistant', text: 'Do not publish stale reply',
+      }));
+    });
+  });
 
   it.skipIf(process.platform === 'win32')(
     'publishes native App Server mode on an ordinary fresh open',

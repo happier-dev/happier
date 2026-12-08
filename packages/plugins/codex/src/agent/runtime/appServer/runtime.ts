@@ -176,6 +176,7 @@ import type { CodexProviderBindingEngineConfigV1 } from '../../providerBinding/r
 import { buildCodexNativeUpstreamConfig, CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../../providerBinding/runtimeConfig.js';
 import { createCodexAppServerRealtimeConversation } from './realtime.js';
 import { registerCodexAppServerInteractionHandlers } from './interactions.js';
+import { readCodexAsyncUserInputItem } from '../core/requestUserInputQuestions.js';
 
 export type CodexAppServerPolicy = Readonly<{
   approvalPolicy?: unknown;
@@ -1775,13 +1776,15 @@ export function createCodexAppServerRuntime(
     method: string,
     notificationParams: unknown,
     childContext?: NativeChildProjectionContext,
+    options?: Readonly<{ terminalSummary?: boolean }>,
   ): boolean => {
     const activeTurn = pendingTurn;
     if (!childContext && !notificationMatchesPendingTurn(notificationParams)) return false;
     const context = childContext ?? (activeTurn ? { sidechainId: null, streamScopeId: activeTurn.sessionTurnId } : null);
     if (!context) return false;
     const projector = childContext?.projector ?? assistantReasoningProjector;
-    if ((method === 'item/started' || method === 'item/completed')
+    if (!options?.terminalSummary
+      && (method === 'item/started' || method === 'item/completed')
       && readNormalizedProviderEventItemType(notificationParams) === 'contextcompaction') {
       return projector.observeStreamUpdate({
         type: method === 'item/started' ? 'context-compaction-started' : 'context-compaction-completed',
@@ -1830,12 +1833,29 @@ export function createCodexAppServerRuntime(
       }, context);
     }
     if (method !== 'item/completed') return false;
-    if (!childContext && handleAsyncQuestionNotification?.(notificationParams)) {
-      return true;
-    }
     const itemType = readNormalizedProviderEventItemType(notificationParams);
     const itemRole = readProviderEventItemRole(notificationParams);
     const text = readProviderEventText(notificationParams, ['text', 'message', 'outputText', 'output_text']);
+    const isAssistantFinal = (
+      itemRole === 'assistant'
+      || itemType?.includes('agentmessage')
+      || itemType?.includes('assistantmessage')
+      || itemType === 'message'
+      || itemType?.includes('outputmessage')
+    );
+    if (options?.terminalSummary) {
+      if (!isAssistantFinal || text === null || readCodexAsyncUserInputItem(notificationParams)) return false;
+      if (projector.hasNormalizedAssistantFinal(context, itemId)) return true;
+      return projector.observeStreamUpdate({
+        type: 'assistant-text-final',
+        itemId,
+        text,
+        ...(phase ? { phase } : {}),
+      }, context);
+    }
+    if (!childContext && handleAsyncQuestionNotification?.(notificationParams)) {
+      return true;
+    }
     if (text === null) return false;
     if (itemType?.includes('reasoning') || itemType?.includes('thinking')) {
       return projector.observeStreamUpdate({
@@ -1844,13 +1864,7 @@ export function createCodexAppServerRuntime(
         text,
       }, context);
     }
-    if (
-      itemRole === 'assistant'
-      || itemType?.includes('agentmessage')
-      || itemType?.includes('assistantmessage')
-      || itemType === 'message'
-      || itemType?.includes('outputmessage')
-    ) {
+    if (isAssistantFinal) {
       return projector.observeStreamUpdate({
         type: 'assistant-text-final',
         itemId,
@@ -1859,6 +1873,22 @@ export function createCodexAppServerRuntime(
       }, context);
     }
     return false;
+  };
+
+  const projectCompletedTurnSummaryItems = (notificationParams: unknown): void => {
+    const activeTurn = pendingTurn;
+    const terminalTurn = readRecord(readRecord(notificationParams)?.turn);
+    if (!activeTurn || !terminalTurn || !Array.isArray(terminalTurn.items)) return;
+    const terminalTurnId = trimStringValue(terminalTurn.id)
+      ?? readProviderEventTurnId(notificationParams, { allowTopLevelId: true })
+      ?? readTurnId(notificationParams);
+    for (const item of terminalTurn.items) {
+      observeAssistantReasoningNotification('item/completed', {
+        threadId: readThreadId(notificationParams) ?? activeTurn.threadId,
+        ...(terminalTurnId ? { turnId: terminalTurnId } : {}),
+        item,
+      }, undefined, { terminalSummary: true });
+    }
   };
 
   const nativeChildren = createCodexNativeChildObserver({
@@ -2151,7 +2181,9 @@ export function createCodexAppServerRuntime(
   const completePendingTurn = (status: 'completed' | 'interrupted', notificationParams: unknown): void => {
     if (!pendingTurn) return;
     if (!canSettleTerminalPendingTurn(notificationParams)) return;
-    // Native turn completion follows the thread's ordered item notifications.
+    // Item notifications are the normal projection path, while the terminal
+    // summary supplies the authoritative assistant item when those receipts are absent.
+    if (status === 'completed') projectCompletedTurnSummaryItems(notificationParams);
     // Exact late tool results retain their original correlation independently.
     finishPendingTurn(status, notificationParams);
   };

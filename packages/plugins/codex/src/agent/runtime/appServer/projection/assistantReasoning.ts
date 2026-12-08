@@ -293,6 +293,15 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
             return false;
         },
 
+        hasNormalizedAssistantFinal(
+            context: CodexAppServerAssistantReasoningProjectionContext,
+            itemId: unknown,
+        ): boolean {
+            const normalizedItemId = readString(itemId);
+            return normalizedItemId !== null
+                && normalizedAssistantFinalItemKeys.has(buildItemStateKey(context.streamScopeId, normalizedItemId));
+        },
+
         flushItemScopedRawAssistantFinals(): void {
             commitPendingRawAssistantFinals({ includeFallbackRawFinals: false });
         },
