@@ -48,10 +48,11 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
         input: { sessionId, intent: 'resume', ...(session.requesterWorkAttributionV1?.serverId
           ? { serverId: session.requesterWorkAttributionV1.serverId } : {}) } }],
     })));
-    const sessionPssByPid = dependencies.readSessionPss
-      ? await readGuardSessionPss(ownership, targets, dependencies.readSessionPss) : undefined;
-    // All draft/resume and inventory transports finish before native socket/control observations.
-    const inventory = await dependencies.readInventory(input.scope);
+    const [sessionPssByPid, inventory] = await Promise.all([
+      dependencies.readSessionPss ? readGuardSessionPss(ownership, targets, dependencies.readSessionPss) : undefined,
+      // All draft/resume and inventory transports finish before native socket/control observations.
+      dependencies.readInventory(input.scope),
+    ]);
     const services = await dependencies.readServices(input.signal);
     const serviceTargets = dependencies.readServiceTargets?.() ?? [];
     const sessionsById = new Map<string, TrackedSession | undefined>();

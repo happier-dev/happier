@@ -105,7 +105,7 @@ export async function createDaemonGuard(input: DaemonGuardInput): Promise<Daemon
             let facts: Awaited<ReturnType<DaemonGuardInput['readFacts']>> | undefined;
             // Retire only this reader; incumbent ownership/inventory publishers remain live.
             await waitForChangeOrDeadline({ signal, waitForChange: async () => {
-                const ownership = await input.ownership.readOwners({ freshness: 'fresh' });
+                const ownership = await input.ownership.readOwners({ freshness: scope === 'changed' ? 'shared' : 'fresh' });
                 signal.throwIfAborted();
                 const [observed, sessionHost] = await Promise.all([
                     input.readFacts(ownership, signal, scope),

@@ -33,15 +33,24 @@ describe('Machine vitals Machine admission', () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-vitals-rpc-'));
         directories.push(directory);
         const historyStore = await createMinuteHistoryStore({ directory });
-        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: options.monitoring ?? {} });
+        let policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: options.monitoring ?? {} });
+        const monitoringListeners = new Set<() => void>();
+        const setMonitoring = (monitoring: Partial<MachineMonitoringPolicyV1>) => {
+            policy = MachineResourcesPolicyV1Schema.parse({ ...policy, monitoring: { ...policy.monitoring, ...monitoring } });
+            for (const listener of monitoringListeners) listener();
+        };
         const sampler = createMachineVitalsSampler({ readers: options.readers ?? createLinuxMachineVitalsReader({ root: directory }), historyStore,
-            monotonicMs: () => Date.now() - initialTime, readPolicy: () => policy });
+            monotonicMs: () => Date.now() - initialTime, readPolicy: () => policy,
+            subscribeMonitoring(listener) {
+                monitoringListeners.add(listener);
+                return () => { monitoringListeners.delete(listener); };
+            } });
         samplers.push(sampler);
         // Match the canonical erased heterogeneous RPC transport registry.
         const handlers: RpcHandlerMap = new Map();
         const rpc: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
         registerDaemonMachineVitalsRpcHandlers(rpc, { machineId: identity.machineId, sampler, target: options.target ?? (() => identity) });
-        return { sampler, handlers };
+        return { sampler, handlers, setMonitoring };
     }
     function context(actorAccountId: string, role: 'use' | 'manage', verify = async () => true, controller = new AbortController()): RpcHandlerContext {
         controllers.push(controller);
@@ -249,6 +258,64 @@ describe('Machine vitals Machine admission', () => {
                 .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
         }
     });
+    it('continues a While Viewing watch across replies without resetting the minute baseline', async () => {
+        const { sampler, handlers, reads, setMonitoring } = await sampledSetup(undefined, { mode: 'while_viewing', intervalMs: 60_000 });
+        const watch = handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!;
+        const request = (sinceSampledAt: number, admitted = context('recipient', 'use')) =>
+            watch({ machineId: 'm', view: 'overview', sinceSampledAt }, admitted);
+
+        const first = request(initialTime - 1);
+        expect(sampler.isSampling()).toBe(true);
+        await advance(sampler, 0);
+        expect(await first).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime }] });
+        await advance(sampler, 500);
+        const second = request(initialTime);
+        expect(sampler.isSampling()).toBe(true);
+        await advance(sampler, 59_500);
+        expect(await second).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 60_000 }] });
+        expect(reads.map(read => read.sampledAt)).toEqual([initialTime, initialTime + 60_000]);
+        expect(sampler.minutes(initialTime)).toMatchObject([{ cpu: 25, rx: 60_000 }]);
+
+        const controller = new AbortController();
+        const closed = request(initialTime + 60_000, context('recipient', 'use', async () => true, controller));
+        const rejection = expect(closed).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+        controller.abort();
+        await rejection;
+        await advance(sampler, 120_000);
+        expect(sampler.isSampling()).toBe(false);
+        expect(reads).toHaveLength(2);
+
+        const off = request(initialTime + 60_000);
+        expect(sampler.isSampling()).toBe(true);
+        setMonitoring({ mode: 'off' });
+        expect(await off).toEqual({ changed: false, reason: 'monitoring_off' });
+        await advance(sampler, 60_000);
+        expect(sampler.isSampling()).toBe(false);
+        expect(reads).toHaveLength(2);
+        expect(sampler.minutes(initialTime)).toHaveLength(1);
+    });
+
+    it('retains minute history while observing the selected two-minute Overview delivery interval and Off', async () => {
+        const { sampler, handlers, reads, setMonitoring } = await sampledSetup(undefined, { intervalMs: 120_000 });
+        const watch = handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!;
+        const request = { machineId: 'm', view: 'overview' as const, sinceSampledAt: initialTime };
+        const pending = watch(request, context('recipient', 'use'));
+        await advance(sampler, 60_000);
+        expect(sampler.samplesSince(initialTime, 'overview')).toEqual([]);
+        expect(sampler.minutes(initialTime)).toMatchObject([{ t: initialTime + 60_000 }]);
+        await advance(sampler, 60_000);
+        expect(await pending).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 120_000 }] });
+
+        setMonitoring({ mode: 'off' });
+        const snapshot = MachineVitalsSnapshotV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!(
+            { machineId: 'm', view: 'overview' }, context('recipient', 'use')));
+        expect(snapshot).toMatchObject({ state: 'unavailable', reason: 'monitoring_off', sample: null });
+        expect(await watch(request, context('recipient', 'use'))).toEqual({ changed: false, reason: 'monitoring_off' });
+        await advance(sampler, 120_000);
+        expect(reads).toHaveLength(3);
+        expect(sampler.minutes(initialTime)).toHaveLength(2);
+    });
+
     it('does not acquire sampling demand for immediate get or history reads', async () => {
         const { sampler, handlers, reads } = await sampledSetup(undefined, { mode: 'while_viewing' });
         const admitted = context('recipient', 'use');

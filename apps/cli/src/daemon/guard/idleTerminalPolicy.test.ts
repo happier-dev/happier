@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIdleTerminalPolicyFixture } from './idleTerminalPolicy.testkit';
 import { terminalClose } from './actuators/terminalClose';
 const releases: Array<() => void | Promise<void>> = [];
@@ -141,5 +141,16 @@ describe('Idle terminal policy at the actual PTY owner', () => {
       workspace: { serverId: target.serverId, machineId: target.machineId, workspaceId: 'accepted-workspace', rootPath: '/project' },
     });
     expect(f.summary.getSummary()?.lastAutomaticAction).toBeUndefined();
+  });
+
+  it('skips process ownership census when there are zero live terminals', async () => {
+    const f = await fixture(); f.enable();
+    const readOwnersSpy = vi.spyOn(f.ownership, 'readOwners');
+    try {
+      expect(await f.readPlan()).toEqual({});
+      expect(readOwnersSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      readOwnersSpy.mockRestore();
+    }
   });
 });

@@ -6,6 +6,7 @@ import type { MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import { machineNativeEffectAdmission, type MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { applyAgentIsolationMemberEffects, prepareAgentIsolationEffects, retireAgentIsolationMemberIdentity,
   writeAgentIsolationMemberBinding } from './agentIsolationProvisioner';
+import { createDaemonAgentIsolationEffects } from './createDaemonAgentIsolationEffects';
 import { createAgentIsolationEffectsBoundary } from './agentIsolationEffects.testkit';
 import { deriveAgentIsolationMemberIdentity, type AgentIsolationMemberRequester } from './provisioning';
 import { readAgentIsolationMemberLaunchIdentity } from './memberBindings';
@@ -281,5 +282,63 @@ describe.skipIf(process.platform !== 'linux')('member setup and native retiremen
     expect(await apply()).toMatchObject({ kind: 'ready', identity: { digest: identity.digest, agentUid: 2401 } });
     const after = await lstat(path);
     expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({ ino: before.ino, mtimeMs: before.mtimeMs });
+  });
+
+  it('checks verifyCurrent once at admission and never discards a committed binding if currentness flips mid-operation', async () => {
+    const identity = deriveAgentIsolationMemberIdentity(requesterIdentity);
+    filesystem.home = identity.home;
+    let current = true;
+    let verifyCalls = 0;
+    const backend: MachineSetupBackend = {
+      observe: async (step): ReturnType<MachineSetupBackend['observe']> => {
+        // Flip currentness after initial admission — must not cause post-commit discard.
+        current = false;
+        return { stepId: step.id, status: 'satisfied',
+          facts: step.kind === 'user' ? { present: true, uid: 2401, gid: 2401,
+            username: identity.username, home: identity.home } : { present: true } };
+      },
+      apply: async () => {},
+    };
+    const { effects } = createAgentIsolationEffectsBoundary({ backend, installationId: scope.installationId,
+      installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
+      publishStatus: async () => {} });
+    const prepared = await prepareAgentIsolationEffects({ machineId: scope.machineId, enabled: true, port,
+      status: { kind: 'disabled' as const }, requesterIdentity, operationId: 'member-native-operation',
+      verifyCurrent: async () => true }, effects);
+    expect(prepared).not.toBeNull();
+    current = true;
+    const result = await admitted(nativeEffectContext => applyAgentIsolationMemberEffects({
+      machineId: scope.machineId, activeServerDir, port, status: { kind: 'disabled' as const },
+      requesterIdentity, operationId: 'member-native-operation', expectedPlanDigest: prepared!.setupPlan.planDigest,
+      verifyCurrent: async () => { verifyCalls++; return current; }, nativeEffectContext,
+    }, effects));
+    expect(result).toMatchObject({ kind: 'ready', identity: { digest: identity.digest, agentUid: 2401 } });
+    expect(verifyCalls).toBe(1);
+  });
+
+  it('reuses held daemon adminAccess observation in createDaemonAgentIsolationEffects instead of re-probing on every effect', async () => {
+    const held = {
+      version: 1 as const, observedAt: 1, daemonUid: 1001, daemonUsername: 'happier', daemonPrimaryGroup: 'happier',
+      daemonIdentity: 'nonRoot' as const, rootEquivalentGroups: [], groupMembership: { state: 'current' as const },
+      passwordlessSudoToRoot: 'allowed' as const, managedDropIn: 'valid' as const,
+      tailscaledOperator: { authorization: 'unknown' as const },
+      daemonAccount: { passwordLocked: true, loginShell: '/usr/sbin/nologin' },
+      daemonService: { mode: null, startsAtBoot: null },
+    };
+    let current: typeof held | null = null;
+    const inspect = vi.fn(async () => { current = held; return { observation: held, checkedAt: 1 }; });
+    const read = vi.fn(() => current);
+    const daemonEffects = createDaemonAgentIsolationEffects({
+      getMachineClient: () => null,
+      adminAccess: { target: () => null, observer: { read, inspect } },
+      readRoots: () => [],
+      trackedSessions: new Map(),
+      protectedRoots: [],
+      privateRoots: [],
+    });
+    expect(await daemonEffects.elevation.observe()).toBe(held);
+    expect(await daemonEffects.elevation.observe()).toBe(held);
+    expect(await daemonEffects.elevation.observe()).toBe(held);
+    expect(inspect).toHaveBeenCalledTimes(1);
   });
 });

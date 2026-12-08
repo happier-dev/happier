@@ -34,6 +34,8 @@ export function projectMachineVitalsSnapshot(
             series.networkTx.push({ t: at, y: minute?.tx != null ? minute.tx / 60 : null });
         }
     }
+    const series5m = appendMachineVitalsSeriesV1(series, null, live);
+    if (sampler.isMonitoringOff()) return { state: 'unavailable', reason: 'monitoring_off', sample: null, series5m };
     return { ...sampler.state(), sample: latest ? projectMachineVitalsSample(latest, view) : null,
-        series5m: appendMachineVitalsSeriesV1(series, null, live), ...(attention ? { attention } : {}) };
+        series5m, ...(attention ? { attention } : {}) };
 }

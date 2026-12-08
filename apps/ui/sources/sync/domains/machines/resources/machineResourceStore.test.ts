@@ -906,6 +906,23 @@ describe('machine resources subscription owner', () => {
     h.store.reset();
   });
 
+  it('stops rearming long polls and retains recent history when the daemon turns monitoring Off', async () => {
+    const h = harness();
+    const release = h.store.demand(key);
+    try {
+      await settle();
+      expect(h.watches).toHaveLength(1);
+      const history = h.store.getState(key).snapshot?.series5m;
+      h.watches[0].answer.resolve({ ok: true, value: { changed: false, reason: 'monitoring_off' } });
+      await settle();
+      expect(h.store.getState(key).snapshot).toMatchObject({ state: 'unavailable', reason: 'monitoring_off', sample: null, series5m: history });
+      expect(h.watches).toHaveLength(1);
+    } finally {
+      release();
+      h.store.reset();
+    }
+  });
+
   it('rearms before slow synchronous subscribers see either view and cancels that watch when publication releases demand', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(60_000);

@@ -493,9 +493,8 @@ describe('one operation-scoped sudo stdin hand-off', () => {
             steps: [{ id: 'journal-access', kind: 'group', name: 'systemd-journal', members: ['intent-member'], existingOnly: true }] },
         { ...dependencies, verifyCurrent: async () => { authorityReads++; return true; } })).toMatchObject({ outcome: 'applied' });
         expect(members.has('intent-member')).toBe(true);
-        // Initial admission, immediately before sudo, and the actual APPLY edge.
-        // Root CHECK is preparation within that same admitted operation.
-        expect(authorityReads).toBe(3);
+        // Checked once at admission; root CHECK and APPLY stay within that admitted operation.
+        expect(authorityReads).toBe(1);
         for (const [username, state, restart] of [[daemonUsername, 'present', true], [daemonUsername, 'absent', true],
             ['happier-agent', 'present', false]] as const) {
             const steps: machineSetup.MachineRecipeStepV1[] = [{ id: 'journal-access', kind: 'group', name: 'systemd-journal', members: [username], state, existingOnly: true }];

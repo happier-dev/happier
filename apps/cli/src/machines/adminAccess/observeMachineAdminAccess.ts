@@ -23,6 +23,33 @@ export type MachineAdminAccessNativeDependencies = Readonly<{
 // Linux rootful-engine groups are host authority, independent of desired admin mode.
 const ROOT_EQUIVALENT_GROUPS = new Set(['docker', 'lxd', 'libvirt']);
 
+function parsePosixIdOutput(raw: string): Readonly<{
+  uid: string | null;
+  username: string | null;
+  primaryGroup: string | null;
+  groups: string | null;
+}> | null {
+  const uidMatch = /\buid=(\d+)(?:\(([^)]*)\))?/.exec(raw);
+  const gidMatch = /\bgid=\d+(?:\(([^)]*)\))?/.exec(raw);
+  if (!uidMatch || !gidMatch) return null;
+  const groupsMatch = /\bgroups=([^\n\r]+)/.exec(raw);
+  let groups: string | null = null;
+  if (groupsMatch) {
+    const names: string[] = [];
+    for (const entry of groupsMatch[1].trim().split(',')) {
+      const m = /^(\d+)(?:\(([^)]+)\))?/.exec(entry.trim());
+      if (m) names.push(m[2] ?? m[1]);
+    }
+    if (names.length > 0) groups = names.join(' ');
+  }
+  return {
+    uid: uidMatch[1],
+    username: uidMatch[2] ?? null,
+    primaryGroup: gidMatch[1] ?? null,
+    groups,
+  };
+}
+
 function errorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 }
@@ -130,11 +157,25 @@ export async function observeMachineAdminAccess(dependencies: MachineAdminAccess
   };
   const unix = platform === 'linux' || platform === 'darwin';
   const unsupportedDropIn: Awaited<ReturnType<typeof observeManagedDropIn>> = { state: 'unknown' };
-  const [uid, username, primaryGroup, groups, passwordlessSudoToRoot] = await Promise.all([
-    unix ? readId('-u') : null,
-    unix ? readId('-un') : null,
-    unix ? readId('-gn') : null,
-    platform === 'linux' ? readId('-Gn') : null,
+  const readProcessIdentity = async () => {
+    if (!unix) return { uid: null, username: null, primaryGroup: null, groups: null };
+    let combined: string | null = null;
+    try { combined = (await execute('id', [])).stdout.trim(); } catch { combined = null; }
+    if (combined !== null) {
+      const parsed = parsePosixIdOutput(combined);
+      if (parsed) return parsed;
+    }
+    // If the aggregate command cannot report identity, recover individual facts.
+    const [uid, username, primaryGroup, groups] = await Promise.all([
+      readId('-u'),
+      readId('-un'),
+      readId('-gn'),
+      platform === 'linux' ? readId('-Gn') : null,
+    ]);
+    return { uid, username, primaryGroup, groups };
+  };
+  const [{ uid, username, primaryGroup, groups }, passwordlessSudoToRoot] = await Promise.all([
+    readProcessIdentity(),
     readRootSudo(),
   ]);
   const numericUid = uid !== null && /^\d+$/.test(uid) ? Number(uid) : null;

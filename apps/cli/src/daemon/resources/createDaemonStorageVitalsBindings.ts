@@ -32,13 +32,15 @@ export function createDaemonStorageVitalsBindings(readers: MachinePlatformFactsR
     // Capacity updates the current read without re-running mount-dependent maintenance.
     const disk = observeFact(vitals.latest()?.disk ?? unavailable, readers.readDisk,
         value => value.reported ? JSON.stringify(value.volumes.map(volume => [volume.id, volume.mount]).sort()) : null);
-    const power = observeFact<boolean | null>(null, readers.readOnAC, value => value);
+    const power = observeFact<boolean | null>(vitals.latest()?.power?.onAC ?? null, readers.readOnAC, value => value);
     let explicitMountReadAt = Number.NEGATIVE_INFINITY;
+    let explicitPowerReadAt = Number.NEGATIVE_INFINITY;
     const release = vitals.subscribeLive(sample => {
         if (sample.sampledAt > explicitMountReadAt) disk.accept(sample.disk);
+        if (sample.sampledAt > explicitPowerReadAt && sample.power !== undefined) power.accept(sample.power.onAC);
     });
     const refreshVolumes = () => { explicitMountReadAt = nowMs(); return disk.refresh(); };
-    const refreshPower = power.refresh;
+    const refreshPower = () => { explicitPowerReadAt = nowMs(); return power.refresh(); };
     return {
         readVolumes: () => { const current = disk.read(); return current.reported ? current.volumes : []; },
         readVolumesReported: () => disk.read().reported,
@@ -51,9 +53,10 @@ export function createDaemonStorageVitalsBindings(readers: MachinePlatformFactsR
         // The daemon already wakes for lifecycle checks. Use that observation edge
         // for demanded facts where the platform exposes no shared change stream.
         async refreshDemanded() {
+            const reporting = vitals.isSampling() && vitals.state().state === 'reporting';
             await Promise.all([
-                disk.isObserved() && (!vitals.isSampling() || vitals.state().state !== 'reporting') ? refreshVolumes() : undefined,
-                power.isObserved() ? refreshPower() : undefined,
+                disk.isObserved() && !reporting ? refreshVolumes() : undefined,
+                power.isObserved() && (!reporting || vitals.latest()?.power === undefined) ? refreshPower() : undefined,
             ]);
         },
         close: release,

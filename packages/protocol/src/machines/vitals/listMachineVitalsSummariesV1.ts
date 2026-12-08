@@ -68,6 +68,7 @@ export async function listMachineVitalsSummariesV1(input: Readonly<{
       if (isRpcMethodNotFoundResult(raw)) return { ...base, state: 'not_reporting' };
       const parsed = MachineVitalsSnapshotV1Schema.safeParse(raw);
       if (parsed.success) {
+        if (parsed.data.reason === 'monitoring_off') return { ...base, state: 'monitoring_off' };
         const summary = projectMachineResourceSummaryV1({ ...parsed.data, attention: machine.resources.attention }, machine.resources.host);
         return { ...base, state: parsed.data.state, ...(summary ? { summary } : {}) };
       }

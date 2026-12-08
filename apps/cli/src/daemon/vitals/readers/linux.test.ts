@@ -123,9 +123,48 @@ describe('Linux machine vitals reader', () => {
             expect(base.sample).not.toHaveProperty('battery');
             expect(base.sample).toHaveProperty('power', { onAC: true });
         }
-        const overview = await reader.read(input(2000, true));
-        expect(overview.state).toBe('reporting');
-        if (overview.state === 'reporting') expect(overview.sample.battery).toEqual({ pct: 42, state: 'charging', onAC: true });
+        const directories = vi.spyOn(filesystem, 'readdir');
+        try {
+            const overview = await reader.read(input(2000, true));
+            expect(overview.state).toBe('reporting');
+            if (overview.state === 'reporting') {
+                expect(overview.sample.battery).toEqual({ pct: 42, state: 'charging', onAC: true });
+                expect(overview.sample.power).toEqual({ onAC: true });
+            }
+            expect(directories.mock.calls.filter(([path]) => path === join(f.root, '/sys/class/power_supply'))).toHaveLength(1);
+
+            await f.put('/sys/class/power_supply/BAT0/capacity', 'invalid');
+            const missingCapacity = await reader.read(input(4000, true));
+            expect(missingCapacity.state).toBe('reporting');
+            if (missingCapacity.state === 'reporting') {
+                expect(missingCapacity.sample).not.toHaveProperty('battery');
+                expect(missingCapacity.sample.power).toEqual({ onAC: true });
+            }
+        } finally {
+            directories.mockRestore();
+        }
+    });
+
+    it('skips power sysfs reads when input.power is false and caches static container marker checks', async () => {
+        const f = await fixture();
+        await f.put('/sys/class/power_supply/AC/type', 'Mains');
+        await f.put('/sys/class/power_supply/AC/online', '1');
+        const reader = createLinuxMachineVitalsReader({ root: f.root });
+        const readdirSpy = vi.spyOn(filesystem, 'readdir');
+        const readFileSpy = vi.spyOn(filesystem, 'readFile');
+        try {
+            for (const t of [0, 2_000, 4_000]) {
+                const res = await reader.read({ ...input(t, false), power: false });
+                expect(res.state).toBe('reporting');
+                if (res.state === 'reporting') expect(res.sample.power).toBeUndefined();
+            }
+            expect(readdirSpy.mock.calls.filter(([p]) => p === join(f.root, '/sys/class/power_supply'))).toHaveLength(0);
+            expect(readFileSpy.mock.calls.filter(([p]) => p === join(f.root, '/.dockerenv'))).toHaveLength(1);
+            expect(readFileSpy.mock.calls.filter(([p]) => p === join(f.root, '/run/.containerenv'))).toHaveLength(1);
+        } finally {
+            readdirSpy.mockRestore();
+            readFileSpy.mockRestore();
+        }
     });
 
     it('reports MemAvailable, nice-busy/iowait-idle CPU deltas and filtered per-interface traffic', async () => {

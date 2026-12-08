@@ -236,10 +236,11 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
     try {
         const previousPolicy = MachineAdminAccessV1Schema.parse(input.previousPolicy);
         const policy = MachineAdminAccessV1Schema.parse(input.policy);
-        const verifyCurrent = async () => await input.verifyCurrent()
-            && MachineAdminAccessFieldV1.equal(policy, await dependencies.readPolicy());
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
-        if (!await verifyCurrent()) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
+        if (!await input.verifyCurrent() || !MachineAdminAccessFieldV1.equal(policy, await dependencies.readPolicy())) {
+            return { outcome: 'not_applied', reasonCode: 'plan_stale' };
+        }
+        const verifyCurrent = input.verifyCurrent;
         const observation = await dependencies.observe();
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
@@ -360,8 +361,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     }
     if (ask && !dependencies.prompt) return { outcome: 'needs_attendance', operationId: input.operationId,
         prompt: { kind: 'sudo.password', adminUsername: policy.administratorUsername } };
-    const admissionRefusal = firewall || ask ? undefined : await currentRefusal();
-    if (input.signal?.aborted || admissionRefusal) return refused(input.signal?.aborted ? 'cancelled' : admissionRefusal!);
+    if (input.signal?.aborted) return refused('cancelled');
     let child: MachineElevationProcess;
     try {
         const args = [...(dependencies.installedCliArgs ?? []), 'machine', 'effect-internal', `--operation-id=${input.operationId}`,
@@ -478,9 +478,8 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         attendance.fill(0);
                     }
                     passwordResponder?.clear();
-                    // CHECK prepares the already-admitted operation. Its
-                    // authority boundary is the resulting APPLY frame below.
-                    const requestRefusal = firewall || request.kind === 'checkApply' && !connectorSession ? undefined : await currentRefusal();
+                    // Admitted operations stop on their local cancel signal; only reboot retains its pre-dispatch check.
+                    const requestRefusal = reboot ? await currentRefusal() : undefined;
                     if (input.signal?.aborted || requestRefusal) { await stop(input.signal?.aborted ? 'cancelled' : requestRefusal); continue; }
                     requestSent = true;
                     const frame = request.kind === 'apply'
@@ -615,8 +614,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         typeof unavailable.facts.remedy === 'string' ? unavailable.facts.remedy : undefined)); continue; }
                     if (request.acceptPlan && !await request.acceptPlan(plan)) { await stop('denied'); continue; }
                     dependencies.emit?.({ type: 'machine.setup.checked', data: { plan } });
-                    const requestRefusal = await currentRefusal();
-                    if (input.signal?.aborted || requestRefusal) { await stop(input.signal?.aborted ? 'cancelled' : requestRefusal); continue; }
+                    if (input.signal?.aborted) { await stop('cancelled'); continue; }
                     if (reboot) {
                         await input.onRebootDispatch?.();
                         // Publication may await network facts. Recheck at the

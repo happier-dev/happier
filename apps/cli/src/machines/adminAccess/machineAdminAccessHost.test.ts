@@ -157,7 +157,7 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
             verifyCurrent: async () => { authorityReads++; return await f.input.verifyCurrent(); },
         })).toMatchObject({ outcome: 'applied' });
         expect(f.nativeFailures).toEqual([]);
-        expect(authorityReads).toBe(3);
+        expect(authorityReads).toBe(1);
         expect(await readFile(resolveManagedSudoersPath('alice'), 'utf8')).toBe(policy.mode === 'preauthorized'
             ? 'alice ALL=(ALL:ALL) NOPASSWD: ALL\n'
             : 'Defaults:alice targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
@@ -254,14 +254,15 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
         }
     });
 
-    it.each(['currentness', 'facts'] as const)('refuses changed %s before the admitted APPLY or native mutation', async changed => {
+    it.each(['cancelled', 'facts'] as const)('refuses %s before the admitted APPLY or native mutation', async changed => {
         const f = await fixture(preauthorized, ask);
+        const controller = new AbortController();
         f.onReady(async () => {
-            if (changed === 'currentness') f.retire();
+            if (changed === 'cancelled') controller.abort();
             else { await chmod(MANAGED_SUDOERS_PATH, 0o600); await writeFile(MANAGED_SUDOERS_PATH, 'foreign changed policy\n'); await chmod(MANAGED_SUDOERS_PATH, 0o440); }
         });
-        expect(await createMachineAdminAccessHost(f.dependencies).reconcile(f.input)).toMatchObject(changed === 'currentness'
-            ? { outcome: 'not_applied', reasonCode: 'plan_stale' }
+        expect(await createMachineAdminAccessHost(f.dependencies).reconcile({ ...f.input, signal: controller.signal })).toMatchObject(changed === 'cancelled'
+            ? { outcome: 'not_applied', reasonCode: 'cancelled' }
             : { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
                 failure: { kind: 'native_check_unavailable', reason: 'foreign_effect_conflict' } });
         expect(f.requests).toHaveLength(changed === 'facts' ? 1 : 0);

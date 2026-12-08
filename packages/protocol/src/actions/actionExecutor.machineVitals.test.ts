@@ -81,12 +81,15 @@ describe('Machine vitals Action front door', () => {
         { machineId: 'unreachable', name: 'Unreachable', online: true, resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'missing-method', name: 'Missing method', online: true, resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'empty', name: 'Empty', online: true, resources: { vitals: { state: 'reporting' }, attention } },
+        { machineId: 'just-turned-off', name: 'Just turned off', online: true, resources: { vitals: { state: 'reporting' }, attention } },
       ],
       // The transport boundary exposes a daemon answer or connection failure.
       readSummary: async machineId => {
         calls.push(machineId);
         if (machineId === 'unreachable') throw new RpcError('Private transport diagnostics', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
         if (machineId === 'missing-method') return { errorCode: 'RPC_METHOD_NOT_FOUND', error: 'Method not found' };
+        if (machineId === 'just-turned-off') return { state: 'unavailable', reason: 'monitoring_off', sample: null,
+          series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
         return { state: 'reporting', sample: machineId === 'live' ? sample : null,
           series5m: { cpu: [{ t: 15_000, y: 25 }], memory: [{ t: 15_000, y: 80 }], networkRx: [], networkTx: [] },
           attention: { level: 'calm', reasons: [] } };
@@ -106,6 +109,7 @@ describe('Machine vitals Action front door', () => {
       { machineId: 'unreachable', state: 'unavailable', attention },
       { machineId: 'missing-method', state: 'not_reporting', attention },
       { machineId: 'empty', state: 'reporting', attention },
+      { machineId: 'just-turned-off', state: 'monitoring_off', attention },
     ] });
     if (!result.ok) throw new Error('Expected fleet read success');
     const fleet = MachineVitalsSummariesListOutputV1Schema.parse(result.result);
@@ -114,6 +118,6 @@ describe('Machine vitals Action front door', () => {
     expect(fleet[5]).toEqual({ machineId: 'unreachable', name: 'Unreachable', presence: 'online',
       state: 'unavailable', attention, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     expect(fleet[7]).not.toHaveProperty('summary');
-    expect(calls).toEqual(['live', 'unreachable', 'missing-method', 'empty']);
+    expect(calls).toEqual(['live', 'unreachable', 'missing-method', 'empty', 'just-turned-off']);
   });
 });

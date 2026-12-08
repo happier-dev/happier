@@ -193,7 +193,8 @@ export async function applyAgentIsolationMemberEffects(input: ApplyAgentIsolatio
     const scope = { activeServerDir: input.activeServerDir, homeServerIdentityId: input.requesterIdentity.homeServerIdentityId,
       machineId: input.machineId, installationId: input.requesterIdentity.requester.installationId };
     const binding = await readAgentIsolationMemberBindingForAccount(scope, input.requesterIdentity.requester.accountId);
-    const verify = async () => !input.signal?.aborted && await input.verifyCurrent();
+    // Admission was checked once at entry; subsequent steps stop only on the local cancel signal.
+    const verify = async () => !input.signal?.aborted;
     const acceptPlan = async (plan: MachineSetupEffectPlanV1) => {
       const retained = binding ?? await readAgentIsolationMemberBindingForAccount(scope, input.requesterIdentity.requester.accountId);
       if (!retained) return true;
@@ -208,12 +209,12 @@ export async function applyAgentIsolationMemberEffects(input: ApplyAgentIsolatio
     };
     let daemonObservation: AgentIsolationDaemonObservation | undefined;
     if (input.expectedPlanDigest !== undefined) {
-      const prepared = await prepareAgentIsolationEffects({ ...input, enabled: true,
+      const prepared = await prepareAgentIsolationEffects({ ...input, verifyCurrent: verify, enabled: true,
         status: input.status ?? { kind: 'unavailable', code: 'provisioning_unavailable' } }, effects);
       if (!prepared || prepared.setupPlan.planDigest !== input.expectedPlanDigest) return refused('plan_stale');
       if (!await acceptPlan(prepared.setupPlan)) return refused('denied');
       daemonObservation = prepared.daemonObservation;
-      if (!await verify()) return refused('plan_stale');
+      if (input.signal?.aborted) return refused('cancelled');
       if (prepared.preview.plan.requiresAdmin) {
         if (effects.backend) {
           const result = await applyMachineSetupEffectPlan({ plan: prepared.setupPlan,
@@ -239,12 +240,12 @@ export async function applyAgentIsolationMemberEffects(input: ApplyAgentIsolatio
       if (result.outcome !== 'applied') return { kind: 'not_ready', result };
       daemonObservation = result.observation;
     }
-    if (!daemonObservation || !await verify()) return refused('plan_stale');
+    if (input.signal?.aborted) return refused('cancelled');
+    if (!daemonObservation) return refused('plan_stale');
     const identity = await readAgentIsolationNativeIdentity({ requesterIdentity: input.requesterIdentity,
       ...(binding ? { expectedUid: binding.uid } : {}), signal: input.signal }, effects.backend);
-    if (!await verify()) return refused('plan_stale');
+    if (input.signal?.aborted) return refused('cancelled');
     await writeAgentIsolationMemberBinding(input.activeServerDir, identity);
-    if (!await verify()) return refused('plan_stale');
     return { kind: 'ready', identity, daemonObservation };
   } catch (error) {
     const result = refused(input.signal?.aborted ? 'cancelled' : 'denied');

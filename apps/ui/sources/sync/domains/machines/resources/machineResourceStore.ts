@@ -105,7 +105,7 @@ function appendSamples(previous: readonly MachineVitalsSampleV1[], incoming: rea
 
 function applySnapshot(state: MachineResourceState, incoming: MachineVitalsSnapshotV1, now: number, retainDetails = false): MachineResourceState {
     const previous = state.snapshot;
-    if (incoming.state === 'unavailable' && !incoming.sample && previous?.sample) {
+    if (incoming.state === 'unavailable' && incoming.reason !== 'monitoring_off' && !incoming.sample && previous?.sample) {
         incoming = { ...incoming, sample: previous.sample, series5m: previous.series5m,
             ...(previous.attention && !incoming.attention ? { attention: previous.attention } : {}) };
     }
@@ -299,6 +299,10 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                     // transport cadence, other failures await recovery or explicit Retry.
                     // A failed reply is not a successful publication/recovery wake.
                     return { status: 'changed', snapshot: update };
+                }
+                if (!result.value.changed && result.value.reason === 'monitoring_off' && state.snapshot) {
+                    const snapshot = { ...state.snapshot, state: 'unavailable' as const, reason: result.value.reason, sample: null };
+                    return { status: 'changed', snapshot: { kind: 'snapshot', snapshot } };
                 }
                 return { status: 'changed', snapshot: result.value.changed
                     ? { kind: 'samples', samples: result.value.samples, retainDetails } : { kind: 'freshness' } };

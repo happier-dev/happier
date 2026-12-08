@@ -239,7 +239,7 @@ describe('Machine administrator access native observation', () => {
     const observation = await observeMachineAdminAccess({ ...boundary.dependencies, execFile: async (file, args) => {
       if (file !== 'sudo') return execute(file, args);
       // Replace sudo at the OS boundary with a native exit-one command, preserving real helper error semantics.
-      const result = await execFileWithDeadline('false', [], { encoding: 'utf8' });
+      const result = await execFileWithDeadline('/bin/false', [], { encoding: 'utf8' });
       return { stdout: String(result.stdout) };
     } });
     expect(observation.passwordlessSudoToRoot).toBe('denied');
@@ -389,5 +389,46 @@ describe('Machine administrator access native observation', () => {
     const result = await observer.inspect();
     expect(observer.read()).toBe(result.observation);
     expect(publications).toEqual([result.observation]);
+  });
+
+  it('collapses process identity probes into one POSIX id subprocess on Linux and Darwin', async () => {
+    const linuxCalls: string[][] = [];
+    const linuxObs = await observeMachineAdminAccess({
+      platform: 'linux',
+      execFile: async (file, args) => {
+        if (file === 'id') {
+          linuxCalls.push([...args]);
+          if (args.length === 0) return { stdout: 'uid=1001(happier) gid=1001(daemon-operators) groups=1001(daemon-operators),999(docker)\n' };
+          if (args[0] === '-Gn' && args[2] === 'happier') return { stdout: 'daemon-operators docker\n' };
+          throw new Error(`Unexpected extra id invocation: ${args.join(' ')}`);
+        }
+        if (file === 'sudo') return { stdout: '' };
+        throw new Error(`Unexpected command: ${file}`);
+      },
+      fileSystem: {
+        lstat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        readFile: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      },
+    });
+    expect(linuxObs).toMatchObject({
+      daemonUid: 1001, daemonUsername: 'happier', daemonPrimaryGroup: 'daemon-operators',
+      daemonIdentity: 'nonRoot', rootEquivalentGroups: ['docker'], groupMembership: { state: 'current' },
+    });
+    expect(linuxCalls).toEqual([[], ['-Gn', '--', 'happier']]);
+
+    const darwinCalls: string[][] = [];
+    const darwinObs = await observeMachineAdminAccess({
+      platform: 'darwin',
+      execFile: async (file, args) => {
+        if (file === 'id') {
+          darwinCalls.push([...args]);
+          if (args.length === 0) return { stdout: 'uid=501(alice) gid=20(staff) groups=20(staff),12(everyone)\n' };
+          throw new Error(`Unexpected extra id invocation: ${args.join(' ')}`);
+        }
+        throw new Error(`Unexpected command: ${file}`);
+      },
+    });
+    expect(darwinObs).toMatchObject({ daemonUid: 501, daemonUsername: 'alice', daemonPrimaryGroup: 'staff', daemonIdentity: 'nonRoot' });
+    expect(darwinCalls).toEqual([[]]);
   });
 });

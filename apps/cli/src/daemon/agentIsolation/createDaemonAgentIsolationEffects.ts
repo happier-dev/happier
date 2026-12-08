@@ -62,7 +62,7 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
         if (current.status !== 'ready') throw new Error('machine_admin_access_policy_unavailable');
         return current.policy;
       },
-      observe: async () => (await input.adminAccess.observer.inspect()).observation,
+      observe: async () => input.adminAccess.observer.read() ?? (await input.adminAccess.observer.inspect()).observation,
     },
     publishStatus: async status => {
       const client = input.getMachineClient();

@@ -18,7 +18,6 @@ export interface LinuxMachineVitalsReaderOptions {
     homePath?: string;
     /** OS filesystem-capacity boundary; proc/sys parsing always stays real. */
     statfs?: (path: string) => Promise<VolumeStats>;
-    readBattery?: () => Promise<MachineVitalsSampleV1['battery']>;
     toolPath?: string;
     execFile?: typeof execFileWithDeadline;
     signal?: AbortSignal;
@@ -83,6 +82,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
     let topology: { clusters?: ('p' | 'e')[]; performanceCores?: number; efficiencyCores?: number; sockets?: number } | undefined;
     let topologyCoreCount: number | undefined;
     let pageSize: number | undefined;
+    let staticContainerMarker: boolean | undefined;
     const nvidiaNames = new Map<string, string>();
     const NVIDIA_SAMPLE_TTL_MS = 15_000;
     let resolvedNvidiaSmiPath: string | null | undefined;
@@ -401,9 +401,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
         if (container) {
             try { const stats = await statfs(at('/dev/shm')); sharedMemory = { totalBytes: stats.blocks * stats.bsize, availableBytes: stats.bavail * stats.bsize }; } catch { /* Not mounted. */ }
         }
-        const battery = options.readBattery ? await options.readBattery().catch(() => undefined)
-            : (await readPower(false)).battery;
-        return { ...(gpu.length ? { gpu } : {}), ...(thermal ? { thermal } : {}), ...(sharedMemory ? { sharedMemory } : {}), ...(battery ? { battery } : {}) };
+        return { ...(gpu.length ? { gpu } : {}), ...(thermal ? { thermal } : {}), ...(sharedMemory ? { sharedMemory } : {}) };
     }
 
     async function read(input: MachineVitalsReaderInput) {
@@ -418,7 +416,10 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             const logicalCores = Object.keys(cpus).filter((id) => id !== 'cpu').length;
             const group = await cgroup(mounts, mem.MemTotal);
             const isContainer = group?.memoryLimit !== undefined;
-            const containerEnvironment = isContainer || group?.quotaCores !== undefined || await text('/.dockerenv') !== null || await text('/run/.containerenv') !== null;
+            if (staticContainerMarker === undefined && !isContainer && group?.quotaCores === undefined) {
+                staticContainerMarker = await text('/.dockerenv') !== null || await text('/run/.containerenv') !== null;
+            }
+            const containerEnvironment = isContainer || group?.quotaCores !== undefined || staticContainerMarker === true;
             const quota = group?.quotaCores;
             const effectiveCores = Math.min(logicalCores, quota ?? logicalCores);
             const cpuCounters = Object.fromEntries(Object.entries(cpus).flatMap(([id, values]) => Object.entries(values).map(([key, value]) => [`${id}:${key}`, value])));
@@ -470,13 +471,14 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             }
             if (quota === undefined && topology.clusters) cpu.clusters = topology.clusters;
             const [disk, net, limitFacts, extraFacts, powerFacts] = await Promise.all([volumes(mounts), network(netRaw, input), limits(group), input.overviewExtras ? extras(containerEnvironment) : Promise.resolve({}),
-                readPower(true)]);
+                input.power !== false || input.overviewExtras ? readPower(!input.overviewExtras) : undefined]);
             const bootedAt = Number(/^btime\s+(\d+)/mu.exec(cpuRaw ?? '')?.[1] ?? 0) * 1000;
             const diskTotalBytes = resolvePrimaryDiskTotalBytes(disk);
             const host: MachineVitalsHostFactsV1 = { logicalCores, effectiveCores, memoryTotalBytes: totalBytes,
                 ...(diskTotalBytes !== undefined ? { diskTotalBytes } : {}), bootedAt, ...Object.fromEntries(Object.entries(topology).filter(([key]) => key !== 'clusters')) };
             return { state: 'reporting' as const, sample: { v: 1 as const, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu, memory, disk, network: net.sample, ...(limitFacts ? { limits: limitFacts } : {}),
-                ...(powerFacts.onAC !== undefined ? { power: { onAC: powerFacts.onAC } } : {}), ...extraFacts }, host,
+                ...(powerFacts?.onAC !== undefined ? { power: { onAC: powerFacts.onAC } } : {}),
+                ...(powerFacts?.battery ? { battery: powerFacts.battery } : {}), ...extraFacts }, host,
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: cpus.cpu.busy, total: cpus.cpu.total }, ...(quota !== undefined && group?.usageUsec !== undefined ? { containerCpu: { usageUsec: group.usageUsec, effectiveCores } } : {}), network: net.counters, swap: { in: events.swapIn, out: events.swapOut } } };
         } catch { return { state: 'unavailable' as const, reason: 'reader_failed' as const }; }
     }

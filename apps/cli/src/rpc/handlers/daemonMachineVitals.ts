@@ -65,18 +65,27 @@ export function registerDaemonMachineVitalsRpcHandlers(
             }
             return evaluated.samples;
         };
-        const parked = await parkWatch({
-            isNewer: () => newer().length > 0,
-            read: () => newer().map(sample => projectMachineVitalsSample(sample, request.view)),
-            subscribe(listener) {
-                const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
-                const release = request.view === 'overview' ? sampler.demandOverview() : sampler.demand('summary');
-                return () => { unsubscribe(); release(); };
-            },
-            signal: context?.signal,
-        });
-        await admitted.assertCurrent();
-        return (parked.changed
-            ? { changed: true, samples: parked.snapshot } : { changed: false }) satisfies MachineVitalsWatchResultV1;
+        let release: ((rearming: boolean) => void) | undefined;
+        let rearming = false;
+        try {
+            const parked = await parkWatch({
+                isNewer: () => sampler.isMonitoringOff() || newer().length > 0,
+                read: () => sampler.isMonitoringOff() ? [] : newer().map(sample => projectMachineVitalsSample(sample, request.view)),
+                subscribe(listener) {
+                    const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
+                    const stopSampling = sampler.subscribeSampling(() => { if (sampler.isMonitoringOff()) listener(); });
+                    release = sampler.demandWatch(request.view, cursor);
+                    return () => { unsubscribe(); stopSampling(); };
+                },
+                signal: context?.signal,
+            });
+            await admitted.assertCurrent();
+            if (sampler.isMonitoringOff()) return { changed: false, reason: 'monitoring_off' } satisfies MachineVitalsWatchResultV1;
+            rearming = parked.changed;
+            return (parked.changed
+                ? { changed: true, samples: parked.snapshot } : { changed: false }) satisfies MachineVitalsWatchResultV1;
+        } finally {
+            release?.(rearming);
+        }
     });
 }

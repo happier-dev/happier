@@ -80,9 +80,10 @@ describe('native vitals reader contract', () => {
         }
     });
 
-    it('starts all six optional Darwin probes after the core sample without waiting for any optional result', async () => {
+    it('starts the five independent Darwin probes concurrently with the core sample and overlaps volume capacity read', async () => {
         const core = createDeferred();
         const firstOptional = createDeferred();
+        const osascriptStarted = createDeferred();
         const optional = createDeferred();
         const controller = new AbortController();
         const probes: string[] = [];
@@ -96,7 +97,8 @@ describe('native vitals reader contract', () => {
             expect(options?.signal).toBe(controller.signal);
             const probe = command === '/usr/bin/pmset' ? args[1] : command.split('/').at(-1)!;
             probes.push(probe);
-            firstOptional.resolve();
+            if (probe === 'osascript') osascriptStarted.resolve();
+            else firstOptional.resolve();
             await optional.promise;
             const outputs: Record<string, string> = {
                 networksetup: 'Hardware Port: Wired\nDevice: Ethernet\n',
@@ -110,9 +112,10 @@ describe('native vitals reader contract', () => {
         const reader = createDarwinMachineVitalsReader({ executablePath: '/helper', execFile, signal: controller.signal });
         const pending = reader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2_000, overview: true, overviewExtras: true, power: true });
         try {
-            expect(probes).toEqual([]);
-            core.resolve();
             await firstOptional.promise;
+            expect(probes).toEqual(['networksetup', 'vm_stat', 'batt', 'therm', 'ioreg']);
+            core.resolve();
+            await osascriptStarted.promise;
             expect.soft(probes).toEqual(['networksetup', 'vm_stat', 'batt', 'therm', 'ioreg', 'osascript']);
         } finally { core.resolve(); optional.resolve(); }
         expect(await pending).toMatchObject({ state: 'reporting', sample: {
@@ -211,7 +214,7 @@ describe('native vitals reader contract', () => {
         expect(await read(120_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false } } });
         expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(3);
     });
-    it('reads Overview battery, thermal and GPU facts on every selected tick', async () => {
+    it('reuses Darwin Overview battery, thermal and GPU facts between native observations', async () => {
         let power = "Now drawing from 'AC Power'\n -InternalBattery-0 80%; charging; 1:00 remaining\n";
         let throttled = false;
         let busyPct = 20;
@@ -228,7 +231,9 @@ describe('native vitals reader contract', () => {
         power = "Now drawing from 'Battery Power'\n -InternalBattery-0 80%; discharging; 2:00 remaining\n";
         throttled = true;
         busyPct = 75;
-        expect(await read(2_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false }, battery: { state: 'discharging' },
+        expect(await read(2_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: true }, battery: { state: 'charging' },
+            thermal: { throttled: false }, gpu: [{ busyPct: 20 }] } });
+        expect(await read(15_000)).toMatchObject({ state: 'reporting', sample: { power: { onAC: false }, battery: { state: 'discharging' },
             thermal: { throttled: true }, gpu: [{ busyPct: 75 }] } });
         expect(execFile.mock.calls.filter(([command, args]) => command === '/usr/bin/pmset' && args[1] === 'batt')).toHaveLength(2);
     });

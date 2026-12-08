@@ -939,4 +939,18 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });
+
+  it('skips calm-host minute fact reads when memoryGuard is enabled with no services, episodes, or idleSessions', async () => {
+    const fixture = await setup('session');
+    try {
+      fixture.setLevel('calm');
+      await vi.advanceTimersByTimeAsync(0); await fixture.drain();
+      const settledReads = fixture.reads;
+      for (let minute = 0; minute < 3; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      }
+      expect(fixture.reads).toBe(settledReads);
+      expect(fixture.stops).toBe(0);
+    } finally { await fixture.close(); }
+  });
 });

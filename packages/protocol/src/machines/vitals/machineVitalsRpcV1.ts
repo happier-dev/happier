@@ -22,7 +22,7 @@ export type MachineVitalsWatchInputV1 = z.infer<typeof MachineVitalsWatchInputV1
 const series = () => z.array(z.strictObject({ t: z.number().check(z.minimum(0)), y: z.nullable(z.number().check(z.minimum(0))) }));
 export const MachineVitalsSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
     state: z.enum(['reporting', 'unavailable']),
-    reason: z.optional(z.enum(['helper_missing', 'reader_failed', 'helper_failing'])),
+    reason: z.optional(z.enum(['helper_missing', 'reader_failed', 'helper_failing', 'monitoring_off'])),
     sample: z.nullable(MachineVitalsSampleV1Schema),
     series5m: z.strictObject({ cpu: series(), memory: series(), networkRx: series(), networkTx: series() }),
     attention: z.optional(MachineResourceAttentionV1Schema),
@@ -30,7 +30,7 @@ export const MachineVitalsSnapshotV1Schema = lazyZodSchema(() => z.strictObject(
 export type MachineVitalsSnapshotV1 = z.infer<typeof MachineVitalsSnapshotV1Schema>;
 export const MachineVitalsWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
     z.strictObject({ changed: z.literal(true), samples: z.array(MachineVitalsSampleV1Schema) }),
-    z.strictObject({ changed: z.literal(false) }),
+    z.strictObject({ changed: z.literal(false), reason: z.optional(z.literal('monitoring_off')) }),
 ]));
 export type MachineVitalsWatchResultV1 = z.infer<typeof MachineVitalsWatchResultV1Schema>;
 

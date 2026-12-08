@@ -78,16 +78,32 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
   let verification: Verification | undefined;
   let warning: Warning | undefined;
   let running: Promise<void> | undefined;
+  let factsDirty = true;
   const changed = () => { revision++; for (const wake of [...waiting]) wake(); };
   // Channel/native failures retry only on an incumbent external edge, never our own progress.
-  const ownerChanged = () => {
+  const vitalsChanged = () => {
     for (const [id, blocked] of idleBlocked) if (blocked.failed) idleBlocked.delete(id);
     changed();
+  };
+  const ownerChanged = () => {
+    factsDirty = true;
+    vitalsChanged();
   };
   const emit = () => { for (const listener of listeners) { try { listener(); } catch (error) { input.onError(error); } } };
   /** The episode owns failed identities for every execution and requester preview. */
   const planMemory = (facts: GuardFacts, policy: MachineGuardPolicyV1['memoryGuard'], at: number) =>
     planGuard({ ...facts, policy, now: at, failedTargets: episode?.failed });
+  const readPressure = (policy: MachineGuardPolicyV1['memoryGuard']) => {
+    const sample = input.vitals.latest();
+    const minute = Math.floor(now() / 60_000) * 60_000;
+    const memory = input.vitals.state().state === 'reporting' && sample && sample.sampledAt >= minute && sample.memory.reported
+      ? sample.memory : null;
+    const level = memory ? effectiveMachineMemoryPressureV1(memory) : 'not_reported';
+    const holds = (value: string) => value === 'critical' || policy.actAt === 'elevated' && value === 'elevated';
+    const pressureHigh = memory !== null && holds(level) && isGuardMemoryScarce(memory);
+    const pressureLow = memory !== null && level !== 'not_reported' && !pressureHigh;
+    return { sample, memory, minute, holds, pressureLevel: level, pressureHigh, pressureLow };
+  };
   /** The get/watch and execution planner consume these same observed native facts. */
   const observeFacts = (facts: GuardFacts): GuardFacts => {
     const policy = input.readPolicy().memoryGuard;
@@ -270,9 +286,9 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
             // Overview's live clock adds no sustain evidence. After a stop, observe
             // absence on the next sample, then wait for the existing settle budget.
             if (minute || verification && (verification.goneAt === undefined
-              || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) ownerChanged();
+              || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) vitalsChanged();
           });
-          const releaseSampling = input.vitals.subscribeSampling(() => { if (verification) ownerChanged(); });
+          const releaseSampling = input.vitals.subscribeSampling(() => { if (verification) vitalsChanged(); });
           releaseVitals = () => { releaseSample(); releaseSampling(); };
         }
         else if (!memoryPolicy.enabled && !verification && releaseVitals) { releaseVitals(); releaseVitals = undefined; }
@@ -284,8 +300,15 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         }
         let nextAt: number | undefined;
         try {
+          const skipCalmFactRead = !factsDirty && memoryPolicy.enabled && !policy.idleSessions.enabled
+            && !verification && !episode && !warning && connectionMinutes.size === 0 && readPressure(memoryPolicy).pressureLow;
           // Planning consumes pushed owner facts; every action confirms fresh (SessionStop, fire facts).
-          const currentFacts = needsFacts ? observeFacts(await input.readFacts(signal, 'changed')) : undefined;
+          let currentFacts: GuardFacts | undefined;
+          if (needsFacts && !skipCalmFactRead) {
+            factsDirty = false;
+            currentFacts = observeFacts(await input.readFacts(signal, 'changed'));
+            factsDirty ||= currentFacts.ownership.status !== 'ok';
+          }
           if (signal.aborted) break;
           // Inventory changes wake the loop; current policy and target admission,
           // rather than unrelated owner edges, decide whether this read can act.
@@ -316,20 +339,16 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
           if (!memoryPolicy.enabled && !verification) {
             connectionMinutes.clear();
             await clearWarning(); episode = undefined; publish(undefined, null);
+          } else if (skipCalmFactRead) {
+            const paused = memoryPolicy.pausedUntil !== null && memoryPolicy.pausedUntil > now();
+            if (paused) nextAt = nextAt === undefined ? memoryPolicy.pausedUntil! : Math.min(nextAt, memoryPolicy.pausedUntil!);
           } else {
             if (!currentFacts) throw new Error('Enabled memory rule requires current owner facts');
             const facts = currentFacts;
             const plan = planMemory(facts, memoryPolicy, now());
-            const sample = input.vitals.latest();
-            const minute = Math.floor(now() / 60000) * 60000;
+            // Read after owner I/O so scarcity and the minute belong to the same observation.
+            const { sample, memory, minute, holds, pressureLevel, pressureHigh, pressureLow } = readPressure(memoryPolicy);
             const records = input.vitals.minutes(now() - memoryPolicy.sustainMs - 60000);
-            const memory = input.vitals.state().state === 'reporting' && sample && sample.sampledAt >= minute && sample.memory.reported
-              ? sample.memory : null;
-            const pressureLevel = memory ? effectiveMachineMemoryPressureV1(memory) : 'not_reported';
-            const holds = (level: string) => level === 'critical' || memoryPolicy.actAt === 'elevated' && level === 'elevated';
-            // The kernel signal is sustained over minutes; scarcity is this minute's fact and is re-read at fire.
-            const pressureHigh = memory !== null && holds(pressureLevel) && isGuardMemoryScarce(memory);
-            const pressureLow = memory !== null && pressureLevel !== 'not_reported' && !pressureHigh;
             const paused = memoryPolicy.pausedUntil !== null && memoryPolicy.pausedUntil > now();
             if (paused) nextAt = nextAt === undefined ? memoryPolicy.pausedUntil! : Math.min(nextAt, memoryPolicy.pausedUntil!);
             publish(published, plan.ladder);
@@ -482,6 +501,7 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
           }
         } catch (error) {
           if (signal.aborted && error === signal.reason) break;
+          factsDirty = true;
           input.onError(error);
         }
         if (signal.aborted) break;

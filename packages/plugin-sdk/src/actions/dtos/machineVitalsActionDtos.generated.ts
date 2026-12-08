@@ -32,7 +32,7 @@ export type MachineVitalsActionResultById = {
             networkRx: ActionDtoShape_a8e490dcde7d7c11[];
             networkTx: ActionDtoShape_a8e490dcde7d7c11[];
         };
-        reason?: 'helper_failing' | 'helper_missing' | 'reader_failed' | undefined;
+        reason?: 'helper_failing' | 'helper_missing' | 'monitoring_off' | 'reader_failed' | undefined;
         attention?: ActionDtoShape_f2b376a6d59169e7;
     };
     readonly "machines.vitals.history.get": {

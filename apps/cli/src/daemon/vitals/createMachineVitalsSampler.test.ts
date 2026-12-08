@@ -99,6 +99,7 @@ describe('createMachineVitalsSampler', () => {
         { view: 'summary' as const, intervalMs: 5_000, samples: 12 },
         { view: 'summary' as const, intervalMs: 60_000, samples: 1 },
         { view: 'overview' as const, intervalMs: 2_000, samples: 30 },
+        { view: 'overview' as const, intervalMs: 120_000, samples: 0 },
     ])('pushes $samples $view samples in one visible minute and stops at release', async ({ view, intervalMs, samples }) => {
         await writeCounters();
         const serviceAccounting = createDeferred();
@@ -121,7 +122,7 @@ describe('createMachineVitalsSampler', () => {
         try {
             await sampler.start();
             const result = await createDaemonMachineLiveStreamCaptureAdapter(registry).start({
-                ...stream, caps: {}, startedAtMs: Date.now(), expiresAtMs: Date.now() + 120_000, nowMs: Date.now,
+                ...stream, caps: {}, startedAtMs: Date.now(), expiresAtMs: Date.now() + 180_000, nowMs: Date.now,
                 startRequest: { ...stream, v: 1, routeKind: 'server_relay', sourceId: MACHINE_VITALS_STREAM_SOURCES[view], caps: {} },
                 offerFrame(frame) {
                     expect(frame.sequence).toBe(frames.length + 1);
@@ -137,7 +138,7 @@ describe('createMachineVitalsSampler', () => {
                 await vi.advanceTimersByTimeAsync(intervalMs);
                 await sampler.start();
             }
-            await vi.advanceTimersByTimeAsync(intervalMs);
+            await vi.advanceTimersByTimeAsync(Math.min(intervalMs, 60_000));
             await accountingStarted.promise;
             expect.soft(frames, 'the minute-boundary live frame arrives while Service accounting is held').toHaveLength(samples + 1);
             expect(committedMinutes).toHaveLength(0);
@@ -147,14 +148,21 @@ describe('createMachineVitalsSampler', () => {
             expect(committedMinutes).toEqual([initialTime + 60_000]);
             expect(sampler.minutes(initialTime)[0]?.services).toEqual([{ serviceId: 'web', cpuPercent: 25, memoryBytes: 256 }]);
             expect(frames).toHaveLength(samples + 1);
+            if (intervalMs > 60_000) {
+                await vi.advanceTimersByTimeAsync(intervalMs - 60_000);
+                await sampler.start();
+                expect(frames.at(-1)).toMatchObject({ kind: 'sample', sample: { sampledAt: initialTime + intervalMs } });
+                expect(committedMinutes).toEqual([initialTime + 60_000, initialTime + intervalMs]);
+            }
             for (const update of frames.slice(1)) {
                 expect(update.kind).toBe('sample');
                 if (update.kind === 'sample') expect(Boolean(update.sample.sharedMemory)).toBe(view === 'overview');
             }
+            const delivered = frames.length;
             await result.session.stop();
-            await vi.advanceTimersByTimeAsync(60_000);
+            await vi.advanceTimersByTimeAsync(Math.max(intervalMs, 60_000));
             await sampler.start();
-            expect(frames).toHaveLength(samples + 1);
+            expect(frames).toHaveLength(delivered);
         } finally { serviceAccounting.resolve(); unsubscribe(); retirement.abort(); await sampler.stop(); }
     });
 
@@ -446,17 +454,17 @@ describe('createMachineVitalsSampler', () => {
                 }
             }
             expect(count('/usr/bin/vm_stat')).toBe(view === 'overview' ? 7 : 0);
-            expect(count('/usr/bin/pmset', 'therm')).toBe(view === 'overview' ? 7 : 0);
-            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' ? 7 : needsPolicyPower ? 1 : 0);
-            expect(count('/usr/sbin/ioreg')).toBe(view === 'overview' ? 7 : 0);
+            expect(count('/usr/bin/pmset', 'therm')).toBe(view === 'overview' ? 1 : 0);
+            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' || needsPolicyPower ? 1 : 0);
+            expect(count('/usr/sbin/ioreg')).toBe(view === 'overview' ? 1 : 0);
             const visible = view === 'overview' || view === 'processes' || view === 'summary' || view === 'guard';
             expect(count('/helper')).toBe(visible ? 8 : 1);
             await vi.advanceTimersByTimeAsync(4_000);
             await sampler.start();
             expect(count('/usr/bin/vm_stat')).toBe(view === 'overview' ? 9 : 0);
-            expect(count('/usr/bin/pmset', 'therm')).toBe(view === 'overview' ? 9 : 0);
-            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' ? 9 : needsPolicyPower ? 1 : 0);
-            expect(count('/usr/sbin/ioreg')).toBe(view === 'overview' ? 9 : 0);
+            expect(count('/usr/bin/pmset', 'therm')).toBe(view === 'overview' ? 2 : 0);
+            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' ? 2 : needsPolicyPower ? 1 : 0);
+            expect(count('/usr/sbin/ioreg')).toBe(view === 'overview' ? 2 : 0);
             releaseSecond();
             releaseSummary();
             release();
@@ -469,7 +477,7 @@ describe('createMachineVitalsSampler', () => {
             releaseProcesses();
             await vi.advanceTimersByTimeAsync(43_000);
             await sampler.start();
-            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' ? 9 : needsPolicyPower ? 2 : 0);
+            expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' || needsPolicyPower ? 2 : 0);
             if (needsPolicyPower) expect(sampler.latest()?.power).toEqual({ onAC: true });
             policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { keepAwake: 'on' } });
             const batteryReads = count('/usr/bin/pmset', 'batt');

@@ -85,6 +85,7 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
       terminals?.setGuardState({ terminalId: terminal.terminalId, expectedLastActivityAtMs: terminal.lastActivityAtMs });
   };
   const read = async (terminals: TerminalPtySessionManager, signal: AbortSignal) => {
+    if (!resources(terminals).some(terminal => !terminal.ended)) return [];
     let ownership: GuardOwnership | undefined;
     await waitForChangeOrDeadline({ signal, waitForChange: async () => {
       ownership = await input.ownership.readOwners({ freshness: 'fresh' });
