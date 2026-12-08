@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1441,6 +1442,7 @@ function plural({
 
 export const zhHans: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['zh-Hans'],
+    localModels: localModelsTranslations['zh-Hans'],
     sessionRowLayout: {
         title: "自定义行",
         description: "选择每个会话行显示什么、显示在哪里。适用于所有设备。",

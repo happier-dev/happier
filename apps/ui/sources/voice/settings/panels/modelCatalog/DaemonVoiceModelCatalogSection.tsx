@@ -14,10 +14,7 @@ import { DaemonModelPackRow } from './DaemonModelPackRow';
 import type { DaemonVoiceModelCatalogErrorCode } from './useDaemonVoiceModelCatalogState';
 import { useDaemonVoiceModelCatalogState } from './useDaemonVoiceModelCatalogState';
 
-type ModelCatalogClient = Pick<
-    DaemonVoiceInferenceClient,
-    'listModels' | 'getModelsStatus'
->;
+type ModelCatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
 
 export type DaemonVoiceModelCatalogController = ReturnType<typeof useDaemonVoiceModelCatalogState>;
 

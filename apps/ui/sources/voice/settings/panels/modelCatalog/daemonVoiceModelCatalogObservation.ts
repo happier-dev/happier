@@ -1,5 +1,5 @@
 import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { listModelPackCatalogEntries, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     hasDaemonVoiceInferenceInstallChanged,
     type DaemonVoiceInferenceInstallObservation,
@@ -33,9 +33,8 @@ export type DaemonVoiceModelCatalogObservationState = Readonly<{
 const EMPTY_OBSERVATION: DaemonVoiceModelCatalogObservationState = {
     statuses: [], errorCode: null, loading: false, stale: true,
 };
-type CatalogClient = Pick<DaemonVoiceInferenceClient, 'listModels' | 'getModelsStatus'>;
+type CatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
 type InstallProgressDemand = Readonly<{ client: CatalogClient }>;
-const CANONICAL_MODEL_PACK_IDS = listModelPackCatalogEntries().map(entry => entry.packId);
 
 export function readDaemonVoiceModelCatalogErrorCode(error: unknown): Exclude<DaemonVoiceModelCatalogErrorCode, null> {
     const code = readDaemonVoiceInferenceClientErrorCode(error);
@@ -169,11 +168,9 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         publish({ ...snapshot, loading: snapshot.statuses.length === 0 });
         const scope = target.machineId ? { machineId: target.machineId } : undefined;
         const request = Promise.resolve().then(async () => {
-            const statuses = input.packIds
-                ? await input.client.getModelsStatus(input.packIds, scope, controller.signal)
-                : await Promise.all([
-                    input.client.listModels(scope, controller.signal), input.client.getModelsStatus(CANONICAL_MODEL_PACK_IDS, scope, controller.signal),
-                ]).then(([discovered, canonical]) => [...new Map([...discovered, ...canonical].map(status => [status.packId, status])).values()]);
+            // One batched read: the daemon answers an unscoped status with every
+            // published catalog pack beside discovered ones, for every task.
+            const statuses = await input.client.getModelsStatus(input.packIds ?? null, scope, controller.signal);
             if (sequence !== requestSequence || !current()) return null;
             // A partial check replaces only queried packs. It cannot certify
             // missing packs or resurrect rows withdrawn by an invalidation.

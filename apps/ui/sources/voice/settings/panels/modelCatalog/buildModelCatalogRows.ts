@@ -142,7 +142,8 @@ function resolveDefaultPackId(kind: ModelPackKind, selected: string | null): str
     : null;
 }
 
-function buildRowsForKind(
+/** One kind's rows; the Local models screen projects every kind through this same owner. */
+export function buildModelCatalogRowsForKind(
   kind: ModelPackKind,
   statusByPackId: ReadonlyMap<string, DaemonVoiceInferenceModelStatus>,
   selectedPackId: string | null,
@@ -248,14 +249,14 @@ export function buildModelCatalogRows(params: BuildModelCatalogRowsParams): Mode
   }
   const statusUnavailable = params.statusUnavailable === true;
   return {
-    stt: buildRowsForKind(
+    stt: buildModelCatalogRowsForKind(
       'stt_sherpa',
       statusByPackId,
       params.selectedSttPackId,
       statusUnavailable,
       params.actionError,
     ),
-    tts: buildRowsForKind(
+    tts: buildModelCatalogRowsForKind(
       'tts_sherpa',
       statusByPackId,
       params.selectedTtsPackId,

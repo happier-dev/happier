@@ -13,7 +13,7 @@ import {
 import { pressTestInstanceAsync, renderScreen, createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
+import { answerVoiceModelCatalogRpcRequest, isVoiceModelCatalogDiscoveryRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -62,7 +62,7 @@ function catalogReply(models: readonly DaemonVoiceInferenceModelStatus[]) {
     respond = request => {
         const catalog = answerVoiceModelCatalogRpcRequest(request, models);
         if (catalog) return catalog;
-        if (request.method.endsWith(':daemon.voiceInference.models.remove')) return DaemonVoiceInferenceModelsRemoveResponseSchema.parse({ ok: true });
+        if (request.method.endsWith(':daemon.inference.models.remove')) return DaemonVoiceInferenceModelsRemoveResponseSchema.parse({ ok: true });
         throw new Error(`Unexpected model RPC: ${request.method}`);
     };
 }
@@ -168,7 +168,7 @@ describe('DaemonVoiceModelCatalogSection', () => {
 
     it('shows a loading status row before the daemon status resolves', async () => {
         const pending = createDeferred<unknown>();
-        respond = request => request.method.endsWith(':daemon.voiceInference.models.list')
+        respond = request => isVoiceModelCatalogDiscoveryRequest(request)
             ? pending.promise : DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
         const tree = await renderSection();
         expect(tree.root.findByProps({ testID: 'voice-model-catalog-status' }).props.kind).toBe('loading');
@@ -203,7 +203,7 @@ describe('DaemonVoiceModelCatalogSection', () => {
         if (code === 'feature_disabled') {
             await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: { voice: { enabled: false } } }));
         } else {
-            respond = request => request.method.endsWith(':daemon.voiceInference.models.list')
+            respond = request => isVoiceModelCatalogDiscoveryRequest(request)
                 ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: code })
                 : DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
         }
@@ -216,16 +216,16 @@ describe('DaemonVoiceModelCatalogSection', () => {
         expect(modelRows(tree)).toHaveLength(0);
         expect(requests.some(request => request.method.endsWith('.install'))).toBe(false);
         if (!retryable) { expect(line.props.action).toBeUndefined(); return; }
-        const before = requests.filter(request => request.method.endsWith('.list')).length;
+        const before = requests.filter(request => isVoiceModelCatalogDiscoveryRequest(request)).length;
         const retried = createDeferred<void>();
         const previousReply = respond;
         respond = (request, context) => {
-            if (request.method.endsWith('.list')) retried.resolve();
+            if (isVoiceModelCatalogDiscoveryRequest(request)) retried.resolve();
             return previousReply(request, context);
         };
         await act(async () => line.props.action.onPress());
         await retried.promise;
-        expect(requests.filter(request => request.method.endsWith('.list')).length).toBeGreaterThan(before);
+        expect(requests.filter(request => isVoiceModelCatalogDiscoveryRequest(request)).length).toBeGreaterThan(before);
     });
 
     it('can render from an already-created catalog controller without opening a second status request', async () => {
@@ -239,8 +239,8 @@ describe('DaemonVoiceModelCatalogSection', () => {
         const { tree } = await renderScreen(<SharedOwner />);
         await waitForTestEvent(tree.subscribe, () => tree.root.findAllByProps({ testID: `voice-model-row-${packId}` })[0]?.props.detail, detail => detail === 'Ready');
         expect(tree.root.findByProps({ testID: `voice-model-row-${packId}` }).props.detail).toBe('Ready');
-        expect(requests.filter(request => request.method.endsWith('.list'))).toHaveLength(1);
-        expect(requests.filter(request => request.method.endsWith('.status'))).toHaveLength(1);
+        expect(requests.filter(request => /\.models\.(list|status)$/.test(request.method))).toHaveLength(1);
+        expect(requests.filter(request => isVoiceModelCatalogDiscoveryRequest(request))).toHaveLength(1);
     });
 
     it('keeps an installed but unavailable non-default pack non-selectable and removable', async () => {

@@ -13,7 +13,7 @@ import {
 import { createDeferred, flushHookEffects, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
+import { answerVoiceModelCatalogRpcRequest, isVoiceModelCatalogDiscoveryRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
 import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -62,7 +62,7 @@ function chooseNativeConfirmation(accepted: boolean) {
 function status(packId = STT_PACK, overrides: Partial<DaemonVoiceInferenceModelStatus> = {}) {
     const entry = listModelPackCatalogEntries().find(candidate => candidate.packId === packId);
     return DaemonVoiceInferenceModelStatusSchema.parse({
-        packId, pluginIdentity: null, kind: entry?.kind ?? 'stt_sherpa', model: entry?.model ?? packId,
+        packId, pluginIdentity: null, kind: entry?.kind ?? 'stt_sherpa', ...(entry ? { task: entry.task } : {}), model: entry?.model ?? packId,
         version: null, executionSupport: ['daemon'], runtimeFamily: entry?.runtimeFamily ?? null,
         runtimeSupported: true, installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0, ...overrides,
     });
@@ -70,7 +70,11 @@ function status(packId = STT_PACK, overrides: Partial<DaemonVoiceInferenceModelS
 const modelList = (models: readonly DaemonVoiceInferenceModelStatus[]) => DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models });
 const modelStatus = (models: readonly DaemonVoiceInferenceModelStatus[]) => DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models });
 const installed = () => DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model: status(STT_PACK, { installState: 'installed' }) });
-const listingRequests = () => requests.filter(request => request.method.endsWith('.list'));
+const isCatalogDiscovery = isVoiceModelCatalogDiscoveryRequest;
+const isPackStatus = (request: Readonly<{ method: string; params?: unknown }>) =>
+    request.method.endsWith('.models.status') && !isCatalogDiscovery(request);
+const listingRequests = () => requests.filter(request => isCatalogDiscovery(request));
+const catalogReads = () => requests.filter(request => /\.models\.(list|status)$/.test(request.method));
 const mutations = () => requests.filter(request => /\.(install|remove|license\.accept)$/.test(request.method));
 const settle = () => flushHookEffects({ cycles: 20, turns: 5 });
 
@@ -105,8 +109,8 @@ function externalStatus(materialization = false) {
             accepted: false,
         } });
 }
-function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never> }>) {
-    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey });
+function TestHarness(props: Readonly<{ enabled?: boolean; refreshKey?: string; suspendAfterHook?: Promise<never>; mutationOwner?: 'target' }>) {
+    const owner = useDaemonVoiceModelCatalogState({ enabled: props.enabled, refreshKey: props.refreshKey, mutationOwner: props.mutationOwner });
     if (props.suspendAfterHook) throw props.suspendAfterHook;
     const rows = buildModelCatalogRows({ statuses: owner.state.statuses, selectedSttPackId: null, selectedTtsPackId: null });
     const current = owner.state.statuses.find(candidate => candidate.packId === STT_PACK);
@@ -173,6 +177,34 @@ describe('useDaemonVoiceModelCatalogState', () => {
         await restoreReadinessAccount();
     });
     afterEach(async () => { vi.useRealTimers(); await account.reset(); vi.restoreAllMocks(); });
+
+    it('opens the catalog with one batched status read that covers every local model task', async () => {
+        const visionPack = listModelPackCatalogEntries('transformers_onnx')[0]!.packId;
+        catalogReply([status(STT_PACK), status(visionPack)]);
+        const tree = await mount({ refreshKey: 'machine-a' });
+        expect(catalogReads()).toHaveLength(1);
+        expect(listingRequests()).toHaveLength(1);
+        expect(state(tree).catalogState.statuses.map((model: DaemonVoiceInferenceModelStatus) => model.packId))
+            .toEqual(expect.arrayContaining([STT_PACK, visionPack]));
+    });
+
+    it('installs and removes on the shown Machine without moving the Voice execution Machine', async () => {
+        const installedPack = listModelPackCatalogEntries('stt_sherpa')[1]!.packId;
+        catalogReply([status(STT_PACK), status(installedPack, { installState: 'installed' })]);
+        const tree = await mount({ refreshKey: 'machine-b', mutationOwner: 'target' });
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        await act(async () => { await state(tree).install(STT_PACK); });
+        await settle();
+        const { action } = await start(tree, 'remove', installedPack);
+        chooseNativeConfirmation(true);
+        await act(async () => { await action; });
+        await settle();
+        expect(state(tree).actionError).toBeNull();
+        expect(mutations().map(request => request.method)).toEqual([
+            'machine-b:daemon.inference.models.install', 'machine-b:daemon.inference.models.remove',
+        ]);
+        expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
+    });
 
     it('keeps the root passive while closed, cancels its progress wait on close, and refreshes on reopen', async () => {
         const { RealtimeProvider } = await import('@/realtime/RealtimeProvider');
@@ -268,7 +300,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expectSharedStatus(null, 'cold');
         expect(listingRequests()).toHaveLength(1);
 
-        respond = request => request.method.endsWith('.list')
+        respond = request => isCatalogDiscovery(request)
             ? DaemonVoiceInferenceModelsListResponseSchema.parse({
                 ok: false, error: 'Computer unavailable', errorCode: 'machine_unreachable',
             })
@@ -721,13 +753,10 @@ describe('useDaemonVoiceModelCatalogState', () => {
     });
 
     it('keeps discovered external packs while making an uninstalled canonical pack actionable', async () => {
-        respond = request => request.method.endsWith('.list')
-            ? modelList([externalStatus()]) : modelStatus([status()]);
+        catalogReply([externalStatus(), status()]);
         const tree = await mount();
         expect(state(tree)).toMatchObject({ installState: 'not_installed', canonicalCanInstall: true, externalVisible: true });
-        expect(requests.find(request => request.method.endsWith('.status'))?.params).toEqual({
-            packIds: listModelPackCatalogEntries().map(entry => entry.packId),
-        });
+        expect(catalogReads().map(request => request.params)).toEqual([{}]);
     });
 
     it('echoes the exact tagged artifact binding from a license review to the daemon', async () => {
@@ -818,7 +847,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
 
     it('shares an in-flight catalog refresh across active readers of the same machine', async () => {
         const pending = createDeferred<unknown>();
-        respond = request => request.method.endsWith('.status') ? modelStatus([]) : pending.promise;
+        respond = request => isPackStatus(request) ? modelStatus([]) : pending.promise;
         const screen = await renderScreen(<><TestHarness refreshKey="machine-a" /><TestHarness refreshKey="machine-a" /></>);
         await settle();
         expect(listingRequests()).toHaveLength(1);
@@ -831,7 +860,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         let isInstalled = true;
         respond = request => {
             const models = [status(STT_PACK, { installState: isInstalled ? 'installed' : 'not_installed' })];
-            if (request.method.endsWith('.list')) return modelList(models);
+            if (isCatalogDiscovery(request)) return modelList(models);
             if (request.method.endsWith('.status')) return modelStatus(models);
             if (request.method.endsWith('.remove')) {
                 isInstalled = false;
@@ -890,7 +919,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         let isInstalled = true;
         respond = request => {
             const models = [status(STT_PACK, { installState: isInstalled ? 'installed' : 'not_installed' })];
-            if (request.method.endsWith('.list')) return modelList(models);
+            if (isCatalogDiscovery(request)) return modelList(models);
             if (request.method.endsWith('.status')) return modelStatus(models);
             if (request.method.endsWith('.remove')) {
                 isInstalled = false;
@@ -939,7 +968,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
     it('rechecks a demanded full catalog when a partial Action check supersedes its initial read', async () => {
         const pending = createDeferred<unknown>();
         let lists = 0;
-        respond = request => request.method.endsWith('.status') ? modelStatus([status()])
+        respond = request => isPackStatus(request) ? modelStatus([status()])
             : ++lists === 1 ? pending.promise : modelList([externalStatus()]);
         const active = await renderScreen(<TestHarness refreshKey="machine-a" />);
         await settle();
@@ -969,21 +998,21 @@ describe('useDaemonVoiceModelCatalogState', () => {
     });
 
     it('refreshes status when the selected execution-machine identity changes', async () => {
-        respond = request => request.method.endsWith('.status') ? modelStatus([])
+        respond = request => isPackStatus(request) ? modelStatus([])
             : modelList(request.method.startsWith('machine-b:') ? [status(STT_PACK, { installState: 'installed' })] : []);
         const tree = await mount({ refreshKey: 'machine-a' });
         setMachine('machine-b');
         await act(async () => tree.update(<TestHarness refreshKey="machine-b" />));
         await settle();
         expect(listingRequests().map(request => request.method)).toEqual([
-            'machine-a:daemon.voiceInference.models.list', 'machine-b:daemon.voiceInference.models.list',
+            'machine-a:daemon.inference.models.status', 'machine-b:daemon.inference.models.status',
         ]);
         expect(state(tree).installState).toBe('installed');
     });
 
     it('does not expose the previous machine status while the replacement machine refresh is pending', async () => {
         const pending = createDeferred<unknown>();
-        respond = request => request.method.endsWith('.status') ? modelStatus([])
+        respond = request => isPackStatus(request) ? modelStatus([])
             : request.method.startsWith('machine-b:') ? pending.promise : modelList([status(STT_PACK, { installState: 'installed' })]);
         const tree = await mount({ refreshKey: 'machine-a' });
         expect(state(tree).installState).toBe('installed');
@@ -1096,21 +1125,21 @@ describe('useDaemonVoiceModelCatalogState', () => {
         let reads = 0;
         const installing = status(STT_PACK, { installState: 'installing' });
         respond = request => {
-            if (request.method.endsWith('.list')) return modelList([installing]);
+            if (isCatalogDiscovery(request)) return modelList([installing]);
             reads += 1;
-            return reads === 2 ? pending.promise : modelStatus([installing]);
+            return reads === 1 ? pending.promise : modelStatus([installing]);
         };
         const tree = await mount();
         expect(state(tree).installState).toBe('installing');
-        expect(reads).toBe(2);
+        expect(reads).toBe(1);
         await act(async () => pending.resolve(modelStatus([installing])));
         await settle();
         expect(state(tree)).toMatchObject({ installState: 'installing', errorCode: 'internal_error' });
-        expect(reads).toBe(2);
+        expect(reads).toBe(1);
     });
 
     it('surfaces the daemon error code when the status request fails', async () => {
-        respond = request => request.method.endsWith('.list')
+        respond = request => isCatalogDiscovery(request)
             ? DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: 'machine_unreachable', failureCause: { phase: 'voice.runtime', errorClass: 'Error', errorCode: null, httpStatus: null, nativeErrorCode: 'loader_failed' } }) : modelStatus([]);
         const tree = await mount();
         expect(state(tree)).toMatchObject({ errorCode: 'machine_unreachable', message: 'daemon model request failed', failureCause: { nativeErrorCode: 'loader_failed' } });
@@ -1118,7 +1147,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
 
     it('collapses an unrecognized daemon failure code to internal_error', async () => {
         // Deliberately malformed external reply: the real client must refuse it before the hook can display ready.
-        respond = request => request.method.endsWith('.list') ? { ok: false, error: 'daemon model request failed', errorCode: 'quota_exceeded' } : modelStatus([]);
+        respond = request => isCatalogDiscovery(request) ? { ok: false, error: 'daemon model request failed', errorCode: 'quota_exceeded' } : modelStatus([]);
         const tree = await mount();
         expect(state(tree)).toMatchObject({ errorCode: 'internal_error', loading: false });
     });
@@ -1126,7 +1155,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
     it('does not let a stale status response overwrite a newer refresh', async () => {
         const pending = createDeferred<unknown>();
         let lists = 0;
-        respond = request => request.method.endsWith('.status') ? modelStatus([])
+        respond = request => isPackStatus(request) ? modelStatus([])
             : ++lists === 1 ? pending.promise : modelList([status(STT_PACK, { installState: 'installed' })]);
         const tree = await mount();
         await act(async () => state(tree).refresh());
@@ -1139,7 +1168,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
     it('keeps known catalog rows stable while a background refresh is pending', async () => {
         const pending = createDeferred<unknown>();
         let lists = 0;
-        respond = request => request.method.endsWith('.status') ? modelStatus([])
+        respond = request => isPackStatus(request) ? modelStatus([])
             : ++lists === 1 ? modelList([status(STT_PACK, { installState: 'installed' })]) : pending.promise;
         const tree = await mount();
         const known = state(tree).statuses;

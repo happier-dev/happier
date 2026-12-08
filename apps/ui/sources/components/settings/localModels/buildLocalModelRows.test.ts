@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+    BIREFNET_GENERAL_MODEL_PACK_ID,
+    BIREFNET_LITE_MODEL_PACK_ID,
+    getModelPackCatalogEntry,
+    listModelPackCatalogEntries,
+} from '@happier-dev/protocol/modelPacks/catalog';
+import { DaemonVoiceInferenceModelStatusSchema, type DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
+
+import { buildLocalModelRows } from './buildLocalModelRows';
+
+const STT_PACK = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
+const MEMORY_PACK = listModelPackCatalogEntries('transformers_onnx').find(entry => entry.task === 'feature-extraction')!.packId;
+
+function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStatus> = {}) {
+    const entry = getModelPackCatalogEntry(packId)!;
+    return DaemonVoiceInferenceModelStatusSchema.parse({
+        packId, pluginIdentity: null, kind: entry.kind, task: entry.task, model: entry.model, version: null,
+        executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily, runtimeSupported: true,
+        installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0, ...overrides,
+    });
+}
+
+describe('buildLocalModelRows', () => {
+    it('splits every task into installed and available with catalog sizes and the installed footprint', () => {
+        const groups = buildLocalModelRows({ statuses: [
+            status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),
+            status(STT_PACK, { installState: 'installed' }),
+            status(BIREFNET_GENERAL_MODEL_PACK_ID),
+            status(MEMORY_PACK),
+        ] });
+
+        expect(groups.installed.map(model => model.row.packId)).toEqual([BIREFNET_LITE_MODEL_PACK_ID, STT_PACK]);
+        expect(groups.available.map(model => model.row.packId)).toEqual(
+            expect.arrayContaining([BIREFNET_GENERAL_MODEL_PACK_ID, MEMORY_PACK]));
+        const lite = groups.installed[0]!;
+        expect(lite).toMatchObject({ task: 'background-removal', sizeBytes: 98_451_949 + 81 + 389, licenseId: 'MIT' });
+        expect(groups.available.find(model => model.row.packId === BIREFNET_GENERAL_MODEL_PACK_ID))
+            .toMatchObject({ task: 'background-removal', sizeBytes: getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!.sizeBytes });
+        expect(groups.installedBytes).toBe((getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!.sizeBytes ?? 0)
+            + (getModelPackCatalogEntry(STT_PACK)!.sizeBytes ?? 0));
+        expect(groups.available.every(model => model.row.canInstall)).toBe(true);
+    });
+
+    it('keeps a downloading pack under Available with its progress and cancel-able state', () => {
+        const groups = buildLocalModelRows({ statuses: [
+            status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installing', progress: {
+                phase: 'downloading', progress: 0.45, bytesDownloaded: 212_400_000, totalBytes: 473_498_532, message: null,
+            } }),
+        ] });
+        const general = groups.available.find(model => model.row.packId === BIREFNET_GENERAL_MODEL_PACK_ID)!;
+        expect(general.row).toMatchObject({ state: 'downloading', progress: 0.45 });
+        expect(general.downloadedBytes).toBe(212_400_000);
+        expect(groups.installed).toEqual([]);
+    });
+
+    it('keeps last-known rows in place while the Machine cannot answer, with every operation withdrawn', () => {
+        const groups = buildLocalModelRows({ statusUnavailable: true, statuses: [
+            status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),
+        ] });
+        expect(groups.installed.map(model => model.row.packId)).toEqual([BIREFNET_LITE_MODEL_PACK_ID]);
+        expect(groups.operable).toBe(false);
+        expect([...groups.installed, ...groups.available].some(model => model.row.canInstall)).toBe(false);
+    });
+});

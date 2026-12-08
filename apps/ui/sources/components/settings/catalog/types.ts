@@ -61,6 +61,7 @@ export const SETTINGS_PAGE_IDS = {
     voicePrivacy: 'voicePrivacy',
     voiceAdvanced: 'voiceAdvanced',
     voiceHistory: 'voiceHistory',
+    localModels: 'localModels',
     memory: 'memory',
     search: 'search',
 

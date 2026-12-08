@@ -92,7 +92,7 @@ describe('DaemonModelPackRow', () => {
         reply = request => {
             const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
             if (catalog) return catalog;
-            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+            if (request.method.endsWith(':daemon.inference.models.install')) {
                 installs += 1;
                 model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model, installState: 'installed' });
                 return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
@@ -287,7 +287,7 @@ describe('DaemonModelPackRow', () => {
         reply = request => {
             const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
             if (catalog) return catalog;
-            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+            if (request.method.endsWith(':daemon.inference.models.install')) {
                 installs += 1;
                 model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model, installState: 'installed' });
                 return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
@@ -351,7 +351,7 @@ describe('DaemonModelPackRow', () => {
         reply = request => {
             const catalog = answerVoiceModelCatalogRpcRequest(request, [status]);
             if (catalog) return catalog;
-            if (request.method.endsWith(':daemon.voiceInference.models.install')) return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: 'internal_error' });
+            if (request.method.endsWith(':daemon.inference.models.install')) return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: false, error: 'daemon model request failed', errorCode: 'internal_error' });
             throw new Error(`Unexpected model RPC: ${request.method}`);
         };
         const { tree } = await renderScreen(<SelectedRowOwner packId={entry.packId} kind="stt_sherpa" />);
@@ -408,7 +408,7 @@ describe('DaemonModelPackRow', () => {
         reply = request => {
             const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
             if (catalog) return catalog;
-            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+            if (request.method.endsWith(':daemon.inference.models.install')) {
                 installs += 1;
                 model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model,
                     voices: [{ id: 'af_maple', title: 'Maple' }], defaultVoiceId: 'af_maple' });

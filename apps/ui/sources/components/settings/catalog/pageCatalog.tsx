@@ -261,6 +261,14 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                             { id: 'voiceHistory', titleKey: 'settingsVoice.history.title', subtitleKey: 'settingsVoice.history.entrySubtitle', route: SETTINGS_ROUTES.voiceHistory, keywordsKey: 'settingsSearchKeywords.voiceHistory', icon: ({ theme }) => <Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} /> },
                         ],
                     },
+                    {
+                        id: 'localModels',
+                        titleKey: 'localModels.title',
+                        subtitleKey: 'localModels.subtitle',
+                        route: SETTINGS_ROUTES.localModels,
+                        keywordsKey: 'localModels.searchKeywords',
+                        icon: ({ theme }) => <Icon name="cpu" size={16} color={theme.colors.text.secondary} />,
+                    },
                 ],
             },
             {

@@ -1,0 +1,91 @@
+import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
+import { getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import type { ModelPackKind, ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
+
+import {
+    buildModelCatalogRowsForKind,
+    type BuildModelCatalogRowsParams,
+    type ModelCatalogRow,
+} from '@/voice/settings/panels/modelCatalog/buildModelCatalogRows';
+
+/** One model on the Local models screen: the canonical row plus the facts this screen shows beside it. */
+export type LocalModelRow = Readonly<{
+    row: ModelCatalogRow;
+    task: ModelPackTask;
+    /** Catalog download bytes, or null while the catalog has not published them. */
+    sizeBytes: number | null;
+    /** Bytes received so far while downloading, when the daemon reports them. */
+    downloadedBytes: number | null;
+    licenseId: string | null;
+}>;
+
+export type LocalModelGroups = Readonly<{
+    installed: readonly LocalModelRow[];
+    available: readonly LocalModelRow[];
+    /** Sum of the installed packs' catalog sizes. */
+    installedBytes: number;
+    /** False while the target cannot answer: last-known rows stay, every operation is withdrawn. */
+    operable: boolean;
+}>;
+
+/** Screen order follows what people reach for: images, speech in, speech out, then search. */
+const TASK_ORDER: readonly ModelPackTask[] = [
+    'background-removal', 'automatic-speech-recognition', 'text-to-speech', 'feature-extraction',
+];
+const KINDS: readonly ModelPackKind[] = ['transformers_onnx', 'stt_sherpa', 'tts_sherpa'];
+const TASK_BY_KIND: Readonly<Record<Exclude<ModelPackKind, 'transformers_onnx'>, ModelPackTask>> = {
+    stt_sherpa: 'automatic-speech-recognition',
+    tts_sherpa: 'text-to-speech',
+};
+
+function readTask(row: ModelCatalogRow, status: DaemonVoiceInferenceModelStatus | undefined): ModelPackTask | null {
+    const declared = getModelPackCatalogEntry(row.packId)?.task ?? status?.task;
+    if (declared) return declared;
+    return row.kind === 'transformers_onnx' ? null : TASK_BY_KIND[row.kind];
+}
+
+/**
+ * Every local model on one target, grouped by the daemon's on-disk fact. Eligibility,
+ * progress and consent come from the canonical catalog row owner; this projection only
+ * adds the task, catalog size and licence the screen shows and decides the grouping.
+ */
+export function buildLocalModelRows(params: Readonly<{
+    statuses: readonly DaemonVoiceInferenceModelStatus[];
+    statusUnavailable?: boolean;
+    actionError?: BuildModelCatalogRowsParams['actionError'];
+}>): LocalModelGroups {
+    const statusByPackId = new Map(params.statuses.map(status => [resolveCanonicalModelPackId(status.packId), status]));
+    const statusUnavailable = params.statusUnavailable === true;
+    const installed: LocalModelRow[] = [];
+    const available: LocalModelRow[] = [];
+    let installedBytes = 0;
+    for (const kind of KINDS) {
+        for (const row of buildModelCatalogRowsForKind(kind, statusByPackId, null, statusUnavailable, params.actionError)) {
+            const status = statusByPackId.get(row.packId);
+            const task = readTask(row, status);
+            if (!task) continue;
+            const entry = getModelPackCatalogEntry(row.packId);
+            const license = entry && 'license' in entry ? entry.license : null;
+            const model: LocalModelRow = {
+                row, task,
+                sizeBytes: entry?.sizeBytes ?? null,
+                downloadedBytes: row.state === 'downloading' ? status?.progress?.bytesDownloaded ?? null : null,
+                licenseId: license?.id ?? null,
+            };
+            if (status?.installState === 'installed') {
+                installed.push(model);
+                installedBytes += model.sizeBytes ?? 0;
+            } else if (status && row.state !== 'unsupported') {
+                // Only packs this target reported and can fetch; unpublished ones are not an offer.
+                available.push(model);
+            }
+        }
+    }
+    const byTask = (left: LocalModelRow, right: LocalModelRow) => TASK_ORDER.indexOf(left.task) - TASK_ORDER.indexOf(right.task);
+    return {
+        installed: installed.sort(byTask),
+        available: available.sort(byTask),
+        installedBytes,
+        operable: !statusUnavailable,
+    };
+}

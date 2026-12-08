@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -26195,6 +26196,7 @@ const enSessionRowLayout = {
 
 export const en: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
+    localModels: localModelsTranslations['en'],
     sessionRowLayout: enSessionRowLayout,
     keepOrLetGo: enKeepOrLetGo,
     transcriptExport: enTranscriptExport,
@@ -27485,6 +27487,7 @@ type EnglishNamespaces32 = TranslationOverlay<
 
 export type TranslationsEn = EnglishNamespaces32 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
+  localModels: typeof localModelsTranslations.en;
 }> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal

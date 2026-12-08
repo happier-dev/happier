@@ -286,6 +286,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'voice/privacy', titleKey: 'settingsVoice.intents.privacy.title' },
     { name: 'voice/advanced', titleKey: 'settingsVoice.intents.advanced.title' },
     { name: 'voice/history', titleKey: 'settingsVoice.history.title' },
+    { name: 'local-models', titleKey: 'localModels.title' },
 ] as const;
 
 /** Every registered settings route name, with its navigator prefix (`prompts/skills/[id]/files/edit`). */

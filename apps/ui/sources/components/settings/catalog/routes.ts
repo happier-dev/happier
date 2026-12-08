@@ -65,6 +65,7 @@ export const SETTINGS_ROUTES = {
     voicePrivacy: '/settings/voice/privacy',
     voiceAdvanced: '/settings/voice/advanced',
     voiceHistory: '/settings/voice/history',
+    localModels: '/settings/local-models',
     memory: '/settings/memory',
     search: '/settings/search',
     session: '/settings/session',

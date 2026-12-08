@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1440,6 +1441,7 @@ function plural({
  */
 export const it: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['it'],
+    localModels: localModelsTranslations['it'],
     sessionRowLayout: {
         title: "Personalizza righe",
         description: "Scegli cosa mostra ogni riga di sessione e dove. Vale su tutti i dispositivi.",

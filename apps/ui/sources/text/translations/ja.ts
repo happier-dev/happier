@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1425,6 +1426,7 @@ const settingsSessionHandoffTranslationExtensions = {
 
 export const ja: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ja'],
+    localModels: localModelsTranslations['ja'],
     sessionRowLayout: {
         title: "行をカスタマイズ",
         description: "各セッション行に何をどこに表示するかを選びます。すべてのデバイスに適用されます。",

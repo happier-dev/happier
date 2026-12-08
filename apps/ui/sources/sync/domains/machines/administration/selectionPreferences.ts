@@ -68,6 +68,8 @@ export const MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 = Object.freeze({
     externalSessions: 'externalSessions.settings',
     connectedAccounts: 'connectedAccounts.settings',
     memory: 'memory.settings',
+    /** The Machine whose model packs Local models shows; never Voice's execution Machine. */
+    localModels: 'localModels.settings',
     pets: 'pets.settings',
     providers: 'providers.settings',
     actions: 'actions.settings',

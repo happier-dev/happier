@@ -1,0 +1,171 @@
+import * as React from 'react';
+import { act, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import {
+    BIREFNET_GENERAL_MODEL_PACK_ID,
+    BIREFNET_LITE_MODEL_PACK_ID,
+    getModelPackCatalogEntry,
+} from '@happier-dev/protocol/modelPacks/catalog';
+import {
+    DaemonVoiceInferenceModelStatusSchema,
+    DaemonVoiceInferenceModelsInstallResponseSchema,
+    type DaemonVoiceInferenceModelStatus,
+} from '@happier-dev/protocol/daemon/voiceInference';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { answerVoiceModelCatalogRpcRequest } from '@/dev/testkit/harness/voiceModelCatalogRpcBoundary';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+
+vi.mock('socket.io-client', async (importOriginal) => (
+    await import('@/dev/testkit/harness/serverAccountConnectionHarness')
+).createSocketIoClientBoundary(importOriginal));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
+
+const account = createProviderSettingsAccountHarness();
+let respond: Parameters<typeof installSessionActionRpcBoundary>[0];
+const installSignals: AbortSignal[] = [];
+const requests = installSessionActionRpcBoundary((request, context) => {
+    if (request.method.endsWith('.install')) installSignals.push(context.signal);
+    return respond(request, context);
+});
+const { LocalModelsSettingsView } = await import('./LocalModelsSettingsView');
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+const { storage } = await import('@/sync/domains/state/storage');
+const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+
+const serverIdentityId = 'srv_local_models';
+const catalogReads = () => requests.filter(request => /\.models\.(list|status)$/.test(request.method));
+const settle = () => flushHookEffects({ cycles: 20, turns: 5 });
+
+function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStatus> = {}) {
+    const entry = getModelPackCatalogEntry(packId)!;
+    return DaemonVoiceInferenceModelStatusSchema.parse({
+        packId, pluginIdentity: null, kind: entry.kind, task: entry.task, model: entry.model, version: null,
+        executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily, runtimeSupported: true,
+        installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0, ...overrides,
+    });
+}
+
+function reply(models: readonly DaemonVoiceInferenceModelStatus[], install?: Promise<unknown>) {
+    respond = async (request, context) => {
+        if (request.method.endsWith('.models.status') && request.params && typeof request.params === 'object'
+            && 'waitForInstallChange' in request.params) {
+            return await new Promise((_resolve, reject) => {
+                context.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            });
+        }
+        const catalog = answerVoiceModelCatalogRpcRequest(request, models);
+        if (catalog) return catalog;
+        if (request.method.endsWith('.install') && install) return install;
+        throw new Error(`Unexpected model RPC: ${request.method}`);
+    };
+}
+
+async function restore(machineB: Readonly<{ online: boolean }> = { online: true }) {
+    const scope = await account.restore({
+        serverIdentityId,
+        settings: { experiments: true, featureToggles: { 'voice.daemonInference': true },
+            voice: { executionMachine: { mode: 'fixed', machineId: 'machine-a' } } },
+        machines: [
+            createMachineFixture({ id: 'machine-a', activeAt: Date.now() }),
+            createMachineFixture({ id: 'machine-b', active: machineB.online, activeAt: machineB.online ? Date.now() : 1 }),
+        ],
+        features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
+    });
+    for (const machineId of ['machine-a', 'machine-b']) {
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId });
+        account.home.answer(scope.serverId, `/v1/machines/${machineId}`, { body: { machine } });
+    }
+    return scope;
+}
+
+const byTestId = (tree: ReactTestRenderer, testID: string) => tree.root.findAll(node => node.props.testID === testID);
+async function mount() {
+    const { tree } = await renderScreen(<LocalModelsSettingsView />);
+    await settle();
+    return tree;
+}
+
+describe('LocalModelsSettingsView', () => {
+    beforeEach(() => { requests.length = 0; installSignals.length = 0; reply([]); });
+    afterEach(async () => { clearMachineRequestReachabilityForTest(); await account.reset(); vi.restoreAllMocks(); });
+
+    it('asks for a Machine and reads nothing until one is chosen', async () => {
+        await restore();
+        const tree = await mount();
+        expect(byTestId(tree, 'local-models-choose-machine').length).toBeGreaterThan(0);
+        expect(catalogReads()).toEqual([]);
+    });
+
+    it('opens the chosen Machine with one batched read: installed with its footprint, then what can be downloaded', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }), status(BIREFNET_GENERAL_MODEL_PACK_ID)]);
+        const tree = await mount();
+
+        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`).length).toBeGreaterThan(0);
+        expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
+    });
+
+    it('downloads on the chosen Machine, shows its progress, and cancels that download', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const install = createDeferred<unknown>();
+        reply([status(BIREFNET_GENERAL_MODEL_PACK_ID)], install.promise);
+        const tree = await mount();
+
+        const download = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`)[0]!;
+        await act(async () => { download.props.onPress(); });
+        await settle();
+        expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
+            .toEqual(['machine-b:daemon.inference.models.install']);
+        const cancel = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-cancel`)[0]!;
+        await act(async () => { cancel.props.onPress(); });
+        await settle();
+        expect(installSignals[0]!.aborted).toBe(true);
+        install.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true,
+            model: status(BIREFNET_GENERAL_MODEL_PACK_ID, { installState: 'installed' }) }));
+        await settle();
+    });
+
+    it('says once when the Machine’s models cannot be read and retries the same batched read', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        respond = async () => { throw new Error('daemon did not answer'); };
+        const tree = await mount();
+        expect(byTestId(tree, 'local-models-read-failure').length).toBeGreaterThan(0);
+
+        reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
+        await act(async () => { byTestId(tree, 'local-models-retry')[0]!.props.onPress(); });
+        await settle();
+        expect(byTestId(tree, 'local-models-read-failure')).toEqual([]);
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
+        expect(catalogReads().map(request => request.method)).toEqual([
+            'machine-b:daemon.inference.models.status', 'machine-b:daemon.inference.models.status',
+        ]);
+    });
+
+    it('keeps an away Machine’s last-known rows, withdraws every operation and offers another Machine', async () => {
+        const scope = await restore();
+        await account.selectMachine(scope.serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        reply([status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' })]);
+        const tree = await mount();
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
+        const reads = catalogReads().length;
+
+        // The reachability owner's own record of a request the Machine did not answer.
+        await act(async () => recordMachineRequestFailed({ serverId: scope.serverId, accountId: scope.accountId, machineId: 'machine-b' }));
+        await settle();
+
+        expect(byTestId(tree, 'local-models-offline').length).toBeGreaterThan(0);
+        expect(byTestId(tree, 'local-models-choose-another').length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}`).length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)).toEqual([]);
+        expect(catalogReads()).toHaveLength(reads);
+    });
+});
