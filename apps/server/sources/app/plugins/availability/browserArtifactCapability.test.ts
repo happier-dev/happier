@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeBase64 } from "privacy-kit";
+import { initEncrypt } from "@/modules/encrypt";
 import {
     deriveGeneratedHostedWebAssetPolicyV1,
     type PluginUiArtifactDigestV1,
@@ -59,6 +60,43 @@ const config = {
 };
 
 describe("browser Artifact capability", () => {
+    it("seals new capabilities with the active storage key and opens previous and legacy capabilities", async () => {
+        const policy = deriveGeneratedHostedWebAssetPolicyV1(graph);
+        if (!policy) throw new Error("Expected derived browser Artifact policy");
+        const mint = () => mintBrowserArtifactCapability({
+            config,
+            nowMs: 1_800_000_000_000,
+            claim: {
+                accountId: "account-a",
+                release: { pluginId: "com.acme.panel", version: "1.2.3" },
+                contributionId: "panel",
+                tier: "hostedWeb",
+                platform: "web",
+                artifactId: graph.artifactId,
+                artifactDigest,
+                hostedWebScope: { profile: policy.profile, assetRootId: policy.assetRootId, entryPath: policy.entryPath },
+            },
+        })!.capability;
+        const verify = (capability: string) => verifyBrowserArtifactCapability({
+            capability, signingSecret: config.signingSecret, nowMs: 1_800_000_000_001,
+        });
+        const first = { id: "first", secret: "first-storage-key" };
+        const second = { id: "second", secret: "second-storage-key" };
+        try {
+            await initEncrypt(config.signingSecret);
+            const legacy = mint();
+            await initEncrypt(config.signingSecret, { active: first, previous: [] });
+            const firstToken = mint();
+            expect(firstToken).toMatch(/^hwb2\./u);
+            await initEncrypt(config.signingSecret, { active: second, previous: [first] });
+            for (const token of [legacy, firstToken, mint()]) expect(verify(token)?.accountId).toBe("account-a");
+            await initEncrypt(config.signingSecret, { active: second, previous: [] });
+            expect(verify(firstToken)).toBeNull();
+        } finally {
+            await initEncrypt(config.signingSecret);
+        }
+    });
+
     it("keeps a valid Account identity sentinel opaque in the bearer", () => {
         const policy = deriveGeneratedHostedWebAssetPolicyV1(graph);
         if (!policy) throw new Error("Expected derived browser Artifact policy");

@@ -33,6 +33,10 @@ export function readSealedKeyId(encrypted: Uint8Array<ArrayBuffer>): string | nu
     return sealedPayload(encrypted)?.id ?? null;
 }
 
+export function hasActiveServerSealingKey(): boolean {
+    return activeKey !== null;
+}
+
 export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!, sealingKeys?: SealingKeys) {
     const raw = sealingKeys ?? (process.env.HAPPIER_SERVER_STORAGE_KEYRING
         ? JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown : undefined);

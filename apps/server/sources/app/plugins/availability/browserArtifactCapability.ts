@@ -12,6 +12,8 @@ import {
     resolveConfiguredPublicServerUrl,
     resolveEffectiveWebappUrl,
 } from "@/app/serverUrls/effectiveServerUrls";
+import { decryptString, encryptString, hasActiveServerSealingKey, readSealedKeyId } from "@/modules/encrypt";
+import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 
 /**
  * A full local day covers a normal long-lived hosted surface that defers route
@@ -22,6 +24,8 @@ import {
  */
 export const BROWSER_ARTIFACT_CAPABILITY_TTL_MS = 24 * 60 * 60_000;
 const BROWSER_ARTIFACT_CAPABILITY_PREFIX = "hwb1";
+const BROWSER_ARTIFACT_SEALED_CAPABILITY_PREFIX = "hwb2";
+const BROWSER_ARTIFACT_SEALING_PATH = ["plugin-ui-artifact-browser", "v2"];
 const BROWSER_ARTIFACT_CAPABILITY_AUDIENCE = "happier.plugin-ui-artifact-browser";
 const BROWSER_ARTIFACT_CAPABILITY_DOMAIN = "happier.plugin-ui-artifact-browser.v1\u0000";
 const BROWSER_ARTIFACT_CAPABILITY_ENCRYPTION_KEY_DOMAIN =
@@ -122,9 +126,8 @@ function readConfiguredPublicServerOrigin(env: NodeJS.ProcessEnv): string | null
  * separately deployed or base-path web app remains the exact audience. The
  * Artifact origin must remain distinct from both that web app and the
  * configured public API, even when those are separately deployed.
- * Using the incumbent server master secret makes a stateless capability valid
- * across replicas/restarts without adding a token table, revocation registry,
- * or per-frame secret lifecycle.
+ * The legacy secret keeps previously issued browser capabilities usable
+ * across replicas while their normal expiry window runs out.
  */
 export function resolveBrowserArtifactCapabilityConfig(
     env: NodeJS.ProcessEnv = process.env,
@@ -132,7 +135,7 @@ export function resolveBrowserArtifactCapabilityConfig(
     const artifactOrigin = readExactHttpsOrigin(env.HAPPIER_PLUGIN_UI_ARTIFACT_BROWSER_ORIGIN);
     const embeddingOrigin = readEffectiveWebappOrigin(env);
     const publicServerOrigin = readConfiguredPublicServerOrigin(env);
-    const signingSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
+    const signingSecret = readLegacyServerMasterSecret(env);
     if (
         !artifactOrigin
         || !embeddingOrigin
@@ -256,11 +259,10 @@ export function mintBrowserArtifactCapability(input: Readonly<{
     });
     if (!claim.success) return null;
 
-    const payload = sealPayload(
-        Buffer.from(JSON.stringify(claim.data), "utf8"),
-        input.config.signingSecret,
-    );
-    const capability = `${BROWSER_ARTIFACT_CAPABILITY_PREFIX}.${payload}`;
+    const serialized = JSON.stringify(claim.data);
+    const capability = hasActiveServerSealingKey()
+        ? `${BROWSER_ARTIFACT_SEALED_CAPABILITY_PREFIX}.${encodeCanonicalBase64Url(encryptString(BROWSER_ARTIFACT_SEALING_PATH, serialized))}`
+        : `${BROWSER_ARTIFACT_CAPABILITY_PREFIX}.${sealPayload(Buffer.from(serialized, "utf8"), input.config.signingSecret)}`;
     if (capability.length > MAX_BROWSER_ARTIFACT_CAPABILITY_LENGTH) return null;
     return Object.freeze({ capability, expiresAt: claim.data.expiresAt });
 }
@@ -272,18 +274,22 @@ export function verifyBrowserArtifactCapability(input: Readonly<{
 }>): BrowserArtifactCapabilityClaimsV1 | null {
     if (input.capability.length > MAX_BROWSER_ARTIFACT_CAPABILITY_LENGTH) return null;
     const [prefix, encodedPayload, ...rest] = input.capability.split(".");
-    if (
-        prefix !== BROWSER_ARTIFACT_CAPABILITY_PREFIX
-        || !encodedPayload
-        || rest.length > 0
-    ) {
-        return null;
-    }
-    const payload = openPayload(encodedPayload, input.signingSecret);
-    if (!payload) return null;
+    if (!encodedPayload || rest.length > 0) return null;
     let raw: unknown;
     try {
-        raw = JSON.parse(payload.toString("utf8"));
+        if (prefix === BROWSER_ARTIFACT_SEALED_CAPABILITY_PREFIX) {
+            const decoded = decodeCanonicalBase64Url(encodedPayload);
+            if (!decoded) return null;
+            const sealed = new Uint8Array(decoded);
+            if (!readSealedKeyId(sealed)) return null;
+            raw = JSON.parse(decryptString(BROWSER_ARTIFACT_SEALING_PATH, sealed));
+        } else if (prefix === BROWSER_ARTIFACT_CAPABILITY_PREFIX) {
+            const payload = openPayload(encodedPayload, input.signingSecret);
+            if (!payload) return null;
+            raw = JSON.parse(payload.toString("utf8"));
+        } else {
+            return null;
+        }
     } catch {
         return null;
     }
