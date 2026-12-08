@@ -357,8 +357,17 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
 }
 
 function frozenCandidate(git, candidate) {
-  const [base, tree] = git(['rev-parse', `${candidate}^`, `${candidate}^{tree}`]).trim().split('\n');
-  return { base, tree };
+  const [tree, parentLine] = git(['show', '-s', '--no-notes', '--no-show-signature', '--format=%T%n%P', candidate]).trim().split('\n');
+  if (!parentLine) throw new Error('a frozen candidate needs a first parent');
+  const parents = parentLine.split(' ');
+  return { base: parents[0], tree, parents };
+}
+
+function movedMergePreparation(packet, head, timing = {}) {
+  if (packet?.parents?.length > 1 && head !== packet.base) {
+    return { head, timing, gate: { verdict: 'refused', check: 'merge_base_moved', notes: [],
+      findings: [`The frozen merge has first parent ${packet.base}; HEAD is ${head}.`] } };
+  }
 }
 
 function proofMatches(git, { head, tree }, proof) {
@@ -492,6 +501,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
   if (shortage) await holdCapacityTicket(shortage);
   if (dependencyInputs) {
     const head = git(['rev-parse', '--verify', ref]).trim();
+    if (movedMergePreparation(packet, head)) return;
     try {
       const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
       if (await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
@@ -515,6 +525,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
   }
   for (;;) {
     const head = git(['rev-parse', '--verify', ref]).trim();
+    if (movedMergePreparation(packet, head)) return;
     let exact;
     try {
       exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
@@ -579,6 +590,8 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
     return tree;
   };
   const head = (freshnessRepair ?? compileRestoration)?.head ?? git(['rev-parse', '--verify', ref]).trim();
+  const movedMerge = movedMergePreparation(packet, head);
+  if (movedMerge) return movedMerge;
   const headTree = treeOf(head);
   const isAncestor = rev => {
     try { git(['merge-base', '--is-ancestor', rev, head]); return true; }
@@ -626,9 +639,12 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
       else reportDisjointInputs?.(row);
     } catch (error) { failure ??= error; }
   };
+  let movedWhileRouted;
   const current = () => {
     const next = git(['rev-parse', '--verify', ref]).trim();
     if (next === head) return head;
+    movedWhileRouted = movedMergePreparation(packet, next);
+    if (movedWhileRouted) return next;
     // Keep an exact verdict usable across a disjoint move. A relevant move
     // cancels the existing SSH turn, and the writer rechecks on the new base.
     const intervening = commitChangedPaths({ repo, base: head, tree: next });
@@ -640,7 +656,7 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
   const packetPaths = packet && commitChangedPaths({ repo, ...packet });
   const result = await workerCommitPreparation({ repo, trees, request, onStdoutLine, toolingTree: headTree,
     staleAgainst: freshnessRepair || compileRestoration ? undefined : { head, ref, current } });
-  if (result.stale) return { head, timing: {}, unavailable: 'prepared HEAD moved during nl3 admission' };
+  if (result.stale) return movedWhileRouted ?? { head, timing: {}, unavailable: 'prepared HEAD moved during nl3 admission' };
   if (result.failure?.code === WORKER_PREPARATION_STALLED) {
     return { head, timing: {}, unavailable: result.failure.message, preparationUnavailable: true };
   }
@@ -798,6 +814,8 @@ async function preparePacket({ repo, ref, head: requestedHead, packet, message, 
   const git = gitIn(repo);
   const head = requestedHead ?? git(['rev-parse', '--verify', ref]).trim();
   const timing = { admissionWaitMs: Math.max(0, started - submitted), applyMs: 0, recheckMs: 0 };
+  const movedMerge = movedMergePreparation(packet, head, timing);
+  if (movedMerge) return movedMerge;
   try {
     if (previous) {
       const refreshed = await refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous, timing,
@@ -982,7 +1000,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   const hasPreparationWindow = process.platform === 'linux' && process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
     && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
   const packetPaths = commitChangedPaths({ repo, ...packet });
-  const generatedOutputs = packetPaths.map(({ path }) => path).filter(isCommitRegenerableOutput);
+  // A merge must publish its frozen tree. The usual freshness checks still run.
+  const generatedOutputs = packet.parents?.length > 1 ? [] : packetPaths.map(({ path }) => path).filter(isCommitRegenerableOutput);
   const maxSpeculativePreparations = hasPreparationWindow
     ? Math.max(1, Math.floor(availableParallelism() / HEAVYWEIGHT_COMMAND_RESOURCES[gateClass].cpuCores))
     : undefined;
@@ -1067,6 +1086,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     };
     const refresh = async (previous, head, { lockHeld = true, beforeLock = false, fastOnly = false,
       confirmWorkingSources = false } = {}) => {
+      const movedMerge = movedMergePreparation(packet, head);
+      if (movedMerge) return movedMerge;
       if (!lockHeld) return await plan({ previous, offQueue: true });
       if (confirmWorkingSources) {
         const started = performance.now();
@@ -1147,6 +1168,9 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   if (result.priorityExpired) {
     console.error('commit gate: HEAD repair priority expired on the current publication parent; resuming ordinary publication');
     result = await land();
+  }
+  if (result.gate?.check === 'merge_base_moved') {
+    result.gate.findings.push(`Rebuild the merge on this HEAD and resubmit at arrival ${arrival}.`);
   }
   if (!dry && result.commit && result.inheritedManifestDrift?.length) {
     const ledger = defaultCommitTreeLedger(repo);
@@ -1255,8 +1279,11 @@ async function finalizeFrozenAttempt({ repo, candidate, ref, arrival, label, rep
   try {
     return await finalizeGatedCommit({
       repo, ref, label, packet, candidate, dry, writerReload, replayScratchRoot, message, assessRestoration,
-      createCommit: exact => exact.base === packet.base && exact.tree === packet.tree ? candidate
-        : git(['commit-tree', ...(sign ? ['-S'] : []), exact.tree, '-p', exact.base, '-F', '-'], { input: exact.message ?? message }).trim(),
+      createCommit: exact => {
+        if (exact.base === packet.base && exact.tree === packet.tree) return candidate;
+        if (packet.parents.length > 1) throw new Error('the prepared merge differs from the frozen candidate');
+        return git(['commit-tree', ...(sign ? ['-S'] : []), exact.tree, '-p', exact.base, '-F', '-'], { input: exact.message ?? message }).trim();
+      },
     });
   } catch (error) {
     // Off-queue preparation can notice the update before it owns a ticket.

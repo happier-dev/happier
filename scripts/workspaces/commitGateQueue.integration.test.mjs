@@ -672,6 +672,73 @@ test('a queued writer uses the current gate admission at its publication turn',
     assert.deepEqual(upgrades.map(entry => ({ candidate: entry.candidate, arrival: entry.arrival })), [{ candidate, arrival }]);
   });
 
+for (const scenario of ['unchanged', 'moved before preparation', 'moved after preparation']) {
+  test('frozen merge candidate: ' + scenario, { skip: !hasFlock, timeout: 20_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const base = git('rev-parse', 'HEAD');
+    const ref = git('symbolic-ref', 'HEAD');
+    const arrival = Date.now() - 10_000;
+    await writeFile(join(repo, 'incoming.txt'), 'from the second parent\n');
+    git('add', '--', 'incoming.txt');
+    const mergeTree = git('write-tree');
+    const secondParent = git('commit-tree', mergeTree, '-p', base, '-m', 'origin change');
+    const subject = 'merge: reconcile origin';
+    const candidate = git('commit-tree', mergeTree, '-p', base, '-p', secondParent, '-m', subject);
+    const patch = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    await writeFile(patch, git('diff', '--binary', base, mergeTree) + '\n');
+    await writeFile(message, subject + '\n');
+    git('read-tree', base);
+
+    let predecessor;
+    let release;
+    if (scenario === 'moved before preparation') {
+      await start(arrival - 1);
+    } else if (scenario === 'moved after preparation') {
+      const queued = Promise.withResolvers();
+      release = Promise.withResolvers();
+      predecessor = start(arrival - 1, () => {
+        queued.resolve();
+        return release.promise;
+      });
+      t.after(async () => { release.resolve(); await predecessor; });
+      await queued.promise;
+    }
+    const writer = spawn(process.execPath, [gate, '--ref=' + ref, '--candidate=' + candidate, '--packet=' + patch, '--message=' + message], {
+      cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival), P03_CP_PREPARE_OFF_QUEUE: 'false' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const closed = once(writer, 'close');
+    t.after(async () => {
+      if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+      await closed;
+    });
+    const prepared = Promise.withResolvers();
+    let stderr = '';
+    writer.stderr.setEncoding('utf8').on('data', chunk => {
+      stderr += chunk;
+      if (stderr.includes('generated output freshness:')) prepared.resolve(true);
+    });
+    if (predecessor) {
+      assert.equal(await Promise.race([prepared.promise, closed.then(() => false)]), true, stderr);
+      release.resolve();
+      await predecessor;
+    }
+    const [status] = await closed;
+    if (scenario === 'unchanged') {
+      assert.equal(status, 0, stderr);
+      assert.equal(git('rev-parse', 'HEAD'), candidate);
+      assert.equal(git('show', '-s', '--format=%P', 'HEAD'), base + ' ' + secondParent);
+    } else {
+      assert.equal(status, COMMIT_GATE_EXIT.refused, stderr);
+      assert.match(stderr, /merge_base_moved/u);
+      assert.match(stderr, new RegExp('arrival ' + arrival));
+      assert.equal(git('show', '-s', '--format=%s', 'HEAD'), 'writer ' + (arrival - 1));
+      assert.equal(git('rev-list', '--count', base + '..HEAD'), '1');
+    }
+  });
+}
+
 for (const scenario of ['verified repair', 'new diagnostic', 'invalid syntax', 'missing trailer']) {
   test(`Restores-HEAD publication: ${scenario}`, { skip: !hasFlock, timeout: 20_000 }, async t => {
     const { repo, git } = await writerFixture(t);

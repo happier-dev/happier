@@ -480,12 +480,20 @@ test('a follow-up removal leaves another lane’s checkout bytes untouched', asy
   assert.deepEqual(result.hunks, [{ oldLine: 2, oldCount: 1, newLine: 1, newCount: 0 }]);
 });
 
-test('refuses stale paths before staging and names the landed hunk they would remove', async t => {
+for (const merge of [false, true]) test('refuses stale paths before staging after ' + (merge ? 'a merge' : 'an ordinary landing'), async t => {
   const f = fixture(t);
   const laneBase = f.git('rev-parse', 'HEAD').trim();
   f.write('changed', 'base\nlanded by another lane\n');
   f.git('add', '--', 'changed');
-  f.git('commit', '-qm', 'test: land shared hunk');
+  if (merge) {
+    const tree = f.git('write-tree').trim();
+    const incoming = f.git('commit-tree', tree, '-p', laneBase, '-m', 'origin change').trim();
+    const landed = f.git('commit-tree', tree, '-p', laneBase, '-p', incoming, '-m', 'merge origin').trim();
+    f.git('update-ref', 'HEAD', landed, laneBase);
+    assert.equal(f.git('show', '-s', '--format=%P', 'HEAD').trim(), laneBase + ' ' + incoming);
+  } else {
+    f.git('commit', '-qm', 'test: land shared hunk');
+  }
   const head = f.git('rev-parse', 'HEAD').trim();
   f.write('changed', 'my own edit to the base\n');
 
@@ -633,7 +641,8 @@ test('replays onto a competing commit and lands without rejoining the commit loc
   assert.deepEqual(acquisitions, [base]);
 });
 
-test('the private-index writer refuses an unnamed post-base line removal', { skip: !hasFlock }, t => {
+for (const merge of [false, true]) test('the private-index writer refuses an unnamed post-base line removal after ' +
+  (merge ? 'a merge' : 'an ordinary landing'), { skip: !hasFlock }, t => {
   const f = fixture(t);
   const field = '  workspaceWrites: z.optional(z.enum(["allow", "deny"])),';
   const context = 'attribution\npermissions\nconstraints\n' + field + '\nsession\ncreation\ndefaults\n';
@@ -643,7 +652,11 @@ test('the private-index writer refuses an unnamed post-base line removal', { ski
   const base = f.git('rev-parse', 'HEAD').trim();
   f.write('changed', 'new marker\n' + context + 'new requester\nbase marker\n' + context + 'original requester\n');
   f.git('add', '--', 'changed');
-  const winner = f.git('commit-tree', f.git('write-tree').trim(), '-p', base, '-m', 'test: add requester').trim();
+  const tree = f.git('write-tree').trim();
+  const incoming = f.git('commit-tree', tree, '-p', base, '-m', 'test: add requester').trim();
+  const winner = merge
+    ? f.git('commit-tree', tree, '-p', base, '-p', incoming, '-m', 'test: merge requester').trim()
+    : incoming;
   f.git('read-tree', base);
   f.write('changed', 'base marker\n' + context.replace(field + '\n', '') + 'original requester\n');
 
