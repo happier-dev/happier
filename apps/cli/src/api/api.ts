@@ -1,4 +1,5 @@
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
@@ -1291,7 +1292,7 @@ export class ApiClient {
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
     try {
       return await prepareMachineContentKeyV1({ machineId,
-        custodianAccountId, targetMode: accountMode, material: this.credential.encryption,
+        custodianAccountId, targetMode: accountMode, material: resolveCliAccountScopedCryptoMaterial(this.credential),
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
         open: raw => this.decodePublishedMachine(machineId, raw, accountMode),

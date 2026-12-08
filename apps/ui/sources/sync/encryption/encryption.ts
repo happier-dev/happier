@@ -976,34 +976,41 @@ export class Encryption {
             return value;
         };
         const targetMode = await params.readAccountMode();
-        const material = this.accountScopedCryptoMaterial;
-        if (!material) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-        return await prepareMachineContentKeyV1<Opened>({ ...params, targetMode, material,
-            ...(material.type === 'dataKey' ? { dataKeyPublicKey: this.contentDataKey } : {}), randomBytes: getRandomBytes,
-            open: async row => {
-                const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey,
-                    { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;
-                const resolution = resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
-                    expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? targetMode, viewerAccountId: params.custodianAccountId });
-                if (resolution.status === 'unavailable') throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-                if (resolution.status === 'plain') {
-                    try {
-                        admitMachineRowPlainMode({ access: row.access, viewerAccountId: params.custodianAccountId, custody: params.accountE2eeCustody });
-                    } catch {
-                        throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+        const accountMaterial = this.accountScopedCryptoMaterial;
+        if (!accountMaterial) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+        // The shared producer seals a current-format owner proposal from the admitted content root.
+        const contentRoot = this.deriveFromContentRoot(root => root.slice(), await this.readRotatedContentRoot());
+        const material = contentRoot ? { ...accountMaterial, contentRoot } : accountMaterial;
+        try {
+            return await prepareMachineContentKeyV1<Opened>({ ...params, targetMode, material,
+                ...(material.type === 'dataKey' ? { dataKeyPublicKey: this.contentDataKey } : {}), randomBytes: getRandomBytes,
+                open: async row => {
+                    const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey,
+                        { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;
+                    const resolution = resolvePublishedMachineDataEncryptionKeyV1({ machine: row, openedDataEncryptionKey: openedKey,
+                        expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? targetMode, viewerAccountId: params.custodianAccountId });
+                    if (resolution.status === 'unavailable') throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                    if (resolution.status === 'plain') {
+                        try {
+                            admitMachineRowPlainMode({ access: row.access, viewerAccountId: params.custodianAccountId, custody: params.accountE2eeCustody });
+                        } catch {
+                            throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                        }
                     }
-                }
-                const opened: Opened = resolution.status === 'plain' ? { row, encryptionMode: 'plain' }
-                    : { row, encryptionMode: 'e2ee', encryptionKey: resolution.status === 'e2ee' ? resolution.dataKey
-                        : material.type === 'dataKey' ? material.machineKey : material.secret,
-                        ...(resolution.status === 'legacy' ? { legacy: true } : {}) };
-                if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
-                    || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-                return opened;
-            },
-            decodeStored,
-            encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
-        });
+                    const opened: Opened = resolution.status === 'plain' ? { row, encryptionMode: 'plain' }
+                        : { row, encryptionMode: 'e2ee', encryptionKey: resolution.status === 'e2ee' ? resolution.dataKey
+                            : material.type === 'dataKey' ? material.machineKey : material.secret,
+                            ...(resolution.status === 'legacy' ? { legacy: true } : {}) };
+                    if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
+                        || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+                    return opened;
+                },
+                decodeStored,
+                encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
+            });
+        } finally {
+            contentRoot?.fill(0);
+        }
     }
 
     /**

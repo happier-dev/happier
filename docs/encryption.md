@@ -5951,7 +5951,10 @@ without an installation key requires re-pairing.
   daemon state or envelope through registration. Plain registration remains keyless.
 - CLI `ApiClient.prepareMachineContentKey` and UI `Encryption.prepareMachineContentKey`
   consume the same Protocol `prepareMachineContentKeyV1` owner lifecycle and
-  `createMachineDataEncryptionKeyV1` resource-key producer. They prepare historical owner content through
+  `createMachineDataEncryptionKeyV1` resource-key producer. With the protected writers active
+  the proposal is SELF under the caller's admitted Account content root (CLI:
+  `resolveCliAccountScopedCryptoMaterial`; UI: the rotated or paired root); without
+  a root it fails with `encryption_material_unavailable` instead of sealing LEGACY. They prepare historical owner content through
   `POST /v1/machines/:id/content-key/transition`. The transaction compares the exact
   existing owner envelope and both content revisions, then commits the matching new
   envelope and opaque metadata/state together, advancing both revisions even for

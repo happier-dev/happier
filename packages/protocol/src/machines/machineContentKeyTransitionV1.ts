@@ -7,7 +7,8 @@ import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
 import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
@@ -123,7 +124,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   custodianAccountId: string;
   /** Persisted Account mode, captured by the authenticated caller. */
   targetMode?: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  /** Content-root custody seals the current-format owner proposal once the PQ writers are on. */
+  material: AccountScopedContentCryptoMaterial | null;
   dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
@@ -164,10 +166,21 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   if (!toPlain && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
   if (!toPlain) {
-    try {
-      proposed = createMachineDataEncryptionKeyV1({ material,
-        ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}), randomBytes: params.randomBytes });
-    } catch { throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable'); }
+    const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+    const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
+      try { return create(); } catch { throw refusal(); }
+    };
+    // Once the PQ writers are on, the Home refuses a new owner wrap in the old format, so a
+    // custodian without the current content root gets the typed refusal instead of a legacy proposal.
+    const contentRoot = pqcWriterActivationEnabled ? material.contentRoot : undefined;
+    if (contentRoot) {
+      proposed = produce(() => createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: params.randomBytes }));
+    } else if (pqcWriterActivationEnabled || material.type === 'contentRoot') {
+      throw refusal();
+    } else {
+      proposed = produce(() => createMachineDataEncryptionKeyV1({ material,
+        ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}), randomBytes: params.randomBytes }));
+    }
   }
   const metadata = await params.decodeStored(machine, raw.metadata);
   const daemonState = raw.daemonState === null ? null : await params.decodeStored(machine, raw.daemonState);
