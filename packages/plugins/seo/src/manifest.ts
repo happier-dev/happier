@@ -2,11 +2,11 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { listSites, listSitesInput, readSite, removeSite, saveSite, saveSiteInput, siteInput, sites, text } from './sites.js';
+import { listSites, listSitesInput, readSite, removeMachineSite, removeSite, saveSite, saveSiteInput, siteInput, sites, text } from './sites.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { redirectSuggestionResult, seoChecksProtocol, type Finding, type KeywordMetric } from './checks.js';
 import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
-import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
+import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportPlacedSearch, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccount } from './gscAccount.js';
 import { BING_ORIGIN, BING_PURPOSE, BING_SERVICE, bingAccount } from './bing.js';
 import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
@@ -16,6 +16,8 @@ import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, rem
 import { learnDeployImpact } from './deployLearning.js';
 import { composeSeoProjectContext } from './projectContext.js';
 import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
+import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportInput, historyImportInput,
+    historyLocalInput, importHistory, moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -72,6 +74,7 @@ const actions = {
     [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: siteInput,
         confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' }, run: learnDeployImpact },
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
     [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
@@ -79,13 +82,35 @@ const actions = {
     [ids.keywordsRemove]: { ...global, dangerLevel: 'destructive' as const, title: 'Remove a keyword list', inputSchema: removeKeywordsInput,
         tool: { name: 'seo_keywords_remove' }, cli: { path: ['seo', 'keywords', 'remove'] },
         confirmation: { title: 'Remove keyword list', body: 'Remove this list from your Account.' }, run: removeKeywords },
-    [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput, run: listSites },
+    [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+        run: listSites },
     [ids.siteSave]: { ...global, title: 'Save an SEO site', dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false as const },
         confirmation: { title: 'Save SEO site', body: 'Save this site configuration to your Happier Account.' },
         inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
+    [ids.siteMove]: { ...global, title: 'Move an SEO site', dangerLevel: 'writesRemote' as const,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+        confirmation: { title: 'Move SEO site', body: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history.' },
+        cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
+        inputSchema: moveSiteInput, run: moveSite },
+    [ids.sitePlacement]: { ...safe, title: 'Read SEO site placement', inputSchema: siteInput,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+        run: readSitePlacement },
+    [ids.historyExport]: { ...safe, surfaces: ['plugin'] as const, title: 'Export local SEO history page',
+        inputSchema: historyExportInput, run: exportHistory },
+    [ids.historyImportBegin]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Begin local SEO history import',
+        inputSchema: historyLocalInput, run: beginHistoryImport },
+    [ids.historyImport]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Import local SEO history page',
+        inputSchema: historyImportInput, run: importHistory },
+    [ids.historyImportFinish]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Finish local SEO history import',
+        inputSchema: historyLocalInput, run: finishHistoryImport },
     [ids.siteRemove]: { ...global, title: 'Remove an SEO site', dangerLevel: 'destructive' as const, irreversible: true as const,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
         confirmation: { title: 'Remove SEO site', body: 'Remove this site and delete its crawl and Search Console history.' },
-        inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeSite(siteId, context) },
+        inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: Parameters<typeof removeSite>[1]) => removeSite(siteId, context) },
+    [ids.siteRemoveLocal]: { ...global, surfaces: ['plugin'] as const, title: 'Remove the site from its history Machine',
+        dangerLevel: 'writesLocal' as const, inputSchema: siteInput,
+        run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeMachineSite(siteId, context) },
     [ids.siteContext]: { ...safe, title: 'Find site product context', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { value: site } = await readSite(siteId, context, true);
@@ -166,6 +191,10 @@ const actions = {
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         run: (value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish) },
     [ids.gscReport]: { ...safe, title: 'Read Search Console report', inputSchema: gscReportInput,
+        execution: { target: 'account' as const, account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
+        run: reportPlacedSearch },
+    [ids.gscReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Search Console report', inputSchema: gscReportInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext) {
             const { db, site } = await history(value.siteId, context);
@@ -275,4 +304,6 @@ export const plugin = definePlugin({
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const activate = plugin.activate;
+export const activateAccount = (api: Parameters<typeof plugin.activateAccount>[0]) => plugin.activateAccount(api,
+    { artifactId: 'account-runtime', exportName: 'activateAccount' });
 export const { daemonDatabases, collectionMigrations } = plugin;

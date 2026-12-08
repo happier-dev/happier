@@ -1431,6 +1431,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1',
     '@happier-dev/protocol/generated/providers/agentProviderIdsV1',
     '@happier-dev/protocol/growth/actionIdsSocialPostsV1',
+    '@happier-dev/protocol/growth/growthPlacementV1',
+    '@happier-dev/protocol/growth/gscRowsV1',
     '@happier-dev/protocol/growth/socialScheduledPostActionsV1',
     '@happier-dev/protocol/growth/socialScheduledPostClientV1',
     '@happier-dev/protocol/home',

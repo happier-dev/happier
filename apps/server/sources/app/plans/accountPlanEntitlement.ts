@@ -944,6 +944,48 @@ const GROWTH_LIMIT_KEY_BY_METRIC = {
     growth_social_jobs: 'growthSocialJobsPerMonth',
 } as const satisfies Record<HostedGrowthMetric, keyof AccountLimitsV1>;
 
+export class HostedGrowthPlacementPlanError extends Error {
+    constructor(readonly code: 'growth_plan_required' | 'plan_config_unavailable' | 'account_not_found') {
+        super(code);
+        this.name = 'HostedGrowthPlacementPlanError';
+    }
+}
+
+/** Placement uploads retained history without spending a scheduled-job allowance. */
+export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv): Promise<void> {
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, new Date(), { includeVoiceBilling: false });
+    if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
+    if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
+        && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
+        throw new HostedGrowthPlacementPlanError('growth_plan_required');
+    }
+}
+
+async function readGrowthUsageOwnerInTx(tx: Tx, accountId: string, teamId: string | null | undefined,
+    metric: HostedGrowthMetric, env: NodeJS.ProcessEnv, now: Date) {
+    if (teamId) {
+        const hosted = await readHostedTeamLimitsInTx(tx, teamId, env, now);
+        if (!hosted.ok) return hosted;
+        return { ok: true as const, allowance: hosted.value.pooledAllowances[GROWTH_LIMIT_KEY_BY_METRIC[metric]],
+            ownerKind: 'team' as const, ownerId: teamId };
+    }
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    return { ok: true as const, allowance: hosted.allowances[GROWTH_LIMIT_KEY_BY_METRIC[metric]],
+        ownerKind: hosted.team ? 'team' as const : 'account' as const,
+        ownerId: hosted.team?.id ?? accountId };
+}
+
+/** Scheduling checks the selected payer's current funded tier without spending a future unit. */
+export async function admitHostedGrowthSocialScheduleInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv,
+    now = new Date(), teamId?: string | null) {
+    const hosted = await readGrowthUsageOwnerInTx(tx, accountId, teamId, 'growth_social_jobs', env, now);
+    if (!hosted.ok) return hosted;
+    return hosted.allowance.kind === 'disabled'
+        ? { ok: false as const, error: 'growth_social_plan_required' as const }
+        : { ok: true as const };
+}
+
 /** Growth uses the effective funded tier and the same Account/Team owner as hosted Plans. */
 export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -951,15 +993,16 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     now: Date;
     metric: HostedGrowthMetric;
     units: number;
+    teamId?: string | null;
 }>) {
-    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, input.now, { includeVoiceBilling: false });
+    const hosted = await readGrowthUsageOwnerInTx(tx, input.accountId, input.teamId,
+        input.metric, input.env, input.now);
     if (!hosted.ok) return hosted;
-    const allowance = hosted.allowances[GROWTH_LIMIT_KEY_BY_METRIC[input.metric]];
+    const allowance = hosted.allowance;
     const limit = allowance.kind === 'unlimited' ? MAX_HOSTED_USAGE_BUCKET_UNITS
         : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
-    const owner = hosted.team ? { ownerKind: 'team', ownerId: hosted.team.id } as const
-        : { ownerKind: 'account', ownerId: input.accountId } as const;
-    return reserveHostedUsageBucketInTx(tx, { ...owner, accountId: input.accountId,
+    return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
+        accountId: input.accountId,
         metric: input.metric, delta: input.units, limit, now: input.now });
 }
 

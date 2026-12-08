@@ -1,5 +1,6 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { growthRowSchema, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { randomUUID } from 'node:crypto';
 
@@ -282,7 +283,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         publish: ({ claim, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 const bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-                    accountId: claim.requesterAccountId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
+                    accountId: claim.requesterAccountId, teamId: claim.teamId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
                 }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
                 if (!bucket.ok) return bucket;
                 let result: SocialPublishResult;
@@ -400,13 +401,14 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         }
         const value = await entry.execute(parsed.data, accessToken, signal, latestFinalDate);
         signal.throwIfAborted();
+        const syncedAt = Date.now();
         const rows = [
             { kind: 'site' as const, id: `gsc-sync-state:${job.gscProperty}`,
-                value: { property: job.gscProperty, latestFinalDate: value.latestFinalDate } },
+                value: { property: job.gscProperty, latestFinalDate: value.latestFinalDate, syncedAt } },
             ...value.daily.map(({ keys, ...metrics }) => {
                 const date = keys[0]!; // The hosted parser requires exactly one date key.
                 return { kind: 'gscDay' as const,
-                    id: `${job.gscProperty}:${date}`, value: { property: job.gscProperty, date, ...metrics } };
+                    id: `${job.gscProperty}:${date}`, value: { property: job.gscProperty, date, syncedAt, ...metrics } };
             }),
             ...(['query', 'page'] as const).flatMap(dimension => value[dimension === 'query' ? 'queries' : 'pages']
                 .map(({ keys, ...metrics }) => {
@@ -414,7 +416,7 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
                     return { kind: 'gscDimension' as const,
                         id: JSON.stringify([job.gscProperty, dimension, key]),
                         value: { property: job.gscProperty, dimension, key, windowStart: value.windowStart,
-                            windowEnd: value.windowEnd, ...metrics } };
+                            windowEnd: value.windowEnd, syncedAt, ...metrics } };
                 })),
         ];
         const written = await store.writeGscSnapshot(job.siteId, placement.revision, job.gscProperty, rows);
@@ -453,18 +455,30 @@ async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal:
     let result: CrawlResult;
     try {
         signal.throwIfAborted();
+        const startedAt = Date.now();
         const value = await entry.execute(parsed.data, signal, total => { used = total; });
         signal.throwIfAborted();
-        const written = await store.writeSiteRows(job.siteId, placement.revision, [{
+        const finishedAt = Date.now();
+        const rows: GrowthRow[] = [{
             kind: 'crawl', id: job.crawlId,
             value: {
-                header: { servingUrl: parsed.data.baseUrl },
+                header: { servingUrl: parsed.data.baseUrl, trigger: 'manual', environmentId: null,
+                    deploymentId: null, receiptRevision: null, deploymentObservedAt: null, commitSha: null,
+                    startedAt, finishedAt },
                 summary: {
                     state: value.state, failureCode: value.failureCode, discovery: value.discovery,
                     sitemapStatus: value.sitemapStatus, truncated: value.truncated, pagesTotal: value.pages.length,
+                    robots: value.robots, llms: value.llms,
                 },
             },
-        }]);
+        }, ...value.pages.map(page => growthRowSchema.parse({
+            kind: 'crawlPage', id: JSON.stringify([job.crawlId, page.url]),
+            value: { crawlId: job.crawlId, page: JSON.parse(JSON.stringify(page)) as unknown },
+        })), ...[...value.links].flatMap(([sourceUrl, targets]) => targets.map(targetUrl => ({
+            kind: 'crawlLink' as const, id: JSON.stringify([job.crawlId, sourceUrl, targetUrl]),
+            value: { crawlId: job.crawlId, sourceUrl, targetUrl },
+        })))];
+        const written = await store.writeCrawlRows(job.siteId, placement.revision, job.crawlId, rows);
         result = written.ok ? { ok: true, value } : written;
     } catch (error) {
         result = growthFailure(error, signal);

@@ -273,3 +273,7 @@ export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfileP
 export { selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { selectPublicTelemetryCollectorDomainV1 } from './deployment.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';
+export { growthPlacementHasCloudHistory, growthRowKindSchema, growthRowSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+export type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+export { growthGscRowV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+export type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';

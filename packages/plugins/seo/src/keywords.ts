@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
@@ -24,11 +25,13 @@ export const saveKeywordsInput = defineProtocolObject({ ...fields, listId: text.
     targets: defineProtocolArray(mapping).optional() }, closed);
 export const removeKeywordsInput = defineProtocolObject({ listId: text }, closed);
 
-function collection(context: PluginInvocationContext) {
+type KeywordReadContext = PluginInvocationContext | PluginAccountActionContext;
+
+function collection(context: KeywordReadContext) {
     return requireAccountStorage(context, { code: 'seo_account_storage_unavailable', message: 'Account storage is unavailable.' }).collection(keywordLists);
 }
 
-export async function listKeywords(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginInvocationContext) {
+export async function listKeywords(input: ReturnType<typeof listKeywordsInput.parse>, context: KeywordReadContext) {
     if (!input.siteId) {
         const store = collection(context);
         const { signal } = context;
@@ -39,7 +42,7 @@ export async function listKeywords(input: ReturnType<typeof listKeywordsInput.pa
     return { items: await readAttachedKeywordLists(site, context), nextCursor: null };
 }
 
-export async function readAttachedKeywordLists(site: Site, context: PluginInvocationContext) {
+export async function readAttachedKeywordLists(site: Site, context: KeywordReadContext) {
     const store = collection(context);
     const { signal } = context;
     const items = await Promise.all((site.keywordAttachments ?? []).map(async attachment => {

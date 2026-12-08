@@ -104,7 +104,7 @@ import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/
 import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { readPluginUiContributionOrigin, readPluginUiContributionSupplies, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
-import { acquirePluginSurfaceContributedAction, resolveProjectedContributedAction } from './pluginSurfaceActionAcquisition';
+import { acquirePluginSurfaceContributedAction, acquirePluginSurfaceMachineAction, resolveProjectedContributedAction } from './pluginSurfaceActionAcquisition';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import {
     type PluginUiActionProjection,
@@ -124,6 +124,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 
@@ -1944,7 +1945,31 @@ async function executeClientContributedAction(
                             isCurrent: () => isCurrent() && options.isCurrent(),
                         };
                         const nestedIdentity = hostActionChild ? null : resolveContributedActionIdentity(nestedInput);
-                        if (nestedIdentity) {
+                        if (options.machineId !== undefined) {
+                            const machineId = typeof options.machineId === 'string' ? options.machineId.trim() : '';
+                            if (!machineId || !nestedIdentity) throw createPluginActionHandlerNotStartedError({
+                                code: 'plugin_action_execution_placement_unavailable',
+                                message: 'A selected Machine requires a contributed daemon Action',
+                            });
+                            if (nestedInput.machineAvailability === 'current') {
+                                const currentMachine = resolveCurrentUiActionMachineId(accountLifetime.scope, machineId);
+                                if (typeof currentMachine !== 'string') throw createPluginActionHandlerNotStartedError({
+                                    code: currentMachine.errorCode, message: currentMachine.error,
+                                });
+                            }
+                            const containingSessionId = input.contributedAction?.sessionId ?? hostAction?.context?.defaultSessionId;
+                            const binding = { machineId, serverId: accountLifetime.scope.serverId, accountLifetime,
+                                ...(containingSessionId ? { sessionId: containingSessionId } : {}) };
+                            const acquired = await acquirePluginSurfaceMachineAction({
+                                ...nestedInput, contributedAction: binding, isMachineAvailable: undefined, settleContributedAction: undefined,
+                            }, nestedIdentity, binding);
+                            if (acquired && 'ok' in acquired) throw pluginActionDispatchFailureError(acquired, input.actionRequestId);
+                            if (!acquired || resolveProjectedContributedAction(acquired, nestedIdentity)?.execution.target !== 'daemon') {
+                                throw createPluginActionHandlerNotStartedError({ code: 'plugin_surface_action_projection_unavailable',
+                                    message: 'The selected Machine Action projection is unavailable' });
+                            }
+                            nestedInput = acquired;
+                        } else if (nestedIdentity) {
                             const projected = resolveProjectedContributedAction(nestedInput, nestedIdentity);
                             const declaration = projected ? null : await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(nestedIdentity.pluginId);
                             const selectedAction = projected ?? (declaration?.kind === 'available'

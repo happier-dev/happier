@@ -7,8 +7,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createHostedGrowthStore } from './growthStore';
 
 let harness: LightSqliteHarness;
+const sqlStatements: string[] = [];
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-store-', initAuth: false, initEncrypt: true });
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-store-', initAuth: false, initEncrypt: true,
+        onSqliteStatementAttempt: sql => sqlStatements.push(sql) });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
@@ -30,6 +32,89 @@ it('erases Cloud Growth placement and history with their Account and retains ano
     await expect(other.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([site]);
 });
 
+it('erases one site’s scheduled Social rows with a bounded delete and preserves another site', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(account.id);
+    const siteId = randomUUID();
+    const otherSiteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    await store.createPlacement(otherSiteId, { kind: 'cloud' });
+    const scheduledAt = Date.now() + 60_000;
+    const post = (id: string, site: string) => ({ id, siteId: site,
+        account: { service: { pluginId: 'happier.social', localId: 'facebook-pages' }, accountId: 'sender' },
+        parts: [{ text: 'Scheduled text' }], scheduledAt,
+        automationId: null, outcome: null, cloudCredential: { resourceId: 'secret-1', revision: 1 } });
+    const removed = Array.from({ length: 8 }, () => randomUUID());
+    for (const id of removed) expect(await store.createScheduledSocialPost(post(id, siteId))).toMatchObject({ ok: true });
+    const kept = randomUUID();
+    expect(await store.createScheduledSocialPost(post(kept, otherSiteId))).toMatchObject({ ok: true });
+    const start = sqlStatements.length;
+    expect(await store.eraseSite(siteId)).toEqual({ ok: true });
+    const deletes = sqlStatements.slice(start).filter(sql => /^\s*DELETE\b/i.test(sql));
+    expect(deletes.length).toBeLessThan(5);
+    for (const id of removed) expect(await store.readScheduledSocialPost(id)).toBeNull();
+    expect(await store.readScheduledSocialPost(kept)).toMatchObject({ value: post(kept, otherSiteId) });
+});
+
+
+it('replaces one crawl with bounded deletes across pages and links', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(account.id);
+    const siteId = randomUUID();
+    const crawlId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const page = { kind: 'crawlPage' as const, id: JSON.stringify([crawlId, 'https://example.com/']),
+        value: { crawlId, page: { url: 'https://example.com/' } } };
+    const link = { kind: 'crawlLink' as const, id: JSON.stringify([crawlId, 'https://example.com/a']),
+        value: { crawlId, sourceUrl: 'https://example.com/', targetUrl: 'https://example.com/a' } };
+    expect(await store.writeCrawlRows(siteId, 1, crawlId, [page, link])).toEqual({ ok: true });
+    const start = sqlStatements.length;
+    expect(await store.writeCrawlRows(siteId, 1, crawlId, [page])).toEqual({ ok: true });
+    expect(sqlStatements.slice(start).filter(sql => /^\s*DELETE\b/i.test(sql)).length).toBeLessThan(3);
+    expect(await store.listSiteRows(siteId, 'crawlPage', { take: 10 })).toEqual([page]);
+    expect(await store.listSiteRows(siteId, 'crawlLink', { take: 10 })).toEqual([]);
+});
+
+
+it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const property = 'sc-domain:example.com';
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const rows = Array.from({ length: 30 }, (_, index) => ({ kind: 'gscDay' as const,
+        id: `${property}:2026-11-${String(index + 1).padStart(2, '0')}`,
+        value: { property, date: `2026-11-${String(index + 1).padStart(2, '0')}`,
+            clicks: index, impressions: 100, ctr: index / 100, position: 5, syncedAt: 1 } }));
+    const snapshot = [...rows, { kind: 'gscDimension' as const, id: JSON.stringify([property, 'query', 'growth']),
+        value: { property, dimension: 'query', key: 'growth', windowStart: '2026-11-01', windowEnd: '2026-11-30',
+            clicks: 30, impressions: 300, ctr: 0.1, position: 5, syncedAt: 1 } }];
+    const writes = (start: number) => sqlStatements.slice(start)
+        .filter(sql => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
+    let start = sqlStatements.length;
+    expect(await store.writeGscSnapshot(siteId, 1, property, snapshot)).toEqual({ ok: true });
+    expect(writes(start)).toBeLessThan(10);
+    const firstChange = await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
+        select: { cursor: true } });
+    const firstKeySuffix = Buffer.from(rows[0]!.id).toString('hex');
+    const original = await db.userKVStore.findFirstOrThrow({ where: { accountId: owner.id,
+        key: { endsWith: firstKeySuffix } }, select: { id: true } });
+    start = sqlStatements.length;
+    expect(await store.writeGscSnapshot(siteId, 1, property,
+        snapshot.map(row => ({ ...row, value: { ...row.value, syncedAt: 2 } })))).toEqual({ ok: true });
+    expect(writes(start)).toBe(0);
+    expect(await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
+        select: { cursor: true } })).toEqual(firstChange);
+    start = sqlStatements.length;
+    expect(await store.writeGscSnapshot(siteId, 1, property,
+        snapshot.map((row, index) => index === 0 ? { ...row, value: { ...row.value, clicks: 50 } } : row))).toEqual({ ok: true });
+    expect(writes(start)).toBeLessThan(10);
+    expect((await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
+        select: { cursor: true } })).cursor).toBeGreaterThan(firstChange.cursor);
+    expect((await store.listSiteRows(siteId, 'gscDay', { take: 30 }))[0]?.value).toMatchObject({ clicks: 50 });
+    expect(await db.userKVStore.findFirstOrThrow({ where: { accountId: owner.id,
+        key: { endsWith: firstKeySuffix } }, select: { id: true } })).toEqual(original);
+});
 
 it('cuts over only after an idempotent import at the current placement revision', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -43,8 +128,10 @@ it('cuts over only after an idempotent import at the current placement revision'
     expect(await store.beginMove(siteId, 1, cloud)).toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
     expect(await store.finishMove(siteId, 2)).toMatchObject({ ok: false, error: 'import_required' });
     const history = [{ kind: 'site', id: siteId, value: { baseUrl: 'https://example.com' } }] as const;
-    expect(await store.importSite(siteId, 2, history)).toEqual({ ok: true });
-    expect(await store.importSite(siteId, 2, history)).toEqual({ ok: true });
+    expect(await store.importCloudPage(siteId, 2, history)).toEqual({ ok: true });
+    expect(await store.importCloudPage(siteId, 2, history)).toEqual({ ok: true });
+    expect(await store.finishCloudImport(siteId, 2)).toEqual({ ok: true });
+    expect(await store.finishCloudImport(siteId, 2)).toEqual({ ok: true });
     expect(await store.finishMove(siteId, 2)).toMatchObject({ ok: true, revision: 3, placement: cloud });
     expect(await store.beginMove(siteId, 2, machine)).toMatchObject({ ok: false, error: 'placement_conflict' });
     expect(await store.listSiteRows(siteId, 'site', { take: 10 })).toEqual(history);
@@ -61,7 +148,8 @@ it('upserts observations only for the current Cloud placement and pages site his
     const second = { kind: 'gscDay', id: '2026-11-02', value: { clicks: 6 } } as const;
     expect(await store.writeSiteRows(siteId, 1, [first])).toEqual({ ok: false, error: 'placement_conflict' });
     await store.beginMove(siteId, 1, { kind: 'cloud' });
-    await store.importSite(siteId, 2, [first]);
+    await store.importCloudPage(siteId, 2, [first]);
+    await store.finishCloudImport(siteId, 2);
     await store.finishMove(siteId, 2);
     const corrected = { ...first, value: { clicks: 5 } };
     expect(await store.writeSiteRows(siteId, 2, [corrected])).toEqual({ ok: false, error: 'placement_conflict' });
@@ -80,30 +168,50 @@ it('resumes a Cloud export with the same move revision after the Machine import 
     const history = { kind: 'finding', id: 'audit-1', value: { code: 'missing_title' } } as const;
     await store.writeSiteRows(siteId, 1, [history]);
 
-    const imported = new Map<number, unknown>();
-    let attempts = 0;
-    const request: Parameters<typeof store.moveSitePlacement>[0] = {
-        siteId, revision: 1, destination: machine,
-        async transferHistory(move) {
-            expect(move).toMatchObject({ revision: 2, from: cloud, to: machine });
-            expect(await store.writeSiteRows(siteId, 1, [history])).toMatchObject({ ok: false });
-            const rows = await store.listSiteRows(siteId, 'finding', { take: 10 });
-            if (!imported.has(move.revision)) imported.set(move.revision, rows);
-            if (++attempts === 1) throw new Error('reply lost');
-            return { kind: 'machine' } as const;
-        },
-    };
-    await expect(store.moveSitePlacement(request)).rejects.toThrow('reply lost');
+    const request = { siteId, revision: 1, destination: machine } as const;
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 2,
+        placement: { kind: 'moving', from: cloud, to: machine, imported: false } });
     expect(await store.readPlacement(siteId)).toMatchObject({ revision: 2, placement: { kind: 'moving' } });
     expect(await store.moveSitePlacement({ ...request, revision: 0 })).toMatchObject({ error: 'placement_conflict' });
-    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
-    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
-    expect(attempts).toBe(2);
-    expect([...imported.values()]).toEqual([[history]]);
-
-    expect(await store.moveSitePlacement({
-        siteId, revision: 3, destination: cloud,
-        transferHistory: async () => ({ kind: 'cloud', rows: [history] }),
-    })).toMatchObject({ ok: true, revision: 5, placement: cloud });
+    expect(await store.writeSiteRows(siteId, 1, [history])).toMatchObject({ ok: false });
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([history]);
+    const acknowledged = { ...request, transfer: { kind: 'machine', revision: 2 } } as const;
+    expect(await store.moveSitePlacement(acknowledged)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(await store.moveSitePlacement({ siteId, revision: 3, destination: cloud })).toMatchObject({
+        ok: true, revision: 4, placement: { kind: 'moving' },
+    });
+    expect(await store.importCloudPage(siteId, 4, [history])).toEqual({ ok: true });
+    expect(await store.finishCloudImport(siteId, 4)).toEqual({ ok: true });
+    expect(await store.moveSitePlacement({ siteId, revision: 3, destination: cloud })).toMatchObject({
+        ok: true, revision: 5, placement: cloud,
+    });
+    expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([history]);
+});
+
+it('imports a moved site in retryable pages before Cloud cutover', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    await store.writeSiteRows(siteId, 1, [{ kind: 'finding', id: 'stale', value: { title: 'old Cloud copy' } }]);
+    await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' });
+    await store.moveSitePlacement({ siteId, revision: 1,
+        destination: { kind: 'machine', machineId: 'source' },
+        transfer: { kind: 'machine', revision: 2 } });
+
+    const moving = await store.beginMove(siteId, 3, { kind: 'cloud' });
+    expect(moving).toMatchObject({ ok: true, revision: 4, placement: { kind: 'moving', imported: false } });
+    expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([]);
+    const first = { kind: 'finding', id: 'first', value: { title: 'preserved' } } as const;
+    const second = { kind: 'gscDay', id: '2026-12-01', value: { clicks: 6 } } as const;
+    expect(await store.importCloudPage(siteId, 4, [first])).toEqual({ ok: true });
+    expect(await store.importCloudPage(siteId, 4, [first])).toEqual({ ok: true });
+    expect(await store.importCloudPage(siteId, 4, [second])).toEqual({ ok: true });
+    expect(await store.finishMove(siteId, 4)).toMatchObject({ error: 'import_required' });
+    expect(await store.finishCloudImport(siteId, 4)).toEqual({ ok: true });
+    expect(await store.finishMove(siteId, 4)).toMatchObject({ ok: true, revision: 5, placement: { kind: 'cloud' } });
+    expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([first]);
+    expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([second]);
+    expect(await store.importCloudPage(siteId, 4, [first])).toMatchObject({ error: 'placement_conflict' });
 });

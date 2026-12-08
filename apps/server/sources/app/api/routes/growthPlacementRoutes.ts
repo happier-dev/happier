@@ -1,13 +1,20 @@
 import { z } from 'zod';
+import { optional } from 'zod/mini';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementHasCloudHistory, growthPlacementRevisionSchema, growthPlacementWriteResultSchema,
+    growthRowKindSchema, growthSiteEraseResultSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
+import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+import { HostedGrowthPlacementPlanError } from '@/app/plans/accountPlanEntitlement';
 import {
     createHostedGrowthStore,
     growthPlacementDestinationSchema,
     growthPlacementRecordSchema,
     growthPlacementResultSchema,
     growthPlacementTransferSchema,
-    growthRowSchema,
 } from '@/app/growth/growthStore';
 import { runHostedGrowthJob } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
@@ -28,11 +35,22 @@ export function growthPlacementRoutes(app: Fastify): void {
             response: { 200: z.object({ placement: z.nullable(growthPlacementRecordSchema) }) },
         },
     }, async request => ({ placement: await createHostedGrowthStore(request.userId).readPlacement(request.params.siteId) }));
+    app.delete('/v1/growth/sites/:siteId', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            response: { 200: growthSiteEraseResultSchema.options[0], 409: growthSiteEraseResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        const result = await createHostedGrowthStore(request.userId).eraseSite(request.params.siteId);
+        if (!result.ok) return reply.code(409).send(result);
+        return reply.code(200).send(result);
+    });
     app.post('/v1/growth/sites/:siteId/gsc-sync', {
         preHandler: app.authenticate,
         schema: {
             params: z.strictObject({ siteId: z.string().min(1) }),
-            body: z.strictObject({ gscProperty: z.string().min(1),
+            body: z.strictObject({ gscProperty: z.string().min(1), connectedAccountId: z.string().min(1).optional(),
                 secret: z.strictObject({ resourceId: z.string().min(1), revision: z.number().int().positive() }) }),
             response: {
                 200: z.object({ ok: z.literal(true), latestFinalDate: z.string().nullable(),
@@ -67,15 +85,78 @@ export function growthPlacementRoutes(app: Fastify): void {
             params: z.strictObject({ siteId: z.string().min(1) }),
             querystring: z.strictObject({ kind: z.enum(['gscDay', 'gscDimension']),
                 take: z.coerce.number().int().positive(), afterId: z.string().optional() }),
-            response: { 200: z.object({ rows: z.array(growthRowSchema) }), 409: syncFailure },
+            response: { 200: growthGscRowsV1Schema, 409: syncFailure },
         },
     }, async (request, reply) => {
         const store = createHostedGrowthStore(request.userId);
         const placement = await store.readPlacement(request.params.siteId);
-        if (placement?.placement.kind !== 'cloud') return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+        if (!growthPlacementHasCloudHistory(placement)) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
         const rows = await store.listSiteRows(request.params.siteId, request.query.kind,
             { take: request.query.take, afterId: request.query.afterId });
-        return reply.code(200).send({ rows });
+        return reply.code(200).send(growthGscRowsV1Schema.parse({ rows }));
+    });
+
+    app.get('/v1/growth/sites/:siteId/rows', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            querystring: z.strictObject({ kind: growthRowKindSchema,
+                take: z.coerce.number().int().positive(), afterId: z.string().optional() }),
+            response: { 200: growthSiteRowsPageSchema, 409: syncFailure },
+        },
+    }, async (request, reply) => {
+        const store = createHostedGrowthStore(request.userId);
+        const placement = await store.readPlacement(request.params.siteId);
+        if (!growthPlacementHasCloudHistory(placement)) {
+            return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+        }
+        return reply.code(200).send({ rows: await store.listSiteRows(request.params.siteId,
+            request.query.kind, { take: request.query.take, afterId: request.query.afterId }) });
+    });
+
+    app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: growthCloudImportPageSchema,
+            response: { 200: growthPlacementWriteResultSchema.options[0],
+                409: growthPlacementWriteResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        const result = await createHostedGrowthStore(request.userId).importCloudPage(
+            request.params.siteId, request.body.revision, request.body.rows);
+        return reply.code(result.ok ? 200 : 409).send(result);
+    });
+
+    app.post('/v1/growth/sites/:siteId/placement/cloud-import-finish', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: z.strictObject({ revision: growthPlacementRevisionSchema }),
+            response: { 200: growthPlacementWriteResultSchema.options[0],
+                409: growthPlacementWriteResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        const result = await createHostedGrowthStore(request.userId).finishCloudImport(
+            request.params.siteId, request.body.revision);
+        return reply.code(result.ok ? 200 : 409).send(result);
+    });
+
+    app.post('/v1/growth/sites/:siteId/placement/create', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: z.strictObject({ destination: machineDestination }),
+            response: { 200: growthPlacementResultSchema.options[0],
+                404: z.object({ ok: z.literal(false), error: z.literal('machine_not_found') }),
+                409: growthPlacementResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        if (!await db.machine.findFirst({ where: { id: request.body.destination.machineId, accountId: request.userId },
+            select: { id: true } })) return reply.code(404).send({ ok: false, error: 'machine_not_found' });
+        const result = await createHostedGrowthStore(request.userId).createPlacement(
+            request.params.siteId, request.body.destination);
+        return reply.code(result.ok ? 200 : 409).send(result);
     });
 
     app.post('/v1/growth/sites/:siteId/placement', {
@@ -86,9 +167,11 @@ export function growthPlacementRoutes(app: Fastify): void {
                 revision: z.number().int().positive(),
                 destination: placementDestination,
                 transfer: growthPlacementTransferSchema.optional(),
+                termsAcceptance: optional(HostedTermsAcceptanceSchema),
             }),
             response: {
                 200: growthPlacementResultSchema.options[0],
+                403: growthPlacementAdmissionRefusalSchema,
                 404: z.object({ ok: z.literal(false), error: z.literal('machine_not_found') }),
                 409: growthPlacementResultSchema.options[1],
             },
@@ -101,8 +184,15 @@ export function growthPlacementRoutes(app: Fastify): void {
         })) return reply.code(404).send({ ok: false, error: 'machine_not_found' });
 
         const store = createHostedGrowthStore(request.userId);
-        const result = await store.moveSitePlacement({ siteId: request.params.siteId, ...request.body });
-        if (!result.ok) return reply.code(409).send(result);
-        return reply.code(200).send(result);
+        try {
+            const result = await store.moveSitePlacement({ siteId: request.params.siteId, ...request.body,
+                termsAcceptance: isPresentUserAuthTokenKind(request.authTokenKind) ? request.body.termsAcceptance : undefined });
+            if (!result.ok) return reply.code(409).send(result);
+            return reply.code(200).send(result);
+        } catch (error) {
+            if (error instanceof HostedGrowthPlacementPlanError) return reply.code(403).send({ ok: false, error: error.code });
+            if (error instanceof HostedTermsOptInRequiredError) return reply.code(403).send({ ok: false, error: 'terms_acceptance_required' });
+            throw error;
+        }
     });
 }

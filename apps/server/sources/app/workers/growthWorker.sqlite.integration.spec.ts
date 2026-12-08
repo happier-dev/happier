@@ -134,7 +134,13 @@ describe('Growth worker SQLite execution', () => {
         const result = await crawl;
         expect(result).toMatchObject({ ok: true, value: { pages: [{ title: 'Hosted' }] } });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toMatchObject([{
-            id: crawlId, kind: 'crawl', value: { summary: { pagesTotal: 1 } },
+            id: crawlId, kind: 'crawl', value: {
+                header: { trigger: 'manual', startedAt: expect.any(Number), finishedAt: expect.any(Number) },
+                summary: { pagesTotal: 1 },
+            },
+        }]);
+        expect(await store.listSiteRows(siteId, 'crawlPage', { take: 10 })).toMatchObject([{
+            kind: 'crawlPage', value: { crawlId, page: { title: 'Hosted' } },
         }]);
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
         const calls = network.mock.calls.length;
@@ -286,8 +292,10 @@ describe('Growth worker SQLite execution', () => {
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
-            .toMatchObject({ latestFinalDate: nextFinalDate });
-        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toHaveLength(1);
+            .toMatchObject({ latestFinalDate: nextFinalDate, syncedAt: expect.any(Number) });
+        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
+            value: { syncedAt: expect.any(Number) },
+        }]);
         expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(1);
         expect(fetch).toHaveBeenCalledTimes(4);
         const refused = await create('Foreign GSC', foreignSecret);
@@ -337,6 +345,9 @@ describe('Growth worker SQLite execution', () => {
 
     it('publishes a due Cloud Social post from one sealed row with zero Machine assignments', async () => {
         const owner = await account('pro');
+        const selectedTeam = await db.team.create({ data: { name: `Selected ${randomUUID()}`, paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: selectedTeam.id, accountId: owner.id,
+            role: 'owner', status: 'active' } });
         const { store, siteId } = await cloudSite(owner.id);
         const scheduledPostId = randomUUID();
         const resourceId = randomUUID();
@@ -350,14 +361,17 @@ describe('Growth worker SQLite execution', () => {
         });
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
             displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+        await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: selectedTeam.id,
+            createdByAccountId: owner.id } });
         const due = new Date(Date.now() - 1_000);
         const automation = await db.automation.create({ data: {
             accountId: owner.id, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition',
             templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            cloudTeamId: selectedTeam.id,
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
         } });
-        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId, teamId: selectedTeam.id,
             account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
             parts: [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
             automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
@@ -374,7 +388,8 @@ describe('Growth worker SQLite execution', () => {
         }, { timeout: 3_000 });
         expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
         expect(fetch).toHaveBeenCalledTimes(1);
-        expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+        expect(await usage(selectedTeam.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+        expect(await usage(owner.id, 'growth_social_jobs')).toBeNull();
     });
 
     it('aborts an in-flight Cloud provider request when its Run is cancelled through Automation', async () => {

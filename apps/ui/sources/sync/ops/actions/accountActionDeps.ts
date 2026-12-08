@@ -98,18 +98,21 @@ export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAcco
         ?? (options?.allowUnreachableFallback ? ownCandidates[0]?.id ?? null : null);
 }
 
+/** A cold inventory leaves reachability to the addressed transport. */
+export function resolveCurrentUiActionMachineId(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string) {
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
+    if (machine && resolveMachineReachability(account, machine) === 'unreachable') {
+        return { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable', details: undefined } as const;
+    }
+    return machineId;
+}
+
 /** Shared placement for whole Account Actions and declaration-backed options. */
 export async function resolveUiAccountActionReceiverMachineId(account: LazyActionAccountContext,
     args: Parameters<UiAccountActionExecute>[0]) {
     const target = args.context.externalActionTarget;
     if (target?.kind === 'machine' && target.machineId.trim()) {
-        const machineId = target.machineId.trim();
-        const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
-        if (machine && resolveMachineReachability(account, machine) === 'unreachable') {
-            return { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable', details: undefined } as const;
-        }
-        // A cold inventory leaves reachability to the addressed transport.
-        return machineId;
+        return resolveCurrentUiActionMachineId(account, target.machineId.trim());
     }
     const action = args.actionId === 'action.invoke'
         ? (getActionSpec('action.invoke').inputSchema.parse(args.input) as PublicActionInputById['action.invoke']).action : undefined;

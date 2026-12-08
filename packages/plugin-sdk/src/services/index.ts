@@ -1,6 +1,10 @@
 import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseWorktreeTargetV1 } from '../database/index.js';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';
+import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
+    GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
 export type { DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1, DeploymentSourceMaterializationPortV1, DeploymentTelemetryAssignmentV1, DeploymentTelemetryServiceV1 } from './deployments.js';
@@ -418,8 +422,20 @@ export type ReportAutomationReplyDeliveredService = (
 
 /** Home-owned placement for the invocation's admitted requester Account. */
 export type GrowthPlacementService = Readonly<{
-    read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<
-        Readonly<{ revision: number; placement: Readonly<{ kind: 'cloud' | 'machine' | 'moving' }> }> | null>;
+    read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementRecord | null>;
+    eraseSite(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSiteEraseResult>;
+    create(siteId: string, destination: Extract<GrowthPlacementDestination, { kind: 'machine' }>,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementResult>;
+    move(siteId: string, revision: number, destination: GrowthPlacementDestination, transfer?: GrowthPlacementTransfer,
+        options?: Readonly<{ signal?: AbortSignal; termsAcceptance?: HostedTermsAcceptance }>): Promise<GrowthPlacementResult>;
+    importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[],
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
+    finishCloudImport(siteId: string, revision: number,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
+    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string }>,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
+    listGscRows(siteId: string, kind: GrowthGscRowV1['kind'], page: Readonly<{ take: number; afterId?: string }>,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthGscRowV1[]>;
 }>;
 
 export interface PluginServices {

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
     type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
@@ -18,6 +19,7 @@ import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.j
 import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
 import { validateWorkflowDefinition } from '../../../protocol/src/workflows/workflowValidationV1.js';
 import { plugin } from './manifest.js';
+import { SEO_ACTION_IDS } from './seoActionIds.js';
 import { auditCrawl } from './audit.js';
 import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
 import { diffCrawl, listPages, readAuditSnapshot, runCrawl } from './history.js';
@@ -27,6 +29,8 @@ import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
+import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+type GrowthPlacementService = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
 
 const placement = { chosenMachine: { machineId: 'history', installationId: 'fixture' }, requesterAccount: { accountId: 'requester' } };
 const resolver: { lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]> } = dns;
@@ -243,7 +247,8 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token', 'x-api-key': 'fixture-key' } };
         } },
         growthPlacement: { async read() { return placementState.cloud
-            ? { revision: 1, placement: { kind: 'cloud' as const } } : null; } },
+            ? { revision: 1, placement: { kind: 'cloud' as const } } : null; },
+        async eraseSite() { return { ok: true as const }; } },
         http: { async request(request: Parameters<HttpService['request']>[0], options?: Parameters<HttpService['request']>[1]) {
             if (vendorRequest) return vendorRequest(request, options);
             if (request.url.startsWith('https://www.googleapis.com/')) {
@@ -270,11 +275,38 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
 
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
-    placementUnavailable?: boolean } = {}) {
+    placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
+    growthPlacementService?: GrowthPlacementService; ambientMachineId?: string } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement);
-    const fixture = { ...services, ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
-    const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: fixture });
+    let host: Awaited<ReturnType<typeof createPluginTestkit>>;
+    const fixture = { ...services,
+        actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
+            if (typeof ref === 'object' && ref !== null && 'pluginId' in ref && ref.pluginId === 'happier.seo'
+                && 'localId' in ref && typeof ref.localId === 'string'
+                && (ref.localId === 'gsc/local-report' || ref.localId === 'sites/save' || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
+                    || ref.localId.startsWith('sites/history-'))) {
+                if (ref.localId === 'gsc/local-report' && options.ambientMachineId
+                    && (actionOptions?.machineId ?? options.ambientMachineId) !== 'history') {
+                    throw new PluginError({ code: 'machine_target_unavailable' });
+                }
+                return host.invokeAction(ref.localId, input, placement);
+            }
+            return services.actions.execute(ref as string, input);
+        } },
+        ...(options.cloudRows ? { growthPlacement: { ...services.growthPlacement,
+            ...(options.cloudHistoryMoving ? { async read() { return { revision: 2, placement: {
+                kind: 'moving', from: { kind: 'cloud' }, to: { kind: 'machine', machineId: 'history' }, imported: false,
+            } }; } } : {}),
+            async listGscRows() { return options.cloudRows; },
+            async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string }) {
+                return (options.cloudRows as readonly GrowthRow[])
+                    .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId))
+                    .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
+            } } } : {}),
+        ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
+        ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
+    host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: fixture });
     disposals.push(() => host.dispose());
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
@@ -282,6 +314,112 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         { site: { id: string; noSitemapPageLimit: number } };
     return { ...saved, action, host, services, ...state };
 }
+
+it('removes a Cloud site when no history Machine is present', async () => {
+    const { host, site, action } = await hostFixture('https://erase.example', { cloudPlacement: true });
+    const eraseSite = vi.fn<GrowthPlacementService['eraseSite']>().mockResolvedValue({ ok: true });
+    const services = { growthPlacement: { async read() { return { revision: 1, placement: { kind: 'cloud' as const } }; },
+        eraseSite } } as PluginTestServicesFixture;
+    eraseSite.mockResolvedValueOnce({ ok: false, error: 'growth_site_busy' });
+    const remove = () => host.invokeAction(SEO_ACTION_IDS.siteRemove, { siteId: site.id }, { services });
+    await expect(remove()).rejects.toMatchObject({ code: 'growth_site_busy' });
+    expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ id: site.id }] });
+    await expect(remove()).resolves.toEqual({ removed: true });
+    expect(eraseSite).toHaveBeenCalledWith(site.id, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [] });
+});
+
+it('lists Account SEO sites and keywords from the Growth page without a Machine', async () => {
+    const { host, site } = await hostFixture('https://offline-growth.example', { cloudPlacement: true });
+    const reads = [SEO_ACTION_IDS.sitesList, SEO_ACTION_IDS.keywordsList];
+    for (const id of reads) {
+        const declaration = plugin.manifest.contributes.actions.find(action => action.id === id);
+        expect(declaration?.execution.target).toBe('account');
+    }
+    const withoutMachine = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    expect(await host.invokeAction(SEO_ACTION_IDS.sitesList, {}, withoutMachine)).toMatchObject({
+        items: [expect.objectContaining({ id: site.id })],
+    });
+    expect(await host.invokeAction(SEO_ACTION_IDS.keywordsList, {}, withoutMachine)).toMatchObject({ items: [] });
+});
+
+it('roundtrips retained SEO history through Cloud and reconciles the daily trigger through sites/save', async () => {
+    const machine = { kind: 'machine' as const, machineId: 'history' };
+    const cloud = { kind: 'cloud' as const };
+    let revision = 1;
+    let current: typeof machine | typeof cloud | { kind: 'moving'; from: typeof machine | typeof cloud;
+        to: typeof machine | typeof cloud; imported: boolean } = machine;
+    const rows: GrowthRow[] = [];
+    let cloudHistoryPageReads = 0;
+    const placementService: GrowthPlacementService = {
+        async read() { return { revision, placement: current }; },
+        async eraseSite() { throw new Error('Unrequested placement erasure'); },
+        async create() { return { ok: false, error: 'placement_conflict' }; },
+        async move(_siteId, expected, destination, transfer) {
+            if (expected !== revision && expected !== revision - 1) return { ok: false, error: 'placement_conflict' };
+            if (current.kind === 'machine' && destination.kind === 'cloud') {
+                current = { kind: 'moving', from: machine, to: cloud, imported: false };
+                revision += 1;
+            } else if (current.kind === 'cloud' && destination.kind === 'machine') {
+                current = { kind: 'moving', from: cloud, to: machine, imported: false };
+                revision += 1;
+            } else if (current.kind === 'moving' && current.to.kind === 'machine' && transfer?.kind === 'machine') {
+                current = machine;
+                revision += 1;
+            } else if (current.kind === 'moving' && current.imported) {
+                current = cloud;
+                revision += 1;
+            }
+            return { ok: true, revision, placement: current };
+        },
+        async importCloudPage(_siteId, expected, page) {
+            if (current.kind !== 'moving' || expected !== revision) return { ok: false, error: 'placement_conflict' };
+            rows.push(...page);
+            return { ok: true };
+        },
+        async finishCloudImport(_siteId, expected) {
+            if (current.kind !== 'moving' || expected !== revision) return { ok: false, error: 'placement_conflict' };
+            current = { ...current, imported: true };
+            return { ok: true };
+        },
+        async listSiteRows(_siteId, kind, page) {
+            if (kind === 'seoHistory') cloudHistoryPageReads += 1;
+            return rows.filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId))
+                .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
+        },
+        async listGscRows() { return []; },
+    };
+    const { site, host, action, sqlite, triggers, fail } = await hostFixture('https://move.example', {
+        growthPlacementService: placementService,
+        siteOptions: { syncGscDaily: true,
+            workspaceTarget: { machineId: 'history', directory: '/work/site' },
+            cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    await action('gsc/local-report', { siteId: site.id });
+    await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-05',4,10,0.4,2,125)`, [site.id]);
+    await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-04',2,5,0.4,3,124)`, [site.id]);
+    await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-03',1,3,0.33,4,123)`, [site.id]);
+    fail.dailyTrigger = true;
+    await expect(action('sites/move', { siteId: site.id, destination: cloud }))
+        .rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+    expect(current).toEqual(cloud);
+    fail.dailyTrigger = false;
+    const result = await action('sites/move', { siteId: site.id, destination: cloud });
+    expect(result).toMatchObject({ placement: cloud });
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
+        value: expect.objectContaining({ table: 'search_daily' }) })]));
+    await expect(host.invokeAction('gsc/report', { siteId: site.id },
+        { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } }))
+        .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
+    expect(triggers.size).toBe(1);
+    await sqlite.db.execute('DELETE FROM search_daily WHERE site_id=?', [site.id]);
+    const returned = await action('sites/move', { siteId: site.id, destination: machine });
+    expect(returned).toMatchObject({ placement: machine });
+    expect(cloudHistoryPageReads).toBeLessThanOrEqual(2);
+    expect(await sqlite.db.query("SELECT clicks,synced_at FROM search_daily WHERE site_id=? AND date='2026-12-05'", [site.id]))
+        .toEqual([{ clicks: 4, synced_at: 125 }]);
+    expect(triggers.size).toBe(1);
+});
 
 function webResponse(url: string, body: string, status = 200, headers: Record<string, string> = {}) {
     return { status, finalUrl: url, headers, body: Buffer.from(body) };
@@ -840,6 +978,60 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(sqlite.statements).toHaveLength(0);
     });
 
+    it('reads a Cloud GSC report from Home with no selected Machine', async () => {
+        const { baseUrl } = await siteFixture();
+        const cloudRows: GrowthRow[] = [
+            { kind: 'gscDay', id: `${baseUrl}:2026-12-04`, value: { property: baseUrl, date: '2026-12-04',
+                clicks: 2, impressions: 20, ctr: 0.1, position: 13 } },
+            { kind: 'gscDay', id: `${baseUrl}:2026-12-05`, value: { property: baseUrl, date: '2026-12-05',
+                clicks: 4, impressions: 50, ctr: 0.08, position: 11, syncedAt: 123 } },
+            { kind: 'gscDimension', id: JSON.stringify([baseUrl, 'query', 'growth']),
+                value: { property: baseUrl, dimension: 'query', key: 'growth', windowStart: '2026-11-08',
+                    windowEnd: '2026-12-06', clicks: 4, impressions: 50, ctr: 0.08, position: 11, syncedAt: 123 } },
+            { kind: 'gscDimension', id: JSON.stringify([baseUrl, 'page', `${baseUrl}/observed`]),
+                value: { property: baseUrl, dimension: 'page', key: `${baseUrl}/observed`, windowStart: '2026-11-08',
+                    windowEnd: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11, syncedAt: 123 } },
+            { kind: 'crawl', id: 'cloud-deploy-crawl', value: { header: { deploymentId: 'deploy-1',
+                startedAt: Date.parse('2026-11-20T12:00:00Z'), deploymentObservedAt: Date.parse('2026-11-20T12:00:00Z'),
+                finishedAt: Date.parse('2026-11-20T12:01:00Z'), commitSha: 'abc' },
+                summary: { state: 'succeeded' } } },
+            { kind: 'crawlPage', id: 'cloud-deploy-crawl:unobserved', value: { crawlId: 'cloud-deploy-crawl',
+                page: { url: `${baseUrl}/unobserved`, statusCode: 200, canonicalUrl: null, robotsMeta: null } } },
+            { kind: 'crawlPage', id: 'cloud-deploy-crawl:observed', value: { crawlId: 'cloud-deploy-crawl',
+                page: { url: `${baseUrl}/observed`, statusCode: 200, canonicalUrl: null, robotsMeta: null } } },
+        ];
+        const { site, host, sqlite } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true, cloudRows });
+        cloudRows.push({ kind: 'seoHistory', id: 'legacy-query-later-window', value: { table: 'search_dimensions', row: {
+            site_id: site.id, source: 'gsc', property: baseUrl, dimension: 'query', key: 'growth',
+            window_start: '2026-11-09', window_end: '2026-12-07', clicks: 4, impressions: 50,
+            ctr: 0.08, position: 11, incomplete: 0,
+        } } });
+        const before = sqlite.statements.length;
+        const result = await host.invokeAction('gsc/report', { siteId: site.id },
+            { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } });
+        expect(result).toMatchObject({ daily: [{ date: '2026-12-04', impressions: 20 }, { date: '2026-12-05', impressions: 50 }],
+            queries: [{ key: 'growth', impressions: 50 }], latestFinalDate: '2026-12-05',
+            opportunities: { notInTopRows: [`${baseUrl}/unobserved`] },
+            deploys: [expect.objectContaining({ crawlId: 'cloud-deploy-crawl', deploymentId: 'deploy-1' })] });
+        expect(result).toHaveProperty('opportunities.notInTopRows', [`${baseUrl}/unobserved`]);
+        await expect(host.invokeAction('gsc/report', { siteId: site.id, compareDeployCrawlId: 'cloud-deploy-crawl',
+            connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } },
+        { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } }))
+            .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        expect(sqlite.statements.length).toBe(before);
+    });
+
+    it('reads a Machine GSC report on the site Machine when the ambient Machine differs', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, host, action } = await hostFixture(baseUrl, { ambientMachineId: 'ambient' });
+        await action('gsc/sync', { siteId: site.id, connectedAccount: {
+            service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search',
+        } });
+        await expect(host.invokeAction('gsc/report', { siteId: site.id }, {
+            ...placement, chosenMachine: { ...placement.chosenMachine, machineId: 'ambient' },
+        })).resolves.toMatchObject({ daily: [expect.objectContaining({ impressions: 50 })] });
+    });
+
     it('shows sitemap interception and a capped fallback without reporting missing pages', async () => {
         const web = await siteFixture({ interceptSitemap: true });
         const { services, sqlite } = storageAndHttpFixture(web.baseUrl);
@@ -1249,7 +1441,7 @@ describe('SEO daemon Actions', () => {
             expect(plugin.manifest.contributes.backgroundServices ?? []).toHaveLength(0);
             expect(plugin.manifest.contributes.actions.map(action => action.id)).toEqual(expect.arrayContaining([
                 'audit/run', 'crawls/diff', 'crawls/list', 'crawls/run', 'gsc/report', 'gsc/sync', 'keywords/metric', 'pages/list',
-                'sites/list', 'sites/product-context', 'sites/remove', 'sites/save',
+                'sites/list', 'sites/move', 'sites/placement', 'sites/product-context', 'sites/remove', 'sites/save',
             ]));
             for (const id of ['crawls/run', 'gsc/sync']) {
                 const declaration = plugin.manifest.contributes.actions.find(action => action.id === id)!;

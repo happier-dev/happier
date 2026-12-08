@@ -114,26 +114,31 @@ export function openSeoDatabase(context: PluginInvocationContext) {
     return context.services.storage.daemon.database('seo', { ...seoDatabase, signal: context.signal });
 }
 
+/** Local history is transferred in this dependency order and deleted in reverse order. */
+export const SEO_HISTORY_TABLES = {
+    crawls: { key: ['id'], predicate: 'site_id=?' },
+    crawl_pages: { key: ['crawl_id', 'url'], predicate: 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)' },
+    crawl_links: { key: ['crawl_id', 'source_url', 'target_url'], predicate: 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)' },
+    cwv_crux_weekly: { key: ['site_id', 'scope', 'location', 'form_factor', 'period_end'], predicate: 'site_id=?' },
+    cwv_lab_runs: { key: ['id'], predicate: 'site_id=?' },
+    indexnow_results: { key: ['site_id', 'deployment_id', 'host'], predicate: 'site_id=?' },
+    search_daily: { key: ['site_id', 'source', 'property', 'date'], predicate: 'site_id=?' },
+    search_dimensions: { key: ['site_id', 'source', 'property', 'dimension', 'key', 'window_start', 'window_end'], predicate: 'site_id=?' },
+} as const;
+
 export async function deleteSiteHistory(siteId: string, context: PluginInvocationContext) {
     const db = await openSeoDatabase(context);
     const { signal } = context;
     const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows;
     await db.transaction(async tx => {
-        for (const [table, key, predicate] of [
-            ['crawl_links', '(crawl_id,source_url,target_url)', 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)'],
-            ['crawl_pages', '(crawl_id,url)', 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)'],
-            ['crawls', 'id', 'site_id=?'],
-            ['cwv_crux_weekly', '(site_id,scope,location,form_factor,period_end)', 'site_id=?'],
-            ['cwv_lab_runs', 'id', 'site_id=?'],
-            ['indexnow_results', '(site_id,deployment_id,host)', 'site_id=?'],
-            ['search_daily', '(site_id,source,property,date)', 'site_id=?'],
-            ['search_dimensions', '(site_id,source,property,dimension,key,window_start,window_end)', 'site_id=?'],
-        ] as const) {
-            const select = key.replace(/[()]/g, '');
+        for (const table of Object.keys(SEO_HISTORY_TABLES).reverse() as Array<keyof typeof SEO_HISTORY_TABLES>) {
+            const { key, predicate } = SEO_HISTORY_TABLES[table];
+            const tuple = `(${key.join(',')})`;
+            const select = key.join(',');
             let changes: number;
             do {
                 ({ changes } = await tx.execute(
-                    `DELETE FROM ${table} WHERE ${key} IN (SELECT ${select} FROM ${table} WHERE ${predicate} LIMIT ?)`,
+                    `DELETE FROM ${table} WHERE ${tuple} IN (SELECT ${select} FROM ${table} WHERE ${predicate} LIMIT ?)`,
                     [siteId, limit], { signal },
                 ));
             } while (changes === limit);

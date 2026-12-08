@@ -1,4 +1,7 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { growthPlacementHasCloudHistory, type GrowthGscRowV1, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscAccount.js';
@@ -6,7 +9,8 @@ import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LA
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
 import { gscStorageProperty, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './crawler.js';
-import { httpUrl, readSite, text, writeSiteHistory, type Site } from './sites.js';
+import { httpUrl, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 
 const day = 86_400_000;
 const date = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
@@ -55,7 +59,12 @@ function parseRows(body: Uint8Array, keyCount: number): SearchRow[] {
     throw new PluginError({ code: 'gsc_invalid_response' });
 }
 
-async function searchCredentials(site: Site, selection: ReturnType<typeof gscAccountRef.parse> | undefined, context: PluginInvocationContext, origin = GSC_API_ORIGIN) {
+type SearchContext = Readonly<{ signal: AbortSignal; services: Readonly<{
+    connectedAccounts: Pick<PluginInvocationContext['services']['connectedAccounts'], 'materialize'>;
+    http: PluginInvocationContext['services']['http'];
+}> }>;
+
+async function searchCredentials(site: Site, selection: ReturnType<typeof gscAccountRef.parse> | undefined, context: SearchContext, origin = GSC_API_ORIGIN) {
     if (!site.gscProperty || !site.gscConnectedAccountId || selection?.accountId !== site.gscConnectedAccountId) {
         throw new PluginError({ code: 'gsc_connection_required' });
     }
@@ -67,7 +76,7 @@ async function searchCredentials(site: Site, selection: ReturnType<typeof gscAcc
     return { property: site.gscProperty, headers: material.headers, http, signal };
 }
 
-async function searchClient(site: Site, selection: ReturnType<typeof gscAccountRef.parse> | undefined, context: PluginInvocationContext) {
+async function searchClient(site: Site, selection: ReturnType<typeof gscAccountRef.parse> | undefined, context: SearchContext) {
     const { property, headers, http, signal } = await searchCredentials(site, selection, context);
     return createSearchClient(property, headers, http, signal);
 }
@@ -260,6 +269,188 @@ function searchDate(value: string | undefined) {
     return value ?? null;
 }
 
+/** The public report Action chooses the Home placement once, before either reader opens history. */
+export async function reportPlacedSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext): Promise<JsonValue> {
+    const row = await context.services.storage.account.collection(sites).get(input.siteId, { signal: context.signal });
+    if (!row) throw new PluginError({ code: 'seo_site_not_found' });
+    const placementService = context.services.growthPlacement;
+    if (!placementService) throw new PluginError({ code: 'gsc_placement_unavailable' });
+    const placement = await placementService.read(input.siteId, { signal: context.signal });
+    if (growthPlacementHasCloudHistory(placement)) return reportCloudSearch(input, context, row.value);
+    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReportLocal }, input,
+        { signal: context.signal, machineId: placement?.placement.kind === 'machine'
+            ? placement.placement.machineId : row.value.homeMachineId }) as Promise<JsonValue>;
+}
+
+function cloudRecord(value: unknown): Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+    return value as Record<string, unknown>;
+}
+
+function cloudString(value: unknown): string {
+    if (typeof value !== 'string') throw new PluginError({ code: 'seo_history_row_invalid' });
+    return value;
+}
+
+function cloudNumber(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new PluginError({ code: 'seo_history_row_invalid' });
+    return value;
+}
+
+function cloudOptionalString(value: unknown): string | null {
+    return value == null ? null : cloudString(value);
+}
+
+function cloudOptionalNumber(value: unknown): number | null {
+    return value == null ? null : cloudNumber(value);
+}
+
+/** Projects the retained transfer format and native Cloud crawls into the existing Search report inputs. */
+function projectImportedCloudSearchHistory(siteId: string, property: string, rows: GrowthRow[],
+    nativeCrawls: GrowthRow[], nativePages: GrowthRow[], currentDimensions: GrowthGscRowV1[]) {
+    const daily: DailyRow[] = [];
+    const dimensions: Array<DimensionRow & { property: string; dimension: 'query' | 'page' }> = [];
+    const crawls: Array<DeployRow & { state: string }> = [];
+    const pages: Array<{ crawlId: string; url: string; statusCode: number | null;
+        canonicalUrl: string | null; robotsMeta: string | null }> = [];
+    for (const item of rows) {
+        if (item.kind !== 'seoHistory') continue;
+        const row = cloudRecord(item.value.row);
+        if (item.value.table === 'search_daily' || item.value.table === 'search_dimensions') {
+            if (row.site_id !== siteId || row.source !== 'gsc' || row.property !== property) continue;
+            const metrics = { clicks: cloudNumber(row.clicks), impressions: cloudNumber(row.impressions),
+                ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) };
+            if (item.value.table === 'search_daily') daily.push({ date: cloudString(row.date), ...metrics });
+            else if (row.dimension === 'query' || row.dimension === 'page') dimensions.push({
+                property, dimension: row.dimension, key: cloudString(row.key), ...metrics,
+                windowStart: cloudString(row.window_start), windowEnd: cloudString(row.window_end),
+                incomplete: row.incomplete === 1,
+            });
+        } else if (item.value.table === 'crawls' && row.site_id === siteId) {
+            crawls.push({ crawlId: cloudString(row.id), deploymentId: cloudOptionalString(row.deployment_id) ?? '',
+                startedAt: cloudNumber(row.started_at), deploymentObservedAt: cloudOptionalNumber(row.deployment_observed_at),
+                commitSha: cloudOptionalString(row.commit_sha), finishedAt: cloudOptionalNumber(row.finished_at),
+                state: cloudString(row.state) });
+        } else if (item.value.table === 'crawl_pages') {
+            pages.push({ crawlId: cloudString(row.crawl_id), url: cloudString(row.url),
+                statusCode: cloudOptionalNumber(row.status_code), canonicalUrl: cloudOptionalString(row.canonical_url),
+                robotsMeta: cloudOptionalString(row.robots_meta) });
+        }
+    }
+    for (const item of nativeCrawls) if (item.kind === 'crawl') {
+        const header = cloudRecord(item.value.header);
+        const summary = cloudRecord(item.value.summary);
+        crawls.push({ crawlId: item.id, deploymentId: cloudOptionalString(header.deploymentId) ?? '',
+            startedAt: cloudNumber(header.startedAt), deploymentObservedAt: cloudOptionalNumber(header.deploymentObservedAt),
+            commitSha: cloudOptionalString(header.commitSha), finishedAt: cloudOptionalNumber(header.finishedAt),
+            state: cloudString(summary.state) });
+    }
+    for (const item of nativePages) if (item.kind === 'crawlPage') {
+        const page = cloudRecord(item.value.page);
+        pages.push({ crawlId: item.value.crawlId, url: cloudString(page.url),
+            statusCode: cloudOptionalNumber(page.statusCode), canonicalUrl: cloudOptionalString(page.canonicalUrl),
+            robotsMeta: cloudOptionalString(page.robotsMeta) });
+    }
+    const latestCrawl = crawls.filter(crawl => crawl.state === 'succeeded')
+        .sort((a, b) => b.startedAt - a.startedAt || b.crawlId.localeCompare(a.crawlId))[0];
+    const pageDimensions = [...dimensions.filter(row => row.dimension === 'page'),
+        ...currentDimensions.filter((row): row is Extract<GrowthGscRowV1, { kind: 'gscDimension' }> =>
+        row.kind === 'gscDimension' && row.value.property === property && row.value.dimension === 'page').map(row => row.value)];
+    const latestWindow = pageDimensions.reduce<string | null>((latest, row) =>
+        latest === null || row.windowEnd > latest ? row.windowEnd : latest, null);
+    const impressionsByUrl = new Map(pageDimensions.filter(row => row.windowEnd === latestWindow)
+        .map(row => [row.key, row.impressions]));
+    const unobserved = latestCrawl && pageDimensions.length ? pages.filter(page => page.crawlId === latestCrawl.crawlId
+        && page.statusCode !== null && page.statusCode >= 200 && page.statusCode < 300
+        && (page.canonicalUrl === null || page.canonicalUrl === page.url)
+        && (impressionsByUrl.get(page.url) ?? 0) === 0)
+        .map(page => ({ url: page.url, robotsMeta: page.robotsMeta,
+            impressions: impressionsByUrl.get(page.url) ?? null })) : [];
+    return { daily, dimensions, unobserved,
+        deploys: crawls.filter(crawl => crawl.deploymentId !== '').map(({ state: _state, ...crawl }) => crawl)
+            .sort((a, b) => a.startedAt - b.startedAt || a.crawlId.localeCompare(b.crawlId)) };
+}
+
+async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site) {
+    const start = searchDate(input.startDate);
+    const end = searchDate(input.endDate);
+    if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
+    const service = context.services.growthPlacement;
+    if (!service) throw new PluginError({ code: 'gsc_placement_unavailable' });
+    const read = async (kind: GrowthGscRowV1['kind']) => {
+        const rows: GrowthGscRowV1[] = [];
+        const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+        let afterId: string | undefined;
+        for (;;) {
+            const page = await service.listGscRows(site.id, kind, { take,
+                ...(afterId === undefined ? {} : { afterId }) }, { signal: context.signal });
+            rows.push(...page);
+            if (page.length < take) return rows;
+            afterId = page[page.length - 1]!.id;
+        }
+    };
+    const readHistory = async (kind: GrowthRow['kind']): Promise<GrowthRow[]> => {
+        const rows: GrowthRow[] = [];
+        const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+        let afterId: string | undefined;
+        for (;;) {
+            const page = await service.listSiteRows(site.id, kind, { take,
+                ...(afterId === undefined ? {} : { afterId }) }, { signal: context.signal });
+            rows.push(...page);
+            if (page.length < take) return rows;
+            afterId = page[page.length - 1]!.id;
+        }
+    };
+    const [dayRows, dimensionRows, importedRows, crawlRows, crawlPageRows] = await Promise.all([
+        read('gscDay'), read('gscDimension'), readHistory('seoHistory'), readHistory('crawl'), readHistory('crawlPage'),
+    ]);
+    const property = site.gscProperty ?? '';
+    const imported = projectImportedCloudSearchHistory(site.id, property, importedRows, crawlRows, crawlPageRows, dimensionRows);
+    const dailyByDate = new Map(imported.daily.map(row => [row.date, row]));
+    for (const row of dayRows) if (row.kind === 'gscDay' && row.value.property === property) {
+        const { property: _property, syncedAt: _syncedAt, ...daily } = row.value;
+        dailyByDate.set(daily.date, daily);
+    }
+    const allDaily = [...dailyByDate.values()];
+    const latestFinalDate = allDaily.reduce<string | null>((latest, row) => latest === null || row.date > latest ? row.date : latest, null);
+    const filters = reportFilters(input.device, input.country);
+    let client: ReturnType<typeof searchClient> | undefined;
+    const search = async (groupBy: Dimension[], window: Window) => {
+        client ??= searchClient(site, input.connectedAccount, context);
+        return (await client)(groupBy, window, filters);
+    };
+    let daily: DailyRow[];
+    if (filters.length) {
+        const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
+        const startDate = start ?? backfillStart(endDate);
+        if (startDate > endDate) throw new PluginError({ code: 'gsc_invalid_date' });
+        daily = (await search(['date'], { startDate, endDate }))
+            .map(({ keys: [date], clicks, impressions, ctr, position }) => ({ date, clicks, impressions, ctr, position }));
+    } else {
+        daily = allDaily.filter(row => (!start || row.date >= start) && (!end || row.date <= end));
+    }
+    const dimensionsByKey = new Map<string, DimensionRow & { property: string; dimension: 'query' | 'page' }>();
+    for (const row of [...imported.dimensions,
+        ...dimensionRows.filter((row): row is Extract<GrowthGscRowV1, { kind: 'gscDimension' }> =>
+            row.kind === 'gscDimension' && row.value.property === property).map(row => row.value)]) {
+        dimensionsByKey.set(JSON.stringify([row.dimension, row.key, row.windowEnd]), { ...row, incomplete: false });
+    }
+    const dimensions = [...dimensionsByKey.values()];
+    const projectDimension = (dimension: 'query' | 'page'): DimensionRow[] => {
+        const latestWindow = dimensions.filter(row => row.dimension === dimension)
+            .reduce<string | null>((latest, row) => latest === null || row.windowEnd > latest ? row.windowEnd : latest, null);
+        const selected = dimensions.filter(row => row.dimension === dimension && row.windowEnd === latestWindow);
+        const incomplete = selected.length === SEARCH_ANALYTICS_ROW_LIMIT;
+        return selected.map(row => ({ key: row.key, windowStart: row.windowStart, windowEnd: row.windowEnd,
+            clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position, incomplete }));
+    };
+    return projectSearchReport(input, { daily, queries: projectDimension('query'), pages: projectDimension('page'),
+        unobserved: imported.unobserved, deploys: imported.deploys, latestFinalDate }, search);
+}
+
 export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site) {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
@@ -287,6 +478,15 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     const pages = await readDimension(db, site.id, property, 'page', signal);
     const unobserved = await collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db, GSC_UNOBSERVED_SQL, [site.id, property, site.id, site.id, property, last?.url ?? ''], 'url', signal));
     const deploys = await collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL, [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
+    return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search);
+}
+
+async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse>, data: Readonly<{
+    daily: DailyRow[]; queries: DimensionRow[]; pages: DimensionRow[];
+    unobserved: { url: string; robotsMeta: string | null; impressions: number | null }[];
+    deploys: DeployRow[]; latestFinalDate: string | null;
+}>, search: (groupBy: Dimension[], window: Window) => Promise<SearchRow[]>) {
+    const { daily, queries, pages, unobserved, deploys, latestFinalDate } = data;
     daily.sort((a, b) => a.date.localeCompare(b.date));
     queries.sort((a, b) => b.impressions - a.impressions);
     pages.sort((a, b) => b.impressions - a.impressions);

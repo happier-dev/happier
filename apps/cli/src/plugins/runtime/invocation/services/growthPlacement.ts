@@ -2,11 +2,34 @@ import axios from '@/api/client/credentialAxios';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginInvocationServicesSeed } from './types';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
+    growthSiteEraseResultSchema, growthSiteRowsPageSchema, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 /** Use the invocation's captured requester Home, never the daemon's installed Account. */
 export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginServices['growthPlacement'] {
     const requester = seed.requesterAccount;
     if (!requester) return undefined;
+    const captured = requester;
+    async function post(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+        if (!await captured.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        try {
+            const response = await axios.post(`${captured.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/placement${suffix}`,
+                body, { headers: { authorization: `Bearer ${captured.credentials.token}` }, signal,
+                    maxRedirects: 0, validateStatus: () => true });
+            if (response.status === 403 && suffix === '') {
+                const refusal = growthPlacementAdmissionRefusalSchema.safeParse(response.data);
+                if (refusal.success) throw new PluginError({ code: refusal.data.error });
+            }
+            if (response.status === 404) throw new PluginError({ code: 'machine_not_found' });
+            if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'gsc_placement_unavailable' });
+            return response.data;
+        } catch (error) {
+            if (error instanceof PluginError) throw error;
+            throw new PluginError({ code: 'gsc_placement_unavailable' });
+        }
+    }
     return Object.freeze({ async read(siteId: string, options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;
         if (!await requester.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
@@ -23,12 +46,83 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         }
         const value: unknown = data.placement;
         if (value === null) return null;
-        if (!value || typeof value !== 'object' || !('revision' in value)
-            || typeof value.revision !== 'number' || !('placement' in value)
-            || !value.placement || typeof value.placement !== 'object'
-            || !('kind' in value.placement) || !['cloud', 'machine', 'moving'].includes(String(value.placement.kind))) {
-            throw new PluginError({ code: 'gsc_placement_unavailable' });
+        const parsed = growthPlacementRecordSchema.safeParse(value);
+        if (!parsed.success) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        return parsed.data;
+    }, async eraseSite(siteId: string, options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await captured.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        let response;
+        try {
+            response = await axios.delete(`${captured.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}`, {
+                headers: { authorization: `Bearer ${captured.credentials.token}` }, signal,
+                maxRedirects: 0, validateStatus: () => true,
+            });
+        } catch { throw new PluginError({ code: 'gsc_placement_unavailable' }); }
+        const parsed = growthSiteEraseResultSchema.safeParse(response.data);
+        if (!parsed.success || response.status !== (parsed.data.ok ? 200 : 409)) {
+            throw new PluginError({ code: 'gsc_invalid_response' });
         }
-        return { revision: value.revision, placement: { kind: value.placement.kind as 'cloud' | 'machine' | 'moving' } };
+        return parsed.data;
+    }, async create(siteId: string, destination: Extract<GrowthPlacementDestination, { kind: 'machine' }>,
+        options?: { signal?: AbortSignal }) {
+        const parsed = growthPlacementResultSchema.safeParse(await post(siteId, '/create',
+            { destination }, options?.signal ?? seed.signal));
+        if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    }, async move(siteId: string, revision: number, destination: GrowthPlacementDestination,
+        transfer?: GrowthPlacementTransfer, options?: { signal?: AbortSignal; termsAcceptance?: HostedTermsAcceptance }) {
+        const parsed = growthPlacementResultSchema.safeParse(await post(siteId, '',
+            { revision, destination, transfer, termsAcceptance: options?.termsAcceptance }, options?.signal ?? seed.signal));
+        if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    }, async importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[], options?: { signal?: AbortSignal }) {
+        const parsed = growthPlacementWriteResultSchema.safeParse(await post(siteId, '/cloud-import-page',
+            { revision, rows }, options?.signal ?? seed.signal));
+        if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    }, async finishCloudImport(siteId: string, revision: number, options?: { signal?: AbortSignal }) {
+        const parsed = growthPlacementWriteResultSchema.safeParse(await post(siteId, '/cloud-import-finish',
+            { revision }, options?.signal ?? seed.signal));
+        if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string },
+        options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await requester.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        const query = new URLSearchParams({ kind, take: String(page.take),
+            ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+        let response;
+        try {
+            response = await axios.get(`${requester.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`, {
+                headers: { authorization: `Bearer ${requester.credentials.token}` }, signal,
+                maxRedirects: 0, validateStatus: () => true,
+            });
+        } catch { throw new PluginError({ code: 'gsc_placement_unavailable' }); }
+        if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+        const parsed = growthSiteRowsPageSchema.safeParse(response.data);
+        if (response.status !== 200 || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
+            throw new PluginError({ code: 'gsc_invalid_response' });
+        }
+        return parsed.data.rows;
+    }, async listGscRows(siteId: string, kind: 'gscDay' | 'gscDimension', page: { take: number; afterId?: string },
+        options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await requester.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+        const query = new URLSearchParams({ kind, take: String(page.take),
+            ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+        let response;
+        try {
+            response = await axios.get(`${requester.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/gsc-rows?${query}`, {
+                headers: { authorization: `Bearer ${requester.credentials.token}` }, signal,
+                maxRedirects: 0, validateStatus: () => true,
+            });
+        } catch { throw new PluginError({ code: 'gsc_placement_unavailable' }); }
+        if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+        const parsed = growthGscRowsV1Schema.safeParse(response.data);
+        if (response.status !== 200 || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
+            throw new PluginError({ code: 'gsc_invalid_response' });
+        }
+        return parsed.data.rows;
     } });
 }

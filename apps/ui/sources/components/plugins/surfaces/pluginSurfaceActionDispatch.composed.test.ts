@@ -5045,10 +5045,11 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    it.each(['mounted', 'host', 'host Session', 'host Run', 'host cold', 'Session operand', 'Session unavailable', 'Session outer unavailable', 'Session projection unavailable'] as const)('routes or refuses a nested Account Action using the selected Machine and UI origin (%s)', async placement => {
+    it.each(['mounted', 'host', 'host Session', 'host Run', 'host cold', 'Session operand', 'Session unavailable', 'Session outer unavailable', 'Session projection unavailable', 'exact Machine', 'exact offline Machine', 'exact cold offline Machine'] as const)('routes or refuses a nested Account Action using the selected Machine and UI origin (%s)', async placement => {
         const accountLifetime = clientAccountLifetime();
         const sessionOperand = placement.startsWith('Session ');
         const explicitTarget = placement === 'host' || placement === 'host cold';
+        const exactMachine = placement.startsWith('exact ');
         const providerMachineId = 'provider-machine';
         const sourceId = 'acme.provider-source';
         const provider = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction({ pluginId: sourceId, localId: 'list' }), surfaces: ['plugin'],
@@ -5068,14 +5069,15 @@ describe('Account Action placement through the executable dispatcher', () => {
                 machineId, qualifiedActionId: request.qualifiedActionId,
                 expectedContributorOccurrenceId: request.expectedContributorOccurrenceId,
                 executionSurface: request.executionSurface, invocation: request.invocation,
-                input: request.input,
+                input: request.input, sessionId: request.sessionId,
             }));
             return { supported: true, result: { ok: true, result: { rows: ['provider'] } } };
         };
         const activation = createClientActionActivation({ accountPlacement: true, accountLifetime,
             ...(placement === 'Session outer unavailable' ? { sessionTarget: { field: 'sessionId', cardinality: 'one' as const } } : {}),
             accountHandler: async (_value, context) => context.services.actions.execute({ pluginId: sourceId, localId: 'list' },
-                sessionOperand ? { sessionId: 'source-session' } : {}) });
+                sessionOperand ? { sessionId: 'source-session' } : {},
+                exactMachine ? { machineId: providerMachineId, machineAvailability: 'current' } : undefined) });
         daemonRpc.mockImplementation(async request => {
             if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 if (placement === 'Session projection unavailable') throw new Error('Machine projection transport is unavailable');
@@ -5085,6 +5087,12 @@ describe('Account Action placement through the executable dispatcher', () => {
             const reply = await machine(request.machineId, request.payload);
             if (!reply.supported) throw new Error('Expected the Machine boundary to support the Action');
             return reply.result;
+        });
+        if (placement === 'exact cold offline Machine') network.setRpcAckResponder(async request => {
+            expect(request.targetId).toBe(providerMachineId);
+            expect(request.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+            return { ok: false, error: 'target_unavailable', errorCode: 'target_unavailable',
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
         });
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const executor = sessionOperand ? { execute: scopedHomeActionExecutor(accountLifetime.scope) }
@@ -5100,7 +5108,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         const selectedAction = { pluginId: CALLER_PLUGIN_ID, localId: activation.action.id };
         const hostContext = { serverId: accountLifetime.scope.serverId, runtimeAccountId: accountLifetime.scope.accountId };
         const resolveContributedAction = (identity: PluginContributionIdentityV1) => identity.pluginId === sourceId && placement !== 'host cold'
-            ? (sessionOperand ? { ...provider, occurrenceId: 'ambient-source-occurrence' } : provider)
+            ? (sessionOperand || exactMachine ? { ...provider, occurrenceId: 'ambient-source-occurrence' } : provider)
             : resolveExactClientAction(activation.action)(identity);
         const relayedTargets = explicitTarget ? await installDispatcherAccountActionRelay(providerMachineId, (request, machineId) => {
             expect(request.action).toEqual(selectedAction);
@@ -5112,6 +5120,15 @@ describe('Account Action placement through the executable dispatcher', () => {
             });
         }) : [];
         await activation.composition.unload();
+        if (placement === 'exact offline Machine') {
+            const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+            const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            const previous = getStorage().getState();
+            onTestFinished(() => getStorage().setState(previous, true));
+            const machine = createHydratedPlainMachineFixture({ id: providerMachineId, accountId: accountLifetime.scope.accountId,
+                machine: { active: false, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+            await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+        }
         try {
             await activation.composition.reconcile([activation.activation]);
             const settleContributedAction: NonNullable<DispatchPluginSurfaceActionInput['settleContributedAction']> = async (_identity, options) => options.placement === 'daemon'
@@ -5127,13 +5144,21 @@ describe('Account Action placement through the executable dispatcher', () => {
                 } : { hostAction: { execute: executor.execute, context: {
                     ...hostContext,
                     ...(explicitTarget ? { externalActionTarget: { kind: 'machine' as const, machineId: providerMachineId } }
-                        : placement === 'host Session' ? { defaultSessionMachineId: providerMachineId }
+                        : placement === 'host Session' || exactMachine ? {
+                            defaultSessionMachineId: exactMachine ? 'ambient-machine' : providerMachineId,
+                            ...(exactMachine ? { defaultSessionId: 'containing-session' } : {}),
+                        }
                             : placement === 'host Run' ? { executionRunTargetMachineId: providerMachineId }
                                 : { defaultSessionMachineId: 'other-machine' }),
                 } } }),
                 pluginUiProjection: activation.projection,
                 resolveContributedAction,
             });
+            if (placement === 'exact offline Machine' || placement === 'exact cold offline Machine') {
+                expect(outcome).toMatchObject({ ok: false, reason: placement === 'exact offline Machine' ? 'machine_unreachable' : 'machine_offline' });
+                expect(requests).toHaveLength(0);
+                return;
+            }
             if (placement === 'Session unavailable' || placement === 'Session outer unavailable' || placement === 'Session projection unavailable') {
                 expect(outcome).toMatchObject({ ok: false, reason: placement !== 'Session projection unavailable'
                     ? 'plugin_action_machine_required' : 'plugin_surface_action_projection_unavailable' });
@@ -5144,7 +5169,8 @@ describe('Account Action placement through the executable dispatcher', () => {
             expect(relayedTargets).toEqual(explicitTarget ? [providerMachineId] : []);
             expect(requests).toHaveLength(1);
             expect(requests[0]).toMatchObject({ machineId: providerMachineId, expectedContributorOccurrenceId: provider.occurrenceId,
-                executionSurface: 'ui', invocation: { kind: 'clientPluginAction' } });
+                executionSurface: 'ui', invocation: { kind: 'clientPluginAction' },
+                ...(exactMachine ? { sessionId: 'containing-session' } : {}) });
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 

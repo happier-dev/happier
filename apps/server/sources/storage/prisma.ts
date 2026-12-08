@@ -278,12 +278,13 @@ export function initDbPostgres(
     initializeConnectionPool("postgres");
 }
 
-async function initDbFromGeneratedClient(provider: "mysql" | "sqlite"): Promise<void> {
+async function initDbFromGeneratedClient(provider: "mysql" | "sqlite",
+    options: Pick<PrismaClientConstructionOptions, "onSqliteStatementAttempt"> = {}): Promise<void> {
     if (_db || _pglite || _pgliteServer) {
         throw new Error("Database client is already initialized.");
     }
     _provider = provider;
-    const generated = await createGeneratedPrismaClient(provider, undefined, runtimeClientOptions());
+    const generated = await createGeneratedPrismaClient(provider, undefined, { ...runtimeClientOptions(), ...options });
     _db = withRuntimeQueryDiagnostics(
         provider === "sqlite" ? withSqliteCommittedWriteSignal(generated.client) : generated.client,
     );
@@ -297,8 +298,8 @@ export async function initDbMysql(): Promise<void> {
     await initDbFromGeneratedClient("mysql");
 }
 
-export async function initDbSqlite(): Promise<void> {
-    await initDbFromGeneratedClient("sqlite");
+export async function initDbSqlite(options: Pick<PrismaClientConstructionOptions, "onSqliteStatementAttempt"> = {}): Promise<void> {
+    await initDbFromGeneratedClient("sqlite", options);
     if (!_db) {
         throw new Error("Database client is not initialized after initDbFromGeneratedClient(sqlite).");
     }

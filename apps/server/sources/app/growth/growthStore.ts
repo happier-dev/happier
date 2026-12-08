@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
@@ -8,81 +9,52 @@ import { assertUserKvKeyStorageAdmission } from '@/app/kv/userKvKeyStorage';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isPrismaErrorCode } from '@/storage/prisma';
+import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
+import { requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+import {
+    growthPlacementDestinationSchema,
+    growthPlacementRefusalSchema,
+    growthPlacementResultSchema,
+    growthPlacementSchema,
+    growthPlacementTransferSchema,
+    growthRowSchema,
+    type GrowthPlacement,
+    type GrowthPlacementDestination,
+    type GrowthRow,
+    type GrowthSiteEraseResult,
+} from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 
-export const growthPlacementDestinationSchema = z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('machine'), machineId: z.string().min(1) }),
-    z.object({ kind: z.literal('cloud') }),
-]);
-const placementSchema = z.discriminatedUnion('kind', [
-    ...growthPlacementDestinationSchema.options,
-    z.object({
-        kind: z.literal('moving'), from: growthPlacementDestinationSchema, to: growthPlacementDestinationSchema, imported: z.boolean(),
-    }),
-]);
+export { growthPlacementDestinationSchema, growthPlacementRecordSchema, growthPlacementResultSchema,
+    growthPlacementTransferSchema, growthRowSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+const placementSchema = growthPlacementSchema;
 const storedPlacementSchema = z.object({ v: z.literal(1), placement: placementSchema });
-const snapshotRefSchema = z.object({
-    storageKey: z.string().min(1),
-    encoding: z.literal('gzip'),
-    byteLength: z.number().int().positive(),
-});
-const crawlValueSchema = z.object({
-    header: z.json(), summary: z.json(), snapshot: snapshotRefSchema.optional(),
-});
-export const growthRowSchema = z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('crawl'), id: z.string().min(1), value: crawlValueSchema }),
-    z.object({ kind: z.enum(['site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension']), id: z.string().min(1), value: z.json() }),
-]);
 const rowSchema = growthRowSchema;
 const storedRowSchema = z.object({ v: z.literal(1), row: rowSchema });
-const placementRevisionSchema = z.number().int().positive();
-export const growthPlacementRecordSchema = z.object({ revision: placementRevisionSchema, placement: placementSchema });
-const placementRefusalSchema = z.object({
-    ok: z.literal(false),
-    error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable']),
-});
-export const growthPlacementResultSchema = z.discriminatedUnion('ok', [
-    z.object({ ok: z.literal(true), revision: placementRevisionSchema, placement: placementSchema }),
-    placementRefusalSchema,
-]);
-export const growthPlacementTransferSchema = z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('cloud'), revision: placementRevisionSchema, rows: z.array(rowSchema) }),
-    z.strictObject({ kind: z.literal('machine'), revision: placementRevisionSchema }),
-]);
-
-export type GrowthPlacementDestination = z.infer<typeof growthPlacementDestinationSchema>;
-export type GrowthPlacement = z.infer<typeof placementSchema>;
-export type GrowthRow = z.infer<typeof rowSchema>;
-export type GrowthSnapshotRef = z.infer<typeof snapshotRefSchema>;
+export type { GrowthPlacementDestination, GrowthPlacement, GrowthRow, GrowthSnapshotRef } from '@happier-dev/protocol/growth/growthPlacementV1';
 export type CloudScheduledSocialPost = ReturnType<typeof scheduledPosts.schema.parse>;
 export type CloudScheduledSocialPostRow = Readonly<{ value: CloudScheduledSocialPost; revision: number }>;
-type ScheduledPostRefusal = Readonly<{ ok: false; error: 'placement_conflict' | 'plugin_collection_conflict' | 'scheduled_occurrence_mismatch' | 'team_forbidden' | 'scheduled_post_active' | 'scheduled_post_outcome_forbidden' }>;
+type ScheduledPostRefusal = Extract<Awaited<ReturnType<typeof admitHostedGrowthSocialScheduleInTx>>, { ok: false }> | Readonly<{ ok: false; error: 'placement_conflict' | 'plugin_collection_conflict' | 'scheduled_occurrence_mismatch' | 'team_forbidden' | 'scheduled_post_active' | 'scheduled_post_outcome_forbidden' }>;
 type PlacementRecord = Readonly<{ revision: number; placement: GrowthPlacement }>;
-type PlacementRefusal = Readonly<z.infer<typeof placementRefusalSchema>>;
+type PlacementRefusal = Readonly<z.infer<typeof growthPlacementRefusalSchema>>;
 type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string }>;
-type HistoryTransfer = Readonly<{ kind: 'cloud'; rows: readonly GrowthRow[] }> | Readonly<{ kind: 'machine' }>;
 type MoveSitePlacementInput = Readonly<{
     siteId: string;
     revision: number;
     destination: GrowthPlacementDestination;
     /** A transfer coordinated outside Home acknowledges the already-started move revision. */
     transfer?: z.infer<typeof growthPlacementTransferSchema>;
-    /**
-     * Wait for admitted runs to settle, then transfer committed history. The Machine
-     * acknowledges only after its import commits and uses (siteId, revision) to dedupe.
-     */
-    transferHistory?: (move: Readonly<{
-        siteId: string;
-        revision: number;
-        from: GrowthPlacementDestination;
-        to: GrowthPlacementDestination;
-    }>) => Promise<HistoryTransfer>;
+    termsAcceptance?: HostedTermsAcceptance;
 }>;
 
 export interface GrowthStore {
@@ -94,11 +66,14 @@ export interface GrowthStore {
     deleteScheduledSocialPost(id: string, expectedRevision: number): Promise<Readonly<{ ok: true }> | ScheduledPostRefusal>;
     createPlacement(siteId: string, placement: GrowthPlacementDestination): Promise<PlacementResult>;
     readPlacement(siteId: string): Promise<PlacementRecord | null>;
+    eraseSite(siteId: string): Promise<GrowthSiteEraseResult>;
     beginMove(siteId: string, revision: number, destination: GrowthPlacementDestination): Promise<PlacementResult>;
-    importSite(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    finishCloudImport(siteId: string, revision: number): Promise<WriteResult>;
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
     moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    writeCrawlRows(siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
@@ -113,6 +88,10 @@ const scheduledSocialPrefix = `${namespace}scheduled-social/`;
 const scheduledSocialKey = (id: string) => `${scheduledSocialPrefix}${encodeId(id)}`;
 const conflict = { ok: false, error: 'placement_conflict' } as const;
 const keyPath = (accountId: string, storageKey: string) => ['storage', 'growth', accountId, storageKey];
+const sameDestination = (placement: GrowthPlacement, destination: GrowthPlacementDestination) =>
+    placement.kind === 'cloud' ? destination.kind === 'cloud'
+        : placement.kind === 'machine' && destination.kind === 'machine' && placement.machineId === destination.machineId;
+
 /** Read the sealed scheduled post inside the Automation claim transaction for receipt recovery. */
 export async function readScheduledSocialPostInTx(tx: Tx, accountId: string, id: string): Promise<CloudScheduledSocialPostRow | null> {
     const key = scheduledSocialKey(id);
@@ -121,10 +100,6 @@ export async function readScheduledSocialPostInTx(tx: Tx, accountId: string, id:
     return row?.value ? { value: scheduledPosts.schema.parse(JSON.parse(decryptString(keyPath(accountId, key),
         new Uint8Array(row.value)))), revision: row.version } : null;
 }
-
-const sameDestination = (placement: GrowthPlacement, destination: GrowthPlacementDestination) =>
-    placement.kind === 'cloud' ? destination.kind === 'cloud'
-        : placement.kind === 'machine' && destination.kind === 'machine' && placement.machineId === destination.machineId;
 
 async function readGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string): Promise<PlacementRecord | null> {
     const row = await tx.userKVStore.findUnique({
@@ -141,17 +116,17 @@ async function lockGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string
     return readGrowthPlacementInTx(tx, accountId, siteId);
 }
 
+/** Freeze the placement decision in the same transaction that admits a due occurrence. */
+export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
+    return lockGrowthPlacementInTx(tx, accountId, siteId);
+}
+
 /**
  * Reserved UserKV keys reuse Account FK, indexed keys and transactional storage on all providers.
  * Placement contains non-content JSON. Consented Cloud history uses a separate at-rest key path;
  * rows are outside the Account E2EE content namespace and absent from generic KV routes.
  * Site rows carry Keyword List attachments. Account Collections own the lists themselves.
  */
-/** Freeze the placement decision in the same transaction that admits a due occurrence. */
-export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
-    return lockGrowthPlacementInTx(tx, accountId, siteId);
-}
-
 export function createHostedGrowthStore(accountId: string): GrowthStore {
     const placementBytes = (placement: GrowthPlacement) =>
         new TextEncoder().encode(JSON.stringify({ v: 1, placement }));
@@ -214,7 +189,6 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 : { ok: false, error: 'plugin_collection_conflict' } as const;
         });
 
-
     function encodeRow(siteId: string, input: GrowthRow) {
         const row = rowSchema.parse(input);
         const key = `${historyPrefix(siteId)}${row.kind}/${encodeId(row.id)}`;
@@ -223,9 +197,48 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return { accountId, key, version: 1, value };
     }
 
+    type EncodedGrowthRow = ReturnType<typeof encodeRow>;
+
+    // Keep SQL bind-bounded chunks sequential inside the placement transaction.
+    async function runBatches<T>(batches: readonly (readonly T[])[], query: (batch: readonly T[]) => Promise<unknown>) {
+        for (const batch of batches) await query(batch);
+    }
+
+    async function insertRows(tx: Tx, rows: readonly EncodedGrowthRow[]): Promise<void> {
+        await runBatches(portableQueryChunks({ values: rows, bindingsPerValue: 6 }),
+            data => tx.userKVStore.createMany({ data: [...data] }));
+    }
+
+    async function upsertRows(tx: Tx, rows: readonly EncodedGrowthRow[]): Promise<void> {
+        const byKey = new Map<string, EncodedGrowthRow>();
+        for (const row of rows) {
+            byKey.set(row.key, { ...row, version: (byKey.get(row.key)?.version ?? 0) + 1 });
+        }
+        const { sql, identifier, mysql } = storageSql();
+        const table = identifier('UserKVStore');
+        const account = identifier('accountId');
+        const key = identifier('key');
+        const value = identifier('value');
+        const version = identifier('version');
+        const updatedAt = identifier('updatedAt');
+        const onConflict = mysql
+            ? sql.sql`ON DUPLICATE KEY UPDATE ${value} = VALUES(${value}),
+                ${version} = ${version} + VALUES(${version}), ${updatedAt} = VALUES(${updatedAt})`
+            : sql.sql`ON CONFLICT (${account}, ${key}) DO UPDATE SET ${value} = excluded.${value},
+                ${version} = ${table}.${version} + excluded.${version}, ${updatedAt} = excluded.${updatedAt}`;
+        const now = new Date();
+        await runBatches(portableQueryChunks({ values: [...byKey.values()], bindingsPerValue: 7 }), batch => {
+            const values = batch.map(row => sql.sql`(${randomUUID()}, ${row.accountId}, ${row.key}, ${row.value}, ${row.version}, ${now}, ${now})`);
+            return tx.$executeRaw(sql.sql`INSERT INTO ${table}
+                (${identifier('id')}, ${account}, ${key}, ${value}, ${version}, ${identifier('createdAt')}, ${updatedAt})
+                VALUES ${sql.join(values)} ${onConflict}`);
+        });
+    }
+
     async function move(
         siteId: string, revision: number,
         next: (placement: GrowthPlacement) => GrowthPlacement | PlacementRefusal,
+        afterTransition?: (tx: Tx) => Promise<void>,
     ): Promise<PlacementResult> {
         return inTx(async tx => {
             const key = placementKey(siteId);
@@ -237,7 +250,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 where: { accountId, key, version: revision },
                 data: { value: placementBytes(placement), version: { increment: 1 } },
             });
-            return updated.count ? { ok: true, placement, revision: revision + 1 } : conflict;
+            if (!updated.count) return conflict;
+            await afterTransition?.(tx);
+            return { ok: true, placement, revision: revision + 1 };
         });
     }
 
@@ -255,12 +270,17 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination) {
+    function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination,
+        termsAcceptance?: HostedTermsAcceptance) {
         const to = growthPlacementDestinationSchema.parse(requested);
         return move(siteId, revision, from => {
             if (from.kind === 'moving' || from.kind === to.kind) return conflict;
             return { kind: 'moving', from, to, imported: false };
-        });
+        }, to.kind === 'cloud' ? async tx => {
+            await requireHostedGrowthPlacementPlanInTx(tx, accountId, process.env);
+            await acceptHostedTermsOptInInTx(tx, { accountId, context: 'always_on', acceptance: termsAcceptance, env: process.env });
+            await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+        } : undefined);
     }
 
     function finishMove(siteId: string, revision: number) {
@@ -271,18 +291,13 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    function completeHistoryTransfer(siteId: string, revision: number, transfer: HistoryTransfer): Promise<WriteResult> {
+    function acknowledgeMachineImport(siteId: string, revision: number): Promise<WriteResult> {
         return inTx(async tx => {
             const key = placementKey(siteId);
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'moving'
-                || current.placement.to.kind !== transfer.kind) return conflict;
+                || current.placement.to.kind !== 'machine') return conflict;
             if (current.placement.imported) return { ok: true };
-            if (transfer.kind === 'cloud') {
-                const inserts = transfer.rows.map(row => encodeRow(siteId, row));
-                await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
-                await tx.userKVStore.createMany({ data: inserts });
-            }
             await tx.userKVStore.update({
                 where: { accountId_key: { accountId, key } },
                 data: { value: placementBytes({ ...current.placement, imported: true }) },
@@ -305,6 +320,8 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     }
                     if (parsed.teamId && !await resolveGrantableTeamForActorInTx(tx, {
                         actorAccountId: accountId, teamId: parsed.teamId })) return { ok: false, error: 'team_forbidden' } as const;
+                    const admission = await admitHostedGrowthSocialScheduleInTx(tx, accountId, process.env, new Date(), parsed.teamId);
+                    if (!admission.ok) return admission;
                     const encoded = encodeScheduledSocial(parsed);
                     await tx.userKVStore.create({ data: { accountId, key: encoded.key, value: encoded.value, version: 1 },
                         select: { id: true } });
@@ -353,10 +370,55 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             }
         },
         readPlacement,
+        eraseSite: siteId => inTx(async tx => {
+            // Placement admission and each Cloud writer share this lock.
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current) return { ok: true };
+            if (current.placement.kind === 'moving') return conflict;
+            const active = await tx.automationRun.findFirst({ where: { accountId, cloudSiteId: siteId,
+                state: { in: ['queued', 'claimed', 'running'] } }, select: { id: true } });
+            if (active) return { ok: false, error: 'growth_site_busy' };
+
+            // Scheduled posts predate site-scoped keys and seal the site ID with their payload.
+            const posts = await tx.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix } },
+                select: { key: true, value: true } });
+            const matchingKeys: string[] = [];
+            for (const { key, value } of posts) {
+                if (!value) throw new Error('Cloud scheduled Social row is missing content');
+                if (decodeScheduledSocial(key, new Uint8Array(value)).siteId === siteId) {
+                    matchingKeys.push(key);
+                }
+            }
+            await runBatches(portableQueryChunks({ values: matchingKeys, bindingsPerValue: 1, fixedBindings: 1 }),
+                keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
+            await tx.userKVStore.deleteMany({ where: { accountId,
+                OR: [{ key: placementKey(siteId) }, { key: { startsWith: historyPrefix(siteId) } }],
+            } });
+            return { ok: true };
+        }),
         beginMove,
-        importSite: (siteId, revision, rows) => completeHistoryTransfer(siteId, revision, { kind: 'cloud', rows }),
+        importCloudPage: (siteId, revision, rows) => inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'moving'
+                || current.placement.to.kind !== 'cloud' || current.placement.imported) return conflict;
+            const encoded = rows.map(row => encodeRow(siteId, row));
+            await runBatches(portableQueryChunks({ values: encoded, bindingsPerValue: 6, fixedBindings: 1 }), async page => {
+                await tx.userKVStore.deleteMany({ where: { accountId, key: { in: page.map(row => row.key) } } });
+                await tx.userKVStore.createMany({ data: [...page] });
+            });
+            return { ok: true };
+        }),
+        finishCloudImport: (siteId, revision) => inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'moving'
+                || current.placement.to.kind !== 'cloud') return conflict;
+            if (current.placement.imported) return { ok: true };
+            await tx.userKVStore.update({ where: { accountId_key: { accountId, key: placementKey(siteId) } },
+                data: { value: placementBytes({ ...current.placement, imported: true }) } });
+            return { ok: true };
+        }),
         finishMove,
-        async moveSitePlacement({ siteId, revision, destination, transfer, transferHistory }) {
+        async moveSitePlacement({ siteId, revision, destination, transfer, termsAcceptance }) {
             if (transfer && (transfer.revision !== revision + 1 || transfer.kind !== destination.kind)) return conflict;
             const current = await readPlacement(siteId);
             if (!current) return conflict;
@@ -364,16 +426,14 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { ok: true, ...current };
             }
             const moving = current.revision === revision && !transfer
-                ? await beginMove(siteId, revision, destination)
+                ? await beginMove(siteId, revision, destination, termsAcceptance)
                 : { ok: true as const, ...current };
             if (!moving.ok) return moving;
             if (moving.revision !== revision + 1 || moving.placement.kind !== 'moving'
                 || !sameDestination(moving.placement.to, destination)) return conflict;
             if (!moving.placement.imported) {
-                const { from, to } = moving.placement;
-                const history = transfer ?? await transferHistory?.({ siteId, revision: moving.revision, from, to });
-                if (!history) return moving;
-                const imported = await completeHistoryTransfer(siteId, moving.revision, history);
+                if (!transfer) return moving;
+                const imported = await acknowledgeMachineImport(siteId, moving.revision);
                 if (!imported.ok) return imported;
             }
             return finishMove(siteId, moving.revision);
@@ -381,13 +441,24 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         writeSiteRows: (siteId, revision, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            for (const row of rows) {
-                const data = encodeRow(siteId, row);
-                await tx.userKVStore.upsert({
-                    where: { accountId_key: { accountId, key: data.key } },
-                    create: data, update: { value: data.value, version: { increment: 1 } }, select: { id: true },
-                });
-            }
+            await upsertRows(tx, rows.map(row => encodeRow(siteId, row)));
+            return { ok: true };
+        }),
+        writeCrawlRows: (siteId, revision, crawlId, rows) => inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
+            const prefix = historyPrefix(siteId);
+            const crawlMemberPrefix = encodeId(`${JSON.stringify([crawlId]).slice(0, -1)},`);
+            await tx.userKVStore.deleteMany({ where: { accountId, OR: [
+                { key: `${prefix}crawl/${encodeId(crawlId)}` },
+                { key: { startsWith: `${prefix}crawlPage/${crawlMemberPrefix}` } },
+                { key: { startsWith: `${prefix}crawlLink/${crawlMemberPrefix}` } },
+            ] } });
+            const encoded = rows.map(row => encodeRow(siteId, row));
+            await insertRows(tx, encoded);
+            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
+            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
             return { ok: true };
         }),
         readSiteRow: (siteId, kind, id) => inReadSnapshot(async tx => {
@@ -402,18 +473,65 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const encoded = rows.map(row => encodeRow(siteId, row));
+            const days = rows.filter(row => row.kind !== 'gscDimension');
+            const dimensions = rows.filter(row => row.kind === 'gscDimension');
+            const encodedDays = days.map(row => encodeRow(siteId, row));
+            const encodedDimensions = dimensions.map(row => encodeRow(siteId, row));
             const propertyPrefix = JSON.stringify([property]).slice(0, -1) + ',';
-            await tx.userKVStore.deleteMany({ where: { accountId,
-                key: { startsWith: `${historyPrefix(siteId)}gscDimension/${encodeId(propertyPrefix)}` } } });
-            for (const data of encoded.filter((_, index) => rows[index]?.kind !== 'gscDimension')) {
-                await tx.userKVStore.upsert({ where: { accountId_key: { accountId, key: data.key } },
-                    create: data, update: { value: data.value, version: { increment: 1 } }, select: { id: true } });
+            const dimensionPrefix = `${historyPrefix(siteId)}gscDimension/${encodeId(propertyPrefix)}`;
+            const existingDays = new Map<string, Uint8Array>();
+                await runBatches(portableQueryChunks({ values: encodedDays, bindingsPerValue: 1, fixedBindings: 1 }), async batch => {
+                    const found = await tx.userKVStore.findMany({ where: { accountId,
+                        key: { in: batch.map(row => row.key) } },
+                    select: { key: true, value: true } });
+                for (const row of found) existingDays.set(row.key, new Uint8Array(row.value));
+                });
+            const withoutSyncTime = (row: GrowthRow) => {
+                if (row.kind !== 'gscDay' && row.kind !== 'gscDimension'
+                    && !(row.kind === 'site' && row.id.startsWith('gsc-sync-state:'))) return row;
+                const value = row.value;
+                if (!value || typeof value !== 'object' || Array.isArray(value)) return row;
+                const { syncedAt: _syncedAt, ...stableValue } = value;
+                return { ...row, value: stableValue };
+            };
+            const sameStoredRow = (key: string, value: Uint8Array, row: GrowthRow) =>
+                isDeepStrictEqual(withoutSyncTime(storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), value))).row),
+                    withoutSyncTime(row));
+            const changedDays = encodedDays.filter((row, index) => {
+                const existing = existingDays.get(row.key);
+                return !existing || !sameStoredRow(row.key, existing, days[index]!);
+            });
+            const existingDimensions = await tx.userKVStore.findMany({ where: { accountId,
+                key: { startsWith: dimensionPrefix } }, select: { key: true, value: true } });
+            const dimensionsByKey = new Map(existingDimensions.map(row => [row.key, new Uint8Array(row.value)]));
+            const dimensionsChanged = existingDimensions.length !== encodedDimensions.length
+                || encodedDimensions.some((row, index) => {
+                    const existing = dimensionsByKey.get(row.key);
+                    return !existing || !sameStoredRow(row.key, existing, dimensions[index]!);
+                });
+            if (!changedDays.length && !dimensionsChanged) return { ok: true };
+            const updatedDays = changedDays.filter(row => existingDays.has(row.key));
+            const newDays = changedDays.filter(row => !existingDays.has(row.key));
+            if (updatedDays.length) {
+                const { sql, identifier } = storageSql();
+                const key = identifier('key');
+                const value = identifier('value');
+                const version = identifier('version');
+                const updatedAt = identifier('updatedAt');
+                const now = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? Date.now() : new Date();
+                await runBatches(portableQueryChunks({ values: updatedDays, bindingsPerValue: 3, fixedBindings: 2 }), batch => {
+                    const values = batch.map(row => sql.sql`WHEN ${row.key} THEN ${row.value}`);
+                    return tx.$executeRaw(sql.sql`UPDATE ${identifier('UserKVStore')}
+                        SET ${value} = CASE ${key} ${sql.join(values, ' ')} END,
+                            ${version} = ${version} + 1, ${updatedAt} = ${now}
+                        WHERE ${identifier('accountId')} = ${accountId}
+                            AND ${key} IN (${sql.join(batch.map(row => row.key))})`);
+                });
             }
-            const dimensions = encoded.filter((_, index) => rows[index]?.kind === 'gscDimension');
-            // Four columns per row; 100 rows stay below SQLite's 999-parameter floor.
-            for (let offset = 0; offset < dimensions.length; offset += 100) {
-                await tx.userKVStore.createMany({ data: dimensions.slice(offset, offset + 100) });
+            await insertRows(tx, newDays);
+            if (dimensionsChanged) {
+                await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: dimensionPrefix } } });
+                await insertRows(tx, encodedDimensions);
             }
             const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
             await markAccountChanged(tx, { accountId, kind: 'pluginDomain',

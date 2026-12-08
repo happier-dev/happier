@@ -47,6 +47,49 @@ describe('Cloud Automation occurrence', () => {
         await harness.close();
     });
 
+    it('refuses Cloud Social scheduling immediately for a Free Account while admitting Pro', async () => {
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
+        const free = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const pro = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
+            plan: 'pro', planSource: 'manual' } });
+        const requestFor = async (accountId: string): Promise<Parameters<typeof createAutomationInTx>[1]['input']> => {
+            const siteId = randomUUID();
+            await createHostedGrowthStore(accountId).createPlacement(siteId, { kind: 'cloud' });
+            return {
+                automationId: randomUUID(), name: 'Cloud Social post', enabled: true, assignments: [],
+                cloudGrowth: { siteId, teamId: null, jobKind: 'social_publish',
+                    scheduledPostId: randomUUID(), mediaHandoffs: [] },
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                        executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
+                            version: 1, blocks: [{ kind: 'action', id: 'notice',
+                                actionId: 'notifications.notify_me', input: {
+                                    message: { kind: 'literal', value: 'Social post' },
+                                } }],
+                        }) } } },
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 },
+                } }],
+            };
+        };
+        const freeRequest = await requestFor(free.id);
+        await expect(inTx(tx => createAutomationInTx(tx, { accountId: free.id, input: freeRequest })))
+            .rejects.toThrow('growth_social_plan_required');
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': free.id }, payload: freeRequest });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toEqual({ error: 'growth_social_plan_required' });
+        });
+        expect(await db.automation.count({ where: { accountId: free.id } })).toBe(0);
+        const proRequest = await requestFor(pro.id);
+        await expect(inTx(tx => createAutomationInTx(tx, { accountId: pro.id,
+            input: { ...proRequest, cloudGrowth: { ...proRequest.cloudGrowth!, teamId: randomUUID() } } })))
+            .rejects.toThrow('Selected Team is unavailable');
+        await expect(inTx(tx => createAutomationInTx(tx, { accountId: pro.id, input: proRequest })))
+            .resolves.toMatchObject({ accountId: pro.id });
+    });
+
     it('creates a Cloud GSC interval from the canonical writer with no Machine assignment', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();

@@ -16,6 +16,10 @@ import { createUiConnectedAccountActionServices } from '@/sync/ops/connectedAcco
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
 import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
+import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
+    growthSiteEraseResultSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 /** Physical UI services over the existing Account Data, Action and admission owners. */
 export function createPluginSurfaceAccountActionServices(input: Readonly<{
@@ -40,6 +44,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         requiredReadOnly?: true;
         readObservation?: DispatchPluginSurfaceActionInput['readObservation'];
         sessionAddress?: ActionExecutionOptions['sessionAddress'];
+        machineId?: ActionExecutionOptions['machineId'];
         artifactBinaryTransfer?: ActionExecutionOptions['artifactBinaryTransfer'];
         cloudSocialPost?: ActionExecutionOptions['cloudSocialPost'];
         machineAvailability?: ActionExecutionOptions['machineAvailability'];
@@ -78,6 +83,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             ...(sourceRetirement ? [sourceCancellation.signal] : [])]);
         try { return await input.execute(action, value, { signal: cancellation.signal, isCurrent,
             machineAvailability: options?.machineAvailability,
+            ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
             ...(options?.artifactBinaryTransfer ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
             ...(options?.cloudSocialPost ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }) }); }
@@ -202,8 +208,134 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     });
     const waitForNativeObservation = createManagedNativeObservationWait(invocation.signal);
+    async function postGrowthPlacement(siteId: string, suffix: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+        assertCurrent();
+        const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
+        try {
+            const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/placement${suffix}`,
+                { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, signal }, { includeAuth: true });
+            if (response.status === 403 && suffix === '') {
+                const refusal = growthPlacementAdmissionRefusalSchema.safeParse(await response.json());
+                assertCurrent();
+                if (refusal.success) throw new PluginError({ code: refusal.data.error });
+            }
+            if (response.status === 404) throw new PluginError({ code: 'machine_not_found' });
+            if (response.status !== 200 && response.status !== 409) throw new PluginError({ code: 'gsc_placement_unavailable' });
+            const result: unknown = await response.json();
+            assertCurrent();
+            return result;
+        } catch (error) {
+            if (error instanceof PluginError) throw error;
+            throw new PluginError({ code: 'gsc_placement_unavailable' });
+        } finally { transport.dispose(); }
+    }
+    const growthPlacement: NonNullable<PluginAccountActionContext['services']['growthPlacement']> = {
+        async read(siteId, options) {
+            assertCurrent();
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            try {
+                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/placement`,
+                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                if (!response.ok) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                const body: unknown = await response.json();
+                if (!body || typeof body !== 'object' || !('placement' in body)) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                const value: unknown = body.placement;
+                if (value === null) return null;
+                const parsed = growthPlacementRecordSchema.safeParse(value);
+                if (!parsed.success) throw new PluginError({ code: 'gsc_placement_unavailable' });
+                assertCurrent();
+                return parsed.data;
+            } catch (error) {
+                if (error instanceof PluginError) throw error;
+                throw new PluginError({ code: 'gsc_placement_unavailable' });
+            } finally { transport.dispose(); }
+        },
+        async eraseSite(siteId: string, options?: { signal?: AbortSignal }) {
+            assertCurrent();
+            const signal = options?.signal ?? invocation.signal;
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
+            try {
+                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}`,
+                    { method: 'DELETE', signal }, { includeAuth: true });
+                const parsed = growthSiteEraseResultSchema.safeParse(await response.json());
+                if (!parsed.success || response.status !== (parsed.data.ok ? 200 : 409)) {
+                    throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                assertCurrent();
+                return parsed.data;
+            } catch (error) {
+                if (error instanceof PluginError) throw error;
+                throw new PluginError({ code: 'gsc_placement_unavailable' });
+            } finally { transport.dispose(); }
+        },
+        async create(siteId, destination, options) {
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '/create',
+                { destination }, options?.signal ?? invocation.signal));
+            if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+            return parsed.data;
+        },
+        async move(siteId, revision, destination, transfer, options) {
+            const parsed = growthPlacementResultSchema.safeParse(await postGrowthPlacement(siteId, '',
+                { revision, destination, transfer, termsAcceptance: options?.termsAcceptance }, options?.signal ?? invocation.signal));
+            if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+            return parsed.data;
+        },
+        async importCloudPage(siteId, revision, rows, options) {
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-page',
+                { revision, rows }, options?.signal ?? invocation.signal));
+            if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+            return parsed.data;
+        },
+        async finishCloudImport(siteId, revision, options) {
+            const parsed = growthPlacementWriteResultSchema.safeParse(await postGrowthPlacement(siteId, '/cloud-import-finish',
+                { revision }, options?.signal ?? invocation.signal));
+            if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+            return parsed.data;
+        },
+        async listSiteRows(siteId, kind, page, options) {
+            assertCurrent();
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            try {
+                const query = new URLSearchParams({ kind, take: String(page.take),
+                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`,
+                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+                const parsed = growthSiteRowsPageSchema.safeParse(await response.json());
+                if (!response.ok || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
+                    throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                assertCurrent();
+                return parsed.data.rows;
+            } catch (error) {
+                if (error instanceof PluginError) throw error;
+                throw new PluginError({ code: 'gsc_placement_unavailable' });
+            } finally { transport.dispose(); }
+        },
+        async listGscRows(siteId, kind, page, options) {
+            assertCurrent();
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            try {
+                const query = new URLSearchParams({ kind, take: String(page.take),
+                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/gsc-rows?${query}`,
+                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
+                const parsed = growthGscRowsV1Schema.safeParse(await response.json());
+                if (!response.ok || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {
+                    throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                assertCurrent();
+                return parsed.data.rows;
+            } catch (error) {
+                if (error instanceof PluginError) throw error;
+                throw new PluginError({ code: 'gsc_placement_unavailable' });
+            } finally { transport.dispose(); }
+        },
+    };
     const services: PluginAccountActionContext['services'] = {
         http: network.http, secrets: network.secrets,
+        growthPlacement,
         connectedAccounts,
         machineProvisioners: {
             establishSshHostTrust: async () => { throw unavailableCredential(); },

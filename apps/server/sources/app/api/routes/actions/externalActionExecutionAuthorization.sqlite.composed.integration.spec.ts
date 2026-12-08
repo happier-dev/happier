@@ -5,6 +5,9 @@ import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/ac
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import Fastify from "fastify";
 import axios from 'axios';
+import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
+import { bindGrowthPlacement } from '../../../../../../cli/src/plugins/runtime/invocation/services/growthPlacement.js';
+import { gscReportInput, reportPlacedSearch } from '../../../../../../../packages/plugins/seo/src/gsc';
 import { SessionArchiveHttpBodyV1Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from 'zod/mini';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
@@ -687,6 +690,7 @@ describe("external Action execution authorization", () => {
             sessionId === session.id ? fixture.machine.id : null, undefined, false, routes => {
                 artifactsRoutes(routes);
                 registerAutomationV3Routes(routes);
+                growthPlacementRoutes(routes);
                 registerAutomationActionIndexRoutes(routes);
                 startSocket(routes);
                 routes.resolveCurrentSessionMachine = async ({ sessionId: currentSessionId }) =>
@@ -759,6 +763,26 @@ describe("external Action execution authorization", () => {
                     externalActionExecutionAuthorization: prepared.authorization,
                 });
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                const store = createHostedGrowthStore(requester);
+                expect(await store.writeGscSnapshot(siteId, 1, target.gscProperty, [{
+                    kind: 'gscDay', id: `${target.gscProperty}:2026-12-05`, value: {
+                        property: target.gscProperty, date: '2026-12-05', clicks: 4, impressions: 50,
+                        ctr: 0.08, position: 11, syncedAt: Date.now(),
+                    },
+                }])).toEqual({ ok: true });
+                const admitted = readRequesterAccountActionContext(prepared.authorization);
+                if (!admitted) throw new Error('Expected the Agent Session requester Account custody');
+                const signal = new AbortController().signal;
+                const growthPlacement = bindGrowthPlacement({ signal,
+                    requesterAccount: admitted.savedSecretOperationContext } as Parameters<typeof bindGrowthPlacement>[0]);
+                const reportContext = { signal, services: { growthPlacement,
+                    storage: { account: { collection: () => ({ get: async () => ({ value: {
+                        id: siteId, gscProperty: target.gscProperty,
+                    } }) }) } } } } as unknown as Parameters<typeof reportPlacedSearch>[1];
+                expect(await reportPlacedSearch(gscReportInput.parse({ siteId }), reportContext)).toMatchObject({
+                    daily: [{ date: '2026-12-05', clicks: 4, impressions: 50 }],
+                    latestFinalDate: '2026-12-05',
+                });
                 await prepared.dispose();
             });
             const automation = await db.automation.findFirstOrThrow({ where: { accountId: requester,
@@ -779,6 +803,11 @@ describe("external Action execution authorization", () => {
             }, { headers: { Authorization: `Bearer ${asToken}` }, validateStatus: () => true });
             const custodianToken = await auth.createToken(custodian.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const foreignReportRows = await axios.get(`${serverHttpBaseUrl}/v1/growth/sites/${siteId}/gsc-rows?kind=gscDay&take=10`, {
+                headers: { Authorization: `Bearer ${custodianToken}` }, validateStatus: () => true,
+            });
+            expect(foreignReportRows.status).toBe(409);
+            expect(foreignReportRows.data).toMatchObject({ ok: false, error: 'placement_conflict' });
             const denied = await createAtHome(custodianToken, target);
             expect(denied.status).toBe(400);
             expect(denied.data).toMatchObject({ error: 'Cloud Growth site is unavailable' });

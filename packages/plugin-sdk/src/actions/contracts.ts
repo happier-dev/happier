@@ -115,6 +115,8 @@ export type PluginAccountActionContext = Readonly<{
         machineProvisioners: MachineProvisionersService;
         /** Host HTTP with credential-scoped redirects and invocation cancellation. */
         http: HttpService;
+        /** Home-owned placement and placed GSC rows for the admitted Account. */
+        growthPlacement?: import('../services/index.js').GrowthPlacementService;
         /** Selected Account Saved Secret custody; native-only material remains unavailable. */
         secrets: SecretsService;
         /** Exact purpose-bound Account materialization; no native credential fallback. */

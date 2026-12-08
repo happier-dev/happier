@@ -880,7 +880,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'Machine-placed sites keep history in local SQLite on the chosen machine. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store. If a history machine is offline, Happier tells you plainly rather than showing a blank chart.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, so Search Console reports remain available while your machines are offline. Moving history to or from a Machine requires that Machine to be online. If a Machine-placed site’s Machine is offline, Happier shows that it cannot load its history.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',

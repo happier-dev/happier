@@ -1433,6 +1433,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1': () => import('../../generated/agents/bundledAgentIdentitiesV1.js'),
     '@happier-dev/protocol/generated/providers/agentProviderIdsV1': () => import('../../generated/providers/agentProviderIdsV1.js'),
     '@happier-dev/protocol/growth/actionIdsSocialPostsV1': () => import('../../growth/actionIdsSocialPostsV1.js'),
+    '@happier-dev/protocol/growth/growthPlacementV1': () => import('../../growth/growthPlacementV1.js'),
+    '@happier-dev/protocol/growth/gscRowsV1': () => import('../../growth/gscRowsV1.js'),
     '@happier-dev/protocol/growth/socialScheduledPostActionsV1': () => import('../../growth/socialScheduledPostActionsV1.js'),
     '@happier-dev/protocol/growth/socialScheduledPostClientV1': () => import('../../growth/socialScheduledPostClientV1.js'),
     '@happier-dev/protocol/home': () => import('../../home/index.js'),

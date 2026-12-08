@@ -62,7 +62,7 @@ function projectPage({ analysis: _analysis, ...page }: Page) {
         redirectUrl: page.redirectUrl, canonicalUrl: evidence(page.canonicalUrl ?? undefined),
         robotsMeta: evidence(page.robotsMeta ?? undefined), schemaTypes: page.schemaTypes.map(type => evidence(type) ?? '') };
 }
-function pageValues(crawlId: string, page: Page) {
+export function pageValues(crawlId: string, page: Page) {
     return {
         crawl_id: crawlId, url: page.url, status_code: page.statusCode, fetch_error: page.fetchError,
         redirect_url: page.redirectUrl, title: page.title, meta_description: page.metaDescription, canonical_url: page.canonicalUrl,

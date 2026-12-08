@@ -844,6 +844,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             // present-person authority or a bypass from the initiating call.
             ...(source?.runtimeAccountId ? { runtimeAccountId: source.runtimeAccountId } : {}),
             ...(source?.actionAutomationPort ? { actionAutomationPort: source.actionAutomationPort } : {}),
+            ...(executionMachineId ? { defaultSessionMachineId: executionMachineId } : {}),
             ...(source?.expectedAccountId ? { expectedAccountId: source.expectedAccountId } : {}),
             ...(source?.serverId ? { serverId: source.serverId } : {}),
             ...(source?.serverIdentityId ? { serverIdentityId: source.serverIdentityId } : {}),

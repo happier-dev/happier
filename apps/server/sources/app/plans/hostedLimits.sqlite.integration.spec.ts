@@ -26,6 +26,7 @@ import {
     admitConcurrentInteractiveRunInTx,
     admitHostedAnalyticsEventsInTx,
     admitHostedHomeCreationInTx,
+    admitHostedGrowthSocialScheduleInTx,
     admitHostedIngressEventInTx,
     admitServerMonitorProbeInTx,
     admitWebhookDeliveryInTx,
@@ -166,6 +167,35 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
                 ownerKind: "team", ownerId: team.id, period: "2026-12", metric: "growth_social_jobs", accountId: account.id,
             },
         } })).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it("charges a selected Social Team rather than the member's winning entitlement Team", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const teams = await Promise.all(['One', 'Two'].map(name => db.team.create({ data: { name, paidSeats: 1 } })));
+        await db.teamMembership.createMany({ data: teams.map(team => ({ teamId: team.id,
+            accountId: account.id, role: 'member', status: 'active' })) });
+        const env = { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 30, supporter: null,
+            plans: [{ ...PRO, limits: { ...PRO.limits, growthSocialJobsPerMonth: 2 } }],
+            teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
+        }) };
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const winner = await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, env, now));
+        expect(winner.ok).toBe(true);
+        if (!winner.ok || !winner.team) throw new Error('test requires Team entitlement');
+        const selected = teams.find(team => team.id !== winner.team!.id)!;
+        expect((await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+            accountId: account.id, teamId: selected.id, env, now, metric: 'growth_social_jobs', units: 1,
+        }))).ok).toBe(true);
+        expect(await db.hostedUsageBucket.findFirst({ where: { ownerKind: 'team', ownerId: selected.id,
+            metric: 'growth_social_jobs' } })).toMatchObject({ reserved: 1, settled: 0 });
+        expect(await db.hostedUsageBucket.findFirst({ where: { ownerKind: 'team', ownerId: winner.team.id,
+            metric: 'growth_social_jobs' } })).toBeNull();
+        const unfunded = await db.team.create({ data: { name: 'Unfunded', paidSeats: 0 } });
+        await db.teamMembership.create({ data: { teamId: unfunded.id, accountId: account.id,
+            role: 'member', status: 'active' } });
+        expect(await inTx(tx => admitHostedGrowthSocialScheduleInTx(tx, account.id, env, now, unfunded.id)))
+            .toMatchObject({ ok: false, error: 'growth_social_plan_required' });
     });
 
     it("admits a reset from zero base allowance at hosted ingress and analytics entry", async () => {

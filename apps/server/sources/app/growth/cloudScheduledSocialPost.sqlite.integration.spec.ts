@@ -56,8 +56,11 @@ it('keeps one sealed Account row with immutable site and Team scope and CAS rece
     expect(await store.putScheduledSocialPost({ ...value, automationId: 'automation-2' }, 1))
         .toEqual({ ok: false, error: 'plugin_collection_conflict' });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
+        destination: { kind: 'machine', machineId: 'destination' } })).toMatchObject({ ok: true,
+            placement: { kind: 'moving' } });
+    expect(await store.moveSitePlacement({ siteId, revision: 1,
         destination: { kind: 'machine', machineId: 'destination' },
-        transferHistory: async () => ({ kind: 'machine' }) })).toMatchObject({ ok: true,
+        transfer: { kind: 'machine', revision: 2 } })).toMatchObject({ ok: true,
             placement: { kind: 'machine' } });
     expect(await store.readScheduledSocialPost(postId)).toMatchObject({ revision: 2,
         value: { ...value, automationId: 'automation-1' } });

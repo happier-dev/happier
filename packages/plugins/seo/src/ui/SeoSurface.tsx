@@ -320,8 +320,22 @@ export function SeoSiteSurface(
   const hasSelection = device !== 'all' || country !== null;
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
   const days = chartReport ? chartDays(chartReport.daily, period) : [];
-  const history: SeoOverviewHistory = offline
-    ? { kind: 'offline', machine: machineName, lastSeen: null }
+
+  const history: SeoOverviewHistory = chartReport
+    ? {
+        kind: 'ready',
+        kpis: overviewKpis(chartReport.daily, period),
+        days,
+        markers: deployMarkers(chartReport, days, { now }),
+        finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate) : null,
+        health: audit ? siteHealth(audit, issues) : null,
+        healthLine: offline ? `Crawl history lives on ${machineName}, currently offline.`
+          : latest ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
+            : 'No finished crawl yet.',
+        crawls: crawlRows(crawls?.items ?? [], { now }),
+      }
+    : offline
+      ? { kind: 'offline', machine: machineName, lastSeen: null }
     : reportRead.kind === 'failed'
       ? {
           kind: 'failed',
@@ -336,20 +350,7 @@ export function SeoSiteSurface(
             details: auditRead.code,
             onRetry: retryAudit,
           }
-        : !chartReport || !audit
-          ? { kind: 'loading' }
-          : {
-              kind: 'ready',
-              kpis: overviewKpis(chartReport.daily, period),
-              days,
-              markers: deployMarkers(chartReport, days, { now }),
-              finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate) : null,
-              health: siteHealth(audit, issues),
-              healthLine: latest
-                ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
-                : 'No finished crawl yet.',
-              crawls: crawlRows(crawls?.items ?? [], { now }),
-            };
+        : { kind: 'loading' };
   const critical = issues.filter((issue) => issue.severity === 'Critical');
   const counts = issueCounts(issues);
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === diffCrawlId ? diffRead.value : null;
@@ -678,7 +679,7 @@ export function SeoSiteSurface(
     />
     {inspection}
     {showMove ? (
-      <SeoSiteMoveSurface site={site} machineName={machineName} onAgent={openAgent} onClose={() => setShowMove(false)} />
+      <SeoSiteMoveSurface site={site} machineName={machineName} onClose={() => setShowMove(false)} />
     ) : null}
     </Stack>
   );

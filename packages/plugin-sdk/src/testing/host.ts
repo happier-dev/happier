@@ -1334,6 +1334,7 @@ export async function createPluginTestkit(
                         ...(invocationOptions.sessionTargetsV1 ? { sessionTargetsV1: invocationOptions.sessionTargetsV1 } : {}),
                         services: Object.freeze({
                         http: invocationServices.http,
+                        ...(invocationServices.growthPlacement ? { growthPlacement: invocationServices.growthPlacement } : {}),
                         secrets: invocationServices.secrets,
                         connectedAccounts: invocationServices.connectedAccounts,
                         machineProvisioners: invocationServices.machineProvisioners,

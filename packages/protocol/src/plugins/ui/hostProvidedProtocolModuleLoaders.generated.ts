@@ -1432,6 +1432,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1': () => require('@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1'),
     '@happier-dev/protocol/generated/providers/agentProviderIdsV1': () => require('@happier-dev/protocol/generated/providers/agentProviderIdsV1'),
     '@happier-dev/protocol/growth/actionIdsSocialPostsV1': () => require('@happier-dev/protocol/growth/actionIdsSocialPostsV1'),
+    '@happier-dev/protocol/growth/growthPlacementV1': () => require('@happier-dev/protocol/growth/growthPlacementV1'),
+    '@happier-dev/protocol/growth/gscRowsV1': () => require('@happier-dev/protocol/growth/gscRowsV1'),
     '@happier-dev/protocol/growth/socialScheduledPostActionsV1': () => require('@happier-dev/protocol/growth/socialScheduledPostActionsV1'),
     '@happier-dev/protocol/growth/socialScheduledPostClientV1': () => require('@happier-dev/protocol/growth/socialScheduledPostClientV1'),
     '@happier-dev/protocol/home': () => require('@happier-dev/protocol/home'),

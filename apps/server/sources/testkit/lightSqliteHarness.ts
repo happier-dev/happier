@@ -55,6 +55,7 @@ export type LightSqliteSetupPhase =
     | 'sqlite_auth_init_returned';
 
 export type LightSqliteHarnessOptions = Readonly<{
+    onSqliteStatementAttempt?: (sql: string) => void;
     observeSetup?: (phase: LightSqliteSetupPhase) => void;
     tempDirPrefix: string;
     tempDirBase?: string;
@@ -144,7 +145,7 @@ export async function createLightSqliteHarness(options: LightSqliteHarnessOption
         });
         options.observeSetup?.('sqlite_storage_prepare_returned');
         options.observeSetup?.('sqlite_prisma_init_started');
-        await initDbSqlite();
+        await initDbSqlite({ onSqliteStatementAttempt: options.onSqliteStatementAttempt });
         options.observeSetup?.('sqlite_prisma_init_returned');
         options.observeSetup?.('sqlite_prisma_connect_started');
         await db.$connect();

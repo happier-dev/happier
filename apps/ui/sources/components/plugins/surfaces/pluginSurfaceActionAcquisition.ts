@@ -75,7 +75,14 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
             return acquired;
         }
     }
-    if (!machine) return null;
+    return machine ? acquirePluginSurfaceMachineAction(input, identity, machine, accountLifetime) : null;
+}
+
+/** Acquire the addressed contribution from the selected Machine's projection. */
+export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
+    accountLifetime = input.actionAccountLifetime ?? machine.accountLifetime,
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,

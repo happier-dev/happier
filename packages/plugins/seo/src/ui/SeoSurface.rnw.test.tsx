@@ -441,6 +441,22 @@ describe('the site surface', () => {
     ).toBeUndefined();
   });
 
+  it('shows the placed Cloud GSC report when the history Machine is offline', async () => {
+    const boundary = handlers(true, []);
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction: async (call: { action: unknown }) => {
+        const localId = typeof call.action === 'object' && call.action !== null && 'localId' in call.action
+          ? String(call.action.localId) : '';
+        if (localId === SEO_ACTION_IDS.gscReport) return json(REPORT);
+        return boundary.executeAction(call);
+      } } as never,
+    );
+    await settle(mounted, '11.7k');
+    expect(mounted.text()).toContain('11.7k');
+    expect(mounted.byTestId('seo-overview-chart')).not.toBeNull();
+  });
+
   it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {
     mounted = await mountSeoSurface(
       renderSeoSurface,
@@ -706,41 +722,28 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       input: expect.objectContaining({ id: SITES[0]!.id, indexNowKey: 'fathom-indexnow-key' }) }));
   });
 
-  it('starts a guided move to Happier Cloud without claiming the site moved', async () => {
+  it('moves through the SEO placement Action and transfers history without opening a guided Session', async () => {
     const sessions: unknown[] = [];
     const boundary = handlers(false, sessions);
-    const limits = { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
-      artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
-    const executeAction = vi.fn(async (call: { action: unknown }) => {
-      if (call.action === 'account.plan.get') return json({
-        plan: null, limits, usage: { pinnedSessions: 0, artifactStorageBytes: null },
-        supporter: { active: false, since: null, number: null, recurringSince: null }, supporterRing: false,
-        offers: { baseLimits: limits, graceDays: 0, supporter: null, portalUrl: null,
-          plans: [{ id: 'pro', name: 'Pro', limits: { ...limits, includedManagedServers: 1, includedServerMonitors: 25 },
-            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
-          teams: { freeSeats: 0, seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] } },
-      });
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: {
+        revision: 1, placement: { kind: 'machine', machineId: SITES[0]!.homeMachineId },
+      } });
+      if (localId === SEO_ACTION_IDS.siteMove) return json({ ok: true, revision: 3, placement: { kind: 'cloud' } });
       return boundary.executeAction(call);
     });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Move site');
-    await settle(mounted, '$24 a seat');
-    const pane = mounted.byTestId('seo-site-move')!.textContent ?? '';
-    expect(pane).toContain('Now on dev-box-2');
-    expect(pane).toContain('$19/mo');
-    expect(pane).not.toContain('$15');
-    await act(async () => {
-      const cloud = (await mounted!.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Always-On on Happier Cloud'));
-      expect(cloud).toBeDefined();
-      await mounted!.kit.press(cloud!);
-    });
+    await settle(mounted, 'Now on dev-box-2');
     await mounted.pressByName('Move to Happier Cloud');
-    await vi.waitFor(() => expect(sessions).toHaveLength(1));
-    expect(JSON.stringify(sessions[0])).toContain('Always-On');
-    expect(JSON.stringify(sessions[0])).toContain('fathom.dev');
-    expect(mounted.byTestId('seo-site-move')!.textContent).toContain('History stays on dev-box-2 until the session finishes');
-    expect(mounted.byTestId('seo-site-move')!.textContent).toContain('Now on dev-box-2');
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteMove }),
+      input: { siteId: SITES[0]!.id, destination: { kind: 'cloud' } },
+    })));
+    expect(sessions).toHaveLength(0);
+    await settle(mounted, 'Now on Happier Cloud');
   });
 
   it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {

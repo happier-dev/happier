@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAlwaysOnOffer } from '@happier-dev/plugin-ui';
 import { SeoLabStartBody, SeoSpeedTab, type SeoSpeedTabProps } from './Speed.js';
 import { SeoSearchSources, SeoUrlInspection } from './Crawl.js';
-import { SeoSiteMove } from './SiteMove.js';
+import { SeoSiteMoveSurface } from './SiteMove.js';
+import type { Site } from '../sites.js';
 import { SeoKeywordLibrary } from './Keywords.js';
 import { SeoReferrals, type SeoReferralColumn } from './Referrals.js';
 import { SeoLearning, teamSeatLine } from './Learning.js';
@@ -498,31 +499,25 @@ describe('Learning and Always-On', () => {
   });
 
   it('moves a site between its Machine and Happier Cloud only through the chosen target', async () => {
-    const offer = resolveAlwaysOnOffer({ plan, homeName: 'Happier Cloud', locale: 'en-US' });
-    const onMove = vi.fn();
+    const calls: string[] = [];
+    const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
     mounted = await mountSeo(() => (
-      <SeoSiteMove
-        siteName="fathom.dev"
+      <SeoSiteMoveSurface
+        site={site}
         machineName="dev-box-2"
-        current="machine"
-        offer={offer}
-        seatLine={teamSeatLine(plan.offers.teams, 'en-US')}
-        sent={null}
-        onMove={onMove}
         onClose={() => undefined}
       />
-    ));
+    ), { executeAction: ({ action }) => {
+      calls.push(action.localId);
+      return action.localId === 'sites/placement'
+        ? { placement: { revision: 1, placement: { kind: 'machine', machineId: 'machine-1' } } }
+        : { placement: { kind: 'cloud' } };
+    } });
+    await act(async () => {});
     const pane = mounted.byTestId('seo-site-move')!.textContent ?? '';
     expect(pane).toContain('Now on dev-box-2');
-    expect(pane).toContain('$19');
-    expect(pane).toContain('$24 a seat');
-    expect(pane).not.toContain('$15');
-    // The current placement is no move: the primary waits for the other choice.
-    await mounted.getByRole('button', { name: 'Move site', state: { disabled: true } });
-    const cloud = (await mounted.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Always-On on Happier Cloud'));
-    expect(cloud).toBeDefined();
-    await act(async () => mounted!.kit.press(cloud!));
     await mounted.pressByName('Move to Happier Cloud');
-    expect(onMove).toHaveBeenCalledWith('alwaysOn');
+    expect(calls).toEqual(['sites/placement', 'sites/move']);
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
   });
 });

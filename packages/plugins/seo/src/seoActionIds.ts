@@ -4,9 +4,12 @@ export const GSC_OAUTH_SCOPE = 'https://www.googleapis.com/auth/webmasters.reado
 export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_ACTION_IDS = {
-    sitesList: 'sites/list', siteSave: 'sites/save', siteRemove: 'sites/remove',
+    sitesList: 'sites/list', siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
+    historyExport: 'sites/history-export', historyImportBegin: 'sites/history-import-begin',
+    historyImport: 'sites/history-import', historyImportFinish: 'sites/history-import-finish',
+    siteRemoveLocal: 'sites/remove-local',
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
-    audit: 'audit/run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report',
+    audit: 'audit/run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
     cwvSync: 'cwv/sync', cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvLabRun: 'cwv/lab-run',
     indexNowSubmit: 'indexnow/submit', indexNowReceipts: 'indexnow/receipts', redirectSuggestions: 'redirects/suggest', gscInspect: 'gsc/inspect-url',
     searchSync: 'search/sync', searchReport: 'search/report',

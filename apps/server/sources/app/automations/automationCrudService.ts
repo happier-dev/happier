@@ -93,6 +93,7 @@ import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeM
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
+import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { readConfiguredGrowthMediaDeliveryLimits } from '@/app/growth/growthMediaDelivery';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
@@ -5215,6 +5216,11 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         if (cloudGrowth.jobKind === 'social_publish' && cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
             actorAccountId: params.accountId, teamId: cloudGrowth.teamId,
         })) throw new AutomationValidationError('Selected Team is unavailable');
+        if (cloudGrowth.jobKind === 'social_publish' && params.input.enabled) {
+            const entitlement = await admitHostedGrowthSocialScheduleInTx(tx, params.accountId, process.env,
+                new Date(), cloudGrowth.teamId);
+            if (!entitlement.ok) throw new AutomationValidationError(entitlement.error);
+        }
         const scheduledAt = triggerInputs[0].trigger.schedule.kind === 'once'
             ? triggerInputs[0].trigger.schedule.scheduledAt : null;
         const social = cloudGrowth.jobKind === 'social_publish' ? cloudGrowth : null;
@@ -6105,6 +6111,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             if (cloudGrowth.jobKind === 'social_publish' && cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
                 actorAccountId: params.accountId, teamId: cloudGrowth.teamId,
             })) throw new AutomationValidationError('Selected Team is unavailable');
+            if (cloudGrowth.jobKind === 'social_publish' && params.input.enabled) {
+                const entitlement = await admitHostedGrowthSocialScheduleInTx(tx, params.accountId, process.env,
+                    new Date(), cloudGrowth.teamId);
+                if (!entitlement.ok) throw new AutomationValidationError(entitlement.error);
+            }
             const social = cloudGrowth.jobKind === 'social_publish' ? cloudGrowth : null;
             const mediaLimits = (social?.mediaHandoffs?.length ?? 0) > 0
                 ? readConfiguredGrowthMediaDeliveryLimits(process.env) : null;

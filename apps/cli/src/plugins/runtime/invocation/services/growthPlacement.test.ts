@@ -8,6 +8,9 @@ describe('Home placement host binding', () => {
     it('reads with the admitted requester Account, including when the Machine has another custodian', async () => {
         const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
             data: { placement: { revision: 3, placement: { kind: 'cloud' } } } });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200,
+            data: { ok: true, revision: 4, placement: { kind: 'moving', from: { kind: 'cloud' },
+                to: { kind: 'machine', machineId: 'target-machine' }, imported: false } } });
         try {
             const signal = new AbortController().signal;
             const plugin = { id: 'acme.alpha', version: '1.0.0' };
@@ -40,6 +43,27 @@ describe('Home placement host binding', () => {
             });
             expect(get).toHaveBeenCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement',
                 expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
-        } finally { get.mockRestore(); }
+            const row = { kind: 'gscDay', id: 'sc-domain:example.com:2026-12-05', value: {
+                property: 'sc-domain:example.com', date: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11 } };
+            get.mockResolvedValueOnce({ status: 200, data: { rows: [row] } });
+            await expect(available.growthPlacement?.listGscRows('site-one', 'gscDay', { take: 100 }, { signal }))
+                .resolves.toEqual([row]);
+            expect(get).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/gsc-rows?kind=gscDay&take=100',
+                expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
+            get.mockResolvedValueOnce({ status: 409, data: { ok: false, error: 'placement_conflict' } });
+            await expect(available.growthPlacement?.listGscRows('site-one', 'gscDay', { take: 100 }, { signal }))
+                .rejects.toMatchObject({ code: 'placement_conflict' });
+            await expect(available.growthPlacement?.move('site-one', 3,
+                { kind: 'machine', machineId: 'target-machine' }, undefined, { signal }))
+                .resolves.toMatchObject({ ok: true, revision: 4, placement: { kind: 'moving' } });
+            expect(post).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement',
+                { revision: 3, destination: { kind: 'machine', machineId: 'target-machine' } },
+                expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
+            post.mockResolvedValueOnce({ status: 409, data: { ok: false, error: 'placement_conflict' } });
+            await expect(available.growthPlacement?.importCloudPage('site-one', 4, [], { signal }))
+                .resolves.toEqual({ ok: false, error: 'placement_conflict' });
+            expect(post).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement/cloud-import-page',
+                { revision: 4, rows: [] }, expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
+        } finally { get.mockRestore(); post.mockRestore(); }
     });
 });
