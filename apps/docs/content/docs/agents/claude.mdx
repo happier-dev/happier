@@ -68,7 +68,7 @@ Local control is started from the terminal. Use `happier attach <session-id>` on
 
 If you send a message from the app while Claude is locally controlled, Happier stores it in the pending queue first. When Claude is idle, Happier can switch back to remote control and process the queued message. If Claude is still working in the terminal, Happier waits until the local turn finishes or stops before switching, so the app message does not interrupt the current Claude turn.
 
-On macOS and Linux, the selected terminal host can be tmux, zellij, or Herdr. Herdr is supported in Happier CLI 0.2.16 and later, including stable releases: starting `happier claude` inside Herdr reuses the current pane. On Windows, use Happier’s Windows remote session mode (`Windows Terminal`, `Console`, or `Hidden`).
+On macOS and Linux, the selected terminal host can be tmux, zellij, or Herdr (development builds add [Herdr Core](/sessions/claude-unified-terminal#herdr-core) for the unified runtime). Herdr is supported in Happier CLI 0.2.16 and later, including stable releases: starting `happier claude` inside Herdr reuses the current pane. On Windows, use Happier’s Windows remote session mode (`Windows Terminal`, `Console`, or `Hidden`).
 
 For the full workflow, see [Features → Attach to a running session](/sessions/attach-to-session).
 
@@ -231,13 +231,14 @@ In the app:
 3. **Claude (remote)**
 
 Most settings below affect **Claude remote mode only**.  
-The one exception is **Experimental: local permission bridge**, which affects **local mode**.
+**Experimental: local permission bridge** affects **local mode**.
+The development retention setting also applies to native Claude settings.
 
 ## Settings reference (Claude remote)
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Discover available models** | On | Lets Happier ask Anthropic which models are available to the selected Claude account. Turn it off to use Happier's built-in Claude model catalog without reading native Claude Code credentials or sending a model-catalog request. |
+| **Discover available models** | On | Lets Happier ask Anthropic, or the gateway Claude Code is configured for, which models are available to the selected Claude account. Turn it off to use Happier's built-in Claude model catalog without reading native Claude Code credentials or sending a model-catalog request. |
 | **Use Agent SDK (remote)** | On | Enables the official Agent SDK remote runner (`@anthropic-ai/claude-agent-sdk`). When off, Happier uses the legacy remote runner. |
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |
 | **Force-enable Agent Teams (experimental)** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Happier does not force-disable and Claude uses its own defaults. |
@@ -248,29 +249,109 @@ The one exception is **Experimental: local permission bridge**, which affects **
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
 | **Advanced options (JSON)** | Empty | Power-user overrides for a limited allowlist of Agent SDK query options (remote Agent SDK only). Invalid JSON is ignored with a user-visible warning. |
 
+In development source, Happier executes Claude Code's user-scoped `apiKeyHelper` shell command
+during model discovery. It reads the selected Claude configuration directory, passes the session
+environment and selected project directory to the helper, and preserves a gateway's `ANTHROPIC_BASE_URL` path prefix.
+**Setting sources** must include user settings; discovery does not execute project helpers.
+If the configured helper fails without caller cancellation, Happier shows its built-in Claude
+model catalog and does not select a saved account. Malformed JSON, non-object user settings
+roots and non-string helper settings are skipped, as in Claude Code's non-interactive mode. Turning off **Discover available
+models** also prevents helper execution. This behavior is not yet available in a released build.
+
+In development source, Happier also discovers models when Claude Code is signed in to a
+Cloud gateway with `/login`. The saved gateway sign-in takes precedence over a previous saved
+Claude.ai login. Happier lists the models the gateway returns for that token from `/v1/models`.
+The request goes directly to the issuing gateway over HTTPS and requires the TLS certificate
+Claude Code pinned at sign-in. If the sign-in expires, Happier shows its built-in catalog until
+Claude Code refreshes the sign-in in a session. This behavior is not yet available in a released build.
+
 For the full user-facing MCP guide in Happier, see:
 
 - [MCP servers](/extending/mcp-servers)
 
 ## Environment variables
 
-Happier does not have a Claude-specific “env var” CLI flag. To set environment variables for Claude:
+To set environment variables for Claude:
 
 - **Local mode**: export env vars in your shell before running `happier` (Claude inherits them).
 - **Remote mode (from the app UI)**: set env vars on the profile/session in the UI (Happier forwards them to the spawned Claude process).
+- **Remote mode (from the CLI)**: pass `--env KEY=VALUE` to `happier session create --backend claude`. For example, use `--env PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache` to reuse a cache on the machine running Claude.
 
 Remote Agent SDK mode uses a filtered environment by default, but **explicit** GUI/profile env vars (and connected-services auth env vars) are forwarded to the Claude subprocess so workflows like GitHub integration can work without leaking the full parent `process.env`.
+
+Starting with CLI 0.2.22, Claude sessions inherit `PLAYWRIGHT_BROWSERS_PATH` when it is set in [the daemon's environment](/apps/daemon#forward-machine-environment-variables).
+
+Remote Agent SDK and unified-terminal sessions also inherit
+`DBUS_SESSION_BUS_ADDRESS` when it is set in the session runner's environment. On Linux,
+this lets Claude and its tools reach the existing user session bus when the daemon
+was launched with its address.
 
 For a machine-local opt-out from dynamic Claude model discovery, set
 `HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED=0` in the Happier CLI/daemon environment. This has the
 same static-catalog result as turning off **Discover available models**, and the account setting
 cannot be overridden back on by the environment variable.
 
+## Local session retention (development source)
+
+To keep Claude transcripts on one machine, open **Settings → Sessions → Local history**,
+select the machine, and choose **Never**. The app sets Claude's local cleanup
+period to 36,500 days in that machine's configured `settings.json`. The 100-year
+period also applies to Claude's local tool results and snapshots and can use
+more disk space. The control requires an updated daemon.
+
+If the account-wide Claude retention preference below is active, first choose
+**Keep existing settings** in Claude settings. Organization policy makes the
+machine control read-only when Happier detects a managed retention setting.
+
+The development daemon also exposes Local History Actions to the machine's
+owner. **Keep** extends a transcript's local lifetime by the current cleanup
+period. **Let go** removes the keep record and leaves Claude to remove the
+transcript on its normal schedule. Agent and MCP requests ask by default before
+letting a transcript go or shortening retention. A shortening request includes
+the number of transcripts newly eligible for cleanup.
+
+In the development source, open **Settings → AI & Agents → AI backends → Claude**
+and choose a local session retention period. You can keep existing settings,
+restore Claude's default, choose 365 days or 36,500 days (100 years), or enter a
+positive whole number of days. The app asks for confirmation before a change
+that could shorten retention.
+
+This account preference applies to the user-level Claude settings on connected
+machines, including native Claude and Connected Services profiles. Online
+daemons apply changes when they receive them; newly paired or offline machines
+apply the current preference when they connect. Profile creation and credential
+refresh preserve the selected period. Existing Claude processes may pick up a
+settings change later; the status confirms the configured file value, not a
+completed cleanup or an effective policy inside every running process.
+
+**Keep existing settings** stops Happier managing retention and leaves previous
+edits in place. **Claude default** removes the user-level retention override.
+According to [Claude's settings reference](https://code.claude.com/docs/en/settings-reference#cleanupperioddays),
+the default is 30 days. Changing retention cannot restore deleted history.
+The 100-year option is finite.
+
+Expand a machine's status to see native and profile results. Offline results are
+last confirmed values; a pending preference is not shown as applied. Older
+daemons must be updated to apply and report this setting. File errors are shown
+without replacing malformed settings.
+
+Explicit launch settings, project settings and organization policy can override
+these user-level settings. When a Connected Services profile uses its own settings
+file and shares native Claude's transcript directory, Happier keeps the longer
+configured retention period for that launch.
+Happier warns when it detects a local managed retention declaration, but it does
+not evaluate Claude's remote or MDM policy precedence. For the effective source,
+check `/status` inside Claude Code. The setting also affects standalone Claude
+that uses the same configuration directory. It does not change retention of
+Happier's stored transcript.
+
 ## Claude Code session history (development source)
 
-The development source adds **Show sessions in Claude Code** under Claude settings. It is off by default. Turn it on before starting a new session to set `CLAUDE_CODE_ENTRYPOINT=happier` on Happier Claude launches, including Agent SDK, legacy remote, local terminal, unified terminal, and execution runs. Off leaves the provider runtime’s default attribution in place.
+**Show sessions in Claude Code** is on by default in the development source. New Agent SDK, legacy remote, local terminal, unified terminal, and execution-run launches use `CLAUDE_CODE_ENTRYPOINT=happier`. Turn the switch off before launching Claude to use Claude’s default attribution.
 
-Claude Code’s VS Code extension 2.1.296 excludes sessions attributed to `sdk-ts`, `sdk-py`, or `sdk-cli`. Happier attribution avoids that exclusion; it does not turn an SDK session into an interactive terminal session. Claude Code 2.1.283 and 2.1.296 rewrite `cli` to `sdk-cli` on noninteractive launches, so the setting uses `happier` instead. This is an internal Anthropic environment variable: changing it also affects SDK client attribution, some question formatting and built-in agent availability. Future Claude Code versions may behave differently. It is not a billing or usage-limit setting.
+Claude Code’s VS Code extension 2.1.296 excludes sessions attributed to `sdk-ts`, `sdk-py`, or `sdk-cli`. Happier uses the `happier` label to avoid that filter and retains the original session mode. Claude Code 2.1.283 and 2.1.296 rewrite `cli` to `sdk-cli` on noninteractive launches. The entrypoint is an internal Anthropic environment variable that also affects SDK client attribution, some question formatting, and built-in agent availability. Behavior can vary by Claude Code version.
+
+Anthropic controls subscription metering. The effect of custom entrypoint labels on quota consumption is undocumented. [Anthropic’s Claude Agent SDK subscription guidance](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 
 Claude Code must still use the same configuration directory and project directory as Happier. The setting does not rewrite existing transcripts or remove other history filters, such as Claude-native daemon session kinds. Existing hidden sessions can still be resumed by ID with `claude --resume <session-id>`. Availability in a released Happier build depends on that build including this setting.
 

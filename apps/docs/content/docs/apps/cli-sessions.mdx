@@ -125,7 +125,7 @@ Send a user message:
 happier session send <session-id-or-prefix> "ping"
 ```
 
-Wait for the agent to become idle:
+Wait for the turn started by that message to finish:
 
 ```bash
 happier session send <session-id-or-prefix> "ping" --wait --timeout 60
@@ -139,10 +139,27 @@ happier session wait <session-id-or-prefix> --timeout 60
 
 Notes:
 
-- `--wait` can time out if the agent is offline/busy or if the backend does not emit an “idle” signal.
+- `--wait` can time out while the Agent is offline or busy, or when Happier cannot verify the outcome of that specific turn. An older runner may be unable to confirm which turn started from a prompt handed to a connected Pi terminal.
 - `--permission-mode` lets you override the permission intent for a single send.
 - `--model` lets you target a specific model for that message when the backend supports it.
 - `--json` + explicit timeouts are recommended for scripts.
+
+### Messages from another session (development)
+
+In current development source, a message sent through a running session's Happier
+tools carries that session's ID automatically. The receiving Agent gets a context
+block identifying the sender, and the app shows the sender above the message.
+This also applies when the message steers an active turn. Sender context describes
+origin; it does not grant permissions or enforce an owner-only instruction policy.
+
+The receiving Agent replies normally. When the sender waits for the answer, its
+existing send call returns the final response. Sending a separate message back is
+an explicit action. An ordinary CLI send or an external MCP server with a selected
+target does not establish a source session identity.
+
+This requires updated sending and receiving CLI runtimes and an updated app for
+the attribution label. Older messages remain readable. It is development behavior,
+not a claim about the current stable release.
 
 ### Display-only notices (development)
 

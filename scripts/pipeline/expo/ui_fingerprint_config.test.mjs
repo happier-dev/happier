@@ -137,7 +137,6 @@ test('UI fingerprint config strips volatile extra.app keys from expoConfig conte
         postHogKey: 'phc_abc',
         revenueCatAppleKey: 'rc_apple_1',
         revenueCatGoogleKey: 'rc_google_1',
-        revenueCatStripeKey: 'rc_stripe_1',
       },
     },
   };
@@ -150,7 +149,6 @@ test('UI fingerprint config strips volatile extra.app keys from expoConfig conte
         postHogKey: 'phc_def',
         revenueCatAppleKey: 'rc_apple_2',
         revenueCatGoogleKey: 'rc_google_2',
-        revenueCatStripeKey: 'rc_stripe_2',
       },
     },
   };
@@ -182,7 +180,6 @@ test('UI fingerprint config strips volatile extra.app keys from expoConfig conte
     assert.equal('postHogKey' in (parsed?.extra?.app ?? {}), false);
     assert.equal('revenueCatAppleKey' in (parsed?.extra?.app ?? {}), false);
     assert.equal('revenueCatGoogleKey' in (parsed?.extra?.app ?? {}), false);
-    assert.equal('revenueCatStripeKey' in (parsed?.extra?.app ?? {}), false);
   } finally {
     if (originalAppEnv === undefined) delete process.env.APP_ENV;
     else process.env.APP_ENV = originalAppEnv;
@@ -221,4 +218,73 @@ test('UI fingerprint config defines ignorePaths for EAS-managed prebuild output 
     ignorePaths.some((p) => p.includes('react-native-unistyles') && p.includes('nitrogen/generated')),
     'Expected ignorePaths to ignore react-native-unistyles generated native code',
   );
+});
+
+test('native runtime ignores release versions while retaining native configuration changes', () => {
+  const config = loadUiFingerprintConfig();
+  const previous = process.env.APP_ENV;
+  process.env.APP_ENV = 'publicdev';
+  try {
+    const transform = (value) => config.fileHookTransform({ type: 'contents', id: 'expoConfig' }, Buffer.from(JSON.stringify(value)), true);
+    const initial = { version: '0.2.25', ios: { buildNumber: '348', bundleIdentifier: 'dev.happier.app.publicdev' }, android: { versionCode: 348 }, runtimeVersion: { policy: 'fingerprint' } };
+    const next = { ...initial, version: '0.2.26', ios: { ...initial.ios, buildNumber: '349' }, android: { versionCode: 349 } };
+    assert.equal(transform(initial), transform(next));
+    assert.notEqual(transform(initial), transform({ ...initial, ios: { ...initial.ios, bundleIdentifier: 'other.app' } }));
+  } finally {
+    if (previous === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = previous;
+  }
+});
+
+
+test('native autolinking fingerprints ignore dependency discovery order', () => {
+  const config = loadUiFingerprintConfig();
+  const previous = process.env.APP_ENV;
+  process.env.APP_ENV = 'publicdev';
+  try {
+    const transform = (contents) => config.fileHookTransform({ type: 'contents', id: 'rncoreAutolinkingConfig:ios' }, Buffer.from(JSON.stringify(contents)), true);
+    assert.equal(transform({ a: { version: '1' }, b: { version: '2' } }), transform({ b: { version: '2' }, a: { version: '1' } }));
+    assert.notEqual(transform({ a: { version: '1' } }), transform({ a: { version: '2' } }));
+  } finally {
+    if (previous === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = previous;
+  }
+});
+
+test('store fingerprint ignores release labels and counters while retaining native configuration', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const config = require('../../../apps/ui/fingerprint.config.js');
+  const original = process.env.APP_ENV;
+  process.env.APP_ENV = 'production';
+  try {
+    const transform = (value) => config.fileHookTransform({ type: 'contents', id: 'expoConfig' }, Buffer.from(JSON.stringify(value)), true, 'utf8');
+    const baseline = { version: '0.2.25', runtimeVersion: 'runtime-a', ios: { buildNumber: '1' }, android: { versionCode: 1 }, plugins: ['native-a'] };
+    assert.equal(transform(baseline), transform({ ...baseline, version: '0.2.28', runtimeVersion: 'runtime-b', ios: { buildNumber: '2' }, android: { versionCode: 2 } }));
+    assert.notEqual(transform(baseline), transform({ ...baseline, plugins: ['native-b'] }));
+  } finally {
+    if (original === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = original;
+  }
+});
+
+test('build-only Android packaging does not change compatibility while native inputs still do', () => {
+  const config = loadUiFingerprintConfig();
+  const original = process.env.APP_ENV;
+  process.env.APP_ENV = 'production';
+  try {
+    const transform = (filePath, value) => config.fileHookTransform({ type: 'file', filePath }, Buffer.from(value), true);
+    const eas = { build: { production: { env: { APP_ENV: 'production' } } } };
+    const packaging = structuredClone(eas);
+    Object.assign(packaging.build.production.env, { HAPPIER_ANDROID_BUILD_ARCHS: 'armeabi-v7a,arm64-v8a', HAPPIER_ANDROID_ENABLE_MINIFY: '1', HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES: '1', HAPPIER_ANDROID_GRADLE_JVMARGS: '-Xmx4096m' });
+    assert.equal(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));
+    packaging.build.production.env.EXPO_APP_BUNDLE_ID = 'other.app';
+    assert.notEqual(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));
+    const gradlePath = 'modules/happier-crypto-worker/android/build.gradle';
+    const gradle = 'android {\n  namespace "dev.happier.cryptoworker"\n  defaultConfig {\n    externalNativeBuild { cmake { cppFlags "-O2" } }\n  }\n}\n';
+    const buildOnly = 'def reactNativeArchitectures = project.findProperty("reactNativeArchitectures")?.split(",")\n\n' + gradle.replace('android {', 'android {\n  ndkVersion rootProject.ext.ndkVersion').replace('  defaultConfig {', '  defaultConfig {\n    if (reactNativeArchitectures) {\n      ndk {\n        abiFilters(*reactNativeArchitectures)\n      }\n    }\n');
+    assert.equal(transform(gradlePath, gradle), transform(gradlePath, buildOnly));
+    assert.notEqual(transform(gradlePath, gradle), transform(gradlePath, buildOnly.replace('cppFlags "-O2"', 'cppFlags "-DNEW_ABI"')));
+  } finally {
+    if (original === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = original;
+  }
 });

@@ -206,6 +206,24 @@ describe('SessionForkStrategyModal', () => {
         expect(routerPushMock).toHaveBeenCalledWith('/(app)/settings/session/resume');
     });
 
+    it('starts the route a one-tap action already chose, exactly once and only when it is available', async () => {
+        forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
+        const { screen } = await renderModal({ initialRoute: 'replay' });
+        await act(async () => { await Promise.resolve(); });
+        expect(forkSessionMock).toHaveBeenCalledTimes(1);
+        expect(forkSessionMock.mock.calls[0]?.[0]).toMatchObject({ strategy: 'replay' });
+        expect(screen.findByTestId('session-fork-strategy-native')?.props.disabled).toBe(true);
+
+        forkSessionMock.mockClear();
+        // A chosen route the reader cannot take today is explained by the modal, never forced.
+        await renderModal({
+            initialRoute: 'replay',
+            availability: { native: true, replay: false, configure: true, nativeUnavailableReason: null },
+        });
+        await act(async () => { await Promise.resolve(); });
+        expect(forkSessionMock).not.toHaveBeenCalled();
+    });
+
     it('sends the explicit native intent rather than falling back to replay', async () => {
         forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
         const { screen } = await renderModal();

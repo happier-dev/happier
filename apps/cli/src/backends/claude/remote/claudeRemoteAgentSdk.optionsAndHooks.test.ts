@@ -16,6 +16,9 @@ import { resolveClaudeProjectId } from '../utils/path';
 import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
 import { createClaudeWorkflowActivitySource } from '../workflows/claudeWorkflowActivitySource';
 import { completedNativeChildTranscript } from '../workflows/claudeWorkflowActivitySource.testkit';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
+import { partitionClaudeSessionArgs } from '../cli/partitionClaudeSessionArgs';
 
 const ORIGINAL_CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
 
@@ -376,7 +379,16 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(onEffectiveModel).toHaveBeenLastCalledWith({ modelId: 'claude-next' });
     });
 
-    it('passes ultracode through the --settings extraArg for xhigh-capable models', async () => {
+    it.each([false, true])('merges ultracode and the pool continuation default into one SDK settings argument (pool %s)', async (pool) => {
+        const envScope = createEnvKeyScope([HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, 'HAPPIER_CLAUDE_AUTO_CONTINUE_AT_USAGE_LIMIT']);
+        envScope.patch({
+            HAPPIER_CLAUDE_AUTO_CONTINUE_AT_USAGE_LIMIT: undefined,
+            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: pool ? JSON.stringify([{
+                kind: 'group', serviceId: 'claude-subscription', groupId: 'pool',
+                activeProfileId: 'work', fallbackProfileId: 'work', generation: 1,
+            }]) : undefined,
+        });
+        try {
         let capturedOptions: any = null;
 
         const createQuery = vi.fn((_params: any) => {
@@ -421,8 +433,11 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
 
         expect(capturedOptions).toBeTruthy();
         expect(capturedOptions.extraArgs).toMatchObject({
-            settings: JSON.stringify({ ultracode: true }),
+            settings: JSON.stringify({ ultracode: true, ...(pool ? { autoContinueAtUsageLimit: false } : {}) }),
         });
+        } finally {
+            envScope.restore();
+        }
     });
 
     it('omits the ultracode settings extraArg for models without xhigh support', async () => {
@@ -1297,7 +1312,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(updatedTranscript).toContain('"tool_use_id":"toolu_1"');
     });
 
-    it('omits effort when the mode specifies reasoningEffort=high (provider default)', async () => {
+    it('forwards explicit effort even when it equals the catalog default', async () => {
         let capturedOptions: any = null;
 
         const createQuery = vi.fn((_params: any) => {
@@ -1342,7 +1357,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
 
         expect(capturedOptions).toBeTruthy();
         expect(capturedOptions.model).toBe('claude-opus-4-6');
-        expect('effort' in capturedOptions ? capturedOptions.effort : undefined).toBeUndefined();
+        expect(capturedOptions.effort).toBe('high');
     });
 
     it('uses the resolved JavaScript runtime path instead of a raw node default', async () => {
@@ -1914,12 +1929,8 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             expect(capturedOptions.env.CLAUDE_CODE_OAUTH_SCOPES).toBeUndefined();
             expect(capturedOptions.env.HAPPIER_CLAUDE_EXPLICIT_ENV_ALLOWED_TEST).toBe('allowed-explicit-value');
 
-            // Bash commands must reach Claude Code's permission layer unmodified: the only
-            // PreToolUse hook is the provider-owned AskUserQuestion bridge. Auth isolation
-            // happens via the subprocess env instead of rewriting Bash input.
-            expect(capturedOptions.hooks.PreToolUse).toEqual([
-                expect.objectContaining({ matcher: 'AskUserQuestion' }),
-            ]);
+            // Auth isolation happens via the subprocess env.
+            expect(capturedOptions.hooks.PreToolUse).toBeUndefined();
         } finally {
             if (originals.refreshToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN;
             else process.env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN = originals.refreshToken;
@@ -2422,7 +2433,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('applies live setModel, setPermissionMode, and setMaxThinkingTokens before the next queued message', async () => {
+    it('applies live setModel, setPermissionMode, and setMaxThinkingTokens before the next queued message of a daemon-started session', async () => {
         const transcriptPath = await createMaterializedClaudeTranscript('session-runtime-settings');
         let response: any = null;
         const createQuery = vi.fn((_params: any) => {
@@ -2465,7 +2476,13 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             sessionId: 'session-runtime-settings',
             transcriptPath,
             path: '/tmp',
-            claudeArgs: [],
+            // Use the args a real daemon-started runner receives. With `claudeArgs: []` this test
+            // missed that the daemon's startup `--model` pinned the model for the whole session.
+            claudeArgs: partitionClaudeSessionArgs([
+                '--happy-starting-mode', 'remote',
+                '--started-by', 'daemon',
+                ...buildHappySessionControlArgs({ modelId: 'claude-model-a', modelUpdatedAt: 1 }),
+            ]).providerArgs,
             claudeExecutablePath: '/tmp/claude',
             canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
             isAborted: () => false,
@@ -2667,32 +2684,49 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('always sets allowDangerouslySkipPermissions so permission mode can escalate to bypassPermissions at runtime', async () => {
-        let capturedOptions: any = null;
+    it.each([
+        { uid: 1000, sandbox: undefined, bubblewrap: undefined, allowed: true },
+        { uid: 0, sandbox: undefined, bubblewrap: undefined, allowed: false },
+        { uid: 0, sandbox: '0', bubblewrap: 'true', allowed: false },
+        { uid: 0, sandbox: '1', bubblewrap: undefined, allowed: true },
+        { uid: 0, sandbox: undefined, bubblewrap: '1', allowed: true },
+    ])('pre-enables bypass only where Claude permits it ($uid/$sandbox/$bubblewrap)', async ({ uid, sandbox, bubblewrap, allowed }) => {
+        const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'linux' });
+        const uidDescriptor = Object.getOwnPropertyDescriptor(process, 'getuid');
+        const previousSandbox = process.env.IS_SANDBOX;
+        const previousBubblewrap = process.env.CLAUDE_CODE_BUBBLEWRAP;
+        Object.defineProperty(process, 'getuid', { configurable: true, value: () => uid });
+        if (sandbox === undefined) delete process.env.IS_SANDBOX;
+        else process.env.IS_SANDBOX = sandbox;
+        if (bubblewrap === undefined) delete process.env.CLAUDE_CODE_BUBBLEWRAP;
+        else process.env.CLAUDE_CODE_BUBBLEWRAP = bubblewrap;
+        try {
+            let capturedOptions: any = null;
 
-        const createQuery = vi.fn((_params: any) => {
-            capturedOptions = _params.options;
-            return {
-                async *[Symbol.asyncIterator]() {
-                    yield { type: 'result' } as any;
-                },
-                close: vi.fn(),
-                setPermissionMode: vi.fn(),
-                setModel: vi.fn(),
-                setMaxThinkingTokens: vi.fn(),
-                supportedCommands: vi.fn(async () => []),
-                supportedModels: vi.fn(async () => []),
-            } as any;
-        });
-
-        const runOnce = async (modeOverrides: any) => {
-            capturedOptions = null;
-            let didSendFirst = false;
-            const nextMessage = vi.fn(async () => {
-                if (didSendFirst) return null;
-                didSendFirst = true;
-                return { message: 'hello', mode: makeMode(modeOverrides) };
+            const createQuery = vi.fn((_params: any) => {
+                capturedOptions = _params.options;
+                return {
+                    async *[Symbol.asyncIterator]() {
+                        yield { type: 'result' } as any;
+                    },
+                    close: vi.fn(),
+                    setPermissionMode: vi.fn(),
+                    setModel: vi.fn(),
+                    setMaxThinkingTokens: vi.fn(),
+                    supportedCommands: vi.fn(async () => []),
+                    supportedModels: vi.fn(async () => []),
+                } as any;
             });
+
+            const runOnce = async (modeOverrides: any) => {
+                capturedOptions = null;
+                let didSendFirst = false;
+                const nextMessage = vi.fn(async () => {
+                    if (didSendFirst) return null;
+                    didSendFirst = true;
+                    return { message: 'hello', mode: makeMode(modeOverrides) };
+                });
 
                 await claudeRemoteAgentSdk({
                     sessionId: null,
@@ -2702,19 +2736,31 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                     claudeExecutablePath: '/tmp/claude',
                     canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
                     isAborted: () => false,
-                nextMessage,
-                onReady: () => {},
-                onSessionFound: () => {},
-                onMessage: () => {},
-                createQuery,
-            } as any);
+                    nextMessage,
+                    onReady: () => {},
+                    onSessionFound: () => {},
+                    onMessage: () => {},
+                    createQuery,
+                } as any);
 
-            return capturedOptions;
-        };
+                return capturedOptions;
+            };
 
-        expect((await runOnce({ permissionMode: 'default' }))?.allowDangerouslySkipPermissions).toBe(true);
-        expect((await runOnce({ permissionMode: 'bypassPermissions' }))?.allowDangerouslySkipPermissions).toBe(true);
-        expect((await runOnce({ permissionMode: 'default', agentModeId: 'plan' }))?.allowDangerouslySkipPermissions).toBe(true);
+            for (const permissionMode of ['default', 'safe-yolo', 'acceptEdits', 'bypassPermissions'] as const) {
+                const options = await runOnce({ permissionMode });
+                expect(options?.allowDangerouslySkipPermissions).toBe(allowed);
+                expect(options?.permissionMode).toBe(permissionMode === 'default' ? null : permissionMode === 'safe-yolo' ? 'auto' : permissionMode);
+            }
+            expect((await runOnce({ permissionMode: 'default', agentModeId: 'plan' }))?.allowDangerouslySkipPermissions).toBe(allowed);
+        } finally {
+            Object.defineProperty(process, 'platform', platformDescriptor);
+            if (uidDescriptor) Object.defineProperty(process, 'getuid', uidDescriptor);
+            else Reflect.deleteProperty(process, 'getuid');
+            if (previousSandbox === undefined) delete process.env.IS_SANDBOX;
+            else process.env.IS_SANDBOX = previousSandbox;
+            if (previousBubblewrap === undefined) delete process.env.CLAUDE_CODE_BUBBLEWRAP;
+            else process.env.CLAUDE_CODE_BUBBLEWRAP = previousBubblewrap;
+        }
     });
 
     it('uses the Agent SDK omit sentinel when Happier resolves to default, but passes non-default modes', async () => {
@@ -3517,7 +3563,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('forwards unresolved Agent SDK permission requests through hooks without installing a prompt tool', async () => {
+    it('uses one native SDK prompt and preserves its provider occurrence and session updates', async () => {
         let capturedOptions: any = null;
         const updatedInput = { file_path: '/tmp/file.txt' };
         const updatedPermissions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
@@ -3561,19 +3607,17 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             createQuery,
         } as any);
 
-        expect(capturedOptions?.canUseTool).toBeUndefined();
-        expect(capturedOptions?.hooks?.PermissionRequest).toHaveLength(1);
-
-        const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-        const output = await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'Read',
-            tool_input: { file_path: '/tmp/file.txt' },
-            permission_suggestions: suggestions,
-            blocked_path: '/tmp/blocked.txt',
-            decision_reason: 'requires approval',
-            agent_id: 'agent_456',
-        }, 'toolu_123', { signal: new AbortController().signal });
+        expect(capturedOptions?.hooks?.PermissionRequest).toBeUndefined();
+        expect(capturedOptions?.hooks?.PreToolUse).toBeUndefined();
+        const signal = new AbortController().signal;
+        const output = await capturedOptions.canUseTool('Read', { file_path: '/tmp/file.txt' }, {
+            suggestions,
+            blockedPath: '/tmp/blocked.txt',
+            decisionReason: 'requires approval',
+            agentID: 'agent_456',
+            toolUseID: 'toolu_123',
+            signal,
+        });
 
         expect(canCallTool).toHaveBeenCalledWith(
             'Read',
@@ -3585,16 +3629,10 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 suggestions,
                 blockedPath: '/tmp/blocked.txt',
                 decisionReason: 'requires approval',
+                nativePrompt: true,
             }),
         );
-        expect(output).toEqual({
-            continue: true,
-            suppressOutput: true,
-            hookSpecificOutput: {
-                hookEventName: 'PermissionRequest',
-                decision: { behavior: 'allow', updatedPermissions },
-            },
-        });
+        expect(output).toEqual({ behavior: 'allow', updatedInput, updatedPermissions });
     });
 
     it('does not register a PreToolUse hook that rewrites Bash commands', async () => {
@@ -3636,12 +3674,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             createQuery,
         } as any);
 
-        // Bash `tool_input.command` must stay byte-identical to what the model produced. The
-        // provider-owned AskUserQuestion bridge is the only PreToolUse hook, so it cannot rewrite
-        // Bash input or disturb Claude's prefix allow rules and Auto classifier.
-        expect(capturedHooks?.PreToolUse).toEqual([
-            expect.objectContaining({ matcher: 'AskUserQuestion' }),
-        ]);
+        expect(capturedHooks?.PreToolUse).toBeUndefined();
     });
 
 });

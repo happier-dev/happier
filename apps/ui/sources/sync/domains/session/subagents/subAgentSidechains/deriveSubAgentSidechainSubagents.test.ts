@@ -254,3 +254,17 @@ describe('deriveSubAgentSidechainSubagents — an async launch acknowledgement i
         expect(row.timestamps.finishedAtMs).toBeUndefined();
     });
 });
+
+describe('deriveSubAgentSidechainSubagents — model attribution', () => {
+    it('names the model a finished subagent ran on when its result reports one', () => {
+        const message = createSubAgentMessage({ state: 'completed' });
+        message.tool.result = { status: 'completed', content: 'Done.', model: 'child-model' };
+        expect(deriveSingle([message]).display.subtitle).toBe('child-model');
+    });
+
+    it('claims no model when the result names none', () => {
+        const message = createSubAgentMessage({ state: 'completed' });
+        message.tool.result = { status: 'completed', content: 'Done.' };
+        expect(deriveSingle([message]).display.subtitle).toBeUndefined();
+    });
+});

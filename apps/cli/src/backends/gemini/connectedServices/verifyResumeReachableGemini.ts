@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,7 +34,7 @@ export async function verifyResumeReachableGemini(
 ): Promise<VerifyResumeReachableResult> {
   const sessionId = asNonEmptyString(input.vendorResumeId);
   if (!sessionId) {
-    return { ok: false, reason: 'gemini_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.geminiSessionFileNotFound };
   }
   const targetStrict = input.targetStrict === true;
   const cwd = asNonEmptyString(input.cwd);
@@ -59,7 +60,7 @@ export async function verifyResumeReachableGemini(
     return { ok: true, resolvedPath: targetMatch.filePath };
   }
   if (targetStrict) {
-    return { ok: false, reason: 'gemini_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.geminiSessionFileNotFound };
   }
 
   // Native source proof: a native->connected switch imports the chat into the target home at
@@ -74,5 +75,5 @@ export async function verifyResumeReachableGemini(
     return { ok: true, resolvedPath: nativeMatch.filePath };
   }
 
-  return { ok: false, reason: 'gemini_session_file_not_found' };
+  return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.geminiSessionFileNotFound };
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  mapClaudeRateLimitEventToQuotaEvidence,
   mapClaudeRateLimitEventToUsageDetails,
   mapClaudeProviderFailureToUsageDetails,
   mapClaudeStopFailureHookToUsageDetails,
@@ -9,6 +10,31 @@ import { classifyClaudeConnectedServiceRuntimeAuthFailure } from './classifyClau
 import { shouldHandleConnectedServiceProviderLimitFailure } from '@/daemon/connectedServices/accountGroups/quotas/quotaLimitSelection';
 
 describe('mapClaudeRateLimitEventToUsageDetails', () => {
+  it.each(['apiErrorParams', 'quotaLimits'] as const)('retains the structured transcript reset from %s through runtime classification', (source) => {
+    const rateLimitInfo = { status: 'rejected', resetsAt: 1793444400, rateLimitType: 'seven_day', utilization: 95 };
+    const error = {
+      type: 'assistant', isApiErrorMessage: true,
+      apiError: 'usage_limit_reached', apiErrorStatus: 429, error: 'rate_limit',
+      ...(source === 'apiErrorParams'
+        ? { apiErrorParams: { rate_limit_info: rateLimitInfo }, quotaLimits: rateLimitInfo }
+        : { quotaLimits: rateLimitInfo }),
+    };
+    const details = mapClaudeProviderFailureToUsageDetails(error);
+    expect(details).toMatchObject({ resetAtMs: 1793444400000, providerLimitId: 'seven_day' });
+    expect(classifyClaudeConnectedServiceRuntimeAuthFailure({ details, error })).toMatchObject({
+      kind: 'usage_limit', resetsAtMs: 1793444400000, providerLimitId: 'seven_day',
+    });
+  });
+
+  it('reads a rejected SDK event utilization fraction as a percentage', () => {
+    // The Agent SDK reports `rate_limit_info.utilization` as a 0-1 fraction (claude-agent-sdk
+    // python `types.py` SDKRateLimitInfo docs); the passive meter path already scales it (sol S2).
+    expect(mapClaudeRateLimitEventToUsageDetails({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 0.97 },
+    })).toMatchObject({ utilization: 97 });
+  });
+
   it('admits an actual failed SDK result whose rejection evidence is in result and errors', () => {
     expect(mapClaudeProviderFailureToUsageDetails({
       type: 'result', subtype: 'error_during_execution', is_error: true,
@@ -440,5 +466,29 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
       action: null,
       connectedService: null,
     });
+  });
+});
+
+describe('Claude extra usage on passive rate-limit events', () => {
+  it('carries the overage status onto every observed window', () => {
+    const windows = mapClaudeRateLimitEventToQuotaEvidence({
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed',
+        isUsingOverage: true,
+        overageStatus: 'allowed',
+        overageResetsAt: 1_779_500_000,
+        unifiedWindows: { five_hour: { utilization: 1, resetsAt: 1_779_000_000 }, seven_day: { utilization: 0.4 } },
+      },
+    });
+    expect(windows).toHaveLength(2);
+    expect(windows.every((window) => window.overage?.status === 'allowed')).toBe(true);
+  });
+
+  it('keeps windows without overage facts unchanged', () => {
+    expect(mapClaudeRateLimitEventToQuotaEvidence({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5 } } },
+    })).toEqual([expect.objectContaining({ providerLimitId: 'five_hour', overage: null })]);
   });
 });

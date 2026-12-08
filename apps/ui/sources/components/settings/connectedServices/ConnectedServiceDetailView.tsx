@@ -64,6 +64,7 @@ import { invalidateConnectedServiceGroupsRefreshSignal } from '@/sync/domains/co
 import { resolveConnectedServiceProjectionSignature } from '@/sync/domains/connectedServices/resolveConnectedServiceProjectionSignature';
 import { useConnectedServiceAuthGroups } from './model/useConnectedServiceAuthGroups';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ConnectedServiceAccountStatusSettings } from './consent/ConnectedServiceAccountStatusSettings';
 
 function asStringParam(value: unknown): string {
   if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : '';
@@ -610,6 +611,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
         onConnectToken={() => void handleConnectToken()}
         onOpenTokenSetupUrl={(url) => void handleOpenTokenSetupUrl(url)}
       />
+      <ConnectedServiceAccountStatusSettings serviceId={serviceId} />
     </>
   );
 

@@ -12,6 +12,51 @@ function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+test('downloadGitHubReleaseAsset rejects missing required and malformed supplied digests before download', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'happy-download-release-digest-'));
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests += 1;
+    res.end('release asset');
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const params = {
+      url: `http://127.0.0.1:${server.address().port}/asset.bin`,
+      destinationPath: join(tmp, 'asset.bin'),
+    };
+    await assert.rejects(downloadGitHubReleaseAsset({ ...params, requireDigest: true }), /required SHA-256 digest/i);
+    for (const digest of ['sha256:', ' ', 42]) {
+      await assert.rejects(downloadGitHubReleaseAsset({ ...params, digest }), /invalid SHA-256 digest/i);
+    }
+    assert.equal(requests, 0);
+    await assert.rejects(stat(params.destinationPath), { code: 'ENOENT' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('downloadGitHubReleaseAsset discards a download that fails required verification', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'happy-download-release-mismatch-'));
+  const destinationPath = join(tmp, 'asset.bin');
+  const server = createServer((_req, res) => res.end('release asset'));
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await assert.rejects(downloadGitHubReleaseAsset({
+      url: `http://127.0.0.1:${server.address().port}/asset.bin`,
+      destinationPath,
+      digest: sha256Hex('different asset'),
+      requireDigest: true,
+    }), /checksum verification failed/i);
+    await assert.rejects(stat(`${destinationPath}.download`), { code: 'ENOENT' });
+    await assert.rejects(stat(destinationPath), { code: 'ENOENT' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test('downloadGitHubReleaseAsset cancels a stalled response body and removes partial output', { timeout: 5_000 }, async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-download-release-abort-'));
   const destinationPath = join(tmp, 'asset.bin');

@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
@@ -359,6 +363,28 @@ describe.sequential('happier mcp servers --json', () => {
       expect.objectContaining({ provider: 'claude', name: 'claude-detected', transport: 'stdio' }),
     ]);
     expect(exitCode).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('discovers project MCP definitions at the exact --dir path', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-cli-mcp-detect-')));
+    const project = join(root, 'project ');
+    await mkdir(project);
+    const configPath = join(project, '.mcp.json');
+    await writeFile(configPath, JSON.stringify({ mcpServers: { 'cli-exact-directory': { command: 'server' } } }));
+
+    vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+    try {
+      const { parsed, exitCode } = await runJsonMcpCommand([
+        'servers', 'detect', '--provider', 'claude', '--dir', project, '--json',
+      ], {});
+
+      expect(parsed.data?.servers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'cli-exact-directory', source: { kind: 'project', path: configPath, workspaceRoot: project } }),
+      ]));
+      expect(exitCode).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('prints a mcp_servers_test JSON envelope', async () => {

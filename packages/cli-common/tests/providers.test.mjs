@@ -181,9 +181,9 @@ test('planProviderCliInstall uses a managed package for opencode', () => {
   assert.equal(opencode.plan.commands.length, 0);
   assert.deepEqual(opencode.plan.managedInstall, {
     kind: 'managed_package',
-    packageName: 'opencode-ai',
+    packageName: '@opencode/cli',
     binaryName: 'opencode',
-    packageBinarySetup: { kind: 'opencode_platform_binary' },
+    allowBuild: true,
   });
 });
 
@@ -417,10 +417,12 @@ test('ensureManagedJavaScriptRuntimeCommand installs a managed Node runtime and 
         }
       },
     });
-    assert.equal(command, managedJavaScriptRuntimeBinPath(env));
+    assert.equal(command, process.platform === 'win32'
+      ? join(homeDir, 'tools', 'js-runtime', 'current', 'runtime', 'node.exe')
+      : managedJavaScriptRuntimeBinPath(env));
     assert.equal(downloadedArchivePath?.startsWith(expectedScratchRoot), true);
 
-    const wrapper = await readFile(command, 'utf8');
+    const wrapper = await readFile(managedJavaScriptRuntimeBinPath(env), 'utf8');
     assert.doesNotMatch(wrapper, /pnpm|fake-pnpm/);
     assert.match(wrapper, /runtime/);
     assert.match(wrapper, /node(?:\.exe)?/);
@@ -482,8 +484,11 @@ test('ensureManagedJavaScriptRuntimeCommand serializes concurrent first-run boot
 
     const [firstCommand, secondCommand] = await Promise.all([firstInstall, secondInstall]);
 
-    assert.equal(firstCommand, managedJavaScriptRuntimeBinPath(env));
-    assert.equal(secondCommand, managedJavaScriptRuntimeBinPath(env));
+    const expectedCommand = process.platform === 'win32'
+      ? join(homeDir, 'tools', 'js-runtime', 'current', 'runtime', 'node.exe')
+      : managedJavaScriptRuntimeBinPath(env);
+    assert.equal(firstCommand, expectedCommand);
+    assert.equal(secondCommand, expectedCommand);
     assert.equal(fetchCalls, 1);
     assert.equal(existsSync(join(homeDir, 'tools', 'js-runtime', 'next')), false);
     assert.equal(existsSync(join(homeDir, 'tools', 'js-runtime', '.lock', 'bootstrap.lock')), false);
@@ -1059,8 +1064,9 @@ test('installProviderCli installs managed github-release CLIs into the managed p
     assert.equal(result.plan.installMode, 'github_release_binary');
     assert.equal(downloadedArchivePath?.startsWith(expectedScratchRoot), true);
     assert.deepEqual(receivedArchiveExtractionLimits, {
-      maxFileBytes: 384 * 1024 * 1024,
-      maxExpandedBytes: 384 * 1024 * 1024,
+      maxArchiveBytes: null,
+      maxFileBytes: null,
+      maxExpandedBytes: null,
     });
     assert.equal(receivedArchiveEntries.some((entry) => entry.archivePath.includes('codex-code-mode-host')), true);
 
@@ -1180,7 +1186,6 @@ test('installProviderCli restores the previous managed release when candidate pr
 
 test('installProviderCli fails closed for codex releases without a digest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'happier-provider-install-managed-binary-missing-digest-'));
-  const calls = [];
   try {
     const homeDir = join(dir, 'home');
     await mkdir(homeDir, { recursive: true });
@@ -1199,18 +1204,12 @@ test('installProviderCli fails closed for codex releases without a digest', asyn
           tag_name: 'rust-v0.111.0',
           assets: [{ name: currentCodexReleaseAssetName(), browser_download_url: 'https://example.invalid/codex.tar.gz' }],
         }),
-        downloadGitHubReleaseAsset: async () => {
-          calls.push('download');
-        },
-        extractGitHubReleaseAsset: async () => {
-          calls.push('extract');
-        },
       },
     });
 
     assert.equal(result.ok, false);
-    assert.match(result.errorMessage ?? '', /digest/i);
-    assert.deepEqual(calls, []);
+    assert.match(result.errorMessage ?? '', /required SHA-256 digest/i);
+    assert.equal(existsSync(resolveProviderCliManagedCommandPath('codex', { happyHomeDir: homeDir })), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

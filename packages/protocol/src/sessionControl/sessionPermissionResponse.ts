@@ -11,6 +11,7 @@ export const SessionPermissionResponseSchema = lazySchema(() => z.object({
   approved: z.boolean(),
   decision: z.enum(['approved', 'approved_for_session', 'approved_execpolicy_amendment', 'denied', 'abort']).optional(),
   reason: z.string().optional(),
+  optionId: z.string().min(1).optional(),
   mode: z.enum(SESSION_PERMISSION_MODES).optional(),
   allowedTools: z.array(z.string()).optional(),
   allowTools: z.array(z.string()).optional(),

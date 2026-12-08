@@ -31,6 +31,7 @@ export function emitAcpToolCallPublication(
     : {};
   args._acp = {
     ...acp,
+    ...(snapshot.autoReview ? { autoReview: snapshot.autoReview } : {}),
     snapshotRevision: publication.revision,
     snapshotUpdatedAt: publication.updatedAt,
   };

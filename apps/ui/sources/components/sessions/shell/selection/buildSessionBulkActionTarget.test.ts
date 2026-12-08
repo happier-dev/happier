@@ -111,7 +111,7 @@ it('moves Direct and persisted selections through the same folder assignment ope
         },
     });
     expect(assignments).toEqual({ [`${SERVER_ID}:persisted`]: 'folder-a', [`${SERVER_ID}:direct`]: 'folder-a' });
-    expect(result.remainingSelectedKeys).toEqual([]);
+    expect(result.failed).toEqual([]);
 });
 
 describe('buildSessionBulkActionTargetFromSessionItem attention standing', () => {

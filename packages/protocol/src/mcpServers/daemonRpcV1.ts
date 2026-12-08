@@ -26,9 +26,13 @@ export const DetectedMcpServerV1Schema = lazySchema(() => z
       .optional(),
     envKeys: z.array(z.string()),
     enabled: z.union([z.boolean(), z.null()]),
+    // Native per-directory policy applies to preview without changing the imported definition.
+    disabledInSelectedDirectory: z.literal(true).optional(),
     source: z.object({
       kind: z.enum(['user', 'project']),
       path: z.string().min(1),
+      // Exact project directory the server applies to, which may differ from the config location.
+      workspaceRoot: z.string().min(1).optional(),
     }).passthrough(),
   })
   .passthrough()
@@ -52,6 +56,26 @@ export const DetectedMcpServerV1Schema = lazySchema(() => z
 
 export type DetectedMcpServerV1 = z.infer<typeof DetectedMcpServerV1Schema>;
 
+export function resolveDetectedMcpServerEnabledInDirectoryV1(server: DetectedMcpServerV1): boolean | null {
+  return server.disabledInSelectedDirectory === true ? false : server.enabled;
+}
+
+// Match the released UI's source-path inference for peers that lack explicit workspace scope.
+export function resolveLegacyDetectedMcpWorkspaceRootV1(sourcePath: string): string | null {
+  const normalized = String(sourcePath ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normalized.includes('/')) return null;
+
+  const parts = normalized.split('/');
+  if (parts.length < 2) return null;
+
+  const parent = parts[parts.length - 2] ?? '';
+  const rootParts = parent.startsWith('.') ? parts.slice(0, -2) : parts.slice(0, -1);
+  if (rootParts.length === 0) return normalized.startsWith('/') ? '/' : null;
+
+  const workspaceRoot = rootParts.join('/');
+  return workspaceRoot || (normalized.startsWith('/') ? '/' : null);
+}
+
 export const DaemonMcpServersDetectWarningV1Schema = lazySchema(() => z.object({
   provider: McpDetectedProviderV1Schema,
   code: z.enum(['read_failed', 'parse_failed', 'unsupported']),
@@ -65,6 +89,7 @@ export const DaemonMcpServersDetectRequestSchema = lazySchema(() => z
     machineId: z.string().min(1),
     directory: z.string().min(1).max(10_000).optional(),
     providers: z.array(McpDetectedProviderV1Schema).optional(),
+    supportsExplicitWorkspaceRoot: z.boolean().optional(),
   })
   .passthrough());
 

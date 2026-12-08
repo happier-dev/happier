@@ -48,7 +48,7 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
     machineMetadata: initialMachineMetadata,
     loadTerminalDisplay: async () => (await import('@/backends/cursor/ui/CursorTerminalDisplay')).CursorTerminalDisplay,
     resolveRuntimeDirectory: ({ session, metadata }) => session.getMetadataSnapshot()?.path ?? metadata.path,
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, startupOverrides, pendingQueueDrainMaxPopPerWake, providerInputConsumer }) => createCursorAcpRuntime({
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, startupOverrides, providerInputConsumer }) => createCursorAcpRuntime({
       directory,
       machineId,
       session,
@@ -60,7 +60,6 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
       getPermissionMode,
       env: { ...processEnv, ...runtimeEnv },
       startupOverrides,
-      pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
     }),
     onAttachMetadataSnapshotMissing: (error) => {

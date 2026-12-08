@@ -38,6 +38,11 @@ const styles = StyleSheet.create((theme) => ({
     countBadgeNeutral: {
         backgroundColor: theme.colors.accent.blue,
     },
+    // The accent fill turns light in the dark theme, where the primary-button ink (also light)
+    // would vanish into it; the surface colour is the ink that inverts with the fill.
+    countTextNeutral: {
+        color: theme.colors.surface.base,
+    },
     countBadgeNeutralCompact: {
         backgroundColor: theme.colors.surface.elevated,
     },
@@ -147,7 +152,7 @@ export function TabBadge(props: TabBadgeProps): React.ReactElement {
                     props.style ?? null,
                 ]}
             >
-                <Text style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.size === 'compact' && props.tone === 'neutral' ? styles.countTextNeutralCompact : null]}>{formatBadgeCount(props.value, props.max)}</Text>
+                <Text style={[styles.countText, props.size === 'compact' ? styles.compactText : null, props.tone === 'neutral' ? (props.size === 'compact' ? styles.countTextNeutralCompact : styles.countTextNeutral) : null]}>{formatBadgeCount(props.value, props.max)}</Text>
             </View>
         );
     }

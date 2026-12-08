@@ -286,18 +286,22 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   }
 
   if (!parsed.execute) {
+    const invocationContext = {
+      activeServerId: configuration.activeServerId,
+      happierHomeDir: configuration.happyHomeDir,
+    };
     if (parsed.reportOnly) {
       // --report-only is streamed by the installer in non-interactive
       // contexts (`curl | bash`). Include the CTA footer so users who can't
       // answer prompts know there's a follow-up command to run.
       if (onMigration) printMigrationBanner({ report });
-      console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true }).join('\n'));
+      console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true, invocationContext }).join('\n'));
       printPlannedServiceRemovals(plan);
       return;
     }
 
     if (onMigration) printMigrationBanner({ report });
-    console.log(renderDoctorRepairReport(report).join('\n'));
+    console.log(renderDoctorRepairReport(report, { invocationContext }).join('\n'));
     printPlannedServiceRemovals(plan);
     if (report.findings.length === 0 || !isInteractiveTerminal()) {
       return;

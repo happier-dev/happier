@@ -1,4 +1,5 @@
 import type { Metadata } from '@/api/types';
+import { isClaudeUnifiedTerminalHostKind, type ClaudeUnifiedTerminalHostKind } from '@/backends/claude/remote/claudeRemoteMetaState';
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 
 function readRecord(value: unknown): Record<string, unknown> | null {
@@ -33,7 +34,7 @@ export function readClaudeActiveTerminalMode(input: Readonly<{
 export function readClaudeActiveUnifiedTerminalHost(input: Readonly<{
   terminalRuntime?: TerminalRuntimeFlags | null;
   metadata?: Metadata | Record<string, unknown> | null;
-}>): 'tmux' | 'zellij' | 'herdr' | null {
+}>): ClaudeUnifiedTerminalHostKind | null {
   const mode = readClaudeActiveTerminalMode(input);
-  return mode === 'tmux' || mode === 'zellij' || mode === 'herdr' ? mode : null;
+  return isClaudeUnifiedTerminalHostKind(mode) ? mode : null;
 }

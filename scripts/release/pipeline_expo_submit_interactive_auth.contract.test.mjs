@@ -8,7 +8,7 @@ const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 test('expo submit defaults to non-interactive outside a TTY (dry-run)', () => {
   const out = execFileSync(
     process.execPath,
-    [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'preview', '--platform', 'android', '--dry-run'],
+    [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'dev', '--platform', 'android', '--dry-run'],
     {
       cwd: repoRoot,
       env: {
@@ -22,7 +22,7 @@ test('expo submit defaults to non-interactive outside a TTY (dry-run)', () => {
     },
   );
 
-  assert.match(out, /\[pipeline\] expo submit: environment=preview platform=android/);
+  assert.match(out, /\[pipeline\] expo submit: environment=dev platform=android/);
   assert.match(out, /\[dry-run\].*\bnpx\b/);
   assert.match(out, /\s--non-interactive\b/);
 });
@@ -30,7 +30,7 @@ test('expo submit defaults to non-interactive outside a TTY (dry-run)', () => {
 test('expo submit allows local interactive setup when PIPELINE_INTERACTIVE=1 (even with EXPO_TOKEN) (dry-run)', () => {
   const out = execFileSync(
     process.execPath,
-    [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'preview', '--platform', 'android', '--dry-run'],
+    [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'dev', '--platform', 'android', '--dry-run'],
     {
       cwd: repoRoot,
       env: {
@@ -45,7 +45,7 @@ test('expo submit allows local interactive setup when PIPELINE_INTERACTIVE=1 (ev
     },
   );
 
-  assert.match(out, /\[pipeline\] expo submit: environment=preview platform=android/);
+  assert.match(out, /\[pipeline\] expo submit: environment=dev platform=android/);
   assert.match(out, /\[dry-run\].*\bnpx\b/);
   assert.doesNotMatch(out, /\s--non-interactive\b/);
 });
@@ -55,7 +55,7 @@ test('expo submit requires EXPO_TOKEN in CI (even in dry-run)', () => {
   try {
     execFileSync(
       process.execPath,
-      [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'preview', '--platform', 'android', '--dry-run'],
+      [path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'submit.mjs'), '--environment', 'dev', '--platform', 'android', '--dry-run'],
       {
         cwd: repoRoot,
         env: {

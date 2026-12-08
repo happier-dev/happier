@@ -32,6 +32,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useDeviceType } from '@/utils/platform/responsive';
 import {
     useOptionalSessionListSelectionActions,
     useOptionalSessionListSelectionState,
@@ -52,7 +53,14 @@ export type SessionListSelectionActionBarHostProps = Readonly<{
 
 type RunningActionState = Readonly<{
     actionId: SessionBulkActionId;
+    title: string;
     progress: SessionBulkActionProgressSnapshot;
+}>;
+
+/** The last action's outcome: one quiet status line in the bar, never a mode the selection has to leave. */
+type ActionResultState = Readonly<{
+    title: string;
+    result: SessionBulkActionExecutionResult;
 }>;
 
 type ConfirmActionState = Readonly<{
@@ -123,7 +131,6 @@ function buildFailureResult(params: Readonly<{
         failed: results,
         skipped: [],
         cancelled: [],
-        remainingSelectedKeys: params.targets.map((target) => target.key),
         progress,
     };
 }
@@ -263,21 +270,36 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         fontSize: 12,
     },
-    statusBox: {
-        borderRadius: 8,
-        backgroundColor: theme.colors.surface.base,
-        paddingHorizontal: 10,
-        paddingVertical: 8,
-        gap: 6,
+    // Status, progress and confirmation share the count's leading edge: no inset card inside the bar.
+    statusRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        minHeight: 30,
     },
     statusText: {
+        flexShrink: 1,
         color: theme.colors.text.secondary,
         fontSize: 12,
+        fontVariant: ['tabular-nums'],
     },
     statusActions: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
+    },
+    progressTrack: {
+        height: 2,
+        borderRadius: 1,
+        overflow: 'hidden',
+        backgroundColor: theme.colors.border.default,
+    },
+    progressFill: {
+        width: '100%',
+        height: '100%',
+        transformOrigin: 'left',
+        backgroundColor: theme.colors.text.primary,
     },
 }));
 
@@ -293,7 +315,8 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
     const reducedMotion = useReducedMotionPreference();
     const [confirmAction, setConfirmAction] = React.useState<ConfirmActionState | null>(null);
     const [runningAction, setRunningAction] = React.useState<RunningActionState | null>(null);
-    const [result, setResult] = React.useState<SessionBulkActionExecutionResult | null>(null);
+    const [actionResult, setActionResult] = React.useState<ActionResultState | null>(null);
+    const result = actionResult?.result ?? null;
     const cancelStateRef = React.useRef<{ cancelled: boolean } | null>(null);
     const motionPreset = React.useMemo(
         () => resolveOverlayMotionPreset({ kind: 'popover', direction: 'bottom' }),
@@ -328,7 +351,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         presentedCountRef.current = selection.count;
     }
     const presentedCount = selection.isSelectionMode ? selection.count : presentedCountRef.current;
-    const compactActionLayout = windowDimensions.height < ACTION_BAR_COMPACT_HEIGHT_THRESHOLD;
+    // Phones keep the verbs on one scrollable row: wrapped chips covered a quarter of the list.
+    const deviceType = useDeviceType();
+    const compactActionLayout = deviceType === 'phone' || windowDimensions.height < ACTION_BAR_COMPACT_HEIGHT_THRESHOLD;
     const actionBarBottomInset = resolveSelectionActionBarBottomInset({
         bottomChromeHeight,
         safeAreaBottom: safeAreaInsets.bottom,
@@ -339,21 +364,21 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
     )), [props.targetsByKey, selection.eligibleKeys, selection.visibleOrderedKeys]);
     const hasUnselectedVisibleTargets = visibleEligibleKeys.some((key) => !selection.selectedKeys.has(key));
 
-    const applyRemainingSelection = React.useCallback((nextResult: SessionBulkActionExecutionResult) => {
-        selectionActions?.setSelectedKeys(nextResult.remainingSelectedKeys);
-    }, [selectionActions]);
-
+    // The selection is left as it is after a run: the same Sessions stay selected for the next action,
+    // and rows the action removed from the view leave the selection through the owner's visible-order prune.
     const executeAction = React.useCallback(async (
         action: SessionBulkActionRequest,
+        title: string,
         targetSnapshot: readonly SessionBulkActionTarget[] = selectedTargets,
     ) => {
         if (!selectionActions) return;
         setConfirmAction(null);
-        setResult(null);
+        setActionResult(null);
         const targets = [...targetSnapshot];
         cancelStateRef.current = { cancelled: false };
         setRunningAction({
             actionId: action.id,
+            title,
             progress: createInitialProgress(targets.length),
         });
         try {
@@ -368,27 +393,24 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     onProgress: (progress) => {
                         setRunningAction({
                             actionId: action.id,
+                            title,
                             progress,
                         });
                         props.bulkActionContext?.onProgress?.(progress);
                     },
                 },
             });
-            setResult(nextResult);
-            applyRemainingSelection(nextResult);
+            setActionResult({ title, result: nextResult });
         } catch (error) {
-            const failedResult = buildFailureResult({
-                actionId: action.id,
-                targets,
-                reason: reasonFromUnknown(error),
+            setActionResult({
+                title,
+                result: buildFailureResult({ actionId: action.id, targets, reason: reasonFromUnknown(error) }),
             });
-            setResult(failedResult);
-            applyRemainingSelection(failedResult);
         } finally {
             cancelStateRef.current = null;
             setRunningAction(null);
         }
-    }, [applyRemainingSelection, props.bulkActionContext, selectedTargets, selectionActions]);
+    }, [props.bulkActionContext, selectedTargets, selectionActions]);
 
     const resolveActionRequest = React.useCallback(async (actionId: SessionBulkActionId): Promise<SessionBulkActionRequest | null> => {
         switch (actionId) {
@@ -426,12 +448,15 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         try {
             request = await resolveActionRequest(descriptor.id);
         } catch (error) {
-            setResult(buildFailureResult({ actionId: descriptor.id, targets: selectedTargets, reason: reasonFromUnknown(error) }));
+            setActionResult({
+                title: descriptor.title,
+                result: buildFailureResult({ actionId: descriptor.id, targets: selectedTargets, reason: reasonFromUnknown(error) }),
+            });
             return;
         }
         if (!request) return;
         if (descriptor.requiresConfirmation) {
-            setResult(null);
+            setActionResult(null);
             setConfirmAction({
                 request,
                 descriptor,
@@ -439,7 +464,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             });
             return;
         }
-        await executeAction(request);
+        await executeAction(request, descriptor.title);
     }, [executeAction, resolveActionRequest, runningAction, selectedTargets]);
 
     const handleCancelRunningAction = React.useCallback(() => {
@@ -447,16 +472,19 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         cancelStateRef.current.cancelled = true;
     }, []);
 
-    const handleDismissResult = React.useCallback(() => {
-        setResult(null);
-        if (selection.count === 0) {
-            selectionActions?.exit();
-        }
-    }, [selection.count, selectionActions]);
+    const failedKeys = React.useMemo(
+        () => (result ? result.failed.map((entry) => entry.target.key) : []),
+        [result],
+    );
+    const selectionIsFailedOnly = failedKeys.length === selection.selectedKeys.size
+        && failedKeys.every((key) => selection.selectedKeys.has(key));
+    const handleSelectFailed = React.useCallback(() => {
+        selectionActions?.setSelectedKeys(failedKeys);
+    }, [failedKeys, selectionActions]);
 
     const handleCancelSelection = React.useCallback(() => {
         setConfirmAction(null);
-        setResult(null);
+        setActionResult(null);
         selectionActions?.exit();
     }, [selectionActions]);
 
@@ -510,6 +538,27 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         );
     });
 
+    const runningProgress = runningAction?.progress ?? null;
+    const progressFraction = runningProgress && runningProgress.total > 0
+        ? Math.min(1, runningProgress.completed / runningProgress.total)
+        : 0;
+    const resultStatusText = actionResult && resultSummary
+        ? t('sessionsList.selectionResult', {
+            action: actionResult.title,
+            succeeded: resultSummary.succeededCount,
+            failed: resultSummary.failedCount,
+            skipped: resultSummary.skippedCount,
+            cancelled: resultSummary.cancelledCount,
+        })
+        : null;
+    const runningStatusText = runningAction
+        ? t('sessionsList.selectionProgress', {
+            action: runningAction.title,
+            completed: runningAction.progress.completed,
+            total: runningAction.progress.total,
+        })
+        : null;
+
     return (
         <View
             testID="session-list-selection-action-bar-host"
@@ -517,53 +566,75 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
             style={[styles.host, compactActionLayout ? styles.hostCompact : null, { bottom: actionBarBottomInset }]}
         >
             <OverlayMotionFrame visible={visible} kind="popover" direction="bottom" disableTransformOnWeb>
+                {/* Opaque on purpose: the bar carries dense text and controls over list rows, and Liquid Glass
+                    over a dark list reads nearly clear (owner screenshot 2026-12-07). */}
                 <GlassPanel
                     testID={visible ? 'session-list-selection-action-bar' : undefined}
                     radius={SELECTION_ACTION_BAR_RADIUS}
                     surfaceColor={theme.colors.glass.panelSurface}
+                    forceSolid
                     shadowLevel={3}
                     style={[styles.bar, compactActionLayout ? styles.barCompact : null]}
                 >
                     <View style={styles.headerRow}>
                         <Text
                             testID="session-list-selection-count"
-                            style={styles.countText}
-                            accessibilityLabel={t('sessionsList.selectionA11ySelectedCount', { count: presentedCount })}
+                            style={runningStatusText ? styles.statusText : styles.countText}
+                            numberOfLines={1}
+                            accessibilityLabel={runningStatusText ?? t('sessionsList.selectionA11ySelectedCount', { count: presentedCount })}
                             {...({
                                 'data-selected-count': presentedCount,
                                 dataSet: { selectedCount: String(presentedCount) },
                             } as Record<string, unknown>)}
                         >
-                            {t('sessionsList.selectionSelectedCount', { count: presentedCount })}
+                            {runningStatusText ?? t('sessionsList.selectionSelectedCount', { count: presentedCount })}
                         </Text>
                         <View style={styles.headerActions}>
-                            {hasUnselectedVisibleTargets ? (
+                            {runningAction ? (
+                                // While an action runs, Stop is the one way out; Select all and Cancel step aside.
                                 <Pressable
-                                    testID="session-list-selection-select-all-visible"
+                                    testID="session-list-selection-cancel-running"
                                     accessibilityRole="button"
-                                    accessibilityLabel={t('sessionsList.selectionSelectAllVisibleA11yLabel')}
-                                    onPress={() => selectionActions?.selectAllVisible()}
+                                    accessibilityLabel={t('sessionsList.selectionCancelRunningA11yLabel')}
+                                    onPress={handleCancelRunningAction}
                                     style={styles.quietButton}
                                 >
-                                    <Text style={styles.quietButtonText}>{t('sessionsList.selectionSelectAllVisible')}</Text>
+                                    <Text style={styles.quietButtonText}>{t('sessionsList.selectionStop')}</Text>
                                 </Pressable>
-                            ) : null}
-                            <Pressable
-                                testID="session-list-selection-cancel"
-                                accessibilityRole="button"
-                                accessibilityLabel={t('sessionsList.selectionCancelA11yLabel')}
-                                onPress={handleCancelSelection}
-                                style={styles.quietButton}
-                            >
-                                <Text style={styles.quietButtonText}>{t('common.cancel')}</Text>
-                            </Pressable>
+                            ) : (
+                                <>
+                                    {hasUnselectedVisibleTargets ? (
+                                        <Pressable
+                                            testID="session-list-selection-select-all-visible"
+                                            accessibilityRole="button"
+                                            accessibilityLabel={t('sessionsList.selectionSelectAllVisibleA11yLabel')}
+                                            onPress={() => selectionActions?.selectAllVisible()}
+                                            style={styles.quietButton}
+                                        >
+                                            <Text style={styles.quietButtonText}>{t('sessionsList.selectionSelectAllVisible')}</Text>
+                                        </Pressable>
+                                    ) : null}
+                                    <Pressable
+                                        testID="session-list-selection-cancel"
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('sessionsList.selectionCancelA11yLabel')}
+                                        onPress={handleCancelSelection}
+                                        style={styles.quietButton}
+                                    >
+                                        <Text style={styles.quietButtonText}>{t('common.cancel')}</Text>
+                                    </Pressable>
+                                </>
+                            )}
                         </View>
                     </View>
 
                     {runningAction ? (
+                        // Decorative: the header text already speaks the progress.
                         <View
                             testID="session-list-selection-progress"
-                            style={styles.statusBox}
+                            style={styles.progressTrack}
+                            accessibilityElementsHidden
+                            importantForAccessibility="no-hide-descendants"
                             {...({
                                 'data-action-id': runningAction.actionId,
                                 'data-total-count': runningAction.progress.total,
@@ -575,30 +646,14 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                                 },
                             } as Record<string, unknown>)}
                         >
-                            <Text style={styles.statusText}>
-                                {t('sessionsList.selectionProgress', {
-                                    completed: runningAction.progress.completed,
-                                    total: runningAction.progress.total,
-                                })}
-                            </Text>
-                            <View style={styles.statusActions}>
-                                <Pressable
-                                    testID="session-list-selection-cancel-running"
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('sessionsList.selectionCancelRunningA11yLabel')}
-                                    onPress={handleCancelRunningAction}
-                                    style={styles.quietButton}
-                                >
-                                    <Text style={styles.quietButtonText}>{t('common.cancel')}</Text>
-                                </Pressable>
-                            </View>
+                            <View style={[styles.progressFill, { transform: [{ scaleX: progressFraction }] }]} />
                         </View>
                     ) : null}
 
-                    {result && resultSummary ? (
+                    {!runningAction && result && resultSummary && resultStatusText ? (
                         <View
                             testID="session-list-selection-result"
-                            style={styles.statusBox}
+                            style={styles.statusRow}
                             {...({
                                 'data-action-id': result.actionId,
                                 'data-succeeded-count': resultSummary.succeededCount,
@@ -614,33 +669,26 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                                 },
                             } as Record<string, unknown>)}
                         >
-                            <Text style={styles.statusText}>
-                                {t('sessionsList.selectionResult', {
-                                    succeeded: resultSummary.succeededCount,
-                                    failed: resultSummary.failedCount,
-                                    skipped: resultSummary.skippedCount,
-                                })}
-                            </Text>
-                            <View style={styles.statusActions}>
+                            <Text style={styles.statusText} accessibilityLiveRegion="polite">{resultStatusText}</Text>
+                            {failedKeys.length > 0 && !selectionIsFailedOnly ? (
                                 <Pressable
-                                    testID="session-list-selection-result-dismiss"
+                                    testID="session-list-selection-select-failed"
                                     accessibilityRole="button"
-                                    accessibilityLabel={t('sessionsList.selectionDismissResultA11yLabel')}
-                                    onPress={handleDismissResult}
+                                    onPress={handleSelectFailed}
                                     style={styles.quietButton}
                                 >
-                                    <Text style={styles.quietButtonText}>{t('common.done')}</Text>
+                                    <Text style={styles.quietButtonText}>{t('sessionsList.selectionSelectFailed')}</Text>
                                 </Pressable>
-                            </View>
+                            ) : null}
                         </View>
                     ) : null}
 
-                    {!runningAction && !result && !confirmAction ? (
+                    {!runningAction && !confirmAction && actionButtons.length > 0 ? (
                         compactActionLayout ? (
                             <HorizontalScrollableRow
                                 testID="session-list-selection-actions-scroll"
                                 contentTestID="session-list-selection-actions-scroll-content"
-                                fadeColor={theme.colors.surface.elevated}
+                                fadeColor={theme.colors.glass.panelSurface}
                                 indicatorColor={theme.colors.text.secondary}
                                 containerStyle={styles.actionScroll}
                                 contentStyle={styles.actionScrollContent}
@@ -655,7 +703,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     ) : null}
 
                     {confirmAction && confirmDescriptor && !runningAction ? (
-                        <View style={styles.statusBox}>
+                        <View style={styles.statusRow}>
                             <Text style={styles.statusText}>
                                 {t('sessionsList.selectionConfirm', {
                                     action: confirmDescriptor.title,
@@ -668,7 +716,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                                     accessibilityRole="button"
                                     accessibilityLabel={t('sessionsList.selectionConfirmA11yLabel', { action: confirmDescriptor.title })}
                                     onPress={() => {
-                                        void executeAction(confirmAction.request, confirmAction.targets);
+                                        void executeAction(confirmAction.request, confirmDescriptor.title, confirmAction.targets);
                                     }}
                                     style={[
                                         styles.actionButton,

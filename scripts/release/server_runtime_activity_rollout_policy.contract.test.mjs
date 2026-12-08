@@ -163,9 +163,10 @@ test('promote-server performs the write-capable deploy-ref mutation only from a 
   assert.match(promotionStep, /node "\$RUNNER_TEMP\/promote-server-deploy-ref\.mjs"/);
   assert.doesNotMatch(promotionStep, /scripts\/pipeline\/run\.mjs/);
   assert.doesNotMatch(promotionStep, /git rev-parse HEAD/);
-  const webhookStep = workflowStep(workflow, 'Trigger trusted deploy webhook(s) (force_deploy, no branch change)');
-  assert.match(webhookStep, /--sha "\$\{\{ steps\.promote_ref\.outputs\.new_sha \}\}"/);
-  assert.doesNotMatch(webhookStep, /git rev-parse|needs\.validate_candidate\.outputs/);
+  const deployStep = workflowStep(workflow, 'Deploy exact hosted images');
+  assert.match(deployStep, /node "\$RUNNER_TEMP\/dispatch-hosted-deploy\.mjs" --images "\$HOSTED_IMAGES"/);
+  assert.match(deployStep, /needs\.publish_hosted\.outputs\.hosted_images/);
+  assert.doesNotMatch(deployStep, /git rev-parse|needs\.validate_candidate\.outputs/);
 });
 
 test('trusted server deploy mutation ignores a candidate-controlled helper and rejects stale ref state', () => {
@@ -292,7 +293,7 @@ test('trusted bump and final source binding run in fresh jobs outside candidate 
   assert.match(bumpJob, /--force-with-lease|prepare-server-release-bump/);
   assert.doesNotMatch(bumpJob, /install-yarn-dependencies|yarn\s|scripts\/pipeline\/run\.mjs/);
   assert.doesNotMatch(bumpJob, /persist-credentials:\s*true/);
-  assert.match(finalizeJob, /needs:\s*\[[^\]]*resolve_source[^\]]*apply_bump[^\]]*validate_candidate[^\]]*\]/);
+  for (const dependency of ['resolve_source', 'apply_bump', 'validate_candidate']) assert.ok(parseYaml(workflow).jobs.finalize_source.needs.includes(dependency));
   assert.match(finalizeJob, /git diff --name-only/);
   assert.match(finalizeJob, /authorized_sha=/);
   assert.doesNotMatch(finalizeJob, /needs\.validate_candidate\.outputs/);
@@ -305,10 +306,10 @@ test('candidate validates the would-be bump before any trusted source mutation j
   const localBump = candidateJob.indexOf('Apply trusted bump transform locally');
   const firstCandidateCommand = candidateJob.indexOf('Install dependencies');
 
-  assert.match(candidateJob, /needs:\s*\[release_actor_guard, resolve_source\]/);
+  for (const dependency of ['trusted_ref_guard', 'release_actor_guard', 'resolve_source']) assert.ok(parseYaml(workflow).jobs.validate_candidate.needs.includes(dependency), `candidate requires ${dependency}`);
   assert.ok(localBump >= 0 && firstCandidateCommand > localBump);
   assert.match(candidateJob, /--push\s+false/);
-  assert.match(bumpJob, /needs:\s*\[[^\]]*validate_candidate[^\]]*\]/);
+  assert.ok(parseYaml(workflow).jobs.apply_bump.needs.includes('validate_candidate'));
   assert.match(bumpJob, /--push\s+true/);
 });
 
@@ -318,10 +319,10 @@ test('optional runtime publishing runs after final source binding and gates depl
   const promotionJob = workflowJob(workflow, 'promote_deploy_ref');
 
   assert.match(runtimeJob, /uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/);
-  assert.match(runtimeJob, /needs:\s*\[[^\]]*finalize_source[^\]]*\]/);
+  assert.ok(parseYaml(workflow).jobs.publish_runtime_release.needs.includes('finalize_source'));
   assert.match(runtimeJob, /source_ref:\s*\$\{\{ needs\.finalize_source\.outputs\.authorized_sha \}\}/);
   assert.doesNotMatch(runtimeJob, /needs\.resolve_source\.outputs\.source_ref|candidate_sha|artifact/);
-  assert.match(promotionJob, /needs:\s*\[[^\]]*publish_runtime_release[^\]]*\]/);
+  assert.ok(parseYaml(workflow).jobs.promote_deploy_ref.needs.includes('publish_runtime_release'));
   assert.match(promotionJob, /needs\.publish_runtime_release\.result == 'success'.*needs\.publish_runtime_release\.result == 'skipped'/);
 });
 
@@ -405,7 +406,7 @@ test('trusted promotion independently resolves the authorized source and ignores
   const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'promote-server.yml'), 'utf8');
   const promotionJob = workflowJob(workflow, 'promote_deploy_ref');
 
-  assert.match(promotionJob, /needs:\s*\[[^\]]*resolve_source[^\]]*validate_candidate[^\]]*\]/);
+  for (const dependency of ['resolve_source', 'validate_candidate']) assert.ok(parseYaml(workflow).jobs.promote_deploy_ref.needs.includes(dependency));
   assert.doesNotMatch(promotionJob, /needs\.validate_candidate\.outputs\.(?:release_sha|candidate_sha)/);
   assert.doesNotMatch(promotionJob, /needs\.promote\.outputs\.release_sha/);
   assert.match(promotionJob, /Resolve exact authorized server release SHA/);

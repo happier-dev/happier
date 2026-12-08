@@ -15,9 +15,9 @@ import { setStdioTtyForTest } from '@/testkit/process/stdio';
  * killed. Guided setup hands `auth login` an inherited stdio terminal, so an
  * unbounded wait is a terminal nobody can get back.
  */
-function pendingRelay() {
+function pendingRelay(expiresAt?: number) {
   const app = fastify({ logger: false });
-  app.post('/v1/auth/request', async (_req, reply) => reply.send({ state: 'requested' }));
+  app.post('/v1/auth/request', async (_req, reply) => reply.send({ state: 'requested', ...(expiresAt === undefined ? {} : { expiresAt }) }));
   app.get('/v1/auth/request/status', async (_req, reply) => reply.send({ status: 'pending', supportsV2: true }));
   return app;
 }
@@ -76,10 +76,11 @@ describe('terminal auth wait bound', () => {
     await removeTempDir(homeDir);
   });
 
-  it('stops waiting once the caller-set bound elapses and names the way back in', async () => {
+  it('shows the terminal wait and the relay expiry and offers recovery when the wait ends', async () => {
     envScope.patch({ HAPPIER_AUTH_WAIT_TIMEOUT_MS: '200' });
 
-    const app = pendingRelay();
+    const expiresAt = Date.now() + 120_000;
+    const app = pendingRelay(expiresAt);
     await app.ready();
     const restoreAxios = installAxiosFastifyAdapter({ app, origin: process.env.HAPPIER_SERVER_URL ?? '' });
     vi.resetModules();
@@ -95,6 +96,8 @@ describe('terminal auth wait bound', () => {
       expect(elapsedMs).toBeLessThan(2_000);
       const logs = output.text().toLowerCase();
       expect(logs).not.toContain('\r');
+      expect(logs).toContain(`approval link expires at ${new Date(expiresAt).toISOString().toLowerCase()}`);
+      expect(logs).toMatch(/approval wait timeout.*0\.2 seconds/u);
       expect(logs).toContain('happier auth login');
       expect(logs).toContain('create a new sign-in request');
       expect(logs).not.toContain('approve it on your phone');

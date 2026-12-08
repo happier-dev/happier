@@ -45,6 +45,8 @@ describe('pathBelongsToRepo', () => {
 
     it('guards against sibling-prefix collisions (e.g. /repo vs /repo-2)', () => {
         expect(pathBelongsToRepo({ candidatePath: '/repo-2/src', repoRootPath, worktreePaths })).toBe(false);
+        expect(pathBelongsToRepo({ candidatePath: '/repo ', repoRootPath, worktreePaths })).toBe(false);
+        expect(pathBelongsToRepo({ candidatePath: '/repo\\sibling', repoRootPath, worktreePaths })).toBe(false);
     });
 
     it('canonicalizes separators + trailing slashes before comparing', () => {

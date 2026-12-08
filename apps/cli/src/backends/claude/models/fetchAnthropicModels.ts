@@ -1,4 +1,6 @@
+import { withCatalogProbeLifecycle, type CatalogProbeLifecycle } from '@/capabilities/probes/catalogProbeLifecycle';
 import { resolveClaudeCodeUserAgent } from '@/backends/claude/utils/claudeCodeUserAgent';
+import { createCertificatePinnedFetch } from './certificatePinnedFetch';
 
 export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
 const MODELS_PATH = 'v1/models?limit=1000';
@@ -122,16 +124,26 @@ export function parseAnthropicModelsResponse(body: unknown): AnthropicModelEntry
   return entries.length > 0 || wasExplicitlyEmpty ? entries : null;
 }
 
-export type FetchAnthropicModelsParams = Readonly<{
+export type FetchAnthropicModelsParams = CatalogProbeLifecycle & Readonly<{
   /** OAuth access token (subscription/Claude Code). Sent as `Authorization: Bearer`. */
   accessToken?: string | null;
   /** Anthropic API key. Sent as `x-api-key` only when no bearer token is available. */
   apiKey?: string | null;
+  /**
+   * Output of Claude Code's `apiKeyHelper`. Sent as Claude Code sends it, as both `x-api-key` and
+   * `Authorization: Bearer`, without the subscription OAuth beta header.
+   */
+  apiKeyHelperValue?: string | null;
+  /**
+   * Claude Code's saved gateway sign-in. Takes the whole request when present: sent as
+   * `Authorization: Bearer` without the subscription OAuth beta header, and only over a TLS
+   * connection presenting the certificate Claude Code pinned at sign-in.
+   */
+  gatewayLogin?: Readonly<{ accessToken: string; tlsCertificateSha256: string }> | null;
   /** Anthropic-compatible endpoint root (`ANTHROPIC_BASE_URL`). Defaults to the Anthropic host. */
   baseUrl?: string | null;
-  timeoutMs: number;
   userAgent?: string;
-  /** Injectable for tests; defaults to global fetch. */
+  /** Injectable for tests; defaults to global fetch, or the certificate-pinned fetch for a gateway sign-in. */
   fetchImpl?: typeof fetch;
 }>;
 
@@ -148,17 +160,31 @@ export async function fetchAnthropicModels(
   const accessToken = typeof params.accessToken === 'string' && params.accessToken.trim().length > 0
     ? params.accessToken.trim()
     : null;
-  if (!apiKey && !accessToken) return null;
+  const apiKeyHelperValue = typeof params.apiKeyHelperValue === 'string' && params.apiKeyHelperValue.trim().length > 0
+    ? params.apiKeyHelperValue.trim()
+    : null;
+  const gatewayAccessToken = params.gatewayLogin?.accessToken.trim() || null;
+  const gatewayCertificateSha256 = params.gatewayLogin?.tlsCertificateSha256.trim() || null;
+  const gatewayLogin = gatewayAccessToken && gatewayCertificateSha256
+    ? { accessToken: gatewayAccessToken, tlsCertificateSha256: gatewayCertificateSha256 }
+    : null;
+  if (!gatewayLogin && !apiKey && !accessToken && !apiKeyHelperValue) return null;
 
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl
+    ?? (gatewayLogin ? createCertificatePinnedFetch(gatewayLogin.tlsCertificateSha256) : fetch);
   const headers: Record<string, string> = {
     'Accept': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
     'User-Agent': resolveClaudeCodeUserAgent(params.userAgent),
   };
-  if (accessToken) {
+  if (gatewayLogin) {
+    headers['Authorization'] = `Bearer ${gatewayLogin.accessToken}`;
+  } else if (accessToken) {
     headers['Authorization'] = `Bearer ${accessToken}`;
     headers['anthropic-beta'] = OAUTH_BETA_HEADER_VALUE;
+  } else if (apiKeyHelperValue) {
+    headers['Authorization'] = `Bearer ${apiKeyHelperValue}`;
+    headers['x-api-key'] = apiKeyHelperValue;
   } else if (apiKey) {
     headers['x-api-key'] = apiKey;
   }
@@ -166,21 +192,20 @@ export async function fetchAnthropicModels(
   const modelsUrl = resolveAnthropicModelsUrl(params.baseUrl);
   if (!modelsUrl) return null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(250, params.timeoutMs));
   try {
-    const response = await fetchImpl(modelsUrl, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-      redirect: 'error',
+    return await withCatalogProbeLifecycle(params, async ({ signal }) => {
+      const response = await fetchImpl(modelsUrl, {
+        method: 'GET',
+        headers,
+        signal,
+        redirect: 'error',
+      });
+      if (!response.ok) return null;
+      const body: unknown = await response.json();
+      signal.throwIfAborted();
+      return parseAnthropicModelsResponse(body);
     });
-    if (!response.ok) return null;
-    const body = await response.json().catch(() => null);
-    return parseAnthropicModelsResponse(body);
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

@@ -97,6 +97,62 @@ describe('buildTerminalAttachmentMetadataFromHostHandle', () => {
     expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toMatchObject(handle);
   });
 
+  it('round-trips an agent-manager terminal so its row can be found again', () => {
+    const handle: TerminalHostHandle = {
+      kind: 'agent_manager',
+      sessionName: 'am_1a2b3c4d',
+      paneId: '@7',
+      terminalId: '1a2b3c4d',
+      socketPath: '/private/tmp/tmux-501/agentmgr',
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'exclusive',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+    const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
+    expect(terminal).toEqual({
+      mode: 'agent_manager',
+      agentManager: {
+        sessionName: 'am_1a2b3c4d',
+        socketPath: '/private/tmp/tmux-501/agentmgr',
+        terminalId: '1a2b3c4d',
+        paneId: '@7',
+      },
+    });
+    expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toEqual(handle);
+  });
+
+  it('round-trips a herdr-core terminal by its core socket and address', () => {
+    const handle: TerminalHostHandle = {
+      kind: 'herdr_core',
+      sessionName: 'happier-claude-unified-1',
+      paneId: 't7',
+      terminalId: 't7',
+      socketPath: '/run/user/1000/herdr-core/default.sock',
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
+        locality: 'same_machine',
+        liveProbe: 'required',
+      },
+    };
+    const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
+    expect(terminal).toEqual({
+      mode: 'herdr_core',
+      herdrCore: {
+        sessionName: 'happier-claude-unified-1',
+        socketPath: '/run/user/1000/herdr-core/default.sock',
+        terminalId: 't7',
+      },
+    });
+    expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toMatchObject(handle);
+    expect(buildTerminalHostHandleFromAttachmentMetadata({ mode: 'herdr_core' })).toBeNull();
+  });
+
   it('reconstructs the versioned zellij socket root while accepting legacy markers', () => {
     expect(buildTerminalHostHandleFromAttachmentMetadata({
       mode: 'zellij',

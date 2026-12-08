@@ -18,7 +18,7 @@ export class GooglePlayPublicationError extends Error {
   }
 }
 
-/** Validate before EAS uploads; never include credential bytes in errors. */
+/** Validate before store writes; never include credential bytes in errors. */
 export function requireGooglePlayCredential(credentialJson) {
   if (typeof credentialJson !== 'string' || !credentialJson.trim()) {
     throw new GooglePlayPublicationError('missing_play_credential', 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is required for production Android publication.');
@@ -49,10 +49,10 @@ function invalidResponse(message) {
 }
 
 /**
- * EAS remains the binary uploader. This owner changes only the exact draft release
- * in a Play edit, binding its approved notes and full rollout in one commit.
+ * Uploads a verified AAB and commits its approved notes and full rollout in one
+ * Play edit. Recovery without a bundle reconciles an already uploaded release.
  * API basis: Android Publisher v3 edits.tracks/update/commit; OAuth service-account RS256.
- * @param {{packageName: string, versionCode: string, whatsNew: string, credentialJson: string, fetchImpl?: typeof fetch}} options
+ * @param {{packageName: string, versionCode: string, whatsNew: string, credentialJson: string, bundle?: Blob, fetchImpl?: typeof fetch}} options
  */
 export async function publishGooglePlayProduction(options) {
   const credential = requireGooglePlayCredential(options.credentialJson);
@@ -78,7 +78,7 @@ export async function publishGooglePlayProduction(options) {
   async function request(operation, url, init = {}) {
     let response;
     try { response = await fetchImpl(url, init); } catch {
-      throw new GooglePlayPublicationError('play_transport_error', `Google Play ${operation} failed; retry publication without re-uploading the binary.`, undefined, operation);
+      throw new GooglePlayPublicationError('play_transport_error', `Google Play ${operation} failed; inspect Play Console before retrying the exact artifact or publication recovery.`, undefined, operation);
     }
     if (!response.ok) {
       const body = await response.json().catch(() => null);
@@ -86,7 +86,7 @@ export async function publishGooglePlayProduction(options) {
       const apiMessage = redact(body?.error?.message);
       const apiReasons = Array.isArray(body?.error?.errors) ? [...new Set(body.error.errors
         .map((error) => error?.reason).filter((reason) => typeof reason === 'string' && /^[A-Za-z][A-Za-z0-9_-]*$/u.test(reason) && !secrets.has(reason)))] : [];
-      throw Object.assign(new GooglePlayPublicationError('play_api_error', `Google Play ${operation} failed (HTTP ${response.status}${apiStatus ? `, ${apiStatus}` : ''}); ${apiMessage ? `${apiMessage} ` : ''}Retry publication without re-uploading the binary.`, response.status, operation, apiStatus), { apiMessage, apiReasons });
+      throw Object.assign(new GooglePlayPublicationError('play_api_error', `Google Play ${operation} failed (HTTP ${response.status}${apiStatus ? `, ${apiStatus}` : ''}); ${apiMessage ? `${apiMessage} ` : ''}Inspect Play Console before retrying the exact artifact or publication recovery.`, response.status, operation, apiStatus), { apiMessage, apiReasons });
     }
     if (response.status === 204) return null;
     try { return await response.json(); } catch { return invalidResponse('Google Play returned invalid JSON.'); }
@@ -110,13 +110,23 @@ export async function publishGooglePlayProduction(options) {
   if (typeof edit?.id !== 'string' || !edit.id) invalidResponse('Google Play returned no edit identity.');
   const editUrl = `${base}/${encodeURIComponent(edit.id)}`;
   const trackUrl = `${editUrl}/tracks/production`;
-  const track = await request('read_track', trackUrl, { headers });
-  if (track?.track !== 'production' || !Array.isArray(track.releases)) invalidResponse('Google Play returned an invalid production track.');
-  const matching = track.releases.filter((release) => Array.isArray(release.versionCodes) && release.versionCodes.includes(versionCode));
-  if (matching.length !== 1) {
-    throw new GooglePlayPublicationError('play_version_not_found', 'The exact Android version must occur once on the production track before publication.');
+  let target;
+  if (options.bundle) {
+    const uploadUrl = `${editUrl.replace('/androidpublisher/v3/', '/upload/androidpublisher/v3/')}/bundles?uploadType=media`;
+    const bundle = await request('upload_bundle', uploadUrl, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: options.bundle,
+    });
+    if (String(bundle?.versionCode) !== versionCode) invalidResponse('Google Play uploaded a different Android version than the verified AAB.');
+    target = { versionCodes: [versionCode], status: 'draft' };
+  } else {
+    const track = await request('read_track', trackUrl, { headers });
+    if (track?.track !== 'production' || !Array.isArray(track.releases)) invalidResponse('Google Play returned an invalid production track.');
+    const matching = track.releases.filter((release) => Array.isArray(release.versionCodes) && release.versionCodes.includes(versionCode));
+    if (matching.length !== 1) {
+      throw new GooglePlayPublicationError('play_version_not_found', 'The exact Android version must occur once on the production track before publication.');
+    }
+    target = matching[0];
   }
-  const target = matching[0];
   if (target.versionCodes.length !== 1) {
     throw new GooglePlayPublicationError('ambiguous_play_release', 'The target release contains other Android versions; refusing to change their publication policy or notes.');
   }

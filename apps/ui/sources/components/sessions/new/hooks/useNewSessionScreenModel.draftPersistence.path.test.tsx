@@ -197,7 +197,7 @@ describe('useNewSessionScreenModel (draft hydration — path)', () => {
     it('hydrates the selected path from the canonical directory route param', async () => {
         searchParamsState.value = {
             machineId: 'machine-2',
-            directory: '/repo/from-directory',
+            directory: '/repo/from-directory ',
         };
         persistedDraft.selectedWorkspaceId = null as any;
         persistedDraft.selectedWorkspaceLocationId = null as any;
@@ -205,10 +205,10 @@ describe('useNewSessionScreenModel (draft hydration — path)', () => {
         persistedDraft.checkoutCreationDraft = null;
         repoSnapshotState.value = {
             ...repoSnapshotState.value,
-            projectKey: 'machine-2:/repo/from-directory',
+            projectKey: 'machine-2:/repo/from-directory ',
             repo: {
                 ...repoSnapshotState.value.repo,
-                rootPath: '/repo/from-directory',
+                rootPath: '/repo/from-directory ',
             },
         };
         const { useNewSessionScreenModel } = await useNewSessionScreenModelModulePromise;
@@ -218,6 +218,6 @@ describe('useNewSessionScreenModel (draft hydration — path)', () => {
 
         await renderScreen(React.createElement(Probe));
 
-        expect(model?.simpleProps?.selectedPath).toBe('/repo/from-directory');
+        expect(model?.simpleProps?.selectedPath).toBe('/repo/from-directory ');
     });
 });

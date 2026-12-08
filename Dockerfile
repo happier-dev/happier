@@ -12,7 +12,7 @@ RUN apk add --no-cache libc6-compat python3 build-base
 ENV REDISMS_DISABLE_POSTINSTALL=1
 ENV YARN_CACHE_FOLDER=/tmp/.yarn-cache
 
- COPY package.json yarn.lock ./
+ COPY package.json yarn.lock .npmrc ./
 RUN mkdir -p apps/ui apps/server apps/cli apps/website apps/docs packages/agents packages/cli-common packages/connection-supervisor packages/privacy-kit packages/protocol packages/release-runtime packages/transfers packages/audio-stream-native packages/sherpa-native scripts/pipeline/expo
  COPY apps/ui/package.json apps/ui/
  COPY apps/server/package.json apps/server/
@@ -50,7 +50,7 @@ RUN apk add --no-cache libc6-compat python3 build-base
 ENV REDISMS_DISABLE_POSTINSTALL=1
 ENV YARN_CACHE_FOLDER=/tmp/.yarn-cache
 
- COPY package.json yarn.lock ./
+ COPY package.json yarn.lock .npmrc ./
 RUN mkdir -p apps/ui apps/server apps/cli apps/website apps/docs packages/agents packages/cli-common packages/connection-supervisor packages/privacy-kit packages/protocol packages/release-runtime packages/transfers packages/audio-stream-native packages/sherpa-native scripts/pipeline/expo
  COPY apps/ui/package.json apps/ui/
  COPY apps/server/package.json apps/server/
@@ -86,7 +86,7 @@ WORKDIR /repo
 ENV REDISMS_DISABLE_POSTINSTALL=1
 ENV YARN_CACHE_FOLDER=/tmp/.yarn-cache
 
- COPY package.json yarn.lock ./
+ COPY package.json yarn.lock .npmrc ./
 RUN mkdir -p apps/server packages/agents packages/cli-common packages/privacy-kit packages/protocol packages/release-runtime scripts/pipeline/expo
  COPY apps/server/package.json apps/server/
  COPY packages/agents/package.json packages/agents/
@@ -153,7 +153,6 @@ ARG POSTHOG_API_KEY=""
 ARG POSTHOG_HOST=""
 ARG SENTRY_DSN=""
 ARG SENTRY_RELEASE=""
-ARG REVENUE_CAT_STRIPE=""
 ARG EXPO_PUBLIC_HAPPIER_SERVER_URL=""
 ARG EXPO_PUBLIC_HAPPY_SERVER_URL=""
 ARG EXPO_PUBLIC_SERVER_URL=""
@@ -168,7 +167,6 @@ ENV EXPO_PUBLIC_POSTHOG_HOST=$POSTHOG_HOST
 ENV EXPO_PUBLIC_SENTRY_DSN=$SENTRY_DSN
 ENV EXPO_PUBLIC_SENTRY_RELEASE=$SENTRY_RELEASE
 ENV EXPO_UNSTABLE_WEB_MODAL=1
-ENV EXPO_PUBLIC_REVENUE_CAT_STRIPE=$REVENUE_CAT_STRIPE
 ENV HAPPIER_EMBEDDED_POLICY_ENV=$HAPPIER_EMBEDDED_POLICY_ENV
 
 COPY .github/feature-policy ./.github/feature-policy
@@ -193,13 +191,23 @@ RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/di
 
 FROM nginxinc/nginx-unprivileged:alpine AS webapp
 USER root
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl jq
+COPY docker/webapp-runtime.sh /opt/happier/webapp-runtime.sh
+COPY docker/webapp-entrypoint.sh /docker-entrypoint.d/40-happier-runtime.sh
+RUN chmod +x /docker-entrypoint.d/40-happier-runtime.sh
 COPY --from=webapp-builder /repo/apps/ui/dist /usr/share/nginx/html
+RUN find /usr/share/nginx/html -name '*.html.gz' -delete
 RUN rm /etc/nginx/conf.d/default.conf
 RUN echo 'server { \
     listen 8080; \
     gzip_static on; \
     gzip_vary on; \
+    sub_filter "<head>" '\''<head><script src="/happier-runtime-config.js"></script>'\''; \
+    location = /happier-runtime-config.js { \
+        alias /tmp/happier-runtime-config.js; \
+        default_type application/javascript; \
+        add_header Cache-Control "no-store"; \
+    } \
     \
     location = /health { \
         return 200 "ok\n"; \
@@ -297,7 +305,7 @@ FROM node:${NODE_VERSION} AS server
 WORKDIR /repo
 ARG SENTRY_RELEASE=""
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl \
+    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl openssl \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV PORT=3005
@@ -384,7 +392,7 @@ RUN set -eux; \
 FROM debian:12-slim AS relay-server
 WORKDIR /opt/happier/server
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
+    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 openssl \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -s /bin/bash happier \
     && mkdir -p /data /opt/happier/server \

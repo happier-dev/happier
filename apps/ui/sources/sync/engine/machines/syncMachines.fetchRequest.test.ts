@@ -48,6 +48,7 @@ function createEncryptionHarness() {
         if (!value) return null;
         return { decrypted: value };
     });
+    const machineEncryption = { decryptMetadata, decryptDaemonState };
     return {
         decryptEncryptionKeys,
         initializeMachines,
@@ -55,7 +56,7 @@ function createEncryptionHarness() {
         decryptDaemonState,
         getMachineEncryption: (machineId: string) => {
             if (!initialized.has(machineId)) return null;
-            return { decryptMetadata, decryptDaemonState };
+            return machineEncryption;
         },
     };
 }
@@ -367,6 +368,7 @@ describe('fetchAndApplyMachines request override', () => {
         );
 
         const encryption = createEncryptionHarness();
+        await encryption.initializeMachines(new Map([['m_cached', new Uint8Array([1, 2, 3])]]));
         encryption.decryptMetadata.mockImplementation(async () => new Promise<never>(() => {}));
         encryption.decryptDaemonState.mockImplementation(async () => new Promise<never>(() => {}));
         const applyMachines = vi.fn();

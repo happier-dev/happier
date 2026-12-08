@@ -66,14 +66,15 @@ describe('buildClaudeRemoteOutgoingMessageMetaExtras', () => {
     });
   });
 
-  it('keeps native session history attribution opt-in and carries only explicit booleans', () => {
-    expect(buildClaudeRemoteOutgoingMessageMetaExtras({}).claudeCodeIncludeInNativeHistory).toBe(false);
+  it('defaults native session history attribution on and preserves an explicit opt-out', () => {
+    expect(buildClaudeRemoteOutgoingMessageMetaExtras({}).claudeCodeIncludeInNativeHistory).toBe(true);
     expect(buildClaudeRemoteOutgoingMessageMetaExtras({ claudeCodeIncludeInNativeHistory: true }).claudeCodeIncludeInNativeHistory).toBe(true);
-    expect(buildClaudeRemoteOutgoingMessageMetaExtras({ claudeCodeIncludeInNativeHistory: 'true' }).claudeCodeIncludeInNativeHistory).toBe(false);
+    expect(buildClaudeRemoteOutgoingMessageMetaExtras({ claudeCodeIncludeInNativeHistory: false }).claudeCodeIncludeInNativeHistory).toBe(false);
+    expect(buildClaudeRemoteOutgoingMessageMetaExtras({ claudeCodeIncludeInNativeHistory: 'false' }).claudeCodeIncludeInNativeHistory).toBe(true);
   });
 
   it('exports the canonical unified terminal host values used by the provider schema', () => {
-    expect(CLAUDE_UNIFIED_TERMINAL_HOSTS).toEqual(['auto', 'tmux', 'zellij', 'herdr']);
+    expect(CLAUDE_UNIFIED_TERMINAL_HOSTS).toEqual(['auto', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager']);
     expect(CLAUDE_REMOTE_PROVIDER_FIELDS.claudeUnifiedTerminalHost.schema.options).toEqual(
       CLAUDE_UNIFIED_TERMINAL_HOSTS,
     );

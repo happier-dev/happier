@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { createServer, type AddressInfo } from 'node:net';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -170,6 +172,10 @@ describe('pi bridge extension behavior', () => {
 
   it('executes host-resolved tools through the Agent bridge with bounded typed results', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-pi-bridge-execute-'));
+    // The generated extension imports native ESM directly, outside Vitest's module graph.
+    const nativeChildProcess = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process');
+    const spawnBoundary = vi.spyOn(nativeChildProcess, 'spawn');
+    syncBuiltinESMExports();
     try {
       const argvPath = join(dir, 'argv.json');
       const overflowPidPath = join(dir, 'overflow-pid.txt');
@@ -289,6 +295,7 @@ if (args.input.value === 'fail') {
       } finally {
         clearTimeout(overflowAbortTimer);
       }
+      expect(spawnBoundary.mock.calls[0]?.[2]?.windowsHide).toBe(true);
       const overflowPid = Number(readFileSync(overflowPidPath, 'utf8'));
       await expect.poll(() => {
         try {
@@ -321,6 +328,8 @@ if (args.input.value === 'fail') {
       setTimeout(() => controller.abort(), 25);
       await expect(waitingCall).rejects.toThrow('bridge_cancelled');
     } finally {
+      spawnBoundary.mockRestore();
+      syncBuiltinESMExports();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -354,6 +363,60 @@ if (args.input.value === 'fail') {
         systemPrompt: 'PI_BASE\n\nHOST_RESOLVED_GUIDANCE',
       });
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires native TUI mode for a session config carrying a shared-control endpoint', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'happier-pi-bridge-modes-'));
+    const runner = createServer();
+    const connections: unknown[] = [];
+    runner.on('connection', (socket) => { connections.push(socket); socket.destroy(); });
+    await new Promise<void>((resolve) => runner.listen(0, '127.0.0.1', resolve));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const configPath = join(dir, 'config.json');
+      writeFileSync(configPath, JSON.stringify({
+        v: 1,
+        sessionId: 'sess-modes',
+        directTools: [],
+        promptAddition: 'GUIDANCE',
+        launch: { filePath: process.execPath, argPrefix: [], env: {} },
+        sharedControl: { host: '127.0.0.1', port: (runner.address() as AddressInfo).port, token: 'token' },
+      }));
+      const factory = await loadExtensionFactory();
+      const observe = async (mode: string | undefined) => {
+        const notify = vi.fn<(message: string) => void>();
+        const ctx = {
+          ...(mode ? { mode } : {}),
+          ui: { notify },
+          getContextUsage: () => ({ tokens: 10, contextWindow: 100 }),
+        };
+        const harness = createFakePi({ [PI_BRIDGE_CONFIG_PATH_FLAG]: configPath });
+        factory(harness.pi);
+        stderr.mockClear();
+        await harness.emit('session_start', {}, ctx);
+        await harness.emit('input', { source: 'extension', text: 'observed' }, ctx);
+        await harness.emit('message_end', { message: { role: 'assistant', content: [] } }, ctx);
+        const prompt = await harness.emit('before_agent_start', { systemPrompt: 'BASE' }, ctx);
+        return {
+          notified: notify.mock.calls.map(([message]) => JSON.parse(String(message))),
+          stderrMarkers: stderr.mock.calls.map(([chunk]) => String(chunk)).filter((chunk) => chunk.includes(PI_BRIDGE_TOKEN_COUNT_MARKER_TYPE)),
+          prompt,
+        };
+      };
+
+      for (const mode of ['rpc', undefined, 'json', 'print']) {
+        const observed = await observe(mode);
+        expect(observed.notified, String(mode)).toEqual([]);
+        expect(observed.stderrMarkers, String(mode)).toEqual([]);
+        expect(observed.prompt, String(mode)).toBeUndefined();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(connections).toEqual([]);
+    } finally {
+      stderr.mockRestore();
+      await new Promise((resolve) => runner.close(resolve));
       rmSync(dir, { recursive: true, force: true });
     }
   });

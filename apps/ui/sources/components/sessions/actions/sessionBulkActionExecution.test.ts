@@ -13,6 +13,11 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { createDeferred } from '@/dev/testkit';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
+/** The keys an action did not resolve (failed, skipped or cancelled), in result order. */
+function unresolvedKeys(result: Readonly<{ failed: readonly { target: { key: string } }[]; skipped: readonly { target: { key: string } }[]; cancelled: readonly { target: { key: string } }[] }>): string[] {
+    return [...result.failed, ...result.skipped, ...result.cancelled].map((entry) => entry.target.key);
+}
+
 function target(input: Partial<SessionBulkActionTarget> & Pick<SessionBulkActionTarget, 'key' | 'sessionId'>): SessionBulkActionTarget {
     return {
         serverId: 'server-a',
@@ -99,7 +104,6 @@ describe('executeSessionBulkAction', () => {
                 failed: [],
                 skipped: [],
                 cancelled: [],
-                remainingSelectedKeys: [],
             });
             expect(result.progress).toMatchObject({
                 total: 0,
@@ -134,7 +138,7 @@ describe('executeSessionBulkAction', () => {
         });
         expect(result.succeeded.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
         expect(result.failed).toEqual([]);
-        expect(result.remainingSelectedKeys).toEqual([]);
+        expect(unresolvedKeys(result)).toEqual([]);
     });
 
     it('removes tags from selected sessions through per-target organization operations and sends empty tag assignments', async () => {
@@ -199,7 +203,7 @@ describe('executeSessionBulkAction', () => {
         expect(result.failed.map((entry) => [entry.target.sessionId, entry.reason])).toEqual([
             ['s2', 'stop exploded'],
         ]);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s2']);
+        expect(unresolvedKeys(result)).toEqual(['server-a:s2']);
     });
 
     it('archives active sessions through the stop-and-archive flow and archives inactive sessions directly', async () => {
@@ -366,7 +370,7 @@ describe('executeSessionBulkAction', () => {
             'feature_disabled',
             'feature_disabled',
         ]);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1', 'server-a:s2']);
+        expect(unresolvedKeys(result)).toEqual(['server-a:s1', 'server-a:s2']);
     });
 
     it('moves selected sessions to one chosen folder through the headless assignment path', async () => {
@@ -413,7 +417,7 @@ describe('executeSessionBulkAction', () => {
 
         expect(stopSession).not.toHaveBeenCalled();
         expect(result.cancelled.map((entry) => entry.target.key)).toEqual(['server-a:s1', 'server-a:s2']);
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1', 'server-a:s2']);
+        expect(unresolvedKeys(result)).toEqual(['server-a:s1', 'server-a:s2']);
     });
 
     it('emits progress snapshots for long-running network work', async () => {
@@ -490,7 +494,7 @@ describe('executeSessionBulkAction', () => {
             target: expect.objectContaining({ key: 'server-a:s2' }),
             reasonCode: 'attention_standing_unavailable',
         });
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s2']);
+        expect(unresolvedKeys(result)).toEqual(['server-a:s2']);
     });
 
     it('skips read-state actions for targets whose read state is unavailable', async () => {
@@ -512,7 +516,7 @@ describe('executeSessionBulkAction', () => {
             target: expect.objectContaining({ key: 'server-a:s1' }),
             reasonCode: 'read_state_unavailable',
         });
-        expect(result.remainingSelectedKeys).toEqual(['server-a:s1']);
+        expect(unresolvedKeys(result)).toEqual(['server-a:s1']);
     });
 
     it('counts intentionally skipped network targets as skipped progress, not failures', async () => {

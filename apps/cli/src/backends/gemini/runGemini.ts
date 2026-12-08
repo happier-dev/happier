@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol';
 import { resolveHasTTY } from '@/ui/tty/resolveHasTTY';
 import { Credentials } from '@/persistence';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { configuration } from '@/configuration';
@@ -36,7 +37,6 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import {
   resolveSessionPendingQueueDeliveryTiming,
-  resolveSessionPendingQueueMaxPopPerWake,
 } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
 import type { MessageBatch } from '@/agent/runtime/sessionInput/types';
 import { normalizePendingDeliveryLocalIds } from '@/agent/runtime/session/pendingDelivery/undeliverableProviderPrompt';
@@ -191,7 +191,6 @@ export async function runGemini(opts: {
   //
 
   const accountSettings = opts.accountSettingsContext?.settings ?? null;
-  const pendingQueueDrainMaxPopPerWake = resolveSessionPendingQueueMaxPopPerWake(accountSettings);
   const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
     agentId: 'gemini',
     explicitPermissionMode: opts.permissionMode,
@@ -224,6 +223,8 @@ export async function runGemini(opts: {
   let isProcessingMessage = false;
   let pendingSessionSwap: ApiSessionClient | null = null;
   let providerInputOutcomeBridge: GeminiAcpProviderInputOutcomeBridge | null = null;
+
+  let bindStopHandler: ((targetSession: ApiSessionClient) => void) | null = null;
 
   const bindProviderInputOutcomeProducer = (targetSession: ApiSessionClient): void => {
     providerInputOutcomeBridge = createGeminiAcpProviderInputOutcomeBridge(targetSession);
@@ -258,6 +259,7 @@ export async function runGemini(opts: {
     allowOfflineStub: true,
     deferPendingFirstInputCommitUntilRuntimeReady: true,
     onSessionSwap: (newSession) => {
+      bindStopHandler?.(newSession);
       // If we're processing a message, queue the swap for later
       // This prevents race conditions where session changes mid-processing
       if (isProcessingMessage) {
@@ -428,6 +430,7 @@ export async function runGemini(opts: {
       return;
     }
     const queueDeliveryOptions = {
+      providerPromptMeta: message.meta,
       ...(pendingProviderAction ? { pendingProviderAction: pendingProviderAction === 'steer' ? 'send' as const : pendingProviderAction } : {}),
       ...(deliveryInfo?.pendingRequestedAction ? { pendingRequestedAction: deliveryInfo.pendingRequestedAction } : {}),
       userMessageLocalId: message.localId ?? null,
@@ -514,6 +517,8 @@ export async function runGemini(opts: {
   let providerInputConsumer: SessionProviderInputConsumer<GeminiMode, string> | null = null;
   let providerInputAdmissionClosed = false;
   let providerInputDispatchDrain: Promise<void> = Promise.resolve();
+  const firstInputLifetime = new AbortController();
+  const firstInputStop = new AbortController();
   const closeProviderInputAdmission = (): Promise<void> => {
     providerInputAdmissionClosed = true;
     if (providerInputConsumer) {
@@ -533,6 +538,11 @@ export async function runGemini(opts: {
   function handleAbort(): Promise<boolean> {
     if (explicitAbortPromise) return explicitAbortPromise;
     if (!turnMessageState.thinking && !turnMessageState.isResponseInProgress) {
+      // An offline start can still admit its original input on reconnect.
+      if (!firstInputLifetime.signal.aborted && !firstInputStop.signal.aborted && initializedSession.hasPendingFirstInput) {
+        firstInputStop.abort();
+        return Promise.resolve(true);
+      }
       logger.debug('[Gemini] Abort requested with no active turn; ignoring stale abort');
       return Promise.resolve(false);
     }
@@ -604,6 +614,7 @@ export async function runGemini(opts: {
     onExit: async () => {
       logger.debug('[gemini]: Exiting agent via Ctrl-C');
       shouldExit = true;
+      firstInputLifetime.abort();
       await handleAbort();
     },
     onDebug: (message) => logger.debug(message),
@@ -646,6 +657,7 @@ export async function runGemini(opts: {
     sessionExitReport: { sessionId: session.sessionId },
     onTerminationRequested: () => {
       session.beginRuntimeTermination?.();
+      firstInputLifetime.abort();
       void closeProviderInputAdmission();
     },
     onTerminate: async () => {
@@ -695,7 +707,8 @@ export async function runGemini(opts: {
     await terminationHandlers?.whenTerminated;
   };
 
-  session.rpcHandlerManager.registerHandler('abort', handleAbort);
+  bindStopHandler = (targetSession) => targetSession.rpcHandlerManager.registerHandler('abort', handleAbort);
+  bindStopHandler(session);
   registerKillSessionHandler(session.rpcHandlerManager, handleKillSession);
 
   // Create permission handler for tool approval (variable declared earlier for onSessionSwap)
@@ -817,7 +830,6 @@ export async function runGemini(opts: {
 	          ? { waitForMetadataUpdate: (signal?: AbortSignal) => session.waitForMetadataUpdate(signal) }
 	          : {}),
 	      },
-	      pendingDrainMaxPopPerWake: pendingQueueDrainMaxPopPerWake,
 	      resolvePendingQueueDeliveryTiming: () => resolveSessionPendingQueueDeliveryTiming(
 	        getActiveAccountSettingsSnapshot()?.settings ?? accountSettings,
 	      ),
@@ -827,7 +839,15 @@ export async function runGemini(opts: {
       if (providerInputAdmissionClosed) {
         providerInputDispatchDrain = inputConsumer.closeProviderInputAdmissionAndWaitForDispatches();
       }
-      await initializedSession.commitPendingFirstInputAfterRuntimeReady?.();
+      const commitFirstInput = initializedSession.commitPendingFirstInputAfterRuntimeReady;
+      if (commitFirstInput) {
+        try {
+          await commitFirstInput(firstInputLifetime.signal, { stopSignal: firstInputStop.signal });
+        } catch (error) {
+          if (!firstInputLifetime.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+          logger.warnFile('[gemini] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+        }
+      }
 
     while (!shouldExit) {
       // ACP can settle the active response before cancellation finishes. Wait for the
@@ -1084,17 +1104,10 @@ export async function runGemini(opts: {
         
         let promptToSend = message.message;
         
-        // Inject conversation history context if model was just changed
-        if (injectHistoryContext && conversationHistory.hasHistory()) {
-          const historyContext = conversationHistory.getContextForNewSession();
-          promptToSend = historyContext + promptToSend;
-          logger.debug(`[gemini] Injected conversation history context (${historyContext.length} chars)`);
-          // Don't clear history - keep accumulating for future model changes
-        }
-
         const replaySeedResolution = await resolveGeminiQueuedPromptWithReplaySeed({
           sessionClient: session,
           text: promptToSend,
+          meta: message.providerPromptMeta,
           localId: message.mode?.localId ?? null,
           replaySeedAllowed: message.mode?.replaySeedAllowed !== false,
           didBootstrap: didReplaySeedBootstrap,
@@ -1103,6 +1116,13 @@ export async function runGemini(opts: {
         promptToSend = replaySeedResolution.text;
         if (replaySeedResolution.seedApplied) {
           pendingReplaySeedSettlement = replaySeedResolution.settleReplaySeedOnProviderAcceptance;
+        }
+
+        // Restored history is host context, outside the current sender's message.
+        if (injectHistoryContext && conversationHistory.hasHistory()) {
+          const historyContext = conversationHistory.getContextForNewSession();
+          promptToSend = historyContext + promptToSend;
+          logger.debug(`[gemini] Injected conversation history context (${historyContext.length} chars)`);
         }
 
         if (shouldPrependAppendSystemPromptOnNextFreshSessionPrompt) {
@@ -1330,6 +1350,7 @@ export async function runGemini(opts: {
     }
 
   } finally {
+    firstInputLifetime.abort();
     terminationHandlers?.dispose();
     if (explicitAbortPromise) await explicitAbortPromise;
     await closeProviderInputAdmission();

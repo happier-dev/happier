@@ -36,7 +36,7 @@ export type CodexConnectedServiceRuntimeFailureClassification = Readonly<{
   credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   resetsAtMs: number | null;
   retryAfterMs: number | null;
-  quotaScope?: 'provider' | 'model';
+  quotaScope?: 'account' | 'organization' | 'provider' | 'model' | 'unknown';
   providerLimitId?: string | null;
   planType: string | null;
   rateLimits: unknown | null;
@@ -119,6 +119,18 @@ function isStructuredUsageLimitCode(value: string | null): boolean {
     || value === 'usageLimitExceeded'
     || value === 'usage_limit_exceeded'
     || value === 'usage_limit_reached';
+}
+
+/**
+ * Codex API spend limits (`CodexErrorInfo::{ApiKey,Project,Organization}SpendLimitExceeded`, camelCase
+ * on the app-server, snake_case in core): an exhausted configured allowance with its spend scope.
+ */
+function readSpendLimitScope(value: string | null): 'account' | 'organization' | 'unknown' | null {
+  const normalized = value?.replace(/_/gu, '').toLowerCase() ?? null;
+  if (normalized === 'apikeyspendlimitexceeded') return 'account';
+  if (normalized === 'organizationspendlimitexceeded') return 'organization';
+  if (normalized === 'projectspendlimitexceeded') return 'unknown';
+  return null;
 }
 
 function normalizeProviderCode(value: string | null): string | null {
@@ -230,6 +242,17 @@ export function classifyCodexConnectedServiceAuthFailure(
       retryAfterMs: readRetryAfterMs(record?.retryAfterMs ?? record?.retry_after_ms),
       planType: readString(record?.planType ?? record?.plan_type),
       rateLimits: record?.rateLimits ?? record?.rate_limits ?? null,
+      source: 'structured_provider_error',
+      recoveryAction: codexUsageLimitRecoveryAction,
+    });
+  }
+
+  const spendLimitScope = readSpendLimitScope(codexErrorInfo) ?? readSpendLimitScope(structuredCode);
+  if (spendLimitScope) {
+    return buildClassification(input, {
+      kind: 'usage_limit',
+      limitCategory: 'usage_limit',
+      quotaScope: spendLimitScope,
       source: 'structured_provider_error',
       recoveryAction: codexUsageLimitRecoveryAction,
     });

@@ -6,6 +6,9 @@ import {
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { primeServerFeaturesForTests } from '@/hooks/server/serverFeaturesTestUtils';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+
 import { getStyleValue, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,9 +20,7 @@ let mockSessionId = 'session-1';
 let mockServerId: string | undefined;
 let isFocused = true;
 let canGoBack = true;
-let terminalFeatureEnabled = true;
-let terminalFeatureEnabledForServerId: string | null = null;
-let resolvedTerminalServerId: string | null = 'server-session';
+let resolvedTerminalServerId: string;
 let terminalDockLocation = 'sidebar';
 let deviceType: 'phone' | 'tablet' | 'desktop' = 'desktop';
 let mobileWorkspaceExperience: 'classic' | 'cockpit' = 'classic';
@@ -132,15 +133,6 @@ vi.mock('@/hooks/session/useHydrateSessionForRoute', () => ({
     },
 }));
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (_featureId: string, scope?: { scopeKind?: string; serverId?: string | null }) =>
-        terminalFeatureEnabled
-        && (
-            terminalFeatureEnabledForServerId == null
-            || (scope?.scopeKind === 'spawn' && scope.serverId === terminalFeatureEnabledForServerId)
-        ),
-}));
-
 vi.mock('@/utils/platform/responsive', () => ({
     useDeviceType: () => deviceType,
 }));
@@ -158,18 +150,21 @@ vi.mock('@/sync/sync', () => ({
 let SessionTerminalRouteScreen: React.ComponentType<any>;
 
 describe('/session/[id]/terminal', () => {
+    let enabledTerminalServerId: string;
+    let disabledTerminalServerId: string;
+
     beforeAll(async () => {
         SessionTerminalRouteScreen = (await import('@/app/(app)/session/[id]/terminal')).default;
     }, 60_000);
 
-    beforeEach(() => {
+    beforeEach(async () => {
         mockSessionId = 'session-1';
         mockServerId = undefined;
         isFocused = true;
         canGoBack = true;
-        terminalFeatureEnabled = true;
-        terminalFeatureEnabledForServerId = null;
-        resolvedTerminalServerId = 'server-session';
+        enabledTerminalServerId = await primeServerFeaturesForTests('https://terminal-enabled.test', { terminalEmbeddedPtyEnabled: true });
+        disabledTerminalServerId = await primeServerFeaturesForTests('https://terminal-disabled.test');
+        resolvedTerminalServerId = enabledTerminalServerId;
         terminalDockLocation = 'sidebar';
         deviceType = 'desktop';
         mobileWorkspaceExperience = 'classic';
@@ -192,6 +187,8 @@ describe('/session/[id]/terminal', () => {
 
     afterEach(() => {
         standardCleanup();
+        resetServerFeaturesClientForTests();
+        vi.unstubAllGlobals();
     });
 
     async function renderRouteScreen() {
@@ -249,14 +246,14 @@ describe('/session/[id]/terminal', () => {
     });
 
     it('hydrates the session for deep links by requesting session visibility', async () => {
-        mockServerId = 'server-b';
+        mockServerId = enabledTerminalServerId;
         await renderRouteScreen();
 
         expect(ensureSessionVisibleSpy).toHaveBeenCalledWith('session-1');
         expect(hydrateSpy).toHaveBeenCalledWith(
             'session-1',
             'SessionTerminalRoute.ensureSessionVisible',
-            { serverId: 'server-b' },
+            { serverId: enabledTerminalServerId },
         );
     });
 
@@ -293,7 +290,7 @@ describe('/session/[id]/terminal', () => {
     });
 
     it('falls back to the parent session route when there is no back stack', async () => {
-        mockServerId = 'server-b';
+        mockServerId = enabledTerminalServerId;
         canGoBack = false;
 
         const screen = await renderRouteScreen();
@@ -304,11 +301,11 @@ describe('/session/[id]/terminal', () => {
         });
 
         expect(routerBackSpy).not.toHaveBeenCalled();
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/session/session-1?serverId=server-b');
+        expect(routerReplaceSpy).toHaveBeenCalledWith(`/session/session-1?serverId=${enabledTerminalServerId}`);
     });
 
     it('does not open the terminal pane when the route is unavailable and is redirecting away', async () => {
-        terminalFeatureEnabled = false;
+        resolvedTerminalServerId = disabledTerminalServerId;
 
         await renderRouteScreen();
 
@@ -317,8 +314,7 @@ describe('/session/[id]/terminal', () => {
     });
 
     it('keeps the terminal route available when the viewed session server supports embedded terminal', async () => {
-        mockServerId = 'server-session';
-        terminalFeatureEnabledForServerId = 'server-session';
+        mockServerId = enabledTerminalServerId;
 
         await renderRouteScreen();
 
@@ -328,10 +324,9 @@ describe('/session/[id]/terminal', () => {
         expect(routerReplaceSpy).not.toHaveBeenCalled();
     });
 
-    it('opens the terminal route when the viewed session server enables terminal', async () => {
-        mockServerId = 'server-b';
-        terminalFeatureEnabled = true;
-        terminalFeatureEnabledForServerId = 'server-b';
+    it('uses the enabled route server when the preferred session server disables terminal', async () => {
+        mockServerId = enabledTerminalServerId;
+        resolvedTerminalServerId = disabledTerminalServerId;
 
         await renderRouteScreen();
 
@@ -341,7 +336,7 @@ describe('/session/[id]/terminal', () => {
     });
 
     it('pushes the details route again when the session id changes even if the details key is unchanged', async () => {
-        mockServerId = 'server-b';
+        mockServerId = enabledTerminalServerId;
         scopeState = {
             right: { isOpen: true, activeTabId: 'terminal', tabState: {} },
             details: {
@@ -360,14 +355,14 @@ describe('/session/[id]/terminal', () => {
         const screen = await renderRouteScreen();
 
         expect(routerPushSpy).toHaveBeenCalledTimes(1);
-        expect(routerPushSpy).toHaveBeenLastCalledWith('/session/session-1/details?serverId=server-b&details=file&path=README.md&sourceSurface=terminal');
+        expect(routerPushSpy).toHaveBeenLastCalledWith(`/session/session-1/details?serverId=${enabledTerminalServerId}&details=file&path=README.md&sourceSurface=terminal`);
 
         mockSessionId = 'session-2';
 
         await screen.update(<SessionTerminalRouteScreen />);
 
         expect(routerPushSpy).toHaveBeenCalledTimes(2);
-        expect(routerPushSpy).toHaveBeenLastCalledWith('/session/session-2/details?serverId=server-b&details=file&path=README.md&sourceSurface=terminal');
+        expect(routerPushSpy).toHaveBeenLastCalledWith(`/session/session-2/details?serverId=${enabledTerminalServerId}&details=file&path=README.md&sourceSurface=terminal`);
     });
 
     it('stays on the terminal route in cockpit mode when a details tab opens', async () => {

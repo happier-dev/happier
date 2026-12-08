@@ -76,6 +76,7 @@ import type { RpcHandlerActiveExecution } from '@/api/rpc/types';
 import { PushNotificationClient } from './pushNotifications';
 
 export type ApiMachineClientDeps = Readonly<{
+    initialKeptDueAtMs?: number | null;
     connectedAccounts?: ScmConnectedAccountCredentialResolver;
     connectedServiceImportAccount?: import('@/cloud/connectedServices/connectedServiceImport').ConnectedServiceImportAccount;
 }>;
@@ -207,6 +208,7 @@ export class ApiMachineClient {
         serviceLabel?: string;
     }>;
     private activeTransportGeneration = 0;
+    private keptDueAtMs: number | null | undefined;
     private machineControlRunningGeneration: number | null = null;
     private machineControlReadinessPublication: Readonly<{
         generation: number;
@@ -293,6 +295,7 @@ export class ApiMachineClient {
 
         const promise = this.updateDaemonState((state) => ({
             ...state,
+            ...(this.keptDueAtMs === undefined ? {} : { keptDueAtMs: this.keptDueAtMs }),
             status: 'running',
             pid: process.pid,
             httpPort: this.machine.daemonState?.httpPort,
@@ -335,12 +338,14 @@ export class ApiMachineClient {
         deps?: ApiMachineClientDeps,
     ) {
         this.ownershipMetadata = ownershipMetadata ?? {};
+        this.keptDueAtMs = deps?.initialKeptDueAtMs;
         this.connectedServiceImportAccount = deps?.connectedServiceImportAccount;
         // Initialize RPC handler manager
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.machine.id,
             encryptionKey: this.machine.encryptionKey,
             encryptionVariant: this.machine.encryptionVariant,
+            responseMaxBytes: configuration.rpcResponseMaxBytes,
             logger: (msg, data) => logger.debug(msg, data),
             onRegistrationError: (error) => {
                 const probe = classifyMachineTransportErrorToProbeResult(error);
@@ -406,39 +411,12 @@ export class ApiMachineClient {
         });
     }
 
-    setRPCHandlers({
-        spawnSession,
-        spawnSessionForHandoff,
-        resolveSpawnSessionByNonce,
-        abandonSpawnSessionByNonce,
-        stopSession,
-        isSessionActive,
-        loadLocalSessionMetadata,
-        resolveExistingStateEnvironment,
-        requestShutdown,
-        memory,
-        daemonServerWorkScheduler,
-        machineTransferChannel,
-        directPeerTransfer,
-    }: MachineRpcHandlers, deps?: MachineRpcHandlerDeps) {
+    setRPCHandlers(handlers: MachineRpcHandlers, deps?: MachineRpcHandlerDeps) {
         const machineRpcLifecycleRegistration = registerMachineRpcHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             machineId: this.machine.id,
-            handlers: {
-                spawnSession,
-                ...(spawnSessionForHandoff ? { spawnSessionForHandoff } : {}),
-                ...(resolveSpawnSessionByNonce ? { resolveSpawnSessionByNonce } : {}),
-                ...(abandonSpawnSessionByNonce ? { abandonSpawnSessionByNonce } : {}),
-                stopSession,
-                ...(isSessionActive ? { isSessionActive } : {}),
-                ...(loadLocalSessionMetadata ? { loadLocalSessionMetadata } : {}),
-                ...(resolveExistingStateEnvironment ? { resolveExistingStateEnvironment } : {}),
-                requestShutdown,
-                ...(memory ? { memory } : {}),
-                ...(daemonServerWorkScheduler ? { daemonServerWorkScheduler } : {}),
-                ...(machineTransferChannel ? { machineTransferChannel } : {}),
-                ...(directPeerTransfer ? { directPeerTransfer } : {}),
-            },
+            // Handed over whole: a re-listed copy silently drops any handler it forgets.
+            handlers,
             deps: {
                 ...deps,
                 pushNotifications: new PushNotificationClient(this.token, resolveServerHttpBaseUrl()),
@@ -448,6 +426,12 @@ export class ApiMachineClient {
                 emitDirectSessionTranscriptUpdate:
                     deps?.emitDirectSessionTranscriptUpdate
                     ?? ((payload) => this.emitDirectSessionTranscriptUpdate(payload)),
+                publishKeptDueAtMs: async (dueAtMs) => {
+                    this.keptDueAtMs = dueAtMs;
+                    await this.updateDaemonState((state) => state && state.keptDueAtMs === this.keptDueAtMs
+                        ? state
+                        : { ...(state ?? { status: 'running' }), keptDueAtMs: this.keptDueAtMs });
+                },
                 emitActionOperationRevision: (snapshot) => this.emitActionOperationRevision(snapshot),
                 getActionOperationScope: async () => {
                     const accountId = await this.getAccountId();
@@ -678,6 +662,7 @@ export class ApiMachineClient {
                 throw new Error('Machine socket is not connected');
             }
             const updated = handler(this.machine.daemonState);
+            if (updated === this.machine.daemonState) return;
 
             const answer = await emitSocketWithAck<any>({
                 socket: this.socket as any,

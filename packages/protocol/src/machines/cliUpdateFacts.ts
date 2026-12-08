@@ -75,5 +75,7 @@ export const CliUpdateFactsSchema = lazySchema(() => z.object({
    */
   canUpdateRemotely: z.boolean(),
   lastUpdate: CliUpdateLastResultSchema.nullable(),
+  /** An installed update whose CLI version is still different from the running process. */
+  restartRequiredVersion: NonEmptyString.optional(),
 }));
 export type CliUpdateFacts = z.infer<typeof CliUpdateFactsSchema>;

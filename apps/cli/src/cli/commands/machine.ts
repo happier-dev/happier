@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 
+import { AccountMachineInventoryUnavailableError, listAccountMachineTargets } from '@/api/machine/fetchAccountMachines';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -7,7 +8,8 @@ import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/fir
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { configuration } from '@/configuration';
 import { describeBackgroundServiceTargetMode } from '@/daemon/service/describeBackgroundServiceTargetMode';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { readCredentials } from '@/persistence';
+import { applyEphemeralServerSelectionFromPrefixArgs, applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import type {
   SystemTaskEvent,
@@ -426,6 +428,53 @@ async function runSetupSubcommand(argsRaw: string[], deps: MachineCommandDeps): 
   }
 }
 
+async function runListSubcommand(args: string[]): Promise<void> {
+  const json = takeFlag(args, '--json');
+  if (json.rest.length === 1 && (json.rest[0] === '--help' || json.rest[0] === '-h')) {
+    showMachineHelp();
+    return;
+  }
+
+  const remaining = await applyEphemeralServerSelectionFromPrefixArgs(json.rest);
+  if (remaining.length > 0) {
+    throw new Error(`Unknown machine list arguments: ${remaining.join(' ')}`);
+  }
+
+  const signInHint = 'Run happier auth login. If you selected a relay explicitly, put the same relay-selection flags before auth login.';
+  const credentials = await readCredentials();
+  if (!credentials) {
+    throw Object.assign(new Error(`Not authenticated. ${signInHint}`), { code: 'not_authenticated' });
+  }
+  const machines = await listAccountMachineTargets({ credentials });
+
+  if (json.present) {
+    await printJsonEnvelope({
+      ok: true,
+      kind: 'machine_list',
+      data: {
+        machines: machines.map((machine) => ({
+          ...machine,
+          serverId: configuration.activeServerId,
+          serverUrl: configuration.serverUrl,
+        })),
+      },
+    });
+    return;
+  }
+
+  if (machines.length === 0) {
+    console.log('No machines registered.');
+    console.log(signInHint);
+    return;
+  }
+
+  console.log(`${machines.length} machine${machines.length === 1 ? '' : 's'} registered:\n`);
+  for (const machine of machines) {
+    const indicator = machine.active ? chalk.green('●') : chalk.dim('○');
+    console.log(`  ${indicator} ${machine.id}`);
+  }
+}
+
 export async function handleMachineCommand(args: string[], deps: Partial<MachineCommandDeps> = {}): Promise<void> {
   const effectiveDeps: MachineCommandDeps = {
     ...DEFAULT_DEPS,
@@ -440,18 +489,26 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
       return;
     }
 
-    if (subcommand !== 'setup') {
-      throw new Error(`Unknown machine subcommand: ${subcommand}`);
+    if (subcommand === 'list') {
+      await runListSubcommand(args.slice(1));
+      return;
     }
 
-    await runSetupSubcommand(args.slice(1), effectiveDeps);
+    if (subcommand === 'setup') {
+      await runSetupSubcommand(args.slice(1), effectiveDeps);
+      return;
+    }
+
+    throw new Error(`Unknown machine subcommand: ${subcommand}`);
   } catch (error) {
     if (json) {
-      const mapped = mapUnknownErrorToControlError(error);
+      const mapped = error instanceof AccountMachineInventoryUnavailableError
+        ? { code: error.code, message: error.message, unexpected: false }
+        : mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {
           ok: false,
-          kind: 'machine_setup',
+          kind: subcommand === 'list' ? 'machine_list' : 'machine_setup',
           error: { code: mapped.code, ...(mapped.message ? { message: mapped.message } : {}) },
         },
         { exitCode: mapped.unexpected ? 2 : 1 },

@@ -132,7 +132,7 @@ export const McpServersSettingsScreen = React.memo(function McpServersSettingsSc
         }
         const response = await machineMcpServersDetect(selectedMachineId, {
             providers: listDetectedMcpProviderIds(),
-            directory: directory.trim() || undefined,
+            directory: directory.trim() ? directory : undefined,
         });
         if (!response.ok) {
             setDetected(null);
@@ -156,7 +156,7 @@ export const McpServersSettingsScreen = React.memo(function McpServersSettingsSc
         }
         const response = await machineMcpServersPreview(selectedMachineId, {
             agentId: selectedAgentId,
-            directory: directory.trim(),
+            directory,
         });
         if (!response.ok) {
             setPreview(null);

@@ -8,7 +8,6 @@ export type SessionListHeaderFilterInput = Readonly<{
     selectedTags: ReadonlyArray<string>;
     searchableTextBySessionKey: Readonly<Record<string, string>>;
     memoryMatchedSessionKeys?: ReadonlySet<string>;
-    controlsAnchorKey?: string | null;
 }>;
 
 export type SessionListHeaderFilterState = SessionListHeaderFilterInput & Readonly<{
@@ -55,6 +54,7 @@ function buildSessionSearchText(
 ): string {
     const metadata = item.session.metadata;
     const parts: string[] = [];
+    appendSearchText(parts, item.session.id);
     appendSearchText(parts, metadata?.name);
     appendSearchText(parts, metadata?.summaryText);
     appendSearchText(parts, metadata?.path);
@@ -62,6 +62,18 @@ function buildSessionSearchText(
     appendSearchText(parts, metadata?.machineId);
     appendSearchText(parts, sessionKey ? searchableTextBySessionKey[sessionKey] : undefined);
     return parts.join('\n').toLocaleLowerCase();
+}
+
+function textMatchesSearchTokens(searchText: string, searchTokens: ReadonlyArray<string>): boolean {
+    if (searchTokens.length === 0) return true;
+    if (!searchText) return false;
+    const haystack = searchText.toLocaleLowerCase();
+    return searchTokens.every((token) => haystack.includes(token));
+}
+
+/** The session list's one query match: every whitespace-separated term appears, ignoring case. */
+export function matchesSessionListSearchQuery(searchText: string, query: string): boolean {
+    return textMatchesSearchTokens(searchText, normalizeSearchTokens(query));
 }
 
 function sessionMatchesSearch(
@@ -73,9 +85,7 @@ function sessionMatchesSearch(
 ): boolean {
     if (searchTokens.length === 0) return true;
     if (sessionKey && memoryMatchedSessionKeys?.has(sessionKey)) return true;
-    const haystack = buildSessionSearchText(item, sessionKey, searchableTextBySessionKey);
-    if (!haystack) return false;
-    return searchTokens.every((token) => haystack.includes(token));
+    return textMatchesSearchTokens(buildSessionSearchText(item, sessionKey, searchableTextBySessionKey), searchTokens);
 }
 
 export function hasActiveSessionListHeaderFilters(input: Pick<SessionListHeaderFilterInput, 'searchQuery' | 'selectedTags'> | null | undefined): boolean {
@@ -87,22 +97,11 @@ function isPrimarySessionListHeader(item: Extract<SessionListViewItem, { type: '
     return isSessionListPrimaryHeaderKind(item.headerKind);
 }
 
-export function getSessionListHeaderControlsAnchorKey(item: Extract<SessionListViewItem, { type: 'header' }>): string {
-    const groupKey = String(item.groupKey ?? '').trim();
-    if (groupKey) return groupKey;
-    return [
-        String(item.headerKind ?? '').trim(),
-        String(item.serverId ?? '').trim(),
-        String(item.title ?? '').trim(),
-    ].join('\u0001');
-}
-
 function ensureHeaderIncludedInOriginalOrder(
     items: ReadonlyArray<SessionListViewItem>,
     result: ReadonlyArray<SessionListViewItem>,
     header: Extract<SessionListViewItem, { type: 'header' }>,
 ): SessionListViewItem[] {
-    if (result.includes(header)) return result as SessionListViewItem[];
     const resultSet = new Set(result);
     return items.filter((item) => item === header || resultSet.has(item));
 }
@@ -116,24 +115,32 @@ export function filterSessionListItemsForHeaderControls(
     const searchTokens = normalizeSearchTokens(input.searchQuery);
     const selectedTags = new Set(input.selectedTags);
     const result: SessionListViewItem[] = [];
-    let pendingHeaders: Extract<SessionListViewItem, { type: 'header' }>[] = [];
+    type Header = Extract<SessionListViewItem, { type: 'header' }>;
+    const openHeaders: Array<{ header: Header; level: number; shown: boolean }> = [];
+    const closeHeadersFrom = (level: number) => {
+        while (openHeaders.length > 0 && openHeaders[openHeaders.length - 1]!.level >= level) {
+            openHeaders.pop();
+        }
+    };
     let fallbackHeader: Extract<SessionListViewItem, { type: 'header' }> | null = null;
-    let anchorHeader: Extract<SessionListViewItem, { type: 'header' }> | null = null;
+    let resultHasPrimaryHeader = false;
 
     for (const item of items) {
         if (item.type === 'header') {
             if (isPrimarySessionListHeader(item)) {
                 fallbackHeader ??= item;
-                if (input.controlsAnchorKey && getSessionListHeaderControlsAnchorKey(item) === input.controlsAnchorKey) {
-                    anchorHeader = item;
-                }
-                pendingHeaders = [item];
+                openHeaders.length = 0;
+                openHeaders.push({ header: item, level: -1, shown: false });
             } else {
-                pendingHeaders.push(item);
+                const level = item.headerKind === 'folder' ? 1 + (item.depth ?? 0) : 0;
+                closeHeadersFrom(level);
+                openHeaders.push({ header: item, level, shown: false });
             }
             continue;
         }
 
+        // Child folders are emitted before their parent's own sessions.
+        closeHeadersFrom((item.groupKind === 'pinned' ? 0 : item.folderDepth ?? 0) + 1);
         const key = buildSessionKey(item);
         if (
             !sessionMatchesSelectedTags(key, selectedTags, input.sessionTags)
@@ -142,15 +149,18 @@ export function filterSessionListItemsForHeaderControls(
             continue;
         }
 
-        if (pendingHeaders.length > 0) {
-            result.push(...pendingHeaders);
-            pendingHeaders = [];
+        for (const open of openHeaders) {
+            if (open.shown) continue;
+            open.shown = true;
+            if (isPrimarySessionListHeader(open.header)) resultHasPrimaryHeader = true;
+            result.push(open.header);
         }
         result.push(item);
     }
 
-    const preservedHeader = anchorHeader ?? fallbackHeader;
-    if (!preservedHeader) return result;
-    if (result.length === 0) return [preservedHeader];
-    return ensureHeaderIncludedInOriginalOrder(items, result, preservedHeader);
+    // Every primary header carries the list controls (tags, view options, search). Keep the first one
+    // when no result does, so a filter that matches nothing can still be changed.
+    if (resultHasPrimaryHeader || !fallbackHeader) return result;
+    if (result.length === 0) return [fallbackHeader];
+    return ensureHeaderIncludedInOriginalOrder(items, result, fallbackHeader);
 }

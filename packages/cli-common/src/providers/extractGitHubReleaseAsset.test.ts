@@ -112,10 +112,7 @@ describe('extractGitHubReleaseAsset', () => {
         const rootDir = await mkdtemp(join(tmpdir(), 'happier-extract-github-release-'));
         tempDirs.push(rootDir);
         const extractDir = join(rootDir, 'extract');
-        const archiveExtractionLimits = {
-            maxFileBytes: 384 * 1024 * 1024,
-            maxExpandedBytes: 384 * 1024 * 1024,
-        };
+        const archiveExtractionLimits = { maxFileBytes: null, maxExpandedBytes: null };
 
         extractArchivePayloadToDirectoryMock.mockImplementationOnce(async () => {
             await mkdir(extractDir, { recursive: true });

@@ -25,7 +25,7 @@ export async function detectProviderMcpServers(params: Readonly<{
 }>): Promise<DetectProviderMcpServersResult> {
   const env = params.env ?? process.env;
   const providers = normalizeProvidersFilter(params.providers);
-  const directory = typeof params.directory === 'string' && params.directory.trim().length > 0 ? params.directory.trim() : null;
+  const directory = typeof params.directory === 'string' && params.directory.trim() ? params.directory : null;
 
   const servers: DetectedMcpServerV1[] = [];
   const warnings: DaemonMcpServersDetectWarningV1[] = [];

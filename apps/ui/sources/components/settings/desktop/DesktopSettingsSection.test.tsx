@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -43,6 +43,11 @@ vi.mock('@/components/ui/forms/Switch', () => ({
 }));
 
 describe('DesktopSettingsSection', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
     beforeEach(() => {
         backgroundServiceState.supported = true;
         backgroundServiceState.mode = 'at-login';
@@ -58,6 +63,36 @@ describe('DesktopSettingsSection', () => {
         const screen = await renderSettingsView(<DesktopSettingsSection />);
 
         expect(screen.findGroup('settingsDesktop.title')).toBeNull();
+    });
+
+    it('lets the user retry a failed title bar lookup without reopening Settings', async () => {
+        let policyReadable = false;
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            invoke: async (command: string) => {
+                if (command !== 'desktop_get_window_chrome_policy') throw new Error(`Unexpected command: ${command}`);
+                if (!policyReadable) throw new Error('Native policy unavailable');
+                return { strategy: 'native-windows-frame', canSetNativeTitleBar: true };
+            },
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { DesktopSettingsSection } = await import('./DesktopSettingsSection');
+        const screen = await renderSettingsView(<DesktopSettingsSection />);
+
+        expect(screen.findRow('settings-desktop-native-title-bar')?.props.onPress).toEqual(expect.any(Function));
+
+        policyReadable = true;
+        await screen.pressByTestIdAsync('settings-desktop-native-title-bar');
+        expect(screen.findRow('settings-desktop-native-title-bar')?.props.rightElement?.props.value).toBe(true);
+    });
+
+    it('omits the title bar switch when the native host reports no such capability', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            invoke: async () => ({ strategy: 'native-macos-traffic-lights' }),
+        });
+        const { DesktopSettingsSection } = await import('./DesktopSettingsSection');
+        const screen = await renderSettingsView(<DesktopSettingsSection />);
+
+        expect(screen.findRow('settings-desktop-native-title-bar')).toBeNull();
     });
 
     it('offers one login-start setting: no separate launch-at-login row for the app (R16 b)', async () => {

@@ -34,6 +34,16 @@ Before adding or changing a provider/runtime/install/update flow, classify it as
 
 Provider detection, install status, daemon validation, runtime spawning, and UI/installables must reuse the same source of truth. Backend CLIs should prefer user/system installs by default over Happier-managed installs unless an explicit setting says otherwise.
 
+In current development source, the shared provider catalog selects `@opencode/cli`
+for managed OpenCode installs, latest-version lookup, and package-manager attribution.
+The managed installer approves only that package's build through pnpm; OpenCode's
+own postinstall selects and verifies its native binary, including AVX2/baseline
+and libc variants. Happier does not duplicate that selection. Other managed
+packages retain `--ignore-scripts`. Existing `opencode-ai` package-manager installs
+retain their original owner, update command, and latest-version source; managed
+updates select OpenCode 2. CLI version probing accepts the vendor's `opencode v2.x.y`
+output and exposes the normalized version.
+
 In current development source (not yet released), MCP package-runner resolution
 honors configured `npx`, `npm`, `yarn`, `pnpm`, and `bunx` commands, including explicit
 executable paths. `normalizePackageRunnerInvocation` resolves the executable using
@@ -60,21 +70,38 @@ quoting, including npm JavaScript wrappers and wrappers whose target is missing
 or still a text placeholder. Recognition does not choose a different installation
 or modify the subprocess environment.
 
+In current development source (not yet released), managed JavaScript runtime
+selection returns `current/runtime/node.exe` directly on Windows, for both existing
+installations and first bootstrap. The generated `.cmd` wrapper remains an install
+artifact; internal launches bypass it so multiline arguments and trailing protocol
+flags reach the child intact. POSIX selection and explicit runtime overrides keep
+their existing behavior.
+
+In current development source (not yet released), filtered Claude and terminal
+launcher environments share `apps/cli/src/utils/env/windowsSystemEnv.ts` for the
+Windows system-variable baseline. They retain inherited installation and shared
+data paths, including `ProgramFiles` (used by Docker CLI plugin discovery) and
+`ProgramFiles(x86)`, with Windows case-insensitive key matching. This does not
+copy arbitrary ambient secrets or synthesize missing variables such as `HOME`.
+
 In current development source, vendor installers preserve the Windows process
 environment's `Path` spelling; cloning that environment and replacing it with an
 empty `PATH` prevents executable resolution. Only POSIX recipes prepend user
 install directories. Windows recipes declare `powershell.exe` in the shared
 provider catalog, which also supplies the copyable installation guidance.
 
-In current development source, managed Codex archives retain the shared extractor's
-path, link, entry-count, checksum, and decompression protections. The provider
-catalog allows 384 MiB per file and 512 MiB across all archive files, including
-members that are not published into the managed runtime. The digest-verified
-Windows x64 `rust-v0.163.0` archive expands to 465,689,987 bytes and therefore
-exceeds the previous 384 MiB total. Extraction failures preserve the previous
-managed runtime. The shared extractor's `archive-expanded-byte-limit` failure is
-carried through install/update responses so the Updates UI can show localized
-upgrade guidance while keeping raw diagnostics behind View log.
+In current development source, the managed OpenAI Codex installer checks the
+release archive against the publisher's required SHA-256 digest before extraction.
+The Windows x64 `rust-v0.174.0` package expands to 565,929,185 bytes, including a
+377,832,240-byte `codex.exe` (#660). The Codex catalog opts into a policy
+without absolute archive, per-file or expanded-byte ceilings so larger official
+packages can install. Path, link, entry-count and compression-ratio protections
+still apply to the entire archive. The extractor writes only the runtime files
+declared in the provider catalog. Extraction uses scratch space and promotion
+follows validation, so a failed extraction leaves the previous managed runtime
+intact. Other managed tools retain their existing extraction policies. The
+Updates UI explains `archive-expanded-byte-limit` and keeps raw diagnostics behind
+View log.
 
 In current development source, Pi's vendor-managed launcher is a system-install candidate
 in the shared provider resolver: `PI_CODING_AGENT_DIR/bin/pi`, then `~/.pi/agent/bin/pi`,
@@ -97,7 +124,13 @@ checkouts must run the build script before installing a Windows service. A self-
 resolves the launcher from its runtime root
 (`packages/cli-common/src/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts`, the same root
 the CLI's `resolveCliRuntimeAssetPath` uses): a `~/.happier/bin/happier|hprev|hdev` shortcut is a
-hardlink or copy, so it maps to `~/.happier/<cli root>/current`; any other self-contained binary
+hardlink or copy, so it maps to the active payload under that shim's install home. The default
+`happier` shortcut follows that home's `default-cli-release-channel.json` (stable when missing);
+channel shortcuts and their legacy aliases retain their own channel. Asset reads and packaged
+child entrypoints share `resolveInstalledCliRuntimeRootPath`, which uses the existing install
+layout and `current.version` resolver to bypass Windows junctions, falling back to `current`
+for legacy installs without a marker. The process's data home does not redirect a launched shim
+to another install. Any other self-contained binary
 uses its own directory. Node and Bun processes use the package asset. Windows hstack has no
 supported shortcut installer today, so a binary hstack resolves the launcher beside itself; a
 future Windows hstack shortcut must be added to that runtime-root mapping.
@@ -130,6 +163,13 @@ On Windows, `HAPPIER_NO_PATH_UPDATE` skips PATH changes only, not state-home per
 This does not copy or migrate credentials from a previous data home.
 
 ## Desktop executable identity
+
+In current development source, desktop builds retain the full dev/preview semantic
+version in Tauri's app configuration, matching the updater feed on every platform.
+The Windows build pipeline sets the separate `bundle.windows.wix.version` numeric
+MSI version; converting the app version itself would make the updater offer the
+installed build repeatedly. Build preparation and bundle finalization use the same
+version projection in `scripts/pipeline/tauri/build-updater-artifacts.mjs`.
 
 Current development source configures `mainBinaryName` per desktop channel:
 `happier-desktop`, `happier-desktop-preview`, and `happier-desktop-dev`. These names
@@ -494,9 +534,41 @@ What it guarantees:
 
 Limits, stated so they are not assumed away:
 
-- **There is no uninstall hook.** No desktop uninstall path exists in the Tauri/bootstrap shell,
-  and dragging the app to the Trash cannot run app code, so PATH cleanup happens only when the
-  user asks for it in machine settings.
+- **Desktop cleanup is implemented in development source, not yet released.** Machine settings ›
+  Terminal offers cleanup before app removal; success quits the app. The native owner excludes
+  running setup tasks and blocks new ones through shutdown. Windows NSIS/MSI removal invokes the
+  same `hsetup desktop uninstall` owner before deleting app files; updates preserve components.
+  Real Windows removal refuses a running Desktop app; quit normally and retry. Normal Quit waits
+  for active native setup or component removal, so it cannot abandon an in-flight helper.
+  Older NSIS installers can invoke a newer uninstaller in place during replacement without an
+  update flag. Those ambiguous in-place invocations preserve components; explicit in-place
+  administrative removal therefore needs the settings action or helper cleanup first.
+  Moving the macOS app to the Trash or deleting a Linux AppImage does not invoke Happier's
+  component cleanup in the current implementation: use the settings action first. macOS supports
+  bundle-contained helpers through `SMAppService`, but Happier currently uses external LaunchAgent
+  definitions and separately installed CLI files; app deletion does not run their cleanup owner.
+  Explicit `--uninstall-desktop-components` also requires quitting the app first.
+- `desktopInstallations.ts` records the native bundle identity and the actual state/install homes
+  in the app's platform data directory before acquisition, then records the selected CLI executor.
+  `desktopResourceOwnership.ts` records creation and participating Desktop consumers beside CLI
+  roots and service definitions. Attribution and `managedBy` alone never authorize deletion.
+  Existing unclaimed resources remain user/legacy controlled; a standalone install relinquishes
+  its Desktop claim, while owner-controlled updates preserve it. Service claims bind the exact
+  definition, so an unrecognized replacement fails cleanup visibly.
+- Cleanup first invokes the installed CLI's capability-advertised Desktop service selector for
+  every recorded data home, then refreshes surviving launchers before removing any shared CLI.
+  The app's existing installation record saves that successful service-cleanup result before
+  deleting executables, so a subsequent record-write failure can be retried without reacquisition.
+  Only after those CLI children exit does the shared component uninstaller release CLI claims
+  and remove the last consumer's files.
+  Surviving services protect their CLI dependency. Scoped PATH cleanup uses the existing exposure
+  owner and retains entries for surviving CLI installations. Failed targets stay retryable;
+  successful targets are removed from the app's installation record. Credentials, settings,
+  sessions and other user data remain intact.
+- Older Desktop versions do not register consumers. Their legacy resources are retained without
+  an ownership claim; arbitrary older portable apps cannot be inventoried reliably. Do not infer
+  their absence from the new consumer list. Windows enterprise removal as SYSTEM cannot clean
+  another user's resources; perform cleanup as that user before removing the app.
 - The installer's default POSIX `BIN_DIR` (`~/.local/bin`) differs from the Desktop-managed shim
   directory (`<happier home>/bin`). When a `happier` already resolves the desktop adds nothing
   (INV5). On macOS, where an app opened from the Dock gets launchd's PATH, that check also searches
@@ -570,6 +642,10 @@ disabled. The canonical Bun compiler defaults disable bunfig autoloading for sta
 migration executables, so a working directory cannot inject a preload before startup.
 Both custom Bun build adapters consume the same defaults.
 
+The server compiler embeds `pglite.data` and `pglite.wasm` from the server workspace's
+resolved PGlite package. Both the server and its migration executable use that compiler.
+PGlite reads these files beside its bundled JavaScript inside Bun's virtual filesystem.
+
 Binary artifact finalization projects native dependencies from the requested artifact target,
 not the build host: ONNX Runtime Node retains its target OS/architecture directory with all
 support libraries, and PTY packages retain target prebuilds plus source-built Release/Debug
@@ -586,6 +662,10 @@ on Windows from the existing on-disk dependency payload through the canonical CL
 including installed channel shortcuts. This preserves the dependency's own parser and Windows
 helper lookup: bundling its `import.meta.url` would point at Bun's virtual filesystem instead.
 POSIX keeps the dependency's JavaScript embedded, including in detached installer runners.
+The shared process-tree cleanup owner retains recognized OS/import error codes and numeric
+helper exit codes when discovery fails. The CLI's existing file diagnostic includes that code
+without exposing native error messages, paths, command arguments or stderr; cleanup still fails
+closed when descendant discovery cannot be verified.
 The legacy Claude SDK launcher records unverified process cleanup through the existing
 primary-session turn lifecycle, allocating a failed turn when idle, before preserving the
 resume identity and exiting. Failed issue publication is logged and does not admit a replacement.
@@ -613,7 +693,8 @@ passes on both Bun 1.4.2 and the bundled 1.4.4, so it cannot show the issue is f
 not been re-checked on 1.4.4. Module-load success
 therefore cannot establish backend usability. Re-enable native POSIX selection
 only after the bundled runtime passes interactive input/output and cleanup checks.
-The relay requires Python 3, applies the initial window size, and reports
+The relay requires Python 3. It sets the child's `TERM` from the requested PTY
+name when provided, applies the initial window size, and reports
 `terminal_resize_unavailable` for subsequent resizes. Node-hosted and Windows
 backend selection are unchanged.
 

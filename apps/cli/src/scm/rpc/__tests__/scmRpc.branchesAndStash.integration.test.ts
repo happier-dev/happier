@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { rmSync } from 'fs';
 
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
+import {
+    SCM_OPERATION_ERROR_CODES,
+    type ScmStatusSnapshotRequest,
+    type ScmStatusSnapshotResponse,
+    type ScmWorktreeCreateRequest,
+    type ScmWorktreeCreateResponse,
+} from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createTestRpcManager, runGit as git } from './testRpcHarness';
 
-function initGitWorkspace(): { workspace: string; head: string } {
-    const workspace = mkdtempSync(join(tmpdir(), 'happier-git-branches-rpc-'));
+function initGitWorkspace(workspace = mkdtempSync(join(tmpdir(), 'happier-git-branches-rpc-'))): { workspace: string; head: string } {
     git(workspace, ['init']);
     git(workspace, ['config', 'user.email', 'test@example.com']);
     git(workspace, ['config', 'user.name', 'Test User']);
@@ -102,6 +106,46 @@ describe('git RPC handlers (branches + stash)', () => {
         expect(create.worktreePath).toContain('/.dev/worktree/feature-auth');
         expect(git(workspace, ['worktree', 'list', '--porcelain'])).toContain(`worktree ${create.worktreePath}`);
         expect(git(create.worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('feature-auth');
+    });
+
+    it.skipIf(process.platform === 'win32')('creates a Git worktree from a checkout whose root ends in a space', async () => {
+        const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'happier-git-worktree-path-rpc-')));
+        try {
+            const otherRoot = join(fixture, 'repo');
+            const sourceRoot = join(fixture, 'repo ');
+            mkdirSync(otherRoot);
+            mkdirSync(sourceRoot);
+            initGitWorkspace(otherRoot);
+            initGitWorkspace(sourceRoot);
+            const nestedSourcePath = join(sourceRoot, 'nested');
+            mkdirSync(nestedSourcePath);
+
+            const { call } = createTestRpcManager({ workingDirectory: otherRoot });
+            const snapshotResponse = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
+                RPC_METHODS.SCM_STATUS_SNAPSHOT,
+                { cwd: nestedSourcePath },
+            );
+            expect.soft(snapshotResponse).toMatchObject({
+                success: true,
+                snapshot: { repo: { rootPath: sourceRoot, worktrees: [{ path: sourceRoot }] } },
+            });
+
+            const response = await call<ScmWorktreeCreateResponse, ScmWorktreeCreateRequest>(
+                RPC_METHODS.SCM_WORKTREE_CREATE,
+                { cwd: nestedSourcePath, displayName: 'literal-directory' },
+            );
+
+            expect(response).toMatchObject({
+                success: true,
+                sourceRootPath: sourceRoot,
+                repositoryRootPath: sourceRoot,
+                worktreePath: join(sourceRoot, '.dev', 'worktree', 'literal-directory'),
+            });
+            expect(git(sourceRoot, ['branch', '--list', 'literal-directory'])).toContain('literal-directory');
+            expect(git(otherRoot, ['branch', '--list', 'literal-directory'])).toBe('');
+        } finally {
+            rmSync(fixture, { recursive: true, force: true });
+        }
     });
 
     it('stashes on current branch when switching with stash strategy', async () => {

@@ -69,6 +69,8 @@ export type TerminalHostLiveness = Readonly<{
   paneDead?: boolean;
   panePid?: number;
   paneCurrentCommand?: string;
+  /** Positive process observations only: foreground jobs are not a complete descendant census. */
+  paneForegroundProcesses?: readonly Readonly<{ pid: number; argv: readonly string[] }>[];
   paneExitStatus?: number;
   paneScreenDumpCaptured?: boolean;
   paneScreenDumpTruncated?: boolean;
@@ -105,6 +107,12 @@ export type TerminalHostAdapter = Readonly<{
    */
   createControlPort?(handle: TerminalHostHandle): TerminalControlPort | null;
   dispose(handle: TerminalHostHandle): Promise<void>;
+  /**
+   * Drop what the host still keeps of a terminal whose program has ended (a host that keeps
+   * finished terminals, such as herdr-core). Called only after the host is confirmed dead, while
+   * its attachment is retired; it never ends a process. Hosts that keep nothing omit it.
+   */
+  releaseEndedHost?(handle: TerminalHostHandle): Promise<void>;
 }>;
 
 export type TerminalHostResolverPlatform = Readonly<{

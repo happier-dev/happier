@@ -12,6 +12,13 @@ import { logger } from '@/ui/logger';
 import { delay, delayUnrefAbortable } from '@/utils/time';
 import { stripNestedSessionDetectionEnv } from '@/utils/processEnv/stripNestedSessionDetectionEnv';
 
+export const TERMINAL_ENV_PASSTHROUGH_KEYS = ['TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'] as const;
+export const TERMINAL_LAUNCH_SPEC_RUNNER = 'terminal_launch_spec_runner.cjs';
+
+export function isTerminalLaunchSpecRunnerArgv(argv: readonly string[]): boolean {
+  return argv[1] !== undefined && basename(argv[1]) === TERMINAL_LAUNCH_SPEC_RUNNER;
+}
+
 export type TerminalSpawn = Readonly<{
   spawnArgv: readonly string[];
   spawnEnv: Readonly<Record<string, string>>;
@@ -108,12 +115,13 @@ export function createUnreadTerminalArtifactsCleanup(params: Readonly<{
   };
 }
 
-/** Keep the exact child environment in the process boundary, never in the one-shot file. */
+/** Shell-only hosts carry the child environment in the private one-shot file. */
 export async function prepareOwnedTerminalSpawn(params: Readonly<{
   command: string;
   args: readonly string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  launchSpecEnvironment?: Readonly<{ passthroughKeys: readonly string[] }>;
   diagnostics?: TerminalLaunchSpec['diagnostics'];
   reportNativeSpawn?: boolean;
 }>): Promise<PreparedTerminalSpawn> {
@@ -127,13 +135,13 @@ export async function prepareOwnedTerminalSpawn(params: Readonly<{
     args: invocation.args,
     ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     cwd: params.cwd,
-    env: {},
+    env: params.launchSpecEnvironment ? env : {},
     inheritStderr: true,
-    envPassthroughKeys: Object.keys(env),
+    envPassthroughKeys: params.launchSpecEnvironment?.passthroughKeys ?? Object.keys(env),
     ...(params.diagnostics ? { diagnostics: params.diagnostics } : {}),
   }, params.reportNativeSpawn ? { reportNativeSpawn: true } : undefined);
   return {
-    spawnArgv: [runtime, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), launchSpecPath],
+    spawnArgv: [runtime, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), launchSpecPath],
     spawnEnv: env,
     launchSpecPath,
     cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({ launchSpecPath,

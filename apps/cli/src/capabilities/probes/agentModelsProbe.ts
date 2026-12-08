@@ -19,6 +19,8 @@ import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import { normalizeContextWindowTokens } from '@/backends/modelCapabilities/contextWindowTokens';
 import { applyObservedAcpModelOptions, isAcpModelScopedConfigOption } from '@/agent/acp/runtime/sessionModelsState';
+import { applyAcpModelSelection, type AcpModelApply, type AcpModelSelectableBackend } from '@/agent/acp/applyAcpModelSelection';
+import { logger } from '@/ui/logger';
 import { lazySchema } from '@happier-dev/protocol';
 
 type ProbedAgentModelOptionValue = string | number | boolean | null;
@@ -49,6 +51,7 @@ export type ProbedAgentModelsResult = Readonly<{
   provider: CatalogAgentId;
   availableModels: ReadonlyArray<ProbedAgentModel>;
   supportsFreeform: boolean;
+  configuredModelId?: string;
   source: 'dynamic' | 'static';
   cacheable?: boolean;
   observedAt?: number;
@@ -65,6 +68,7 @@ const agentModelsProbeCache = new AsyncTtlCache<ProbedAgentModelsResult>({
 
 const ProbeModelsObservationSchema = lazySchema(() => z.object({
   availableModels: z.array(z.unknown()),
+  configuredModelId: z.string().trim().min(1).optional(),
   observedAt: z.number().finite().nonnegative().optional(),
   refreshError: z.boolean().optional(),
   source: z.enum(['dynamic', 'static']).optional(),
@@ -412,47 +416,110 @@ export async function probeModelsFromAcpBackend(params: {
   backend: AgentBackend;
   timeoutMs: number;
   modelConfigOptionId?: string | null;
+  /**
+   * Set when the agent reports model-scoped options only for the selected model
+   * (`acpModelScopedOptionsDiscovery: 'select_each_model'`): each listed model is selected through
+   * this method to record its options, then the original selection is restored. Session controls only.
+   */
+  selectEachModel?: AcpModelApply;
 }): Promise<ReadonlyArray<ProbedAgentModel> | null> {
-  type ProbeModelsBackend = AgentBackend & Partial<{
+  type ProbeModelsBackend = AcpModelSelectableBackend & Partial<{
     getSessionModelState: () => { currentModelId?: unknown; availableModels?: unknown } | null;
-    getSessionConfigOptionsState: () => unknown;
     /** Resolve false on failed discovery; a ready empty list is still a successful observation. */
     waitForSessionModels: () => Promise<boolean>;
   }>;
 
   const backend: ProbeModelsBackend = params.backend;
 
+  const observeModels = (): Readonly<{ models: ProbedAgentModel[]; currentModelId: unknown }> | null => {
+    const configOptions = backend.getSessionConfigOptionsState?.();
+    if (typeof backend.getSessionModelState === 'function') {
+      const state = backend.getSessionModelState();
+      const models = normalizeDynamicModels(state?.availableModels);
+      if (models) {
+        return {
+          models: attachObservedModelOptions(models, configOptions, state?.currentModelId, params.modelConfigOptionId),
+          currentModelId: state?.currentModelId,
+        };
+      }
+    }
+    if (typeof backend.getSessionConfigOptionsState === 'function') {
+      const models = normalizeModelsFromConfigOptions(configOptions, params.modelConfigOptionId);
+      if (models) {
+        return {
+          models: attachObservedModelOptions(models, configOptions, undefined, params.modelConfigOptionId),
+          currentModelId: Array.isArray(configOptions)
+            ? resolveAcpModelConfigOption(normalizeProbeConfigOptions(configOptions), params.modelConfigOptionId)?.currentValue
+            : undefined,
+        };
+      }
+    }
+    return null;
+  };
+
+  /**
+   * The models observed so far once the per-model phase started: a deadline reached while selecting
+   * each model keeps the listed models and every option learned before it.
+   */
+  let perModelPhaseModels: ProbedAgentModel[] | null = null;
+  let deadlineReached = false;
+
+  const observeEachModel = async (sessionId: string, initial: NonNullable<ReturnType<typeof observeModels>>, selection: AcpModelApply) => {
+    const originalModelId = typeof initial.currentModelId === 'string' ? initial.currentModelId : null;
+    if (!originalModelId) return initial.models;
+    let models = initial.models;
+    perModelPhaseModels = models;
+    let selected = originalModelId;
+    for (const { id } of initial.models) {
+      if (deadlineReached) return models;
+      if (id === 'default' || id === originalModelId) continue;
+      try {
+        if (!await applyAcpModelSelection(backend, sessionId, id, selection)) break;
+        selected = id;
+      } catch (error) {
+        logger.debug(`[models-probe] Could not select ${id} to read its model options`, error);
+        continue;
+      }
+      const options = observeModels()?.models.find((model) => model.id === id)?.modelOptions;
+      if (options) {
+        models = models.map((model) => model.id === id ? { ...model, modelOptions: options } : model);
+        perModelPhaseModels = models;
+      }
+    }
+    if (selected !== originalModelId) {
+      await applyAcpModelSelection(backend, sessionId, originalModelId, selection).catch((error) => {
+        logger.debug(`[models-probe] Could not restore the probe session model ${originalModelId}`, error);
+      });
+    }
+    return models;
+  };
+
   const timeoutMs = Math.max(250, params.timeoutMs);
   let timerId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`)), timeoutMs);
+  const timeoutPromise = new Promise<ProbedAgentModel[]>((resolve, reject) => {
+    timerId = setTimeout(() => {
+      deadlineReached = true;
+      if (perModelPhaseModels) {
+        logger.debug(`[models-probe] Per-model option discovery reached the ${timeoutMs}ms deadline; returning the models with the options learned so far`);
+        resolve(perModelPhaseModels);
+        return;
+      }
+      reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
   });
-  const modelsReady = await Promise.race([(async () => {
-    await backend.startSession();
-    // Session opening may deliberately return before optional model discovery. Both phases
-    // consume this probe's existing deadline rather than granting discovery another timeout.
-    return await backend.waitForSessionModels?.() ?? true;
+  return await Promise.race([(async () => {
+    const started = await backend.startSession();
+    // Session opening may deliberately return before optional model discovery. Every phase,
+    // including per-model option discovery, consumes this probe's existing deadline.
+    if (!(await backend.waitForSessionModels?.() ?? true)) return null;
+    const initial = observeModels();
+    if (!initial || !params.selectEachModel) return initial?.models ?? null;
+    return await observeEachModel(started.sessionId, initial, params.selectEachModel);
   })(), timeoutPromise]).finally(() => {
     if (timerId !== null) {
       clearTimeout(timerId);
     }
   });
-  if (!modelsReady) return null;
-
-  const configOptions = backend.getSessionConfigOptionsState?.();
-  if (typeof backend.getSessionModelState === 'function') {
-    const state = backend.getSessionModelState();
-    const modelsRaw = state?.availableModels;
-    const models = normalizeDynamicModels(modelsRaw);
-    if (models) return attachObservedModelOptions(models, configOptions, state?.currentModelId, params.modelConfigOptionId);
-  }
-
-  if (typeof backend.getSessionConfigOptionsState === 'function') {
-    const models = normalizeModelsFromConfigOptions(configOptions, params.modelConfigOptionId);
-    if (models) return attachObservedModelOptions(models, configOptions, undefined, params.modelConfigOptionId);
-  }
-
-  return null;
 }
 
 export async function probeAgentModelsBestEffort(params: {
@@ -467,6 +534,7 @@ export async function probeAgentModelsBestEffort(params: {
   processEnv?: NodeJS.ProcessEnv;
   connectedServiceSelectionCacheKey?: string | null;
   bypassCache?: boolean;
+  includeConfiguredModel?: boolean;
   signal?: AbortSignal;
   deadlineAt?: number;
   onNativeCleanup?: import('./catalogProbeLifecycle').RegisterNativeCatalogCleanup;
@@ -498,14 +566,15 @@ export async function probeAgentModelsBestEffort(params: {
     : null;
   const usesProviderOwnedCache = preflightModelsAdapter?.modelProbeCachePolicy === 'provider-owned';
 
+  const needsLiveProbe = params.bypassCache || params.includeConfiguredModel;
   const cached = agentModelsProbeCache.get(cacheKey);
-  if (!params.bypassCache && !usesProviderOwnedCache && cached?.kind === 'success' && agentModelsProbeCache.isFresh(cached, nowMs)) return cached.value;
+  if (!needsLiveProbe && !usesProviderOwnedCache && cached?.kind === 'success' && agentModelsProbeCache.isFresh(cached, nowMs)) return cached.value;
 
   const runProbe = async (): Promise<ProbedAgentModelsResult> => {
     params.signal?.throwIfAborted();
     const cached2 = agentModelsProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
-    if (!params.bypassCache && !usesProviderOwnedCache && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
+    if (!needsLiveProbe && !usesProviderOwnedCache && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = buildStatic(params.agentId);
     const failedResult = (): ProbedAgentModelsResult => {
@@ -527,6 +596,17 @@ export async function probeAgentModelsBestEffort(params: {
     }
 
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : DEFAULT_PROBE_MODELS_TIMEOUT_MS;
+    const acpModelProbeSelection = {
+      modelConfigOptionId: modelConfig.acpModelConfigOptionId,
+      ...(modelConfig.acpModelScopedOptionsDiscovery === 'select_each_model'
+        ? {
+            selectEachModel: {
+              method: modelConfig.acpModelSetMethod ?? 'set_model',
+              ...(modelConfig.acpModelConfigOptionId ? { configOptionId: modelConfig.acpModelConfigOptionId } : {}),
+            } satisfies AcpModelApply,
+          }
+        : {}),
+    };
 
     let configuredBackend: AgentBackend | null = null;
     try {
@@ -542,7 +622,7 @@ export async function probeAgentModelsBestEffort(params: {
         const ownedBackend = configuredBackend;
         params.onNativeCleanup?.(() => ownedBackend.dispose());
         params.signal?.throwIfAborted();
-        const models = await probeModelsFromAcpBackend({ backend: configuredBackend, timeoutMs, modelConfigOptionId: modelConfig.acpModelConfigOptionId }).catch(() => null);
+        const models = await probeModelsFromAcpBackend({ backend: configuredBackend, timeoutMs, ...acpModelProbeSelection }).catch(() => null);
         if (models) {
           const res: ProbedAgentModelsResult = { ...fallback, availableModels: models, source: 'dynamic', observedAt: Date.now() };
           if (!usesProviderOwnedCache) {
@@ -561,11 +641,13 @@ export async function probeAgentModelsBestEffort(params: {
     }
 
     if (preflightModelsAdapter?.probeModelsRaw) {
-      let provenance: { observedAt?: number; refreshError?: boolean; source?: 'dynamic' | 'static' } = {};
+      let provenance: Pick<ProbedAgentModelsResult, 'configuredModelId' | 'observedAt' | 'refreshError'>
+        & { source?: ProbedAgentModelsResult['source'] } = {};
       const probePreflightModelsOnce = async (): Promise<ProbedAgentModel[] | null> => {
         const modelsRaw = await preflightModelsAdapter.probeModelsRaw!({
           backendTarget: params.backendTarget,
           bypassCache: params.bypassCache,
+          includeConfiguredModel: params.includeConfiguredModel,
           cwd,
           timeoutMs,
           deadlineAt: params.deadlineAt,
@@ -580,6 +662,7 @@ export async function probeAgentModelsBestEffort(params: {
         const envelope = ProbeModelsObservationSchema.safeParse(modelsRaw);
         if (envelope.success) {
           provenance = {
+            ...(envelope.data.configuredModelId ? { configuredModelId: envelope.data.configuredModelId } : {}),
             ...(envelope.data.observedAt !== undefined ? { observedAt: envelope.data.observedAt } : {}),
             ...(envelope.data.refreshError !== undefined ? { refreshError: envelope.data.refreshError } : {}),
             ...(envelope.data.source ? { source: envelope.data.source } : {}),
@@ -600,16 +683,18 @@ export async function probeAgentModelsBestEffort(params: {
           && cached2?.kind === 'success' && cached2.value.source === 'dynamic') {
           return failedResult();
         }
+        const { configuredModelId, ...catalogProvenance } = provenance;
         const res: ProbedAgentModelsResult = {
           ...fallback, availableModels: models, source: 'dynamic',
-          ...(provenance.source !== 'static' ? { observedAt: Date.now() } : {}),
-          ...provenance,
-          ...(provenance.refreshError ? { cacheable: false } : {}),
+          ...(catalogProvenance.source !== 'static' ? { observedAt: Date.now() } : {}),
+          ...catalogProvenance,
+          ...(catalogProvenance.refreshError ? { cacheable: false } : {}),
         };
         if (!usesProviderOwnedCache) {
           agentModelsProbeCache.setSuccess(cacheKey, res, { nowMs: nowMs2, ttlMs: provenance.refreshError ? PROBE_MODELS_FAILURE_TTL_MS : PROBE_MODELS_SUCCESS_TTL_MS });
         }
-        return res;
+        return params.includeConfiguredModel && configuredModelId && !res.refreshError && res.source === 'dynamic'
+          ? { ...res, configuredModelId } : res;
       }
       // A raw hook owns the provider's complete discovery and any runtime-specific
       // fallback. Failure must not silently start a second catalog observation.
@@ -674,7 +759,7 @@ export async function probeAgentModelsBestEffort(params: {
       params.onNativeCleanup?.(() => ownedBackend.dispose());
       params.signal?.throwIfAborted();
 
-      const models = await probeModelsFromAcpBackend({ backend, timeoutMs, modelConfigOptionId: modelConfig.acpModelConfigOptionId }).catch(() => null);
+      const models = await probeModelsFromAcpBackend({ backend, timeoutMs, ...acpModelProbeSelection }).catch(() => null);
       if (!models) {
         return failedResult();
       }
@@ -693,7 +778,8 @@ export async function probeAgentModelsBestEffort(params: {
     }
   };
 
-  const result = usesProviderOwnedCache || params.signal
+  // A configured-model observation cannot share an ordinary catalog probe.
+  const result = usesProviderOwnedCache || params.signal || params.includeConfiguredModel
     ? await runProbe()
     : await agentModelsProbeCache.runDedupe(cacheKey, runProbe);
   return usesProviderOwnedCache ? { ...result, cacheable: false } : result;

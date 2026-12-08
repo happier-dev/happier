@@ -8,6 +8,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { runScmCommitMessageTask } from '@/agent/ephemeralTasks/scmCommitMessage/runScmCommitMessageTask';
 import { z } from 'zod';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
+import type { BackendIsolationScope } from '@/runtime/isolation/types';
 import { randomUUID } from 'node:crypto';
 
 function invalidParams(): { ok: false; error: { code: string; message?: string } } {
@@ -19,7 +20,14 @@ export function registerEphemeralTaskHandlers(
   ctx: Readonly<{
     workingDirectory: string;
     resolveWorkingDirectory?: () => string;
-    createBackend: (opts: { backendId: string; permissionMode: string; backendTarget?: BackendTargetRefV1 }) => AgentBackend;
+    /** Creates the helper's backend through the execution-run isolation owner (`createExecutionRunBackend`). */
+    createBackend: (opts: Readonly<{
+      backendId: string;
+      permissionMode: string;
+      backendTarget?: BackendTargetRefV1;
+      isolationScope: BackendIsolationScope;
+      start: Readonly<{ intent: string; retentionPolicy: 'ephemeral' }>;
+    }>) => AgentBackend;
     budgetRegistry?: ExecutionBudgetRegistry;
   }>,
 ): void {
@@ -75,7 +83,14 @@ export function registerEphemeralTaskHandlers(
         scope,
         maxFiles,
         maxTotalDiffChars,
-        createBackend: () => ctx.createBackend({ backendId, permissionMode, ...(backendTarget ? { backendTarget } : {}) }),
+        // An ephemeral task: the backend's isolation contribution may refuse it and discards its native session.
+        createBackend: () => ctx.createBackend({
+          backendId,
+          permissionMode,
+          ...(backendTarget ? { backendTarget } : {}),
+          isolationScope: 'ephemeral_task',
+          start: { intent: parsed.data.kind, retentionPolicy: 'ephemeral' },
+        }),
       });
       budget?.releaseEphemeralTask(taskId);
       if (!res.ok) return { ok: false, error: { code: res.errorCode, message: res.error } };

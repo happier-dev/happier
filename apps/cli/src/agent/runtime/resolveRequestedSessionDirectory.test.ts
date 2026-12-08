@@ -10,10 +10,10 @@ import {
 describe('resolveRequestedSessionDirectory', () => {
     it('expands ~/ in the explicit requested directory', () => {
         expect(resolveRequestedSessionDirectory({
-            requestedDirectory: '~/workspace',
+            requestedDirectory: '~/workspace ',
             env: { HOME: '/Users/tester' },
             cwd: '/private/tmp/explicit-session-directory',
-        })).toBe('/Users/tester/workspace');
+        })).toBe('/Users/tester/workspace ');
     });
 
     it('expands nested Windows-style ~\\ paths in the explicit requested directory', () => {
@@ -34,14 +34,14 @@ describe('resolveRequestedSessionDirectory', () => {
 
     it('consumes the daemon-seeded requested directory from the environment', () => {
         const env: NodeJS.ProcessEnv = {
-            [SESSION_REQUESTED_DIRECTORY_ENV]: '/tmp/seeded-session-directory',
+            [SESSION_REQUESTED_DIRECTORY_ENV]: '/tmp/seeded-session-directory ',
             PWD: '/private/tmp/seeded-session-directory',
         };
 
         expect(resolveRequestedSessionDirectory({
             env,
             cwd: '/private/tmp/seeded-session-directory',
-        })).toBe('/tmp/seeded-session-directory');
+        })).toBe('/tmp/seeded-session-directory ');
         expect(env[SESSION_REQUESTED_DIRECTORY_ENV]).toBeUndefined();
     });
 

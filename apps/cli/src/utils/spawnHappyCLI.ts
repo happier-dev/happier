@@ -69,6 +69,7 @@ import { createRequire } from 'node:module';
 import { resolveJavaScriptRuntimeExecutable } from '@/runtime/js/resolveJavaScriptRuntimeExecutable';
 import { buildMissingJavaScriptRuntimeMessage } from '@/runtime/js/buildMissingJavaScriptRuntimeMessage';
 import { resolvePackagedRuntimeEntrypoint } from '@/runtime/resolvePackagedRuntimeEntrypoint';
+import { readRecordedCliDistBuildManifestFingerprint } from '@happier-dev/cli-common/cliDistBuildManifest';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol';
 import { isEmbeddedBunBundlePath } from '@/runtime/js/isEmbeddedBunBundlePath';
 import {
@@ -81,7 +82,6 @@ const STACK_RUNTIME_STATE_PATH_ENV = 'HAPPIER_CLI_SUBPROCESS_STACK_RUNTIME_STATE
 const STACK_DIST_ENTRYPOINT_ENV = 'HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT';
 const DAEMON_DIST_CLOSURE_FINGERPRINT_ENV = 'HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT';
 const RUNTIME_BACKED_SUBPROCESS_ENV = 'HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED';
-const CLI_DIST_BUILD_MANIFEST = '.build-manifest.json';
 const PINNED_RUNNER_DIST_DIR = '.runner-snapshots';
 export const PINNED_RUNNER_REQUIRED_ASSET_RELATIVE_PATHS = [
   ['scripts', 'terminal_launch_spec_runner.cjs'],
@@ -359,12 +359,6 @@ function readInheritedNodeLaunchFlags(): string[] {
   return [...inherited];
 }
 
-type CliDistBuildManifest = Readonly<{
-  ok: boolean;
-  reason: string;
-  fingerprint: string | null;
-}>;
-
 function readNonEmptyEnv(
   name: string,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -385,25 +379,6 @@ export class HappyCliImmutableRuntimeClosureError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'HappyCliImmutableRuntimeClosureError';
-  }
-}
-
-function readCliDistBuildManifest(entrypoint: string): CliDistBuildManifest {
-  const normalizedEntrypoint = String(entrypoint ?? '').trim();
-  if (!normalizedEntrypoint || !existsSync(normalizedEntrypoint)) {
-    return { ok: false, reason: 'missing_entrypoint', fingerprint: null };
-  }
-  try {
-    const manifest = JSON.parse(readFileSync(join(dirname(normalizedEntrypoint), CLI_DIST_BUILD_MANIFEST), 'utf8')) as {
-      fingerprint?: unknown;
-    };
-    const fingerprint = String(manifest?.fingerprint ?? '').trim().toLowerCase();
-    if (!/^[a-f0-9]{16}$/.test(fingerprint)) {
-      return { ok: false, reason: 'invalid_build_manifest_fingerprint', fingerprint: null };
-    }
-    return { ok: true, reason: 'manifest', fingerprint };
-  } catch {
-    return { ok: false, reason: 'missing_or_invalid_build_manifest', fingerprint: null };
   }
 }
 
@@ -710,13 +685,14 @@ function buildCurrentStackDistSubprocessInvocation(
     };
   }
 
-  const distManifest = readCliDistBuildManifest(distEntrypoint);
-  if (!distManifest.ok || !distManifest.fingerprint || distManifest.fingerprint !== daemonFingerprint) {
+  if (!existsSync(distEntrypoint)) return null;
+  const recordedFingerprint = readRecordedCliDistBuildManifestFingerprint(dirname(distEntrypoint));
+  if (recordedFingerprint !== daemonFingerprint) {
     return null;
   }
   const pinnedEntrypoint = copyCliDistToPinnedSnapshot(
     distEntrypoint,
-    distManifest.fingerprint,
+    recordedFingerprint,
     options?.liveRunnerSnapshotFingerprints,
   );
   if (!pinnedEntrypoint) return null;

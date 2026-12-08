@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import axios from 'axios';
 import { SessionMediaMessageMetaEnvelopeV1Schema } from '@happier-dev/protocol';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
@@ -332,6 +333,28 @@ describe('ApiSessionClient transcript vNext transport', () => {
         }),
       }),
     );
+  });
+
+  it('includes consumed Claude prompt identities in the replay baseline before the relay receives their markers', async () => {
+    vi.resetModules();
+    sessionSocketStub = createApiSessionSocketStub({ connected: false });
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const fetchPage = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200,
+      data: { messages: [{ localId: 'original-ios-message', createdAt: 1 }], hasMore: false },
+    });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
+    try {
+      client.recordClaudeJsonlMessageConsumed({ type: 'user', uuid: 'sdk-prompt' });
+
+      await expect(client.fetchCommittedClaudeJsonlMessageBaseline()).resolves.toMatchObject({
+        keys: new Set(['main:user:sdk-prompt']),
+      });
+    } finally {
+      fetchPage.mockRestore();
+      await client.close();
+    }
   });
 
   it('stamps Claude structured rows as event', async () => {

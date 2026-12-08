@@ -1,5 +1,9 @@
 // @ts-check
 
+import { analyzeHotfixRelease, resolveHotfixReleasePlan } from './release/analyze-release-change.mjs';
+import { resolveReleasePromotionIntent } from './release/validate-release-dispatch.mjs';
+import { validateReleaseValidationRefinements } from './release-validation/resolve-validation-plan.mjs';
+import { assertApprovedReleaseIntent, readApprovedReleaseIntent } from './release/approved-release-intent.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +45,8 @@ import {
   normalizePublicReleaseChannel,
 } from './release/lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './release/lib/release-planning-remote-refs.mjs';
+import { shouldPublishUiWeb } from './release/lib/ui-release-selection.mjs';
+import { resolveUiWebCandidate } from './release/resolve-ui-web-candidate.mjs';
 import {
   resolvePublicReleaseValidationProfile,
 } from './release/public-release-contract.mjs';
@@ -119,13 +125,6 @@ function isReleaseDeployEnvironment(v) {
   return v === 'dev' || v === 'production' || v === 'preview' || v === 'preview-and-production';
 }
 
-/**
- * @param {string} action
- * @returns {'dev' | 'preview'}
- */
-function resolveReleasePromotionSourceBranch(action) {
-  return action === 'release preview to main' || action === 'reset main from preview' ? 'preview' : 'dev';
-}
 
 /**
  * @param {'dev' | 'preview' | 'production'} environment
@@ -1622,8 +1621,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         channelArg,
         '--allow-stable',
         allowStable || 'false',
-        '--release-message',
-        releaseMessage,
+        `--release-message=${releaseMessage}`,
         '--run-contracts',
         runContracts || 'auto',
         '--check-installers',
@@ -1705,8 +1703,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           channelArg,
           '--allow-stable',
           allowStable || 'false',
-          '--release-message',
-          releaseMessage,
+          `--release-message=${releaseMessage}`,
           '--run-contracts',
           runContracts || 'auto',
           '--check-installers',
@@ -1789,8 +1786,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           channelArg,
           '--allow-stable',
           allowStable || 'false',
-          '--release-message',
-          releaseMessage,
+          `--release-message=${releaseMessage}`,
           '--run-contracts',
           runContracts || 'auto',
           '--check-installers',
@@ -1873,8 +1869,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         channelArg,
         '--allow-stable',
         allowStable || 'false',
-        '--release-message',
-        releaseMessage,
+        `--release-message=${releaseMessage}`,
         '--run-contracts',
         runContracts || 'auto',
         '--check-installers',
@@ -2615,6 +2610,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       options: {
         environment: { type: 'string' },
         'apk-path': { type: 'string' },
+        'build-json': { type: 'string', default: '' },
         'retry-version': { type: 'string', default: '' },
         'target-sha': { type: 'string' },
         'release-message': { type: 'string', default: '' },
@@ -2675,10 +2671,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         '--environment',
         environmentArg,
         ...(apkPath ? ['--apk-path', apkPath] : []),
+        ...(values['build-json'] ? ['--build-json', String(values['build-json'])] : []),
         ...(retryVersion ? ['--retry-version', retryVersion] : []),
         '--target-sha',
         targetSha,
-        ...(releaseMessage ? ['--release-message', releaseMessage] : []),
+        ...(releaseMessage ? [`--release-message=${releaseMessage}`] : []),
         ...(dryRun ? ['--dry-run'] : []),
       ],
     });
@@ -3099,6 +3096,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 ? shouldHandleAndroid && localArtifactOutForPlatform('android', appVersion || '0.0.0').endsWith('.apk')
                 : shouldDownloadAndroidApk);
 
+      const skippedLocalPlatforms = new Set();
       if (nativeBuildMode === 'local') {
         if (nativeLocalRuntime === 'dagger' && platform !== 'android') {
           fail("--native-local-runtime 'dagger' currently supports only --platform android.");
@@ -3135,6 +3133,14 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(dryRun ? ['--dry-run'] : []),
             ],
           });
+          if (!dryRun) {
+            const result = JSON.parse(fs.readFileSync(path.resolve(repoRoot, buildJsonForPlatform(p)), 'utf8'));
+            if (result.skipped === true) skippedLocalPlatforms.add(p);
+          }
+        }
+        if (buildPlatforms.every(p => skippedLocalPlatforms.has(p))) {
+          console.log('[pipeline] ui-mobile release: skipped native build (fingerprint unchanged).');
+          return;
         }
       } else {
         const waitForCloudBuild = action !== 'native_submit' || (productionStoreSubmit && shouldHandleAndroid);
@@ -3195,7 +3201,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       }
 
       let apkPath = '';
-      if (shouldDownloadAndroidApk) {
+      if (shouldDownloadAndroidApk && !skippedLocalPlatforms.has('android')) {
         if (!dryRun && nativeBuildMode === 'cloud' && !cloudBuildPresence.android) {
           console.log('[pipeline] ui-mobile release: skipping APK download (no Android build was scheduled).');
         } else {
@@ -3235,7 +3241,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         }
       }
 
-      if (shouldPublishApkRelease) {
+      if (shouldPublishApkRelease && !skippedLocalPlatforms.has('android')) {
         if (!dryRun && nativeBuildMode === 'cloud' && !cloudBuildPresence.android) {
           console.log('[pipeline] ui-mobile release: skipping APK GitHub release publish (no Android build was scheduled).');
         } else {
@@ -3261,9 +3267,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           environmentArg,
           '--apk-path',
           apkPath,
+          ...(nativeBuildMode === 'local' && !dryRun ? ['--build-json', buildJsonForPlatform('android')] : []),
           '--target-sha',
           sha,
-          ...(releaseMessage ? ['--release-message', releaseMessage] : []),
+          ...(releaseMessage ? [`--release-message=${releaseMessage}`] : []),
           ...(dryRun ? ['--dry-run'] : []),
           ],
         });
@@ -3274,6 +3281,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         if (nativeBuildMode === 'local') {
           const toSubmit = platform === 'all' ? ['android', 'ios'] : [platform];
           for (const p of toSubmit) {
+            if (skippedLocalPlatforms.has(p)) continue;
             const rel = localArtifactOutForPlatform(p, appVersion || '0.0.0');
             runExpoSubmit({
               repoRoot,
@@ -3363,7 +3371,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         }
 
         const shouldHandleIos = platform === 'ios' || platform === 'all';
-        if (shouldHandleIos) {
+        if (shouldHandleIos && !skippedLocalPlatforms.has('ios')) {
           if (productionStoreSubmit) {
             if (testflightDistributionMode === 'deferred') {
               console.log('[pipeline] ui-mobile release: App Store publication deferred to the recovery workflow.');
@@ -4229,8 +4237,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         String(values.clobber ?? ''),
         '--prune-assets',
         String(values['prune-assets'] ?? ''),
-        '--release-message',
-        String(values['release-message'] ?? ''),
+        `--release-message=${String(values['release-message'] ?? '')}`,
         '--max-commits',
         String(values['max-commits'] ?? ''),
         ...(dryRun ? ['--dry-run'] : []),
@@ -4414,12 +4421,13 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
   }
 
         if (subcommand === 'release') {
-          const { values } = parseArgs({
+          const { values, tokens } = parseArgs({
             args: rest,
+            tokens: true,
             options: {
               confirm: { type: 'string' },
               repository: { type: 'string' },
-              'deploy-environment': { type: 'string', default: 'preview' },
+              'deploy-environment': { type: 'string', default: 'production' },
               'deploy-targets': { type: 'string', default: 'ui,server,website,docs' },
               'force-deploy': { type: 'string', default: 'false' },
               'waive-ci': { type: 'string', default: 'false' },
@@ -4429,10 +4437,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'ui-expo-action': { type: 'string', default: 'none' },
               'desktop-mode': { type: 'string', default: 'none' },
               'release-profile': { type: 'string', default: '' },
+              'hotfix-base-ref': { type: 'string', default: '' },
               'source-sha': { type: 'string', default: '' },
               'workflow-control-sha': { type: 'string', default: '' },
               'resume-run-id': { type: 'string', default: '' },
               'ci-run-id': { type: 'string', default: '' },
+              'approved-intent': { type: 'string' },
               'operation-id': { type: 'string', default: '' },
               'attempt-id': { type: 'string', default: 'attempt_1' },
               'release-notes-id': { type: 'string', default: '' },
@@ -4444,48 +4454,36 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             allowPositionals: false,
           });
 
-          const action = String(values.confirm ?? '').trim();
-          if (!action) fail('--confirm is required (e.g. "release dev to preview")');
-          if (
-            action !== 'release dev to dev' &&
-            action !== 'release dev to preview' &&
-            action !== 'release preview to main' &&
-            action !== 'reset main from preview' &&
-            action !== 'release dev to main' &&
-            action !== 'reset main from dev' &&
-            action !== 'release dev to preview and main'
-          ) {
-            fail(`Unsupported --confirm action: ${action}`);
+          const approvedIntentPath = values['approved-intent'];
+          if (approvedIntentPath !== undefined && (!path.isAbsolute(approvedIntentPath) || values['dry-run'] !== true || values.json !== true || !values['ci-run-id'])) {
+            fail('--approved-intent requires an absolute JSON path, --dry-run --json, and --ci-run-id.');
           }
+          const approvedIntent = approvedIntentPath === undefined
+            ? undefined
+            : readApprovedReleaseIntent(JSON.parse(fs.readFileSync(approvedIntentPath, 'utf8')));
+          const approvedInputs = approvedIntent?.hostedDispatch.inputs ?? {};
+          const explicitOptions = new Set(tokens.filter((token) => token.kind === 'option').map((token) => token.name));
+          // Approved public values supply defaults; explicit flags still pass through
+          // the normal planner and the complete grant comparison below.
+          /** @param {keyof typeof values} name @param {unknown} approvedValue */
+          const releaseValue = (name, approvedValue) => explicitOptions.has(name) || approvedValue === undefined
+            ? values[name]
+            : String(approvedValue);
 
-          const repository = String(values.repository ?? '').trim();
+          const action = String(releaseValue('confirm', approvedInputs.confirm) ?? '').trim();
+          if (!action) fail('--confirm is required (e.g. "release dev to preview")');
+
+
+          const repository = String(releaseValue('repository', approvedIntent?.hostedDispatch.repository) ?? '').trim();
           if (!repository) fail('--repository is required (e.g. happier-dev/happier)');
 
-          const deployEnvironment = String(values['deploy-environment'] ?? '').trim();
+          const deployEnvironment = String(releaseValue('deploy-environment', approvedInputs.environment) ?? '').trim();
           if (!isReleaseDeployEnvironment(deployEnvironment)) {
             fail(`--deploy-environment must be 'dev', 'preview', 'production', or 'preview-and-production' (got: ${deployEnvironment || '<empty>'})`);
           }
-          if (deployEnvironment === 'dev' && action !== 'release dev to dev') {
-            fail('Confirmation mismatch for dev releases. Expected: "release dev to dev"');
-          }
-          if (deployEnvironment === 'preview' && action !== 'release dev to preview') {
-            fail('Confirmation mismatch for preview releases. Expected: "release dev to preview"');
-          }
-          if (deployEnvironment === 'preview-and-production' && action !== 'release dev to preview and main') {
-            fail('Confirmation mismatch for combined releases. Expected: "release dev to preview and main"');
-          }
-          if (deployEnvironment === 'production' && ![
-            'release preview to main',
-            'reset main from preview',
-            'release dev to main',
-            'reset main from dev',
-          ].includes(action)) {
-            fail(
-              'Confirmation mismatch for production releases. Expected: "release preview to main", "reset main from preview", "release dev to main", or "reset main from dev"',
-            );
-          }
+          const { sourceBranch: promotionSourceBranch } = resolveReleasePromotionIntent({ environment: deployEnvironment, confirm: action });
 
-          const deployTargets = parseCsvList(String(values['deploy-targets'] ?? ''));
+          let deployTargets = parseCsvList(String(releaseValue('deploy-targets', approvedInputs.deploy_targets) ?? ''));
           if (deployTargets.length === 0) {
             fail('--deploy-targets must not be empty');
           }
@@ -4499,39 +4497,40 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
 
           const dryRun = values['dry-run'] === true;
           const jsonOutput = values.json === true;
-          const forceDeploy = parseBoolString(values['force-deploy'], '--force-deploy');
+          const forceDeploy = parseBoolString(releaseValue('force-deploy', approvedInputs.force_deploy), '--force-deploy');
           const bumpPreset = 'none';
-          const waiveCi = parseBoolString(values['waive-ci'], '--waive-ci');
-          const includeValidationSuites = parseCsvList(String(values['include-validation-suites'] ?? ''));
-          const waiveValidationSuites = parseCsvList(String(values['waive-validation-suites'] ?? ''));
-          const overrideReason = String(values['override-reason'] ?? '').trim();
+          const waiveCi = parseBoolString(releaseValue('waive-ci', approvedInputs.waive_ci), '--waive-ci');
+          const { includeSuiteIds: includeValidationSuites, waiveSuiteIds: waiveValidationSuites } = validateReleaseValidationRefinements({
+            includeSuiteIds: parseCsvList(String(releaseValue('include-validation-suites', approvedInputs.include_validation_suites) ?? '')),
+            waiveSuiteIds: parseCsvList(String(releaseValue('waive-validation-suites', approvedInputs.waive_validation_suites) ?? '')),
+          });
+          const overrideReason = String(releaseValue('override-reason', approvedInputs.override_reason) ?? '').trim();
           if ((waiveCi || waiveValidationSuites.length > 0) && !overrideReason) {
             fail('--override-reason is required when CI or validation evidence is waived.');
           }
           if (overrideReason.length > 500 || /[\r\n]/u.test(overrideReason)) {
             fail('--override-reason must be a single line of at most 500 characters.');
           }
-          const authorizedPromotionSourceSha = String(values['source-sha'] ?? '').trim().toLowerCase();
-          const workflowControlSha = String(values['workflow-control-sha'] ?? '').trim();
-          const resumeRunId = String(values['resume-run-id'] ?? '');
+          const authorizedPromotionSourceSha = String(releaseValue('source-sha', approvedInputs.authorized_promotion_source_sha) ?? '').trim().toLowerCase();
+          const workflowControlSha = String(releaseValue('workflow-control-sha', approvedInputs.workflow_control_sha) ?? '').trim();
+          const resumeRunId = String(releaseValue('resume-run-id', approvedInputs.resume_run_id) ?? '');
           const ciRunId = String(values['ci-run-id'] ?? '');
-          const operationId = String(values['operation-id'] ?? '').trim();
-          const attemptId = String(values['attempt-id'] ?? '').trim();
-          const releaseNotesId = String(values['release-notes-id'] ?? '').trim();
+          const operationId = String(releaseValue('operation-id', approvedInputs.hmaint_operation_id) ?? '').trim();
+          const attemptId = String(releaseValue('attempt-id', approvedInputs.hmaint_attempt_id) ?? '').trim();
+          const releaseNotesId = String(releaseValue('release-notes-id', approvedInputs.release_notes_id) ?? '').trim();
           const qualifiedV4ActivationApproval = parseBoolString(
-            values['qualified-v4-activation-approval'],
+            releaseValue('qualified-v4-activation-approval', approvedInputs.qualified_v4_activation_approval),
             '--qualified-v4-activation-approval',
           );
           if (qualifiedV4ActivationApproval) {
             fail('--qualified-v4-activation-approval is not supported by this release line because it has no Qualified V4 activation path.');
           }
-          const promotionSourceBranch = resolveReleasePromotionSourceBranch(action);
           const productionPromotionMode = action === 'reset main from preview' || action === 'reset main from dev'
             ? 'reset'
             : 'fast-forward';
 
-          const uiExpoAction = String(values['ui-expo-action'] ?? '').trim() || 'none';
-          const desktopMode = String(values['desktop-mode'] ?? '').trim() || 'none';
+          let uiExpoAction = String(releaseValue('ui-expo-action', approvedInputs.ui_expo_action) ?? '').trim() || 'none';
+          let desktopMode = String(releaseValue('desktop-mode', approvedInputs.desktop_mode) ?? '').trim() || 'none';
 
           if (jsonOutput && !dryRun) {
             fail('--json is supported only with --dry-run.');
@@ -4576,7 +4575,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             fail('--desktop-mode requires --deploy-targets to include ui.');
           }
 
-          const requestedReleaseProfileId = String(values['release-profile'] ?? '').trim();
+          const requestedReleaseProfileId = String(releaseValue('release-profile', approvedInputs.validation_profile) ?? '').trim();
           const releaseProfileId = requestedReleaseProfileId || (
             deployEnvironment === 'production' || deployEnvironment === 'preview-and-production'
               ? 'stable'
@@ -4589,6 +4588,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           if (!releaseProfile.normalRelease) {
             fail(`--release-profile ${releaseProfile.id} is manual comprehensive certification and cannot dispatch a normal release.`);
           }
+          const hotfixBaseRef = String(releaseValue('hotfix-base-ref', approvedIntent?.hotfixBaseRef ?? approvedInputs.hotfix_base_ref) ?? '').trim();
+          if (releaseProfile.id === 'hotfix' && !hotfixBaseRef) fail('--hotfix-base-ref is required for a hotfix.');
+          if (releaseProfile.id === 'hotfix' && !authorizedPromotionSourceSha) fail('A hotfix requires the exact prepared source SHA, including dry runs.');
+          if (releaseProfile.id === 'hotfix' && deployEnvironment !== 'production') fail('A hotfix uses the stable production channel.');
+          if (releaseProfile.id !== 'hotfix' && hotfixBaseRef) fail('--hotfix-base-ref requires --release-profile hotfix.');
           const allowDirty = parseBoolString(values['allow-dirty'], '--allow-dirty');
           if (!dryRun) assertCleanWorktree({ cwd: repoRoot, allowDirty });
 
@@ -4596,18 +4600,71 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             resolveAuthorizedReleaseSource({
               repoRoot,
               remoteUrl: 'origin',
-              sourceRef: resumeRunId && authorizedPromotionSourceSha
+              sourceRef: (resumeRunId || releaseProfile.id === 'hotfix') && authorizedPromotionSourceSha
                 ? authorizedPromotionSourceSha
                 : `refs/heads/${promotionSourceBranch}`,
               authorizedSha: authorizedPromotionSourceSha,
               allowSourceAncestor: true,
             });
 
+          let publishUiWeb = approvedInputs.hotfix_publish_ui_web === 'true';
+          const plannedSource = releaseProfile.id === 'hotfix' ? await resolvePromotionSource() : undefined;
+          if (plannedSource && approvedIntent === undefined) {
+            const analysis = await analyzeHotfixRelease({ repositoryRoot: repoRoot, baseRef: hotfixBaseRef, head: plannedSource.sha, repository });
+            const scope = resolveHotfixReleasePlan(analysis, explicitOptions.has('deploy-targets') ? deployTargets : [], {
+              uiExpoAction: explicitOptions.has('ui-expo-action') ? uiExpoAction : 'none',
+              desktopMode: explicitOptions.has('desktop-mode') ? desktopMode : 'none',
+            });
+            deployTargets = scope.deployTargets;
+            uiExpoAction = scope.uiExpoAction;
+            desktopMode = scope.desktopMode;
+            publishUiWeb = scope.publishUiWeb;
+          }
+
+          /** @param {string} sourceSha */
+          const createHostedDispatch = (sourceSha) => {
+            return {
+              repository,
+              workflow: 'release.yml',
+              ref: 'dev',
+              inputs: {
+                validation_profile: releaseProfile.id,
+                ...(hotfixBaseRef ? { hotfix_base_ref: hotfixBaseRef, hotfix_publish_ui_web: String(publishUiWeb) } : {}),
+                dry_run: 'false',
+                deploy_targets: deployTargets.join(','),
+                force_deploy: String(forceDeploy),
+                ui_expo_action: uiExpoAction,
+                desktop_mode: desktopMode,
+                waive_ci: String(waiveCi),
+                include_validation_suites: includeValidationSuites.join(','),
+                waive_validation_suites: waiveValidationSuites.join(','),
+                override_reason: overrideReason,
+                authorized_promotion_source_sha: sourceSha,
+                release_notes_id: releaseNotesId,
+                ...(workflowControlSha ? { workflow_control_sha: workflowControlSha } : {}),
+                ...(resumeRunId ? { resume_run_id: resumeRunId } : {}),
+                ...(ciRunId ? { ci_run_id: ciRunId } : {}),
+                ...(operationId ? { hmaint_operation_id: operationId } : {}),
+                ...(operationId ? { hmaint_attempt_id: attemptId } : {}),
+                environment: deployEnvironment,
+                confirm: action,
+              },
+            };
+          };
+
+          if (!resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
+            deployTargets, uiExpoAction, desktopMode,
+            publishUiWeb: releaseProfile.id === 'hotfix' ? publishUiWeb : true,
+          }) && ['production', 'preview-and-production'].includes(deployEnvironment)) {
+            const source = plannedSource ?? await resolvePromotionSource();
+            resolveUiWebCandidate({ repoRoot, sourceSha: source.sha, environment: deployEnvironment, selected: true });
+          }
+
           if (jsonOutput) {
-            const authorizedPromotionSource = await resolvePromotionSource();
-            process.stdout.write(
-              `${JSON.stringify({
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
+            const dispatchPlan = {
                 kind: 'happier.release-dispatch-plan.v3',
+                ...(deployEnvironment === 'dev' ? {} : { hostedDispatch: createHostedDispatch(authorizedPromotionSource.sha) }),
                 schemaVersion: 3,
                 sourceBranch: promotionSourceBranch,
                 productionPromotionMode,
@@ -4616,6 +4673,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 uiExpoAction,
                 desktopMode,
                 validationProfile: releaseProfile.id,
+                ...(hotfixBaseRef ? { hotfixBaseRef } : {}),
                 operationId,
                 releaseNotesId,
                 ...(resumeRunId ? { resumeRunId } : {}),
@@ -4626,8 +4684,17 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                   waiveValidationSuiteIds: waiveValidationSuites,
                   reason: overrideReason,
                 },
-              })}\n`,
-            );
+            };
+            if (approvedIntent !== undefined) {
+              // Existing resume admission owns origin/status/provenance. Only its
+              // explicit resume bindings may change the approved grant here.
+              const resumeBindings = explicitOptions.has('resume-run-id') && explicitOptions.has('attempt-id')
+                && explicitOptions.has('workflow-control-sha') && resumeRunId && attemptId && workflowControlSha
+                ? { resumeRunId, attemptId, workflowControlSha }
+                : undefined;
+              assertApprovedReleaseIntent(dispatchPlan, approvedIntent, ciRunId, resumeBindings);
+            }
+            process.stdout.write(`${JSON.stringify(dispatchPlan)}\n`);
             return;
           }
 
@@ -4638,41 +4705,11 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             if (!authorizedPromotionSourceSha) {
               fail('--source-sha is required for a hosted release dispatch.');
             }
-            const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-              cwd: repoRoot,
-              env: process.env,
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe'],
-              timeout: 10_000,
-            }).trim();
-            if (!/(^|\/)(dev|upstream-dev)$/.test(currentBranch)) {
-              fail(`Local release dispatch expects branch 'dev' or '*\\/upstream-dev' (current: ${currentBranch}).`);
-            }
-            const authorizedPromotionSource = await resolvePromotionSource();
-            const combinedRelease = deployEnvironment === 'preview-and-production';
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
+            const { repository: dispatchRepository, workflow, ref, inputs } = createHostedDispatch(authorizedPromotionSource.sha);
             const workflowArgs = [
-              'workflow', 'run', combinedRelease ? 'release-preview-and-production.yml' : 'release.yml',
-              '--repo', repository,
-              '--ref', 'dev',
-              '-f', `validation_profile=${releaseProfile.id}`,
-              '-f', 'dry_run=false',
-              '-f', `deploy_targets=${deployTargets.join(',')}`,
-              '-f', `force_deploy=${forceDeploy}`,
-              '-f', `ui_expo_action=${uiExpoAction}`,
-              '-f', `desktop_mode=${desktopMode}`,
-              '-f', `waive_ci=${waiveCi}`,
-              '-f', `include_validation_suites=${includeValidationSuites.join(',')}`,
-              '-f', `waive_validation_suites=${waiveValidationSuites.join(',')}`,
-              '-f', `override_reason=${overrideReason}`,
-              '-f', `authorized_promotion_source_sha=${authorizedPromotionSource.sha}`,
-              '-f', `release_notes_id=${releaseNotesId}`,
-              '-f', `qualified_v4_activation_approval=${qualifiedV4ActivationApproval}`,
-              ...(workflowControlSha ? ['-f', `workflow_control_sha=${workflowControlSha}`] : []),
-              ...(resumeRunId ? ['-f', `resume_run_id=${resumeRunId}`] : []),
-              ...(ciRunId ? ['-f', `ci_run_id=${ciRunId}`] : []),
-              ...(operationId ? ['-f', `hmaint_operation_id=${operationId}`] : []),
-              ...(operationId ? ['-f', `hmaint_attempt_id=${attemptId}`] : []),
-              ...(combinedRelease ? [] : ['-f', `environment=${deployEnvironment}`, '-f', `confirm=${action}`]),
+              'workflow', 'run', workflow, '--repo', dispatchRepository, '--ref', ref,
+              ...Object.entries(inputs).flatMap(([key, value]) => ['-f', `${key}=${value}`]),
             ];
             execFileSync('gh', workflowArgs, {
               cwd: repoRoot,
@@ -4686,7 +4723,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           }
 
           if (deployEnvironment === 'preview-and-production') {
-            const authorizedPromotionSource = await resolvePromotionSource();
+            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
             console.log(`[pipeline] combined release dry-run: preview + production <= ${authorizedPromotionSource.sha}`);
             console.log(`[pipeline] release profile=${releaseProfile.id}`);
             console.log('[pipeline] hosted execution reuses this exact source and CI evidence while each channel builds its own embedded-policy artifacts.');
@@ -4715,19 +4752,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               tagPrefixes: ['cli-v', 'stack-v', 'server-v', 'ui-web-v'],
             });
 
-            const currentBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-              cwd: repoRoot,
-              env: process.env,
-              encoding: 'utf8',
-              stdio: ['ignore', 'pipe', 'pipe'],
-              timeout: 10_000,
-            }).trim();
-            const isDevLikeLocalBranch = /(^|\/)(dev|upstream-dev)$/.test(currentBranch);
-            if (!isDevLikeLocalBranch) {
-              fail(`Local release expects to run from branch 'dev' or '*\\/upstream-dev' (current: ${currentBranch}).`);
-            }
-
-          const authorizedPromotionSource = await resolvePromotionSource();
+          const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
           const mainSha = remotePlanningRefs.branches.main;
           const planHeadSha = authorizedPromotionSource.sha;
 
@@ -4790,6 +4815,12 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               'preset',
               '--deploy-targets',
               deployTargets.join(','),
+              '--ui-expo-action',
+              uiExpoAction,
+              '--desktop-mode',
+              desktopMode,
+              '--publish-ui-web',
+              String(releaseProfile.id === 'hotfix' ? publishUiWeb : true),
               '--force-deploy',
               forceDeploy ? 'true' : 'false',
               '--changed-ui',

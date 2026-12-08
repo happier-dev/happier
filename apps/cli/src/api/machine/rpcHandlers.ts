@@ -36,6 +36,7 @@ import {
   SessionInitialGoalRequestV1Schema,
   SessionMcpSelectionV1Schema,
   SessionRunnerStatusGetRequestV1Schema,
+  StopSessionRequestSchema,
   SessionSpawnSourceContextV1Schema,
   getActionSpec,
   resolveSessionWorkspaceRootForMachine,
@@ -66,6 +67,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveForkCutoffSeqInclusive } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { createConnectedServiceForkLaunchContext } from '@/session/fork/connectedServiceForkLaunchContext';
+import { shouldResolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -77,6 +79,7 @@ import {
   type StopSessionResult,
 } from '@/daemon/sessions/stopSessionContract';
 import type { DaemonExecutionRunEntry, DaemonExecutionRunProcessInfo } from '@happier-dev/protocol';
+import type { StopSessionOptions } from '@/daemon/sessions/stopSession';
 
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
@@ -240,6 +243,7 @@ function normalizeMachineStopSessionResult(result: MachineStopSessionHandlerResu
 
 export type MachineRpcHandlers = {
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  connectedServiceAdmission?: NonNullable<Parameters<typeof runSessionAgentTransition>[0]['deps']>['connectedServiceAdmission'];
   spawnSessionForHandoff?: (
     options: SpawnSessionOptions,
     hooks: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionRunnerAcceptanceHooks,
@@ -251,7 +255,7 @@ export type MachineRpcHandlers = {
     | { status: 'completed'; sessionId: string }
     | { status: 'pending' | 'not_found' | 'unsupported' | 'failed' }
   >;
-  stopSession: (sessionId: string) => Promise<MachineStopSessionHandlerResult>;
+  stopSession: (sessionId: string, options?: StopSessionOptions) => Promise<MachineStopSessionHandlerResult>;
   isSessionActive?: (sessionId: string) => Promise<boolean>;
   loadLocalSessionMetadata?: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   resolveExistingStateEnvironment?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['resolveExistingStateEnvironment']>;
@@ -274,6 +278,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   machineRpcWorkingDirectory?: string;
   filesystemAccessPolicy?: FilesystemAccessPolicy;
   emitDirectSessionTranscriptUpdate?: (payload: DirectSessionTranscriptDeltaEphemeral) => void;
+  publishKeptDueAtMs?: (dueAtMs: number | null) => Promise<void>;
   emitActionOperationRevision?: (snapshot: ActionOperationSnapshotV1) => void;
   createAccountPet?: (request: AccountPetCreateRequestV1) => Promise<AccountPetCreateResponseV1>;
   resumeInactiveSessionWhenUsageLimitReady?: ResumeInactiveSessionWhenUsageLimitReady;
@@ -1184,6 +1189,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
     spawnSession,
     stopSession: stopSessionConfirmed,
     emitDirectSessionTranscriptUpdate: params.deps?.emitDirectSessionTranscriptUpdate,
+    publishKeptDueAtMs: params.deps?.publishKeptDueAtMs,
     ...(actionOperationRuntime ? { actionOperations: actionOperationRuntime } : {}),
   });
   registerMachineConnectedServiceQuotaRpcHandlers({
@@ -1821,9 +1827,34 @@ export function registerMachineRpcHandlers(params: Readonly<{
         const vendorSessionIdRaw = resolveVendorResumeIdFromSessionMetadata(agentRaw as any, parentMetadata) ?? '';
 
         if (vendorSessionIdRaw) {
+          // The parent conversation lives in the provider state its own launch
+          // saw. A connected-account parent ran inside that account's daemon
+          // materialization, so the fork process opens there too — through the
+          // same daemon owner (refresh, pool selection, state-sharing policy)
+          // existing-state handoff uses — and never in the machine login.
+          const parentUsesConnectedServiceAuth = shouldResolveConnectedServiceAuthForSpawn({
+            connectedServices: parentMetadata.connectedServices,
+          });
+          if (parentUsesConnectedServiceAuth && !handlers.resolveExistingStateEnvironment) {
+            throw new Error('Connected-service environment is unavailable for native fork');
+          }
+          const forkProcessEnv = parentUsesConnectedServiceAuth && handlers.resolveExistingStateEnvironment
+            ? await handlers.resolveExistingStateEnvironment({
+              sessionId: parentSessionId,
+              metadata: parentMetadata,
+              targetPath: normalizedDirectory,
+            })
+            : null;
+          throwIfTrackedActionAborted(signal);
           const { createCatalogAcpBackend } = await import('@/agent/acp/createCatalogAcpBackend');
           const created = await createCatalogAcpBackend(agentRaw as any, {
             cwd: normalizedDirectory,
+            ...(forkProcessEnv
+              ? {
+                env: Object.fromEntries(Object.entries(forkProcessEnv)
+                  .filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+              }
+              : {}),
             mcpServers: {},
             permissionHandler: {
               handleToolCall: async () => ({ decision: 'denied' as const }),
@@ -1950,8 +1981,9 @@ export function registerMachineRpcHandlers(params: Readonly<{
         if (isTrackedActionAbort(error)) throw error;
         if (isAuthenticationError(error)) throw error;
         // Once the ACP fork committed a forked vendor session, falling back to
-        // replay would orphan it — surface the failure instead.
-        if (requestedStrategy === 'acp_fork_latest' || acpForkCommitted) {
+        // replay would orphan it — surface the failure instead. An explicit native
+        // request never degrades to replay either, so it reports why the agent refused.
+        if (requestedStrategy !== 'auto' || acpForkCommitted) {
           return {
             ok: false,
             errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
@@ -2175,14 +2207,13 @@ export function registerMachineRpcHandlers(params: Readonly<{
   });
 
   // Register stop session handler
-  rpcHandlerManager.registerHandler(RPC_METHODS.STOP_SESSION, async (params: any) => {
-    const { sessionId } = params || {};
-
-    if (!sessionId) {
+  rpcHandlerManager.registerHandler(RPC_METHODS.STOP_SESSION, async (params: unknown) => {
+    const parsed = StopSessionRequestSchema.safeParse(params);
+    if (!parsed.success || !parsed.data.sessionId) {
       throw new Error('Session ID is required');
     }
-
-    const result = normalizeMachineStopSessionResult(await stopSession(sessionId));
+    const { sessionId, source } = parsed.data;
+    const result = normalizeMachineStopSessionResult(await stopSession(sessionId, { source, transport: 'machine_rpc' }));
     logger.debug(`[API MACHINE] Stop session ${sessionId}: ${result.status}`);
     return result;
   });
@@ -2208,7 +2239,9 @@ export function registerMachineRpcHandlers(params: Readonly<{
     if (!credentials) {
       return rejectUndispatchedSessionAgentTransition('forbidden');
     }
-    return await runSessionAgentTransition({ credentials, request: parsed.data });
+    return await runSessionAgentTransition({ credentials, request: parsed.data,
+      deps: { connectedServiceAdmission: handlers.connectedServiceAdmission },
+    });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.SESSION_CONTINUATION_INSPECT, async (raw: unknown) => {

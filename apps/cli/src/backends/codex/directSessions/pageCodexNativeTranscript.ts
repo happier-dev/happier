@@ -8,6 +8,7 @@ import { projectCodexNativeHistoryItem } from '../appServer/session/projectCodex
 import { projectCodexRolloutActions } from '../rollout/projectCodexRolloutActions';
 import { mapCodexProjectedEventsToDirectMessages } from './mapCodexRolloutLineToDirectMessages';
 import { measureDirectTranscriptItemBytes } from './codexDirectTranscriptProjection';
+import { readCodexRolloutItemDates } from './readCodexRolloutItemDates';
 import { lazySchema } from '@happier-dev/protocol';
 
 const TailSchema = lazySchema(() => z.object({ position: z.string().nullable(), anchor: z.string().nullable(), fingerprint: z.string().nullable() }));
@@ -44,13 +45,14 @@ function fingerprint(entry: Entry): string { return createHash('sha256').update(
 export async function pageCodexNativeTranscript(params: Readonly<{
   client: Pick<CodexAppServerClient, 'request'>;
   home: string;
+  sqliteHome: string | null;
   remoteSessionId: string;
   direction: 'older' | 'newer';
   cursor?: string;
   maxItems: number;
   maxBytes: number;
   tailOnly?: boolean;
-  hasPaginatedRollout?: boolean;
+  hasLocalRollout?: boolean;
 }>) {
   try {
     const decoded = decodeCodexNativeTranscriptCursor(params.cursor);
@@ -64,10 +66,10 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       threadId: params.remoteSessionId, sortDirection: params.tailOnly || params.direction === 'older' ? 'desc' : 'asc',
       limit: state.limit, ...(state.position ? { cursor: state.position } : {}),
     }));
-    // Codex can recreate an empty SQL projection from a surviving paginated
-    // rollout. That successful empty head does not establish complete history.
+    // Codex can recreate an empty SQL projection from a surviving rollout.
+    // That successful empty head does not establish complete history.
     // An exclusive forward frontier may legitimately be empty when caught up.
-    if (page.data.length === 0 && ((params.hasPaginatedRollout && (!decoded || params.tailOnly))
+    if (page.data.length === 0 && ((params.hasLocalRollout && (!decoded || params.tailOnly))
       || (params.direction === 'older' && state.tail.anchor !== null))) {
       throw new Error('Codex native history is empty but its source history cannot be confirmed');
     }
@@ -92,6 +94,7 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       // A previously partial live item may settle in place; emit its same stable ids again.
       if (params.direction === 'newer' && fingerprint(prior) !== state.fingerprint) { state.skip -= 1; state.offset = 0; }
     }
+    let indexedDates: Map<string, number> | undefined;
     const items: DirectTranscriptRawMessageV1[] = [];
     let bytes = 0;
     let index = state.skip;
@@ -103,13 +106,23 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       const messages = mapCodexProjectedEventsToDirectMessages({ projected,
         createdAtMs: entry.startedAtMs ?? entry.completedAtMs ?? 0,
         idForIndex: action => `codex:native:${params.remoteSessionId}:${key}:${action}` });
+      if (params.sqliteHome && messages.length > 0 && entry.startedAtMs === null && entry.completedAtMs === null) {
+        indexedDates ??= await readCodexRolloutItemDates(params.home, params.remoteSessionId, params.sqliteHome, page.data.slice(state.skip)
+          .filter(candidate => candidate.startedAtMs === null && candidate.completedAtMs === null)
+          .map(candidate => ({ turnId: candidate.turnId, itemId: candidate.item.id as string })));
+        const createdAtMs = indexedDates.get(key);
+        if (createdAtMs !== undefined) {
+          for (const message of messages) message.createdAtMs = createdAtMs;
+        }
+      }
       if (params.direction === 'older') messages.reverse();
       if (offset > messages.length) throw new Error('Codex native history changed its partial item');
       for (; offset < messages.length; offset += 1) {
         const item = messages[offset]!;
         const size = measureDirectTranscriptItemBytes(item);
-        if (items.length >= params.maxItems || bytes + size > params.maxBytes) {
-          if (items.length === 0) throw new Error('Codex native transcript item exceeds the requested byte budget');
+        // Match rollout stream paging: the byte budget bounds aggregation,
+        // not a valid indivisible record. Return a larger record on its own.
+        if (items.length > 0 && (items.length >= params.maxItems || bytes + size > params.maxBytes)) {
           const nextCursor = encode({ ...state, skip: index, offset, pendingId: key,
             anchor: index ? identity(page.data[index - 1]!) : null,
             fingerprint: index ? fingerprint(page.data[index - 1]!) : null });

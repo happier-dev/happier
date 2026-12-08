@@ -164,7 +164,10 @@ describe('Herdr terminal host creation', () => {
         const error = await adapterFor(api.socketPath).createOrAttachHost(launch).catch((failure: unknown) => failure);
         expect(error).toMatchObject({
           launchDisposition: 'stopped', cleanupIncomplete: true,
-          errors: [expect.objectContaining({ code: 'pane.get_failed' }), expect.objectContaining({ code: 'EACCES' })],
+          errors: expect.arrayContaining([
+            expect.objectContaining({ code: 'pane.get_failed' }),
+            expect.objectContaining({ code: 'EACCES' }),
+          ]),
         });
         expect([...api.panes]).toEqual([]);
         await expect(access(readSpecPath(api.requests))).resolves.toBeUndefined();
@@ -239,6 +242,37 @@ describe('Herdr terminal host creation', () => {
       } finally {
         await discardSpec(readSpecPath(api.requests));
       }
+    });
+  });
+});
+
+describe('Herdr terminal host liveness', () => {
+  it('reports foreground process identities of a live pane', async () => {
+    await withHerdrApi(async (api) => {
+      api.panes.add('managed');
+      const liveness = await adapterFor(api.socketPath).evaluateLiveness({
+        kind: 'herdr', sessionName: 'work', socketPath: api.socketPath,
+        terminalId: 'terminal_1', paneId: 'managed',
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared' },
+      });
+      expect(liveness).toMatchObject({
+        paneAlive: true,
+        panePid: 42,
+        paneForegroundProcesses: [{ pid: 101, argv: ['/bin/bash'] }, { pid: 202, argv: ['/managed/claude', '--session', 'x'] }],
+      });
+    }, {
+      response: (method) => {
+        if (method !== 'pane.process_info') return undefined;
+        return {
+          process_info: {
+            shell_pid: 42,
+            foreground_processes: [
+              { pid: 101, argv: ['/bin/bash'] },
+              { pid: 202, argv: ['/managed/claude', '--session', 'x'] },
+            ],
+          },
+        };
+      },
     });
   });
 });

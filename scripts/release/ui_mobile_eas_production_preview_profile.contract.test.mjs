@@ -95,3 +95,21 @@ test('Android release profiles materialize a Gradle daemon heap above the Expo t
     'the app config must materialize the heap override into generated android/gradle.properties',
   );
 });
+
+test('apps/ui/eas.json has no duplicate keys that would silently drop build settings', () => {
+  const raw = fs.readFileSync(path.join(repoRoot, 'apps', 'ui', 'eas.json'), 'utf8');
+  // JSON.parse keeps the last duplicate; scan each object's own keys instead.
+  const duplicates = [];
+  const stack = [];
+  for (const match of raw.matchAll(/[{}]|"((?:[^"\\]|\\.)*)"\s*:/g)) {
+    if (match[0] === '{') stack.push(new Set());
+    else if (match[0] === '}') stack.pop();
+    else if (stack.length) {
+      const keys = stack[stack.length - 1];
+      if (keys.has(match[1])) duplicates.push(match[1]);
+      keys.add(match[1]);
+    }
+  }
+  assert.deepEqual(duplicates, []);
+  assert.equal(JSON.parse(raw).build.production.android.resourceClass, 'large');
+});

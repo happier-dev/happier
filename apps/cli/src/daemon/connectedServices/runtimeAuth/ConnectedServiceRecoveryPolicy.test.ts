@@ -89,6 +89,42 @@ describe('ConnectedServiceRecoveryPolicy', () => {
     });
   });
 
+  it('retries the same account for a rate limit whose evidence does not establish account scope', () => {
+    // A bare 429 or a shared/workspace throttle does not prove the selected member is the limiter;
+    // switching would burn pool members without escaping it (sol S1 F3). Only an account-scoped
+    // rate limit is a member-local limiter.
+    const selection = {
+      kind: 'group' as const,
+      serviceId: 'openai-codex',
+      groupId: 'main',
+      activeProfileId: 'primary',
+    };
+    for (const quotaScope of [undefined, 'unknown', 'provider', 'workspace'] as const) {
+      const issue = {
+        kind: 'rate_limit' as const,
+        ...baseIssue,
+        limitCategory: 'rate_limit' as const,
+        ...(quotaScope ? { quotaScope } : {}),
+      };
+      expect(isTemporaryRetryOwnedConnectedServiceRuntimeFailure(issue)).toBe(true);
+      expect(decideConnectedServiceRecovery({ actor: 'automatic', issue, selection })).toMatchObject({
+        action: 'temporary_retry',
+        profileId: 'primary',
+      });
+    }
+    const accountIssue = {
+      kind: 'rate_limit' as const,
+      ...baseIssue,
+      limitCategory: 'rate_limit' as const,
+      quotaScope: 'account' as const,
+    };
+    expect(isTemporaryRetryOwnedConnectedServiceRuntimeFailure(accountIssue)).toBe(false);
+    expect(decideConnectedServiceRecovery({ actor: 'automatic', issue: accountIssue, selection })).toMatchObject({
+      action: 'switch_account',
+      reason: 'rate_limit',
+    });
+  });
+
   it('delegates account-scoped capacity failures to group switching', () => {
     expect(decideConnectedServiceRecovery({
       actor: 'automatic',

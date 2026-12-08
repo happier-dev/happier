@@ -693,3 +693,117 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
     }
   });
 });
+
+
+describe('ClaudeSdkAgentBackend prompt settlement', () => {
+  beforeEach(() => {
+    queryMock.mockReset();
+    ensureJavaScriptRuntimeExecutableMock.mockReset();
+    ensureJavaScriptRuntimeExecutableMock.mockResolvedValue('/managed/js-runtime');
+  });
+
+  async function startBackend() {
+    const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
+    const backend = new ClaudeSdkAgentBackend({
+      cwd: '/tmp',
+      modelId: 'default',
+      permissionHandler: noToolsPermissionHandler(),
+    });
+    const outputs: string[] = [];
+    backend.onMessage((message: any) => {
+      if (message?.type === 'model-output') outputs.push(String(message.fullText ?? ''));
+    });
+    const { sessionId } = await backend.startSession();
+    return { backend, sessionId, outputs };
+  }
+
+  function settles(promise: Promise<void>): () => boolean {
+    let settled = false;
+    promise.then(() => { settled = true; }, () => { settled = true; });
+    return () => settled;
+  }
+
+  async function flush() {
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it('settles a follow-up prompt whose own result reports fewer model turns than an earlier prompt', async () => {
+    // Claude's `num_turns` counts model round trips for ONE prompt; it restarts for every prompt.
+    // A tool-heavy first prompt followed by a one-shot follow-up (the bounded-run JSON repair, or a
+    // send into a long-lived run) must still settle on its own attributed result.
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<any> }) => {
+      const input = params.prompt[Symbol.asyncIterator]();
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: 'sess_turns' };
+          const first = await input.next();
+          yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'first answer' }] } };
+          yield { type: 'result', subtype: 'success', num_turns: 8, session_id: 'sess_turns', is_error: false,
+            user_message_uuids: [first.value.uuid], queued_turn_count: 0 };
+          const second = await input.next();
+          yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '{"summary":"ok"}' }] } };
+          yield { type: 'result', subtype: 'success', num_turns: 1, session_id: 'sess_turns', is_error: false,
+            user_message_uuids: [second.value.uuid], queued_turn_count: 0 };
+          // Stay open like the real subprocess until the backend closes its input.
+          await input.next();
+        },
+        interrupt: vi.fn(async () => {}),
+      };
+    });
+
+    const { backend, sessionId } = await startBackend();
+    try {
+      await backend.sendPrompt(sessionId, 'do the work');
+      await backend.waitForResponseComplete();
+      await backend.sendPrompt(sessionId, 'return the final JSON');
+      const followUpSettled = settles(backend.waitForResponseComplete());
+      await flush();
+      expect(followUpSettled()).toBe(true);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it('answers with the turn Claude runs after its background agents report, not the turn that launched them', async () => {
+    const release = { agentDone: createDeferred<void>() };
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<any> }) => {
+      const input = params.prompt[Symbol.asyncIterator]();
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: 'sess_agents' };
+          const prompt = await input.next();
+          yield { type: 'system', subtype: 'task_started', task_id: 'agent_1', task_type: 'local_agent',
+            is_backgrounded: true, session_id: 'sess_agents' };
+          yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Waiting on the discovery agent.' }] } };
+          yield { type: 'result', subtype: 'success', num_turns: 3, session_id: 'sess_agents', is_error: false,
+            user_message_uuids: [prompt.value.uuid], queued_turn_count: 0 };
+          await release.agentDone.promise;
+          yield { type: 'system', subtype: 'task_notification', task_id: 'agent_1', status: 'completed', session_id: 'sess_agents' };
+          yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '{"summary":"final"}' }] } };
+          // Claude's own notification turn answers its internal notification, never our prompt.
+          yield { type: 'result', subtype: 'success', num_turns: 1, session_id: 'sess_agents', is_error: false,
+            user_message_uuids: ['claude-notification-uuid'], queued_turn_count: 0 };
+          // Stay open like the real subprocess until the backend closes its input.
+          await input.next();
+        },
+        interrupt: vi.fn(async () => {}),
+      };
+    });
+
+    const { backend, sessionId, outputs } = await startBackend();
+    try {
+      await backend.sendPrompt(sessionId, 'delegate with background agents');
+      const settled = settles(backend.waitForResponseComplete());
+      await flush();
+      expect(settled()).toBe(false);
+
+      release.agentDone.resolve();
+      await flush();
+      expect(settled()).toBe(true);
+      expect(outputs.at(-1)).toContain('{"summary":"final"}');
+    } finally {
+      release.agentDone.resolve();
+      await backend.dispose();
+    }
+  });
+});

@@ -27,6 +27,25 @@ describe('sessionMetadata terminal metadata', () => {
     expect(metadata.terminal.mode).toBe(mode);
   });
 
+  it('round-trips agent-manager hosting through the released UI reader', () => {
+    const metadata = {
+      path: '/repo', host: 'machine', name: 'original',
+      terminal: {
+        mode: 'agent_manager' as const, requested: 'agent_manager' as const,
+        agentManager: { sessionName: 'am_1a2b3c4d', socketPath: '/tmp/tmux-501/agentmgr', terminalId: '1a2b3c4d', paneId: '@7' },
+      },
+      providerExtension: { retained: true },
+    };
+    const wire = protocol.projectSessionMetadataForWire(metadata);
+    expect(wire).toMatchObject({ terminal: {
+      mode: 'plain', hostKind: 'agent_manager', requested: 'plain', requestedHostKind: 'agent_manager',
+    } });
+    if (!wire || typeof wire !== 'object' || !('terminal' in wire)) throw new Error('Missing terminal projection');
+    const oldTerminal = ReleasedUiTerminalSchema.parse(wire.terminal);
+    const hydrated = protocol.normalizeSessionMetadataForRead({ ...metadata, name: 'renamed', terminal: oldTerminal });
+    expect(hydrated).toEqual({ ...metadata, name: 'renamed' });
+  });
+
   it('does not retain a wire selector when a canonical terminal changes hosts', () => {
     const hydrated = protocol.normalizeSessionMetadataForRead({ terminal: {
       mode: 'plain', hostKind: 'herdr', requested: 'plain', requestedHostKind: 'herdr',
@@ -68,6 +87,34 @@ describe('sessionMetadata terminal metadata', () => {
     })).toMatchObject({
       mode: 'herdr',
       herdr: { terminalId: 'term_123' },
+    });
+  });
+  it.each(['herdr_core', 'plain'] as const)('round-trips %s hosting with a herdr-core preference through the released UI reader', (mode) => {
+    const metadata = {
+      path: '/repo', host: 'machine', name: 'original',
+      terminal: {
+        mode, requested: 'herdr_core' as const,
+        ...(mode === 'herdr_core' ? {
+          herdrCore: { sessionName: 'default', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
+        } : { fallbackReason: 'runtime_has_no_terminal' }),
+      },
+    };
+    const wire = protocol.projectSessionMetadataForWire(metadata);
+    expect(wire).toMatchObject({ terminal: { mode: 'plain', requested: 'plain', requestedHostKind: 'herdr_core' } });
+    if (!wire || typeof wire !== 'object' || !('terminal' in wire)) throw new Error('Missing terminal projection');
+    const oldTerminal = ReleasedUiTerminalSchema.parse(wire.terminal);
+    expect(oldTerminal.mode).toBe('plain');
+    const hydrated = protocol.normalizeSessionMetadataForRead({ ...metadata, name: 'renamed', terminal: oldTerminal });
+    expect(hydrated).toEqual({ ...metadata, name: 'renamed' });
+    expect(protocol.projectSessionMetadataForWire(hydrated)).toEqual({ ...wire, name: 'renamed' });
+  });
+  it('keeps the Herdr TUI and herdr-core wire selectors distinct', () => {
+    expect(protocol.SessionTerminalMetadataSchema.parse({
+      mode: 'plain', hostKind: 'herdr_core', requested: 'plain', requestedHostKind: 'herdr',
+      herdrCore: { sessionName: 'default', socketPath: '/tmp/hc.sock', terminalId: 't7' },
+    })).toEqual({
+      mode: 'herdr_core', requested: 'herdr',
+      herdrCore: { sessionName: 'default', socketPath: '/tmp/hc.sock', terminalId: 't7' },
     });
   });
   it('parses tmux terminal metadata and preserves unknown fields', () => {

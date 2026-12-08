@@ -9,7 +9,7 @@ import { createAndroidAabFixture } from './android-elf.mjs';
 const submit = fileURLToPath(new URL('../submit.mjs', import.meta.url));
 
 export function createExpoSubmitFixture(t, { cloud = false, sourceMismatch = false, versionMismatch = false, commitFailure = false, dryRun = false, wrongTrack = false, misaligned = false, nonproduction = false, latest = false, pendingLatest = false, environment, platform = 'android', submitFailure = false } = {}) {
-  const selectedEnvironment = environment ?? (nonproduction ? 'preview' : 'production');
+  const selectedEnvironment = environment ?? (nonproduction ? 'dev' : 'production');
   const dir = mkdtempSync(path.join(tmpdir(), 'play-submit-flow-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bundlePath = path.join(dir, 'notes.json');
@@ -53,9 +53,11 @@ export function createExpoSubmitFixture(t, { cloud = false, sourceMismatch = fal
     import {appendFileSync,readFileSync} from 'node:fs';
     register(${JSON.stringify(pathToFileURL(loaderPath).href)},import.meta.url);
     globalThis.fetch=async (url,init={})=>{
-      appendFileSync(${JSON.stringify(marker)},JSON.stringify({kind:'http',url,method:init.method,body:url.includes('oauth2')?undefined:init.body})+'\\n');
+      const body = init.body instanceof Blob ? (Buffer.from(await init.body.arrayBuffer()).equals(readFileSync(${JSON.stringify(aabPath)})) ? 'verified-aab' : 'wrong-aab') : init.body;
+      appendFileSync(${JSON.stringify(marker)},JSON.stringify({kind:'http',url,method:init.method,body:url.includes('oauth2')?undefined:body})+'\\n');
       if(url==='https://fixture.example/build.aab') return new Response(readFileSync(${JSON.stringify(aabPath)}));
       if(url.includes('oauth2')) return Response.json({access_token:'fixture'});
+      if(url.includes('/bundles?uploadType=media')) return Response.json({versionCode:4242});
       if(url.endsWith('/edits')) return Response.json({id:'edit-1'});
       if(url.endsWith(':commit')) return ${commitFailure ? 'new Response(null,{status:403})' : "Response.json({id:'edit-1'})"};
       if(init.method==='PUT') return Response.json(JSON.parse(init.body));

@@ -56,6 +56,14 @@ describe('voiceSettings', () => {
     expect(agent?.transcript?.epoch).toBe(0);
   });
 
+  it('defaults older Local voice settings to send and preserves the composer choice', () => {
+    const legacy = voiceSettingsParse({ adapters: { local_conversation: { conversationMode: 'direct_session' } } });
+    expect(legacy.adapters.local_conversation.transcriptDelivery).toBe('send');
+
+    const optedIn = voiceSettingsParse({ adapters: { local_conversation: { transcriptDelivery: 'composer' } } });
+    expect(optedIn.adapters.local_conversation.transcriptDelivery).toBe('composer');
+  });
+
   it('defaults include hands-free endpointing settings for local voice', () => {
     const localConversation = (voiceSettingsDefaults as any).adapters?.local_conversation;
     expect(localConversation?.handsFree?.endpointing?.silenceMs).toBe(5000);

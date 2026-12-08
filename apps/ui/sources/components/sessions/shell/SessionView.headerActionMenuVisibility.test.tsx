@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { pressTestInstance, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
 import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { primeServerFeaturesForTests } from '@/hooks/server/serverFeaturesTestUtils';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -454,6 +456,8 @@ describe('SessionView header action menu visibility', () => {
   afterEach(() => {
     vi.useRealTimers();
     standardCleanup();
+    resetServerFeaturesClientForTests();
+    vi.unstubAllGlobals();
     sessionState.session = {
       id: 's1',
       metadata: null,
@@ -1036,11 +1040,11 @@ describe('SessionView header action menu visibility', () => {
   it.each(['rail', 'cockpit', 'classic'] as const)('keeps the terminal header shortcut only without another navigation surface (%s)', async (surface) => {
     responsiveState.deviceType = surface === 'rail' ? 'tablet' : 'phone';
     multiPaneSettingState.enabled = true;
-    executionRunsFeatureState.enabled = true;
+    const serverId = await primeServerFeaturesForTests('https://server-1', { terminalEmbeddedPtyEnabled: true });
     if (surface === 'cockpit') {
       cockpitRegistrationState.registration = { sessionId: 's1', terminalTabAvailable: true, switchSurface: vi.fn() };
     }
-    const screen = await renderSessionView();
+    const screen = await renderSessionView(serverId);
     expect(Boolean(findPressableByAccessibilityLabel(screen, 'settings.terminal'))).toBe(surface === 'classic');
   });
 

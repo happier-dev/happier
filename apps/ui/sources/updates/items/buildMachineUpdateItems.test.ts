@@ -175,6 +175,18 @@ describe('another machine — Happier CLI row (K5)', () => {
         });
         expect(item).toMatchObject({ state: 'failed', failure: { kind: 'message', message: 'Restoring the old daemon failed.' }, action: { kind: 'run', verb: 'retry' } });
     });
+
+    it('shows a completed installation awaiting restart instead of offering to install it again', () => {
+        const item = buildRemoteCliUpdateItem({
+            machineId: 'm2', title: 'Happier CLI', online: true, platform: 'linux', happyCliVersion: k5.currentVersion,
+            facts: { ...k5, restartRequiredVersion: '0.2.10', lastUpdate: { targetVersion: '0.2.10', outcome: 'succeeded', at: 5, message: null } },
+            remoteUpdateAdvertised: true, task: IDLE_TASK,
+        });
+        expect(item).toMatchObject({
+            state: 'ready', currentVersion: '0.2.9', latestVersion: '0.2.11', restartRequiredVersion: '0.2.10', action: { kind: 'none' },
+        });
+        expect(buildUpdatesSummary([item], new Map([[item.id, 'pendingRemote']]))).toMatchObject({ phase: 'ready', actionableCount: 0 });
+    });
 });
 
 describe('agent CLI rows (K6)', () => {

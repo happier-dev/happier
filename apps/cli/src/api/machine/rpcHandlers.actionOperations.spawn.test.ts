@@ -40,15 +40,15 @@ function createSpawnBoundary() {
 describe('tracked spawn admission and early receipt', () => {
   it.each(['nonce-shared', ' nonce-shared '])('shares prompt acceptance for normalized nonce %j while final custody remains pending', async (spawnNonce) => {
     const boundary = createSpawnBoundary();
-    const request = { spawnNonce, directory: '~/repo', modelId: '   ' };
+    const request = { spawnNonce, directory: '~/repo ', modelId: '   ' };
     const expected = { type: 'success', spawnNonce: 'nonce-shared', sessionIdStatus: 'pending' };
     try {
       expect(await boundary.invoke(request)).toEqual(expected);
       let joined: unknown;
-      void boundary.invoke({ spawnNonce: 'nonce-shared', directory: join(homedir(), 'repo') }).then(value => { joined = value; });
+      void boundary.invoke({ spawnNonce: 'nonce-shared', directory: join(homedir(), 'repo ') }).then(value => { joined = value; });
       await vi.waitFor(() => expect(joined).toEqual(expected));
       expect(boundary.spawnSession).toHaveBeenCalledTimes(1);
-      expect(boundary.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ spawnNonce, directory: join(homedir(), 'repo'), modelId: undefined }));
+      expect(boundary.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ spawnNonce, directory: join(homedir(), 'repo '), modelId: undefined }));
       expect(await boundary.list()).toMatchObject({ items: [{ actionId: 'session.spawn_new', state: 'running' }] });
     } finally {
       boundary.release();

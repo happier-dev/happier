@@ -102,6 +102,7 @@ import {
     createLocalAgentNativeResumeRecordStore,
     isAgentNativeResumeIdentityMismatchError,
     prepareAgentNativeReturnStrictResume,
+    resolveFailedResumeNoticeAction,
 } from '@/session/agentTransition/agentNativeReturn';
 import { getProjectPath } from './utils/path';
 import { resolveClaudeConfigDirOverride } from './utils/resolveClaudeConfigDirOverride';
@@ -160,6 +161,8 @@ import {
     recordClaudeRateLimitQuotaEvidence,
     surfaceClaudeRuntimeAuthFailure,
     surfaceClaudeRateLimitRuntimeIssue,
+    captureClaudeRuntimeAuthRequestIdentity,
+    observeClaudeRuntimeAuthTranscript,
 } from './connectedServices/surfaceClaudeRuntimeIssues';
 import type { NormalizedProviderUsageLimitDetailsV1 } from './connectedServices/mapClaudeRateLimitEventToUsageDetails';
 import { surfacePrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/surfacePrimarySessionRuntimeIssue';
@@ -734,6 +737,7 @@ export async function claudeRemoteLauncher(
     // source, goal_status-only (workflow activity rides the richer SDK `onMessage` stream instead).
     const goalStatusTranscriptTail = createClaudeGoalStatusTranscriptTail({
         onGoalStatusValue: (value) => goalWorkStateSource.observeTranscriptMessage(value),
+        onRawTranscriptValue: (value) => observeClaudeRuntimeAuthTranscript(session, value),
         logPrefix: '[remote]',
     });
     const maybeStartAgentSdkGoalStatusTail = (transcriptPath: string | null | undefined): void => {
@@ -1327,10 +1331,9 @@ export async function claudeRemoteLauncher(
         };
         const surfaceRemoteRateLimitRuntimeIssue = async (
             details: NormalizedProviderUsageLimitDetailsV1,
-            observedWindows?: readonly NormalizedProviderUsageLimitDetailsV1[],
         ): Promise<void> => {
             recordPrimaryProviderUnavailableForPromptDelivery(details);
-            await surfaceClaudeRateLimitRuntimeIssue(session, details, '[remote]', { observedWindows });
+            await surfaceClaudeRateLimitRuntimeIssue(session, details, '[remote]');
         };
         const recordRemoteQuotaEvidence = async (windows: readonly NormalizedProviderUsageLimitDetailsV1[]): Promise<void> => {
             await recordClaudeRateLimitQuotaEvidence(session, windows, '[remote]');
@@ -1592,7 +1595,8 @@ export async function claudeRemoteLauncher(
                     await replaySeedRetirement.drain();
                     const resolution = await resolveClaudeQueuedPromptForDispatch({
                         sessionClient: session.client,
-                        batch: { message: batch.message, mode: batch.mode },
+                        sessionDirectory: session.path,
+                        batch,
                         didBootstrap: didReplaySeedBootstrap,
                     });
                     didReplaySeedBootstrap = resolution.didBootstrap;
@@ -1733,6 +1737,7 @@ export async function claudeRemoteLauncher(
                         if (updated) await apply(updated);
                     },
                     canCallTool: permissionHandler.handleToolCall,
+                    onBeforeProviderPrompt: () => captureClaudeRuntimeAuthRequestIdentity(session),
                     isAborted: (toolCallId: string) => {
                         return permissionHandler.isAborted(toolCallId);
                     },
@@ -1757,7 +1762,7 @@ export async function claudeRemoteLauncher(
                             unifiedTerminalLaunchOptionsHash = p.mode.claudeUnifiedTerminalEnabled === true
                                 ? hashClaudeUnifiedTerminalLaunchOptionsForQueue(p.mode)
                                 : null;
-                            permissionHandler.handleModeChange(p.mode.permissionMode);
+                            permissionHandler.admitPromptPermissionMode(p.mode.permissionMode);
                             const providerMessage = await resolveQueuedPromptForProvider(p);
                             if (p.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(p.mode)) {
                                 await beginPromptTurn();
@@ -1799,7 +1804,7 @@ export async function claudeRemoteLauncher(
                         const nextMode = msg.mode;
                         mode = nextMode;
                         unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
-                        permissionHandler.handleModeChange(nextMode.permissionMode);
+                        permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
                         const providerMessage = await resolveQueuedPromptForProvider(msg);
                         if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
                             await beginPromptTurn();
@@ -1886,14 +1891,15 @@ export async function claudeRemoteLauncher(
                         value: unknown,
                         observation: ClaudeWorkflowActivityObservationContext,
                     ) => {
+                        observeClaudeRuntimeAuthTranscript(session, value, observation);
                         goalWorkStateSource.observeTranscriptMessage(value);
                         // Claude workflow ACTIVITY rides the SAME raw transcript channel as the goal
                         // source (workflow task_started/task_progress/task_completed rows).
                         workflowActivitySource?.observeTranscriptMessage(value, observation);
                     },
                     onWorkStateSnapshot: publishWorkStateSnapshot,
-                    onRateLimitEvent: async (details: NormalizedProviderUsageLimitDetailsV1, observedWindows: readonly NormalizedProviderUsageLimitDetailsV1[]) => {
-                        await surfaceRemoteRateLimitRuntimeIssue(details, observedWindows);
+                    onRateLimitEvent: async (details: NormalizedProviderUsageLimitDetailsV1) => {
+                        await surfaceRemoteRateLimitRuntimeIssue(details);
                     },
                     onQuotaEvidence: async (windows: readonly NormalizedProviderUsageLimitDetailsV1[]) => {
                         await recordRemoteQuotaEvidence(windows);
@@ -1986,6 +1992,9 @@ export async function claudeRemoteLauncher(
                         acceptedPrompt: Parameters<NonNullable<ClaudeUnifiedTerminalSessionOptions['onTerminalPromptInjected']>>[0],
                     ) => {
                         await unifiedBinding.sessionOptions.onTerminalPromptInjected?.(acceptedPrompt);
+                    },
+                    onHostPromptSubmitted: (uuid: string) => {
+                        session.client.recordClaudeJsonlMessageConsumed?.({ type: 'user', uuid });
                     },
                     onPromptAcceptedByProvider: ({ userMessageLocalIds, appliedModelId }: {
                         maxUserMessageSeq: number | null;
@@ -2351,6 +2360,7 @@ export async function claudeRemoteLauncher(
                     session.client.sendSessionEvent({
                         type: 'message',
                         message: formatErrorForUi(e, { maxChars: 12_000 }),
+                        ...resolveFailedResumeNoticeAction(e),
                     });
                     // A requested resume whose transcript is unavailable cannot consume another
                     // queued prompt safely. Stop this runner and keep the provider identity intact

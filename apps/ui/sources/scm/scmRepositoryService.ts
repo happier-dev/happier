@@ -17,6 +17,8 @@ import {
     EMPTY_SCM_CAPABILITIES,
     mapProtocolSnapshotToUiSnapshot,
     mergeScmCapabilities,
+    readScmSnapshotChangedFileCount,
+    scmSnapshotEntriesAreComplete,
 } from '@/scm/core/snapshotMappers';
 import { resolveCanonicalScmProjectKey } from '@/scm/core/resolveCanonicalScmProjectKey';
 
@@ -37,7 +39,7 @@ type RepoSnapshotRequestContext = Readonly<{
 }>;
 
 function splitNormalizedPathSegments(path: string): readonly string[] {
-    const normalized = normalizeFileSystemPath(path);
+    const normalized = normalizeFileSystemPath(path, { preserveLiteralCharacters: true });
     if (!normalized) return [];
     return normalized.split('/').filter(Boolean);
 }
@@ -171,8 +173,15 @@ function normalizeScmSnapshotResponseOrThrow(input: {
 }
 
 export function snapshotToScmStatus(snapshot: UiScmWorkingSnapshot): ScmStatus {
-    const modifiedCount = snapshot.entries.filter((entry) => entry.kind !== 'untracked').length;
-    const untrackedCount = snapshot.entries.filter((entry) => entry.kind === 'untracked').length;
+    // A truncated entry list undercounts; the daemon's full-set totals stay truthful.
+    const entriesAreComplete = scmSnapshotEntriesAreComplete(snapshot);
+    const changedFileCount = readScmSnapshotChangedFileCount(snapshot);
+    const untrackedCount = entriesAreComplete
+        ? snapshot.entries.filter((entry) => entry.kind === 'untracked').length
+        : snapshot.totals.untrackedFiles;
+    const modifiedCount = entriesAreComplete
+        ? snapshot.entries.filter((entry) => entry.kind !== 'untracked').length
+        : Math.max(0, changedFileCount - untrackedCount);
     const includedCount = snapshot.totals.includedFiles;
     const includedLinesAdded = snapshot.totals.includedAdded;
     const includedLinesRemoved = snapshot.totals.includedRemoved;
@@ -183,7 +192,7 @@ export function snapshotToScmStatus(snapshot: UiScmWorkingSnapshot): ScmStatus {
 
     return {
         branch: snapshot.branch.head,
-        isDirty: snapshot.entries.length > 0,
+        isDirty: changedFileCount > 0,
         modifiedCount,
         untrackedCount,
         includedCount,
@@ -326,7 +335,7 @@ export class ScmRepositoryService {
         resolvedPath: string;
         repoIdentityKey: string;
     }>): string | null {
-        const normalizedResolvedPath = normalizeFileSystemPath(input.resolvedPath);
+        const normalizedResolvedPath = normalizeFileSystemPath(input.resolvedPath, { preserveLiteralCharacters: true });
         if (!normalizedResolvedPath) {
             return null;
         }
@@ -354,7 +363,7 @@ export class ScmRepositoryService {
                 continue;
             }
 
-            const normalizedRootPath = normalizeFileSystemPath(candidateSnapshot.repo.rootPath);
+            const normalizedRootPath = normalizeFileSystemPath(candidateSnapshot.repo.rootPath, { preserveLiteralCharacters: true });
             if (!normalizedRootPath) {
                 continue;
             }
@@ -383,8 +392,8 @@ export class ScmRepositoryService {
     }
 
     private isSameOrNestedPath(path: string, candidateAncestor: string): boolean {
-        const normalizedPath = normalizeFileSystemPath(path);
-        const normalizedAncestor = normalizeFileSystemPath(candidateAncestor);
+        const normalizedPath = normalizeFileSystemPath(path, { preserveLiteralCharacters: true });
+        const normalizedAncestor = normalizeFileSystemPath(candidateAncestor, { preserveLiteralCharacters: true });
         if (!normalizedPath || !normalizedAncestor) return false;
         if (normalizedPath === normalizedAncestor) return true;
         if (normalizedAncestor === '/') return normalizedPath.startsWith('/');
@@ -427,7 +436,7 @@ export class ScmRepositoryService {
         if (!snapshot?.repo.isRepo) {
             return false;
         }
-        const repoRoot = normalizeFileSystemPath(snapshot.repo.rootPath);
+        const repoRoot = snapshot.repo.rootPath;
         if (!repoRoot) {
             return false;
         }

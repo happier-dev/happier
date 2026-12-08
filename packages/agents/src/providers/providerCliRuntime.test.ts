@@ -33,24 +33,8 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
             x64: 'codex-package-x86_64-pc-windows-msvc.tar.gz',
           },
         },
-        archiveExtractionLimits: {
-          maxFileBytes: 384 * 1024 * 1024,
-          maxExpandedBytes: 512 * 1024 * 1024,
-        },
       },
     });
-
-    const managedInstall = getProviderCliRuntimeSpec('codex').managedInstall;
-    expect(managedInstall?.kind).toBe('github_release_binary');
-    if (managedInstall?.kind !== 'github_release_binary') return;
-    const archiveExtractionLimits = managedInstall.archiveExtractionLimits;
-    expect(archiveExtractionLimits).toBeDefined();
-    if (!archiveExtractionLimits) return;
-
-    // Digest-verified rust-v0.163.0 Windows x64 package: SHA-256
-    // 901028b285614a9974f431f9d9f6534b3e5ed8d62eba4ba64f4762c00f040522.
-    expect(archiveExtractionLimits.maxFileBytes).toBeGreaterThanOrEqual(341_270_320);
-    expect(archiveExtractionLimits.maxExpandedBytes).toBeGreaterThanOrEqual(465_689_987);
   });
 
   it('declares managed package sources for package-backed CLIs', () => {
@@ -59,9 +43,9 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
       alternativeBinaryNames: ['opencode2'],
       managedInstall: {
         kind: 'managed_package',
-        packageName: 'opencode-ai',
+        packageName: '@opencode/cli',
         binaryName: 'opencode',
-        packageBinarySetup: { kind: 'opencode_platform_binary' },
+        allowBuild: true,
       },
     });
     expect(getProviderCliRuntimeSpec('gemini')).toMatchObject({
@@ -109,7 +93,7 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
 
   it('keeps provider-specific setup guide links on the runtime catalog when they differ from general docs', () => {
     expect(getProviderCliRuntimeSpec('claude').installGuideUrl).toBe('https://code.claude.com/docs/en/setup');
-    expect(getProviderCliRuntimeSpec('opencode').installGuideUrl).toBe('https://opencode.ai/docs');
+    expect(getProviderCliRuntimeSpec('opencode').installGuideUrl).toBe('https://dev.opencode.ai/v2/docs/');
     expect(getProviderCliRuntimeSpec('kimi').installGuideUrl).toContain('moonshotai.github.io/kimi-code');
     expect(getProviderCliRuntimeSpec('qwen').installGuideUrl).toBe('https://qwenlm.github.io/qwen-code-docs/');
     expect(getProviderCliRuntimeSpec('pi').installGuideUrl).toBe('https://github.com/badlogic/pi-mono');
@@ -276,9 +260,9 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
     expect(getProviderCliRuntimeSpec('opencode')).toMatchObject({
       managedInstall: {
         kind: 'managed_package',
-        packageName: 'opencode-ai',
+        packageName: '@opencode/cli',
         binaryName: 'opencode',
-        packageBinarySetup: { kind: 'opencode_platform_binary' },
+        allowBuild: true,
       },
       manualInstallKind: 'command',
       manualInstallRecipes: null,
@@ -307,7 +291,7 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
     });
     expect(resolveProviderCliLatestVersionSource(getProviderCliRuntimeSpec('opencode'))).toEqual({
       kind: 'npm',
-      packageName: 'opencode-ai',
+      packageName: '@opencode/cli',
     });
     expect(resolveProviderCliLatestVersionSource(getProviderCliRuntimeSpec('claude'))).toEqual({
       kind: 'npm',

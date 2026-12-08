@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
+
 import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 
@@ -10,6 +12,7 @@ describe('resolveSpawnChildEnvironment (mcp selection)', () => {
       mcpSelection: {
         v: 1,
         managedServersEnabled: false,
+        happierToolsEnabled: false,
         forceIncludeServerIds: ['server-a'],
         forceExcludeServerIds: ['server-b'],
       },
@@ -87,9 +90,7 @@ describe('resolveSpawnChildEnvironment (mcp selection)', () => {
   });
 
   it('exports the requested session directory for runner metadata seeding', async () => {
-    const options: SpawnSessionOptions = {
-      directory: '/tmp/requested-session-directory',
-    } as any;
+    const options: SpawnSessionOptions = { directory: '/tmp/requested-session-directory\\local ' };
 
     const result = await resolveSpawnChildEnvironment({
       options,
@@ -105,7 +106,7 @@ describe('resolveSpawnChildEnvironment (mcp selection)', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    expect(result.extraEnvForChild.HAPPIER_SESSION_REQUESTED_DIRECTORY).toBe('/tmp/requested-session-directory');
-    expect(result.extraEnvForChild.HAPPIER_SESSION_MACHINE_WORKSPACE_PATH).toBe('/tmp/requested-session-directory');
+    expect(result.extraEnvForChild.HAPPIER_SESSION_MACHINE_WORKSPACE_PATH).toBe(options.directory);
+    expect(resolveRequestedSessionDirectory({ env: result.extraEnvForChild })).toBe(options.directory);
   });
 });

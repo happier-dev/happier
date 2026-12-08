@@ -6,7 +6,6 @@
 import { logger } from '@/ui/logger';
 import { readDaemonState, reclaimDeadDaemonPublication } from '@/persistence';
 import { Metadata } from '@/api/types';
-import { projectPath } from '@/projectPath';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { configuration } from '@/configuration';
 import { inspectDaemonPublicationPresence, probeDaemonAuthenticatedControl, type DaemonPublicationPresenceInspection } from './controlLiveness';
@@ -61,6 +60,7 @@ import {
   type SessionRunnerRuntimeStateV1,
   type SessionRunnerStatusGetRequestV1,
   type SpawnSessionNonceResolution,
+  type StopSessionRequestSource,
 } from '@happier-dev/protocol';
 import {
   StopSessionResultSchema,
@@ -578,6 +578,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
     ...(body.turnId ? { turnId: body.turnId } : {}),
     ...(body.requestedAction ? { requestedAction: body.requestedAction } : {}),
     ...(body.activeTurnId !== undefined ? { activeTurnId: body.activeTurnId } : {}),
+    ...(body.providerIdentity ? { providerIdentity: body.providerIdentity } : {}),
   }, options);
   if (
     response
@@ -837,9 +838,10 @@ export async function listDaemonSessions(): Promise<any[]> {
 
 export async function stopDaemonSession(
   sessionId: string,
-  options: DaemonControlRequestOptions = {},
+  options: DaemonControlRequestOptions & { source?: StopSessionRequestSource } = {},
 ): Promise<StopSessionResult> {
-  const result = await daemonPost('/stop-session', { sessionId }, options);
+  const { source, ...requestOptions } = options;
+  const result = await daemonPost('/stop-session', { sessionId, ...(source ? { source } : {}) }, requestOptions);
   return StopSessionResultSchema.parse(result);
 }
 
@@ -1031,7 +1033,7 @@ export async function isDaemonRunningCurrentlyInstalledHappyVersion(params: Read
   try {
     const currentCliVersion = resolveComparableCliVersion({
       fallbackVersion: configuration.currentCliVersion,
-      projectRootPath: projectPath(),
+
       readFileSyncImpl: readFileSync,
     });
     

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const workflow = (name) => YAML.parse(readFileSync(resolve(root, `.github/workflows/${name}.yml`), 'utf8'));
@@ -21,7 +22,7 @@ function prerequisites(jobs, name, seen = new Set()) {
 test('native preparation overlaps immutable component verification while credential-bearing consumers retain admission', () => {
   for (const [name, preparationJobs, publicationJobs, gate, sourceGate] of [
     ['nightly-dev', ['prepare_ui_mobile', 'prepare_ui_desktop'], ['ui_mobile', 'ui_desktop'], 'release_verify', 'verify_source_ci'],
-    ['release', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'release_admission'],
+    ['release-channel', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'plan'],
   ]) {
     const { jobs } = workflow(name);
     for (const job of preparationJobs) {
@@ -30,30 +31,38 @@ test('native preparation overlaps immutable component verification while credent
       const dependencies = prerequisites(jobs, job);
       assert.ok(dependencies.has(sourceGate), `${name}/${job} must retain exact-source admission`);
       assert.ok(!dependencies.has(gate), `${name}/${job} must not wait for unrelated components`);
-      assert.match(jobs[job].with.source_ref, /prepare_release_candidate.outputs.source_sha/);
+      assert.match(jobs[job].with.source_ref, name === 'nightly-dev' ? /prepare_release_candidate.outputs.source_sha/ : /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha/);
     }
     for (const job of publicationJobs) {
       const dependencies = prerequisites(jobs, job);
-      assert.ok(dependencies.has(gate), `${name}/${job} must retain aggregate publication admission`);
+      const publicationGate = name === 'nightly-dev' ? gate : sourceGate;
+      assert.ok(dependencies.has(publicationGate), `${name}/${job} must retain publication admission`);
+      if (name === 'release-channel') {
+        assert.ok(!dependencies.has(gate), `${name}/${job} must not wait for unrelated components`);
+        for (const promotion of ['promote_preview', 'promote_main']) {
+          assert.ok(!dependencies.has(promotion), `${name}/${job} publishes before channel promotion`);
+          assert.ok(prerequisites(jobs, promotion).has(job), `${name}/${promotion} waits for ${job}`);
+        }
+      }
       const preparation = name === 'nightly-dev' ? `prepare_${job}` : 'prepare_ui';
       assert.ok(dependencies.has(preparation));
-      assert.equal(jobs[job].with.use_prepared, name === 'release' ? "${{ needs.prepare_ui.result == 'success' }}" : true);
-      if (name === 'release') assert.match(jobs[job].if, /needs.prepare_ui.result == 'success'/);
+      assert.equal(jobs[job].with.use_prepared, name === 'release-channel' ? "${{ needs.prepare_ui.result == 'success' }}" : true);
+      if (name === 'release-channel') assert.match(jobs[job].if, /needs.prepare_ui.result == 'success'/);
     }
   }
 });
 
 test('web-only UI release keeps one preparation while OTA and desktop select the early phase', () => {
-  const release = workflow('release');
+  const release = workflow('release-channel');
   const needs = Object.fromEntries(release.jobs.prepare_ui.needs.map((name) => [name, { result: 'success', outputs: {} }]));
-  needs.deploy_plan.outputs = { deploy_ui_resume_complete: 'false', deploy_ui_requested: 'true',
-    deploy_ui_desktop_mode: 'none', deploy_ui_expo_action: 'none' };
-  const admits = (job) => Function('needs', 'inputs', 'always', `return ${job.if}`)(needs, { environment: 'preview', dry_run: false }, () => true);
+  needs.plan.outputs = { value: JSON.stringify({ deploy_ui_resume_complete: 'false', deploy_ui_requested: 'true',
+    deploy_ui_desktop_mode: 'none', deploy_ui_expo_action: 'none' }) };
+  const admits = (job) => evaluate(job.if, { environment: 'preview', dry_run: false }, needs);
   assert.equal(admits(release.jobs.prepare_ui), false, 'web-only has no early native preparation');
-  needs.deploy_plan.outputs.deploy_ui_expo_action = 'ota';
+  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_expo_action: 'ota' });
   assert.equal(admits(release.jobs.prepare_ui), true);
-  needs.deploy_plan.outputs.deploy_ui_expo_action = 'none';
-  needs.deploy_plan.outputs.deploy_ui_desktop_mode = 'build_and_publish';
+  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_expo_action: 'none' });
+  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_desktop_mode: 'build_and_publish' });
   assert.equal(admits(release.jobs.prepare_ui), true);
   const ui = workflow('promote-ui');
   for (const name of ['Enable Corepack', 'Install candidate dependencies', 'Verify generated Mermaid WebView bundle', 'Generate release notes manifest', 'Build release notes assets']) {
@@ -94,7 +103,7 @@ test('two-phase desktop preparation uses the existing same-run candidate without
   for (const field of ['source-sha', 'environment', 'ui-version', 'build-version']) assert.match(materialize.run, new RegExp(`--expected-${field}`));
 });
 
-test('OTA preparation is consumed once and native credential-bearing builds remain behind promotion', () => {
+test('native builds start after candidate validation while publication retains artifact verification', () => {
   const dev = workflow('publish-ui-mobile-dev');
   for (const input of ['preparation_only', 'use_prepared']) assert.equal(dev.on.workflow_call.inputs[input]?.default, false);
   assert.match(dev.jobs.prepare_ota.if, /!inputs.use_prepared/);
@@ -106,9 +115,17 @@ test('OTA preparation is consumed once and native credential-bearing builds rema
   for (const name of ['Prepare Android OTA artifact without credentials', 'Prepare iOS OTA artifact without credentials', 'Upload prepared OTA artifacts', 'Upload release notes assets']) {
     assert.match(ui.jobs.validate_candidate.steps.find((step) => step.name === name).if, /!inputs.use_prepared/);
   }
-  for (const name of ['mobile_native', 'mobile_apk_release']) assert.deepEqual(ui.jobs[name].needs, ['promote']);
+  for (const name of ['mobile_native', 'mobile_apk_release', 'desktop']) {
+    assert.ok(ui.jobs[name].needs.includes('validate_candidate'));
+    assert.ok(ui.jobs[name].needs.includes('apply_bump'));
+    assert.ok(!prerequisites(ui.jobs, name).has('promote'), `${name} must overlap web and OTA publication`);
+    assert.match(ui.jobs[name].if, /needs.validate_candidate.result == 'success'/);
+  }
   assert.match(ui.jobs.desktop.if, /needs.validate_candidate.result == 'success'/);
-  assert.match(ui.jobs.desktop.if, /needs.promote.result == 'success'/);
   assert.equal(ui.jobs.desktop.with.preparation_only, '${{ inputs.preparation_only }}');
   assert.equal(ui.jobs.desktop.with.use_prepared, '${{ inputs.use_prepared }}');
+  const desktop = workflow('build-tauri');
+  assert.ok(desktop.jobs.publish_stable_release.needs.includes('desktop_setup'));
+  assert.ok(desktop.jobs.promote_stable_feed.needs.includes('publish_stable_release'));
+  assert.ok(desktop.jobs.publish_stable_release.needs.includes('prepare_assets'));
 });

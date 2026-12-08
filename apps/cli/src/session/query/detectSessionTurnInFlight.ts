@@ -1,6 +1,8 @@
 import { requireEncryptedSessionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { decodeBase64, decrypt } from '@/api/encryption';
-import { fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageLatest } from '@/api/session/fetchEncryptedTranscriptWindow';
+import { fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageBeforeSeq, fetchEncryptedTranscriptPageLatest } from '@/api/session/fetchEncryptedTranscriptWindow';
+import { MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE, resolveTranscriptFetchTimeoutMs } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { readTranscriptSidechainId } from '@/session/shared/readTranscriptSidechainId';
 import {
     applySessionTurnLifecycleEvent,
     detectSessionTurnLifecycleEvent,
@@ -59,21 +61,37 @@ export function readSessionProjectedPendingRequestCount(value: unknown): number 
     return pendingPermissionRequestCount + pendingUserActionRequestCount;
 }
 
+export function readSessionProjectedPendingInputCount(value: unknown): number | null {
+    const record = asRecord(value);
+    const pendingCount = record ? readNonnegativeInteger(record.pendingCount) : null;
+    if (pendingCount === null || !record) return null;
+    // Only the server's coherent delivery-status projection can prove that a blocked
+    // input had no provider effect. Unknown outcomes and older servers stay busy.
+    const pendingBlockedCount = readNonnegativeInteger(record.pendingBlockedCount);
+    const pendingBlockedNoEffectCount = readNonnegativeInteger(record.pendingBlockedNoEffectCount);
+    if (pendingBlockedCount === null || pendingBlockedNoEffectCount === null
+        || pendingBlockedNoEffectCount > pendingBlockedCount || pendingBlockedCount > pendingCount) {
+        return pendingCount;
+    }
+    return pendingCount - pendingBlockedNoEffectCount;
+}
+
 export function detectSessionTurnActivityFromProjection(value: unknown): SessionTurnActivity | null {
     const record = asRecord(value);
     if (!record) return null;
 
     const latestTurnStatus = readSessionProjectedTurnStatus(record.latestTurnStatus);
     const projectedPendingRequestCount = readSessionProjectedPendingRequestCount(record);
-    if (!latestTurnStatus || projectedPendingRequestCount === null) {
+    const pendingUserTurns = readSessionProjectedPendingInputCount(record);
+    if (!latestTurnStatus || projectedPendingRequestCount === null || pendingUserTurns === null) {
         return null;
     }
 
     const activeTaskInFlight = latestTurnStatus === 'in_progress';
     return {
-        pendingUserTurns: 0,
+        pendingUserTurns,
         activeTaskInFlight,
-        turnInFlight: activeTaskInFlight || projectedPendingRequestCount > 0,
+        turnInFlight: activeTaskInFlight || pendingUserTurns > 0 || projectedPendingRequestCount > 0,
     };
 }
 
@@ -121,56 +139,59 @@ export async function detectSessionTurnActivity(params: Readonly<{
     afterSeqExclusive?: number;
     sessionProjection?: unknown;
     transcriptFetchTimeoutMs?: number;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
 }>): Promise<SessionTurnActivity> {
+    if (params.signal?.aborted) throw new SessionTurnActivityUnavailableError(params.signal.reason);
     const projectedActivity = detectSessionTurnActivityFromProjection(params.sessionProjection);
     if (projectedActivity) {
         return projectedActivity;
     }
 
     try {
+        const timeoutMs = resolveTranscriptFetchTimeoutMs(params.transcriptFetchTimeoutMs);
+        const deadlineAtMs = params.deadlineAtMs ?? Date.now() + timeoutMs;
+        const assertReadActive = () => {
+            params.signal?.throwIfAborted();
+            if (Date.now() >= deadlineAtMs) throw new Error('Transcript read deadline exceeded');
+        };
+        assertReadActive();
+        const readOptions = { timeoutMs, deadlineAtMs, ...(params.signal ? { signal: params.signal } : {}) };
+        const afterSeq = typeof params.afterSeqExclusive === 'number' && Number.isFinite(params.afterSeqExclusive)
+            ? Math.max(0, Math.trunc(params.afterSeqExclusive))
+            : null;
         const rows =
-            typeof params.afterSeqExclusive === 'number' && Number.isFinite(params.afterSeqExclusive)
+            afterSeq !== null
                 ? await fetchEncryptedTranscriptPageAfterSeq({
                     token: params.token,
                     sessionId: params.sessionId,
-                    afterSeq: Math.max(0, Math.trunc(params.afterSeqExclusive)),
+                    afterSeq,
                     limit: 20,
-                    ...(typeof params.transcriptFetchTimeoutMs === 'number'
-                        ? { timeoutMs: params.transcriptFetchTimeoutMs }
-                        : {}),
+                    ...readOptions,
                 })
                 : await fetchEncryptedTranscriptPageLatest({
                     token: params.token,
                     sessionId: params.sessionId,
                     limit: 20,
-                    ...(typeof params.transcriptFetchTimeoutMs === 'number'
-                        ? { timeoutMs: params.transcriptFetchTimeoutMs }
-                        : {}),
+                    ...readOptions,
                 });
         const orderedRows = [...rows].sort((a, b) => a.seq - b.seq);
 
         let pendingUserTurns = 0;
         let activeTaskInFlight = false;
-
-        for (const row of orderedRows) {
-            const decrypted = tryDecryptTranscriptEnvelope({
-                content: row.content,
-                encryptionMode: params.encryptionMode,
-                encryptionKey: params.encryptionKey,
-                encryptionVariant: params.encryptionVariant,
-            });
-            if (!decrypted || isMemoryArtifactDecryptedRow(decrypted)) continue;
+        const applyDecryptedRow = (decrypted: unknown): boolean => {
+            if (!decrypted || isMemoryArtifactDecryptedRow(decrypted)) return false;
             const obj = decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)
                 ? (decrypted as Record<string, unknown>)
                 : null;
-            if (!obj) continue;
+            if (!obj) return false;
 
             if (isSessionUserMessage(obj)) {
                 pendingUserTurns += 1;
-                continue;
+                return true;
             }
             const lifecycleEvent = detectSessionTurnLifecycleEvent(obj);
-            if (!lifecycleEvent) continue;
+            if (!lifecycleEvent) return false;
             ({
                 pendingUserTurns,
                 activeTaskInFlight,
@@ -179,7 +200,54 @@ export async function detectSessionTurnActivity(params: Readonly<{
                 activeTaskInFlight,
                 event: lifecycleEvent,
             }));
+            return true;
+        };
+        const decryptRow = (row: (typeof rows)[number]) => tryDecryptTranscriptEnvelope({
+            content: row.content,
+            encryptionMode: params.encryptionMode,
+            encryptionKey: params.encryptionKey,
+            encryptionVariant: params.encryptionVariant,
+        });
+        let hasMaterialActivity = false;
+        for (const row of orderedRows) {
+            assertReadActive();
+            const decrypted = decryptRow(row);
+            if (readTranscriptSidechainId(row.sidechainId, decrypted)) continue;
+            hasMaterialActivity = applyDecryptedRow(decrypted) || hasMaterialActivity;
         }
+
+        // Preserve the existing window reduction when it contains activity. A
+        // tool/checkpoint-only tail needs the preceding signal, not a replay of
+        // earlier prompts whose batching/consumption the legacy transcript omits.
+        if (!hasMaterialActivity && afterSeq === null) {
+            let beforeSeq = orderedRows[0]?.seq ?? 0;
+            while (beforeSeq > 0) {
+                assertReadActive();
+                const page = await fetchEncryptedTranscriptPageBeforeSeq({
+                    token: params.token,
+                    sessionId: params.sessionId,
+                    beforeSeq,
+                    limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+                    deadlineAtMs,
+                    ...(params.signal ? { signal: params.signal } : {}),
+                });
+                for (const row of [...page.rows].sort((a, b) => b.seq - a.seq)) {
+                    assertReadActive();
+                    const decrypted = decryptRow(row);
+                    if (readTranscriptSidechainId(row.sidechainId, decrypted)) continue;
+                    if (applyDecryptedRow(decrypted)) {
+                        hasMaterialActivity = true;
+                        break;
+                    }
+                }
+                if (hasMaterialActivity || !page.hasMore) break;
+                if (page.nextBeforeSeq === null) throw new Error('Transcript page continuation cannot advance');
+                beforeSeq = page.nextBeforeSeq;
+            }
+        }
+        assertReadActive();
+
+        pendingUserTurns = Math.max(pendingUserTurns, readSessionProjectedPendingInputCount(params.sessionProjection) ?? 0);
 
         return {
             pendingUserTurns,
@@ -203,6 +271,8 @@ export async function detectSessionTurnInFlight(params: Readonly<{
     afterSeqExclusive?: number;
     sessionProjection?: unknown;
     transcriptFetchTimeoutMs?: number;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
 }>): Promise<boolean> {
     const activity = await detectSessionTurnActivity(params);
     return activity.turnInFlight;

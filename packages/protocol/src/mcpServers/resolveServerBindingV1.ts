@@ -1,3 +1,5 @@
+import { normalizeLiteralFileSystemPath } from '../normalizeLiteralFileSystemPath.js';
+
 import type {
   McpServerBindingOverridesV1,
   McpServerBindingTargetV1,
@@ -14,22 +16,10 @@ export type ResolvedServerBindingV1 = Readonly<{
   config: McpServerCatalogEntryV1;
 }>;
 
-export function defaultNormalizeMcpPathV1(path: string): string {
-  let out = typeof path === 'string' ? path : '';
-  out = out.replace(/\\/g, '/');
-
-  const isDriveRoot = /^[A-Za-z]:\/$/.test(out);
-  if (!isDriveRoot && out.length > 1) {
-    out = out.replace(/\/+$/g, '');
-  }
-
-  return out;
-}
-
 function isPathWithinRoot(directory: string, workspaceRoot: string): boolean {
   if (!workspaceRoot) return false;
-  if (directory === workspaceRoot) return true;
-  return directory.startsWith(`${workspaceRoot}/`);
+  const descendantPrefix = workspaceRoot.endsWith('/') ? workspaceRoot : `${workspaceRoot}/`;
+  return directory === workspaceRoot || directory.startsWith(descendantPrefix);
 }
 
 type BindingScore = Readonly<{
@@ -173,7 +163,7 @@ export function resolveApplicableServerBindingV1(params: Readonly<{
   directory: string;
   normalizePath?: (value: string) => string;
 }>): ResolvedServerBindingV1 {
-  const normalizePath = params.normalizePath ?? defaultNormalizeMcpPathV1;
+  const normalizePath = (value: string) => normalizeLiteralFileSystemPath(params.normalizePath?.(value) ?? value);
   const normalizedDirectory = normalizePath(params.directory);
 
   const candidates: BindingCandidate[] = [];

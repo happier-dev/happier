@@ -32,9 +32,29 @@ vi.mock('@/components/ui/media/CodeView', () => ({
     },
 }));
 
-installSystemToolRendererCommonModuleMocks();
+installSystemToolRendererCommonModuleMocks({
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) => params?.cwd ?? key });
+    },
+});
 
 describe('BashView', () => {
+    it('shows the working directory on a shell permission preview', async () => {
+        const { BashView } = await import('./BashView');
+        const cwd = 'C:\\Work Space\\Project';
+        const tool = makeToolCall({
+            name: 'Bash',
+            state: 'running',
+            input: { command: 'printf hello', cwd },
+            permission: { id: 'perm-1', status: 'pending' },
+        });
+
+        const screen = await renderScreen(React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' })));
+
+        expect(collectHostText(screen.tree)).toContain(cwd);
+    });
+
     it('tails long stdout by default', async () => {
         commandViewSpy.mockClear();
         codeViewSpy.mockClear();

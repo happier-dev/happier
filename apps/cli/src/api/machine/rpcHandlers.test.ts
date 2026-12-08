@@ -15,6 +15,7 @@ import type { HttpStatusErrorWithCode } from '@/api/client/httpStatusError';
 import { collectBugReportMachineDiagnosticsSnapshot } from '@/diagnostics/bugReportMachineDiagnostics';
 import { removeExecutionRunMarker, writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
 import { logger } from '@/ui/logger';
+import { AcpSessionCapabilityNotNegotiatedError } from '@/agent/acp/AcpBackend';
 import { registerMachineRpcHandlers } from './rpcHandlers';
 import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
 import type { Credentials } from '@/persistence';
@@ -304,7 +305,7 @@ describe('registerMachineRpcHandlers', () => {
     });
 
     await expect(registered.get(RPC_METHODS.STOP_SESSION)?.({ sessionId: 'session-1' })).resolves.toEqual(result);
-    expect(stopSession).toHaveBeenCalledWith('session-1');
+    expect(stopSession).toHaveBeenCalledWith('session-1', { source: undefined, transport: 'machine_rpc' });
   });
 
   it('emits ONE attribution info line per spawn/resume request carrying caller-source fields, never secrets (WAVE-E-F01)', async () => {
@@ -3758,11 +3759,16 @@ describe('registerMachineRpcHandlers', () => {
       status: 'success' as const,
       sessionId: 'sess_child',
     }));
+    // The parent ran inside its connected account's materialized home; the
+    // fork has to open the conversation in that same home, not the machine login's.
+    const connectedEnvironment = { ...process.env, CODEX_HOME: '/materialized/codex1/codex-home' };
+    const resolveExistingStateEnvironment = vi.fn(async () => connectedEnvironment);
     registerMachineRpcHandlers({
       rpcHandlerManager,
       handlers: {
         spawnSession,
         resolveSpawnSessionByNonce,
+        resolveExistingStateEnvironment,
         stopSession: async () => true,
         requestShutdown: () => {},
       },
@@ -3883,6 +3889,17 @@ describe('registerMachineRpcHandlers', () => {
       strategy: 'auto',
     });
 
+    expect(resolveExistingStateEnvironment).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess_parent',
+      targetPath: '/repo',
+      metadata: expect.objectContaining({
+        connectedServiceMaterializationIdentityV1: expect.objectContaining({ id: 'csm_parent_acp_identity' }),
+      }),
+    }));
+    expect(createCatalogAcpBackendMock).toHaveBeenCalledWith('codex', expect.objectContaining({
+      cwd: '/repo',
+      env: connectedEnvironment,
+    }));
     expect(backend.loadSession).toHaveBeenCalledWith('codex_parent');
     expect(backend.forkSession).toHaveBeenCalledWith({ sessionId: 'codex_parent' });
 
@@ -3940,6 +3957,7 @@ describe('registerMachineRpcHandlers', () => {
       rpcHandlerManager,
       handlers: {
         spawnSession,
+        resolveExistingStateEnvironment: async () => ({ ...process.env, CODEX_HOME: '/materialized/codex1/codex-home' }),
         stopSession: async () => true,
         requestShutdown: () => {},
       },
@@ -4184,6 +4202,147 @@ describe('registerMachineRpcHandlers', () => {
 
     expect(getSpy).toHaveBeenCalledTimes(2);
     expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+  });
+
+  it('reports why an explicit native ACP fork was refused before dispatch instead of a generic unsupported error', async () => {
+    const registered = new Map<string, (params: any) => Promise<any>>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
+        registered.set(method, handler);
+      },
+    } as any;
+
+    const spawnSession = vi.fn(async (_opts: any) => ({ type: 'success', sessionId: 'sess_child' } as const));
+    registerMachineRpcHandlers({
+      rpcHandlerManager,
+      handlers: { spawnSession, stopSession: vi.fn(async () => true), requestShutdown: () => {} },
+    });
+    const handler = registered.get((RPC_METHODS as any).SESSION_FORK);
+    expect(handler).toBeDefined();
+
+    readCredentialsMock.mockResolvedValueOnce({
+      token: 'token-1',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+    });
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: {
+        session: {
+          id: 'sess_parent',
+          seq: 4,
+          createdAt: 1,
+          updatedAt: 2,
+          active: true,
+          activeAt: 2,
+          encryptionMode: 'plain',
+          metadata: JSON.stringify({
+            path: '/repo',
+            flavor: 'agy',
+            agySessionId: 'agy_parent',
+            acpTransportV1: { v: 1, provider: 'agy' },
+          }),
+          metadataVersion: 7,
+          agentState: null,
+          agentStateVersion: 0,
+          dataEncryptionKey: null,
+        },
+      },
+    } as any);
+
+    // An agent release that predates session/fork: the shared ACP owner refuses before dispatch.
+    const backend = {
+      loadSession: vi.fn(async () => ({ sessionId: 'agy_parent' })),
+      forkSession: vi.fn(async () => {
+        throw new AcpSessionCapabilityNotNegotiatedError('agy', 'session/fork');
+      }),
+      dispose: vi.fn(async () => {}),
+    };
+    createCatalogAcpBackendMock.mockResolvedValueOnce({ backend } as any);
+
+    const result = await handler!({
+      v: 1,
+      parentSessionId: 'sess_parent',
+      forkPoint: { type: 'latest' },
+      strategy: 'native',
+    });
+
+    expect(result).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/did not negotiate it/) });
+    expect(spawnSession).not.toHaveBeenCalled();
+  });
+
+  it('never opens a connected-account ACP fork in the machine login when its account cannot be materialized', async () => {
+    const registered = new Map<string, (params: any) => Promise<any>>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
+        registered.set(method, handler);
+      },
+    } as any;
+
+    const spawnSession = vi.fn(async (_opts: any) => ({ type: 'success', sessionId: 'sess_child' } as const));
+    const resolveExistingStateEnvironment = vi.fn(async () => {
+      throw new Error('connected_service_existing_state_materialization_unavailable');
+    });
+    registerMachineRpcHandlers({
+      rpcHandlerManager,
+      handlers: {
+        spawnSession,
+        resolveExistingStateEnvironment,
+        stopSession: vi.fn(async () => true),
+        requestShutdown: () => {},
+      },
+    });
+    const handler = registered.get((RPC_METHODS as any).SESSION_FORK);
+    expect(handler).toBeDefined();
+
+    readCredentialsMock.mockResolvedValueOnce({
+      token: 'token-1',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+    });
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: {
+        session: {
+          id: 'sess_parent',
+          seq: 4,
+          createdAt: 1,
+          updatedAt: 2,
+          active: true,
+          activeAt: 2,
+          encryptionMode: 'plain',
+          metadata: JSON.stringify({
+            path: '/repo',
+            flavor: 'agy',
+            agySessionId: 'agy_parent',
+            acpTransportV1: { v: 1, provider: 'agy' },
+            connectedServices: {
+              v: 1,
+              bindingsByServiceId: {
+                antigravity: { source: 'connected', selection: 'profile', profileId: 'agy1' },
+              },
+            },
+            connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_parent_agy', createdAtMs: 100 },
+          }),
+          metadataVersion: 7,
+          agentState: null,
+          agentStateVersion: 0,
+          dataEncryptionKey: null,
+        },
+      },
+    } as any);
+
+    const result = await handler!({
+      v: 1,
+      parentSessionId: 'sess_parent',
+      forkPoint: { type: 'latest' },
+      strategy: 'native',
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorMessage: expect.stringMatching(/connected_service_existing_state_materialization_unavailable/),
+    });
+    expect(createCatalogAcpBackendMock).not.toHaveBeenCalled();
+    expect(spawnSession).not.toHaveBeenCalled();
   });
 
   it('propagates ACP child metadata update auth failures instead of returning a generic fork error', async () => {

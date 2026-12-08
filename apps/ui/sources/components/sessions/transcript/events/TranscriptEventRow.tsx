@@ -1,7 +1,15 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { isConnectedServiceRuntimeAuthRecoveryCancellation, readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol';
+import {
+    isConnectedServiceRuntimeAuthRecoveryCancellation,
+    readSessionAgentTransitionDividerV1,
+    readSessionEventActionV1,
+    SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+    type SessionEventActionV1,
+    type SessionOpenUrlActionV1,
+} from '@happier-dev/protocol';
+import { useRouter } from 'expo-router';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
 
@@ -9,16 +17,23 @@ import { Text } from '@/components/ui/text/Text';
 import type { AgentEvent } from '@/sync/typesRaw';
 import { t } from '@/text';
 import { resolveConnectedServiceUxDiagnosticPresentation, resolveSessionConnectedServiceAuthSwitchErrorMessageKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
+import { getStorage } from '@/sync/domains/state/storage';
 import { useSettings } from '@/sync/store/hooks';
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 import {
     isTerminalComposerDraftBlockedEvent,
     readTerminalComposerDraftBlockedStateAtMs,
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
-import { useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
+import { canClearLiveTerminalComposerDraft, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { getCachedIntlDateTimeFormat } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { MarkdownSpansView } from '@/components/markdown/MarkdownSpansView';
+import { splitPlainTextWithAutoLinks } from '@/components/markdown/parseMarkdownSpans';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { openContinueWithHistoryFlow } from '@/components/sessions/fork/openContinueWithHistoryFlow';
+import type { TranscriptForkCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 
 const EVENT_ICON_SIZE = 18;
 // Derived, not chosen: the spinner replaces the glyph in the same slot, so it must paint the same
@@ -244,6 +259,8 @@ const TerminalComposerClearActionButton = React.memo(function TerminalComposerCl
 }) {
     const { theme } = useUnistyles();
     const terminalComposerClear = useTerminalComposerClearAction(props.sessionId);
+    const canClear = getStorage()((state) => canClearLiveTerminalComposerDraft(state.sessions[props.sessionId]));
+    if (!canClear) return null;
 
     return (
         <Pressable
@@ -285,11 +302,93 @@ const TerminalComposerClearActionButton = React.memo(function TerminalComposerCl
     );
 });
 
+/** A notice names its link in prose for readers without the action; the action replaces it here. */
+function stripTrailingActionUrl(message: string, url: string): string {
+    const trimmed = message.trimEnd();
+    if (!trimmed.endsWith(url)) return message;
+    return trimmed.slice(0, -url.length).replace(/[\s:]+$/u, '');
+}
+
+/** Event rows have no in-app link destinations, so every link opens externally. */
+const openEventLinkExternally = () => false;
+
+const OpenUrlActionButton = React.memo(function OpenUrlActionButton(props: { action: SessionOpenUrlActionV1 }) {
+    const { theme } = useUnistyles();
+    const verifiesAccount = props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount;
+    const label = verifiesAccount ? t('message.eventActionVerifyAccount') : t('message.eventActionOpenLink');
+    return (
+        <Pressable
+            testID="transcriptEvent.openUrlAction"
+            accessibilityRole="link"
+            accessibilityLabel={label}
+            onPress={() => { void openExternalUrl(props.action.url); }}
+            style={({ pressed }) => ([
+                styles.action,
+                {
+                    borderColor: theme.colors.border.default,
+                    backgroundColor: pressed ? theme.colors.surface.pressedOverlay : theme.colors.surface.base,
+                },
+            ])}
+        >
+            <Icon name={verifiesAccount ? 'shield-check' : 'link'} size={EVENT_INLINE_ACTION_ICON_SIZE} color={theme.colors.text.secondary} />
+            <Text style={[styles.actionText, { color: theme.colors.text.secondary }]}>{label}</Text>
+        </Pressable>
+    );
+});
+
+/** The Agent's own conversation is gone: one tap is the reader's choice of the shared Continue with history flow. */
+const ContinueWithHistoryActionButton = React.memo(function ContinueWithHistoryActionButton(props: {
+    sessionId: string;
+    forkCommon: TranscriptForkCommon;
+    isForkAllowed: () => boolean;
+}) {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const navigateToSession = useNavigateToSession();
+    const { forkCommon, isForkAllowed, sessionId } = props;
+    const label = t('message.eventActionContinueWithHistory');
+    const handlePress = React.useCallback(() => {
+        if (!isForkAllowed()) return;
+        openContinueWithHistoryFlow({
+            sessionId,
+            forkSupportSource: forkCommon.sessionForkSupportSource,
+            settings: forkCommon,
+            executionRunsEnabled: forkCommon.executionRunsEnabled,
+            agentSwitchingEnabled: forkCommon.agentSwitchingEnabled,
+            navigateToSession,
+            navigateToNewSession: (route) => {
+                router.push(route as never);
+            },
+        });
+    }, [forkCommon, isForkAllowed, navigateToSession, router, sessionId]);
+    return (
+        <Pressable
+            testID="transcriptEvent.continueWithHistoryAction"
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            onPress={handlePress}
+            style={({ pressed }) => ([
+                styles.action,
+                {
+                    borderColor: theme.colors.border.default,
+                    backgroundColor: pressed ? theme.colors.surface.pressedOverlay : theme.colors.surface.base,
+                },
+            ])}
+        >
+            <Icon name="clock-counter-clockwise" size={EVENT_INLINE_ACTION_ICON_SIZE} color={theme.colors.text.secondary} />
+            <Text style={[styles.actionText, { color: theme.colors.text.secondary }]}>{label}</Text>
+        </Pressable>
+    );
+});
+
 export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: {
     event: AgentEvent;
     localId?: string | null;
     sessionId?: string | null;
     emphasis?: TranscriptEventEmphasis;
+    /** Present only for a reader who may fork this Session; it enables a notice's continue-with-history action. */
+    forkCommon?: TranscriptForkCommon | null;
+    isForkAllowed?: () => boolean;
 }) {
     const { theme } = useUnistyles();
     const settings = useSettings();
@@ -317,13 +416,15 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     let detailText: string | undefined;
     let isLoading = false;
     let testID: string | undefined;
+    let action: SessionEventActionV1 | null = null;
 
     if (props.event.type === 'switch') {
         iconName = 'arrows-left-right';
         text = t('message.switchedToMode', { mode: props.event.mode });
     } else if (props.event.type === 'message') {
         iconName = 'info';
-        text = props.event.message;
+        action = readSessionEventActionV1(props.event);
+        text = action?.kind === 'open_url' ? stripTrailingActionUrl(props.event.message, action.url) : props.event.message;
     } else if (props.event.type === 'terminal-composer-draft-blocked') {
         testID = 'transcript-event-terminal-composer-draft-blocked';
         iconName = 'pause-circle';
@@ -438,6 +539,9 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         text = t('message.providerStateSharingDegraded');
     }
 
+    const autoLinkSpans = splitPlainTextWithAutoLinks(text);
+    const textSpans = autoLinkSpans.some((span) => span.url) ? autoLinkSpans : null;
+
     const content = (
         <>
             <View style={styles.row}>
@@ -450,12 +554,25 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
                 </View>
                 <View style={styles.textColumn} testID={testID ? `${testID}-body` : undefined}>
                     <Text selectable style={[styles.text, deemphasized ? styles.deemphasizedText : null]}>
-                        {text}
+                        {textSpans ? (
+                            <MarkdownSpansView spans={textSpans} onLinkPress={openEventLinkExternally} />
+                        ) : text}
                     </Text>
                     {detailText ? (
                         <Text selectable style={styles.detailText} testID={testID ? `${testID}-detail` : undefined}>
                             {detailText}
                         </Text>
+                    ) : null}
+                    {action?.kind === 'open_url' ? <OpenUrlActionButton action={action} /> : null}
+                    {action?.kind === 'continue_with_history'
+                        && props.sessionId
+                        && props.forkCommon?.sessionForkSupportSource
+                        && props.isForkAllowed ? (
+                        <ContinueWithHistoryActionButton
+                            sessionId={props.sessionId}
+                            forkCommon={props.forkCommon}
+                            isForkAllowed={props.isForkAllowed}
+                        />
                     ) : null}
                     {props.sessionId && isTerminalComposerDraftBlocked ? (
                         <TerminalComposerClearActionButton

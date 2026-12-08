@@ -25,7 +25,7 @@ export async function runQwen(opts: StandardAcpProviderRunOptions & {
     agentMessageType: 'qwen',
     machineMetadata: initialMachineMetadata,
     loadTerminalDisplay: async () => (await import('@/backends/qwen/ui/QwenTerminalDisplay')).QwenTerminalDisplay,
-    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, pendingQueueDrainMaxPopPerWake, providerInputConsumer }) => createQwenAcpRuntime({
+    createRuntime: ({ directory, machineId, session, messageBuffer, mcpServers, permissionHandler, setThinking, getPermissionMode, memoryRecallGuidanceEnabled, processEnv, providerInputConsumer }) => createQwenAcpRuntime({
       directory,
       machineId,
       session,
@@ -36,7 +36,6 @@ export async function runQwen(opts: StandardAcpProviderRunOptions & {
       memoryRecallGuidanceEnabled,
       getPermissionMode,
       processEnv,
-      pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
     }),
     onAttachMetadataSnapshotMissing: (error) => {

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { androidElfFixture } from '../pipeline/expo/fixtures/android-elf.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const PIPELINE_TEST_TIMEOUT_MS = 120_000;
@@ -288,3 +289,5 @@ test('expo native-build treats local builds as successful when EAS cleanup fails
   assert.equal(parsed.platform, 'android');
   assert.equal(parsed.profile, 'preview-apk');
 });
+
+

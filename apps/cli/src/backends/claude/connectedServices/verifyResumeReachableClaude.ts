@@ -1,3 +1,4 @@
+import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
@@ -56,7 +57,7 @@ export async function verifyResumeReachableClaude(params: Readonly<{
 
   const vendorResumeId = normalizeVendorResumeId(params.vendorResumeId);
   if (!vendorResumeId) {
-    return { ok: false, reason: 'claude_session_not_in_native_store' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.claudeSessionNotInNativeStore };
   }
 
   const claudeConfigDir = resolveConfiguredClaudeConfigDir({ env: processEnv });
@@ -101,7 +102,7 @@ export async function verifyResumeReachableClaude(params: Readonly<{
     if (candidateResult) return candidateResult;
   }
 
-  return { ok: false, reason: 'claude_session_not_in_native_store' };
+  return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.claudeSessionNotInNativeStore };
 }
 
 async function resolveCandidateSourceProof(params: Readonly<{

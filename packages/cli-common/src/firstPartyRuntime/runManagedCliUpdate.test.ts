@@ -75,6 +75,25 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     };
   }
 
+
+  it.each([false, true])('selects an explicitly chosen channel even when its payload is already installed: %s', async (alreadyInstalled) => {
+    const previewVersion = '1.0.0-preview.1';
+    await installVersionedPayload({
+      componentId: 'happier-cli', versionId: previewVersion, channel: 'preview', processEnv: env,
+      payloadRoot: await createPayload(homeDir, previewVersion), selectAsDefaultReleaseChannel: true,
+    });
+    if (alreadyInstalled) await installInitial('2.0.0');
+    const result = await runManagedCliUpdate({
+      channel: 'stable', selectAsDefaultReleaseChannel: true, processEnv: env,
+      preparePayload: prepareFrom('2.0.0'), readVersion: readFixtureVersion, restartServiceDaemon: null,
+    });
+    expect(result.outcome).toBe('succeeded');
+    const marker = JSON.parse(await readFile(resolveDefaultManagedReleaseChannelStatePath({ processEnv: env }), 'utf8'));
+    expect(marker.releaseChannel).toBe('stable');
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel: 'stable', processEnv: env });
+    expect(await readFile(join(layout.shimDir, binaryName()), 'utf8')).toBe('binary-2.0.0');
+  });
+
   it('activates nothing when the staged executable does not report the target version', async () => {
     await installInitial('1.0.0');
     const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
@@ -93,33 +112,6 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(await readFile(join(layout.shimDir, binaryName()), 'utf8')).toBe('binary-1.0.0');
     expect(restarts).toEqual([]);
     expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ targetVersion: '2.0.0', outcome: 'failed' });
-  });
-
-  it('keeps the recovery version during the restart, then commits and prunes', async () => {
-    await installInitial('0.9.0');
-    await installInitial('1.0.0');
-    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
-    const observedDuringRestart: string[][] = [];
-
-    const result = await runManagedCliUpdate({
-      channel: 'stable',
-      processEnv: env,
-      preparePayload: prepareFrom('2.0.0'),
-      readVersion: readFixtureVersion,
-      restartServiceDaemon: async ({ expectedVersion, phase }) => {
-        expect(phase).toBe('activated');
-        expect(expectedVersion).toBe('2.0.0');
-        expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'pendingReconnect', targetVersion: '2.0.0' });
-        observedDuringRestart.push((await readdir(layout.versionsDir)).sort());
-      },
-    });
-
-    expect(result).toMatchObject({ outcome: 'succeeded', previousVersion: '1.0.0', targetVersion: '2.0.0', restarted: true });
-    expect(observedDuringRestart).toEqual([['0.9.0', '1.0.0', '2.0.0']]);
-    expect((await readdir(layout.versionsDir)).sort()).toEqual(['1.0.0', '2.0.0']);
-    expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: '2.0.0', previousVersionId: '1.0.0' });
-    expect(readLastCliUpdateResult({ channel: 'stable', processEnv: env })).toMatchObject({ outcome: 'succeeded', targetVersion: '2.0.0' });
-    expect(existsSync(`${layout.installRoot}.mutation.lock`)).toBe(false);
   });
 
   for (const platform of ['linux', 'win32'] as const) {

@@ -249,11 +249,23 @@ plaintext Session access does not establish that encrypted Machine control is us
 The development-only plain Machine contract below is not a claim of availability
 in those released clients or servers.
 
+In development, the UI only advances the applied daemon-state revision after it
+opens the payload or the relay explicitly clears the field. An unreadable
+payload can be retried at the same revision. A refresh can retain the previously
+opened state and its revision while the same machine key still applies. Heartbeat
+timestamps update independently of encrypted daemon state.
+
 Development source records `rpc_params_decryption_failed` in the target's normal
 file log when RPC parameters cannot be decrypted, with the unprefixed method and
 encryption variant; it excludes payloads, ciphertext, keys, and Machine/Session
 identifiers. This is a diagnostic for rejected input, which can also be malformed,
 rather than proof of a key mismatch or a migration of existing device keys.
+
+Development clients interpret the canonical safe target-failure envelope after
+decoding Session and Machine RPC responses. A successful relay acknowledgment
+does not make a target failure successful. Encrypted target failures remain inside
+the encrypted response; the relay does not need access to their content. Ordinary
+business results, including `{ ok: false }`, retain their method-defined meaning.
 
 #### Plain Machines (development)
 
@@ -518,6 +530,14 @@ Messages are encrypted as `MessageContent` and then base64 encoded:
   }
 }
 ```
+
+Agent state is sent whole in every `update-state` packet, so `completedRequests` is not a log.
+The CLI write path (`ApiSessionClient.updateAgentState` through
+`retireCompletedRequestHistory`) drops a plain permission decision once it is already on the
+server and settled before the latest turn ended (or before this runner started). It keeps grants
+that later allowlists read, response claims, user-action entries such as questions, and any id
+that is outstanding again. A write whose packet would exceed the relay packet budget
+(`HAPPIER_RPC_RESPONSE_MAX_BYTES`) fails with `agent_state_too_large` instead of being sent.
 
 ### Machine metadata (encrypted)
 ```json

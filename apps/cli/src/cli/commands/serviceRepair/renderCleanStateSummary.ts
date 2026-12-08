@@ -33,10 +33,10 @@ function summarizeAutomaticStartupStatus(
 }
 
 /**
- * Three-line aligned "looks good" block. No prompts. No Currently running
+ * Compact aligned "looks good" block. No prompts. No Currently running
  * section — when everything matches, the Automatic startup line already says so.
  */
-export function renderCleanStateSummary(report: DoctorRepairReport): string[] {
+export function renderCleanStateSummary(report: DoctorRepairReport, invocationLine?: string): string[] {
   const lines: string[] = [];
   lines.push(success(CLEAN_STATE_HEADER));
   lines.push('');
@@ -48,6 +48,7 @@ export function renderCleanStateSummary(report: DoctorRepairReport): string[] {
     ? muted(`${cli.shim} → ${compactedPath}`)
     : muted(compactedPath ?? '');
   lines.push(`     ${column1(SECTION_CURRENT_CLI)}${cliSummary}   ${binarySuffix}`);
+  if (invocationLine) lines.push(`     ${column1('')}${invocationLine}`);
 
   // Automatic startup
   const aEntry = report.automaticStartup.find((e) => e.ringId === cli.ringId) ?? report.automaticStartup[0] ?? null;

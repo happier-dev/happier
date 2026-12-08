@@ -5,6 +5,8 @@ import {
   ACTION_OPERATION_RPC_METHODS_V1,
   ActionOperationListV1ResponseSchema,
   ActionOperationGetV1ResponseSchema,
+  DaemonMcpServersPreviewResponseSchema,
+  LocalHistoryRpcResponseSchema,
   getActionSpec,
   listNativeReviewEngines,
   normalizeSessionMetadataForRead,
@@ -13,6 +15,7 @@ import {
   buildStructuredQuestionAnswerPayload,
   type ActionExecutorDeps,
   type BackendTargetRefV1,
+  type DaemonMcpServersPreviewRequest,
   type FeatureId,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
@@ -22,16 +25,19 @@ import {
   assertNonEscalatingPermissionMode,
   parsePermissionIntentAlias,
   readMetadataAliasValue,
+  resolveAgentIdFromFlavor,
   resolvePermissionPrivilegeFromSessionMetadata,
   type AgentId,
   type PermissionIntent,
 } from '@happier-dev/agents';
 import { createCliApprovalsArtifactStore } from '@/approvals/cliApprovalsArtifactStore';
 import { fetchAccountProfile } from '@/api/accountProfile';
+import { fetchAccountPlan, postBillingRefresh, putSupporterRing } from '@/api/accountPlan';
 import { getPreferredHostName } from '@/daemon/machine/metadata';
 import type { Credentials } from '@/persistence';
 import { buildAgentBackendItems } from './buildAgentBackendItems';
 import { readSettings } from '@/persistence';
+import { readExplicitSessionDirectory, readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
@@ -53,7 +59,8 @@ import {
 } from '@/session/actions/options/spawnTargetDiscovery';
 import { listSpawnProfileItems } from '@/session/actions/options/spawnProfileDiscovery';
 import { listSpawnConnectedServiceItems } from '@/session/actions/options/spawnConnectedServiceDiscovery';
-import { previewSpawnMcpServers } from '@/session/actions/options/spawnMcpServerDiscovery';
+import { withSpawnMcpServerOptions } from '@/session/actions/options/spawnMcpServerDiscovery';
+import { loadSessionMcpPreview } from '@/mcp/preview/loadSessionMcpPreview';
 import { getSessionEvents } from '@/session/services/getSessionEvents';
 import { getSessionHistory } from '@/session/services/getSessionHistory';
 import { getSessionRecentMessages } from '@/session/services/getSessionRecentMessages';
@@ -70,7 +77,7 @@ import { setSessionModel } from '@/session/services/setSessionModel';
 import { setSessionConfigOption } from '@/session/services/setSessionConfigOption';
 import { setSessionMode } from '@/session/services/setSessionMode';
 import { setSessionPermissionMode } from '@/session/services/setSessionPermissionMode';
-import { setSessionTitle } from '@/session/services/setSessionTitle';
+import { setSessionTitle, SessionAgentTitleUpdateDenied } from '@/session/services/setSessionTitle';
 import { waitForSessionIdle } from '@/session/services/waitForSessionIdle';
 
 import type {
@@ -95,7 +102,7 @@ import { normalizeExecutionRunWaitTimeoutMs } from '@/session/services/execution
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { fetchSessionById, fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
-import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { resolveSessionHandoffEligibility } from '@/session/handoff/resolveSessionHandoffEligibility';
 import { delay } from '@/utils/time';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -188,9 +195,7 @@ function notSupported(): never {
 }
 
 function normalizeString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return typeof value === 'string' ? value.trim() || null : null;
 }
 
 function buildPermissionEscalationDeniedResult(decision: Extract<
@@ -255,6 +260,14 @@ function readRawSessionMetadata(params: Readonly<{
     mode: params.mode,
     ctx: params.ctx,
   });
+}
+
+function createPlanActionDeps(token: string): Pick<ActionExecutorDeps, 'accountPlanGet' | 'billingRefresh' | 'supporterRingSet'> {
+  return {
+    accountPlanGet: async ({ signal }) => await fetchAccountPlan({ token, ...(signal ? { signal } : {}) }),
+    billingRefresh: async () => await postBillingRefresh({ token }),
+    supporterRingSet: async ({ visible }) => await putSupporterRing({ token, visible }),
+  };
 }
 
 async function readLiveActionAccountSettings(credentials?: Credentials): Promise<Readonly<Record<string, unknown>>> {
@@ -601,6 +614,7 @@ export function createCliActionDeps(params: Readonly<{
   }> | null;
   getCallerPermissionMode?: (() => string | null | undefined) | null;
   currentSessionPermissionAuthority?: 'trusted_runtime' | 'ambient_context';
+  invocation?: 'cli' | 'session_agent_bridge';
   getCurrentSessionBackendTarget?: (() => BackendTargetRefV1 | null | undefined) | null;
   resumeInactiveSessionWhenUsageLimitReady?: ResumeInactiveSessionWhenUsageLimitReady;
   checkRuntimeAuthUsageLimitRecovery?: (input: Readonly<{ sessionId: string; attemptId: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>) => Promise<unknown>;
@@ -732,16 +746,8 @@ export function createCliActionDeps(params: Readonly<{
   };
 
   const resolveCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
-    const rawValue = params.rawSession?.[key];
-    if (typeof rawValue === 'string' && rawValue.trim().length > 0) {
-      return rawValue.trim();
-    }
-
-    const metadata = await readCurrentSessionMetadata();
-    const metadataValue = metadata?.[key];
-    return typeof metadataValue === 'string' && metadataValue.trim().length > 0
-      ? metadataValue.trim()
-      : null;
+    const read = key === 'path' ? readNonBlankDirectory : normalizeString;
+    return read(params.rawSession?.[key]) ?? read((await readCurrentSessionMetadata())?.[key]);
   };
 
   const resolveTransportForSession = async (
@@ -1302,6 +1308,16 @@ export function createCliActionDeps(params: Readonly<{
       return await callResolvedSessionRpc(sessionId, SESSION_RPC_METHODS.SESSION_REVIEW_START_INLINE, input);
     },
 
+    localHistory: async ({ machineId, request }) => {
+      if (!params.credentials) return { ok: false, errorCode: 'provider_unavailable' };
+      return LocalHistoryRpcResponseSchema.parse(await callMachineRpc({
+        credentials: params.credentials,
+        machineId,
+        method: RPC_METHODS.DAEMON_LOCAL_HISTORY,
+        request,
+      }));
+    },
+
     daemonMemorySearch: async () => notSupported(),
     daemonMemoryGetWindow: async () => notSupported(),
     daemonMemoryEnsureUpToDate: async () => notSupported(),
@@ -1618,6 +1634,7 @@ export function createCliActionDeps(params: Readonly<{
       const accountProfile = await readActionAccountProfile();
       if (!accountProfile) return { items: [] };
       return listSpawnConnectedServiceItems({
+        token: params.credentials.token,
         accountSettings: await readActionAccountSettings(),
         accountProfile,
         ...(agentId ? { agentId } : {}),
@@ -1631,25 +1648,45 @@ export function createCliActionDeps(params: Readonly<{
       if (!params.credentials) {
         return { ok: false, errorCode: 'internal_error', error: 'missing_credentials' };
       }
-      const currentMachine = await readCurrentMachineControlIdentity();
-      const resolvedMachineId = normalizeString(machineId) ?? currentMachine.machineId;
-      const resolvedDirectory = normalizeString(directory) ?? normalizeString(path) ?? await resolveCurrentSessionValue('path') ?? process.cwd();
-      if (!resolvedMachineId) {
+      const localMachineId = (await readCurrentMachineControlIdentity()).machineId;
+      const resolvedMachineId = normalizeString(machineId) ?? await resolveCurrentSessionValue('machineId') ?? localMachineId;
+      const isLocal = resolvedMachineId !== null && resolvedMachineId === localMachineId;
+      const explicitDirectory = readExplicitSessionDirectory({ directory, path });
+      const resolvedDirectory = explicitDirectory?.path ?? await resolveCurrentSessionValue('path') ?? (isLocal ? process.cwd() : null);
+      if (!resolvedMachineId || !resolvedDirectory) {
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }
-      return await previewSpawnMcpServers({
-        accountSettings: await readActionAccountSettings(),
+      const requestedSelection = selection ?? mcpSelection;
+      const request: DaemonMcpServersPreviewRequest = {
         machineId: resolvedMachineId,
         directory: resolvedDirectory,
-        ...(agentId ? { agentId } : {}),
-        selection: selection ?? mcpSelection ?? null,
-        ...(typeof limit === 'number' ? { limit } : {}),
-        env: process.env,
-      });
+        agentId: resolveAgentIdFromFlavor(agentId) ?? 'claude',
+        ...(requestedSelection ? { selection: requestedSelection } : {}),
+      };
+      if (isLocal) {
+        const preview = await loadSessionMcpPreview({ accountSettings: await readActionAccountSettings(), request });
+        return withSpawnMcpServerOptions(preview, limit);
+      }
+
+      try {
+        const response = await callExactMachineRpc({
+          credentials: params.credentials,
+          machineId: resolvedMachineId,
+          method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW,
+          request,
+        });
+        const preview = DaemonMcpServersPreviewResponseSchema.safeParse(response);
+        return preview.success
+          ? withSpawnMcpServerOptions(preview.data, limit)
+          : { ok: false, errorCode: 'internal_error', error: 'invalid_mcp_preview_response' };
+      } catch (error) {
+        return { ok: false, errorCode: 'internal_error', error: readRpcErrorCode(error) ?? 'machine_mcp_preview_unavailable' };
+      }
     },
     ...(approvalsStore ?? {}),
     ...inventoryDeps,
-    sessionSendMessage: async ({ sessionId, message, kind, from, localId, requestedAction, wait, timeoutSeconds, permissionModeOverride, modelOverride, callerSurface, callerPermissionMode }) => {
+    ...(params.credentials ? createPlanActionDeps(params.credentials.token) : {}),
+    sessionSendMessage: async ({ sessionId, message, provenance, kind, from, localId, requestedAction, wait, timeoutSeconds, permissionModeOverride, modelOverride, callerSurface, callerPermissionMode }) => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -1671,6 +1708,7 @@ export function createCliActionDeps(params: Readonly<{
         credentials: params.credentials,
         idOrPrefix: sessionId,
         message: String(message ?? ''),
+        ...(provenance ? { provenance } : {}),
         ...(kind ? { kind } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(localId ? { localId } : {}),
@@ -1701,11 +1739,24 @@ export function createCliActionDeps(params: Readonly<{
       return res;
     },
 
-    sessionStop: async ({ sessionId }) => {
+    sessionStop: async ({ sessionId, context }) => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
-      return await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId });
+      // defaultSessionId can name the target. Only explicit tool origin or this
+      // process's session identifies the requester; an approver is not the caller.
+      const requestingSessionId = context?.approvalOrigin?.sessionId
+        ?? context?.messageSource?.sourceSessionId
+        ?? (!context?.bypassApprovals && params.sessionId !== 'cli-global' ? params.sessionId : undefined);
+      return await requestSessionStop({
+        credentials: params.credentials,
+        idOrPrefix: sessionId,
+        source: {
+          ...(context?.surface ? { surface: context.surface } : {}),
+          ...(requestingSessionId ? { requestingSessionId } : {}),
+          ...(context?.approvalOrigin?.toolCallId ? { toolCallId: context.approvalOrigin.toolCallId } : {}),
+        },
+      });
     },
 
     sessionTitleSet: async ({ sessionId, title }) => {
@@ -1716,11 +1767,23 @@ export function createCliActionDeps(params: Readonly<{
       if (!normalizedTitle) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
-      const res = await setSessionTitle({ credentials: params.credentials, idOrPrefix: sessionId, title: normalizedTitle });
-      if (!res.ok) {
-        return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
+      try {
+        const res = await setSessionTitle({
+          credentials: params.credentials,
+          idOrPrefix: sessionId,
+          title: normalizedTitle,
+          ...(params.invocation === 'session_agent_bridge' ? { sessionAgentSettings: await readActionAccountSettings() } : {}),
+        });
+        if (!res.ok) {
+          return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
+        }
+        return { ok: true, sessionId: res.sessionId, title: normalizedTitle };
+      } catch (error) {
+        if (error instanceof SessionAgentTitleUpdateDenied) {
+          return { ok: false, errorCode: error.code, error: error.code };
+        }
+        throw error;
       }
-      return { ok: true, sessionId: res.sessionId, title: normalizedTitle };
     },
 
     sessionPermissionModeSet: async ({ sessionId, permissionMode }) => {

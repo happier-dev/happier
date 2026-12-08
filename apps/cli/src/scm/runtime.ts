@@ -10,7 +10,9 @@ import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 
+import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import { toRepoRootLiteralPathspec } from './backends/git/literalPathspec';
+import { diffMayRefreshIndex, runDiffWithPrivateIndex } from './privateDiffIndex';
 
 export type ScmExecResult = {
     success: boolean;
@@ -22,6 +24,7 @@ export type ScmExecResult = {
 };
 
 const DEFAULT_SCM_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const DEFAULT_SCM_COMMAND_TIMEOUT_MS = 15_000;
 
 export type ScmFilesystemAccessPolicy = FilesystemAccessPolicy;
 
@@ -86,7 +89,7 @@ function writeChildStdin(childStdin: ChildStdinLike | null | undefined, stdin: s
     }
 }
 
-export function runScmCommand(input: {
+type ScmCommandInput = {
     bin: 'git' | 'sl';
     cwd: string;
     args: string[];
@@ -94,9 +97,31 @@ export function runScmCommand(input: {
     stdin?: string;
     maxOutputBytes?: number;
     env?: Record<string, string | undefined>;
-}): Promise<ScmExecResult> {
+};
+
+export function runScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {
+    if (input.bin !== 'git' || !diffMayRefreshIndex(input.args)) return spawnScmCommand(input);
+    return runDiffWithPrivateIndex({
+        cwd: input.cwd,
+        args: input.args,
+        timeoutMs: input.timeoutMs ?? DEFAULT_SCM_COMMAND_TIMEOUT_MS,
+        run: (args, timeoutMs, indexFile) => spawnScmCommand({
+            ...input, args, timeoutMs,
+            env: indexFile === undefined ? input.env : { ...input.env, GIT_INDEX_FILE: indexFile },
+        }),
+        probe: timeoutMs => spawnScmCommand({
+            bin: 'git', cwd: input.cwd, env: input.env,
+            args: ['rev-parse', '--git-path', 'index'],
+            timeoutMs, maxOutputBytes: DEFAULT_SCM_MAX_OUTPUT_BYTES,
+        }),
+    });
+}
+
+function spawnScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {
     return new Promise((resolvePromise) => {
-        const child = spawn(input.bin, input.args, {
+        // Git can skip optional index refreshes while still taking locks required by writes.
+        const args = input.bin === 'git' ? ['--no-optional-locks', ...input.args] : input.args;
+        const child = spawn(input.bin, args, {
             cwd: input.cwd,
             env: input.env ? { ...process.env, ...input.env } : process.env,
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -109,13 +134,22 @@ export function runScmCommand(input: {
         let timedOut = false;
         let outputLimitExceeded = false;
         let outputBytes = 0;
-        const timeoutMs = input.timeoutMs ?? 15_000;
+        const timeoutMs = input.timeoutMs ?? DEFAULT_SCM_COMMAND_TIMEOUT_MS;
         const maxOutputBytes = resolveScmMaxOutputBytes(input.maxOutputBytes);
 
         const done = (result: ScmExecResult) => {
             if (resolved) return;
             resolved = true;
             resolvePromise(result);
+        };
+
+        let terminating = false;
+        const stop = () => {
+            if (terminating) return;
+            terminating = true;
+            void killProcessTree(child).catch(() => {
+                // The custody owner reports cleanup failures. Preserve the command result.
+            });
         };
 
         const appendOutput = (channel: 'stdout' | 'stderr', chunk: Buffer) => {
@@ -125,7 +159,7 @@ export function runScmCommand(input: {
             if (remaining <= 0) {
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
-                child.kill('SIGKILL');
+                stop();
                 return;
             }
 
@@ -139,7 +173,7 @@ export function runScmCommand(input: {
                 outputBytes = maxOutputBytes;
                 outputLimitExceeded = true;
                 stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
-                child.kill('SIGKILL');
+                stop();
                 return;
             }
 
@@ -153,7 +187,7 @@ export function runScmCommand(input: {
 
         const timer = setTimeout(() => {
             timedOut = true;
-            child.kill('SIGKILL');
+            stop();
         }, timeoutMs);
 
         child.stdout.on('data', (chunk) => {

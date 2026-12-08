@@ -7,6 +7,8 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
+    shouldReadMessage?: (message: AnyMessage) => boolean;
+    onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
   }>,
 ): Stream {
@@ -20,6 +22,12 @@ export function createAcpNdJsonStream(
   const readable = new ReadableStream<AnyMessage>({
     async start(controller) {
       let content = '';
+      const enqueueLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const message = JSON.parse(trimmed) as AnyMessage;
+        if (options?.shouldReadMessage?.(message) !== false) controller.enqueue(message);
+      };
       const reader = input.getReader();
       try {
         // eslint-disable-next-line no-constant-condition
@@ -30,19 +38,11 @@ export function createAcpNdJsonStream(
           content += textDecoder.decode(value, { stream: true });
           const lines = content.split('\n');
           content = lines.pop() || '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            controller.enqueue(JSON.parse(trimmed) as AnyMessage);
-          }
+          for (const line of lines) enqueueLine(line);
         }
 
         content += textDecoder.decode();
-        for (const line of content.split('\n')) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          controller.enqueue(JSON.parse(trimmed) as AnyMessage);
-        }
+        for (const line of content.split('\n')) enqueueLine(line);
       } finally {
         reader.releaseLock();
         controller.close();
@@ -66,6 +66,7 @@ export function createAcpNdJsonStream(
     async write(message: AnyMessage) {
       const content = JSON.stringify(message) + '\n';
       messageCapture?.write(content);
+      options?.onMessageWriting?.(message);
       await getOutputWriter().write(textEncoder.encode(content));
       options?.onMessageWritten?.(message);
     },

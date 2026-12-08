@@ -102,6 +102,20 @@ describe('sessionDeny', () => {
         expect(storage.getState().sessions[sessionId]).toBe(before);
     });
 
+    it('lets the provider finish the turn after a negative plan review choice', async () => {
+        const sessionId = 's_plan_review';
+        storage.getState().applySessions([buildSession(sessionId)]);
+        storage.getState().markSessionOptimisticThinking(sessionId);
+        const before = storage.getState().sessions[sessionId];
+        sessionRpc.mockResolvedValue({ ok: true });
+
+        await dispatchSessionPermissionDecision({ sessionId, request: {
+            id: 'plan', occurrenceId: 'review', approved: false, decision: 'denied', optionId: 'plan_revise',
+        } });
+
+        expect(storage.getState().sessions[sessionId]).toBe(before);
+    });
+
     it('does not infer acceptance from a transport-only acknowledgment', async () => {
         const sessionId = 's_permission_unknown';
         storage.getState().applySessions([buildSession(sessionId)]);

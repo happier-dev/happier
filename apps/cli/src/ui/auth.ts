@@ -501,6 +501,10 @@ async function waitForAuthentication(
     }>,
     appearance: 'compact' | 'planet' = 'compact',
 ): Promise<Credentials | null> {
+    const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
+    if (waitTimeoutMs !== null) {
+        console.log(chalk.gray(`This terminal's approval wait timeout is set to ${waitTimeoutMs / 1000} seconds.`));
+    }
     const steps = createStepPrinter({ appearance });
     // The wait is one step: it ends as ✓ Approved, or as x/! with what happened and what to do next.
     const end = (result: 'x' | '!', title: string, details: readonly string[] = []): void => {
@@ -523,7 +527,6 @@ async function waitForAuthentication(
     try {
         const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
         const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : 1000;
-        const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
         const waitDeadlineMs = waitTimeoutMs === null ? null : Date.now() + waitTimeoutMs;
         const publicKey = encodeBase64(params.keypair.publicKey);
 
@@ -790,6 +793,8 @@ export async function ensureMachineIdForCredentials(
  */
 export async function authAndSetupMachineIfNeeded(opts: Readonly<{
     callerIntent?: 'standalone' | 'setup-managed';
+    /** Dispatch applies the selected backend's daemon policy after authentication. */
+    deferDaemonAutostart?: boolean;
 }> = {}): Promise<{
     credentials: Credentials;
     machineId: string;
@@ -820,7 +825,7 @@ export async function authAndSetupMachineIfNeeded(opts: Readonly<{
     rehydrateRelayScopeEnvFromConfiguration();
 
     if (
-      shouldAutoStartDaemonAfterAuth({
+      !opts.deferDaemonAutostart && shouldAutoStartDaemonAfterAuth({
         env: process.env,
         isDaemonProcess: configuration.isDaemonProcess,
         startedBy: 'terminal',

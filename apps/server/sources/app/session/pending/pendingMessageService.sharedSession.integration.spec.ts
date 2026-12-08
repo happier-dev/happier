@@ -295,6 +295,44 @@ describe("pendingMessageService (shared sessions)", () => {
         })).resolves.toEqual({ requestedAction: { v: 1, kind: "enqueue" } });
     });
 
+    it('authorizes runtime activation for explicit steering on enqueue and on an existing queued row', async () => {
+        const owner = await createAccount('inactive-steer-owner');
+        const session = await createSession(owner.id);
+        const localId = `inactive-steer-${randomUUID()}`;
+        const requestedAction = { v: 1, kind: 'steer_now' } as const;
+
+        await expect(enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId,
+            ciphertext: 'cipher-steer',
+            messageRole: 'user',
+            requestedAction,
+        })).resolves.toMatchObject({
+            ok: true,
+            activationTarget: { accountId: owner.id, requestId: localId },
+        });
+
+        await updatePendingRequestedAction({
+            actorUserId: owner.id, sessionId: session.id, localId,
+            requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false,
+        });
+        await expect(updatePendingRequestedAction({
+            actorUserId: owner.id, sessionId: session.id, localId, requestedAction,
+        })).resolves.toMatchObject({
+            ok: true,
+            activationTarget: { accountId: owner.id, requestId: localId },
+        });
+        await expect(db.session.findUniqueOrThrow({
+            where: { id: session.id },
+            select: { pendingActivationRequestId: true, pendingActivationStatus: true },
+        })).resolves.toEqual({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+            select: { requestedAction: true, providerAction: true },
+        })).resolves.toEqual({ requestedAction, providerAction: null });
+    });
+
     type ResolveAcceptedPendingDeliveryParams = Parameters<typeof resolveAcceptedPendingDeliveryOwner>[0];
     const resolveAcceptedPendingDelivery = async (
         params: Omit<ResolveAcceptedPendingDeliveryParams, "trustedPublisherFence"> & {
@@ -1320,50 +1358,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
-    it("leaves legacy materialization pending when it collides with divergent transcript content", async () => {
-        const owner = await createAccount("owner");
-        const session = await createSession(owner.id);
-        const localId = `legacy-materialize-conflict-${randomUUID()}`;
-
-        await expect(enqueuePendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            localId,
-            ciphertext: "cipher-legacy-pending-authoritative",
-        })).resolves.toMatchObject({ ok: true });
-
-        await db.session.update({ where: { id: session.id }, data: { seq: 1 } });
-        await db.sessionMessage.create({
-            data: {
-                sessionId: session.id,
-                seq: 1,
-                localId,
-                messageRole: "user",
-                content: { t: "encrypted", c: "cipher-legacy-stale-transcript" },
-            },
-        });
-
-        const materialized = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
-        expect(materialized.ok).toBe(false);
-        if (materialized.ok) throw new Error("expected materialization conflict");
-        expect(materialized.error).toBe("transcript-conflict");
-
-        await expect(db.sessionMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { content: true, messageRole: true },
-        })).resolves.toEqual({ content: { t: "encrypted", c: "cipher-legacy-stale-transcript" }, messageRole: "user" });
-        await expect(db.sessionPendingMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { status: true, deliveryState: true, deliveryBlockedReason: true, content: true },
-        })).resolves.toEqual({
-            status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
-            content: { t: "encrypted", c: "cipher-legacy-pending-authoritative" },
-        });
-    });
-
-    it("leaves provider materialization pending when it collides with divergent transcript content", async () => {
+    it("blocks a conflicting pending claim once and resumes FIFO after dismissal", async () => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
         const localId = `provider-materialize-conflict-${randomUUID()}`;
@@ -1383,14 +1378,19 @@ describe("pendingMessageService (shared sessions)", () => {
             ciphertext: "cipher-provider-stale-transcript",
         });
 
-        const materialized = await materializeNextPendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            deliveryState: "provider",
+        const laterId = randomUUID();
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        const later = await enqueuePendingMessage({ ...scope, localId: laterId, ciphertext: "cipher-later" });
+        if (!later.ok) throw new Error("could not enqueue the later prompt");
+
+        const state = { pendingCount: 2, pendingBlockedCount: 1, pendingVersion: later.pendingVersion + 1 };
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: false,
+            pendingStateChanged: true,
+            participantCursorsPending: [expect.objectContaining({ accountId: owner.id })],
+            ...state,
         });
-        expect(materialized.ok).toBe(false);
-        if (materialized.ok) throw new Error("expected materialization conflict");
-        expect(materialized.error).toBe("transcript-conflict");
 
         await expect(db.sessionMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId } },
@@ -1401,9 +1401,19 @@ describe("pendingMessageService (shared sessions)", () => {
             select: { status: true, deliveryState: true, deliveryBlockedReason: true, content: true },
         })).resolves.toEqual({
             status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
+            deliveryState: "blocked",
+            deliveryBlockedReason: "unknown",
             content: { t: "encrypted", c: "cipher-provider-pending-authoritative" },
+        });
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: "waiting_for_predecessor", ...state,
+        });
+
+        await expect(dismissPendingDelivery({ ...scope, localId })).resolves.toMatchObject({
+            ok: true, pendingCount: 1, pendingBlockedCount: 0,
+        });
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: laterId },
         });
     });
 
@@ -2029,6 +2039,125 @@ describe("pendingMessageService (shared sessions)", () => {
                 providerAction: "send",
             },
         });
+    });
+
+    it("pipelines steer claims behind unresolved steer claims while the foreground turn is steerable", async () => {
+        const owner = await createAccount("steer-pipeline-owner");
+        const session = await createSession(owner.id);
+        const steerLocalIds = ["a", "b", "c"].map((suffix) => `steer-pipeline-${suffix}-${randomUUID()}`);
+        for (const localId of steerLocalIds) {
+            await expect(enqueuePendingMessage({
+                actorUserId: owner.id,
+                sessionId: session.id,
+                localId,
+                ciphertext: `cipher-${localId}`,
+                requestedAction: { v: 1, kind: "steer_if_active" },
+            })).resolves.toMatchObject({ ok: true });
+        }
+        const claimSteerable = () => materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            deliveryState: "provider",
+            foregroundState: "active_steerable",
+        });
+
+        // Each steer reaches the provider's own steer queue in order, without waiting for the
+        // previous steer to be accepted at the provider's next input boundary.
+        for (const localId of steerLocalIds) {
+            await expect(claimSteerable()).resolves.toMatchObject({
+                ok: true,
+                didMaterialize: true,
+                message: { localId, providerAction: "steer" },
+            });
+        }
+        await expect(claimSteerable()).resolves.toMatchObject({ ok: true, didMaterialize: false });
+
+        // Once steering is no longer possible, an unresolved claim is rejoined before any new work.
+        const lateLocalId = `steer-pipeline-late-${randomUUID()}`;
+        await enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            localId: lateLocalId,
+            ciphertext: `cipher-${lateLocalId}`,
+        });
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            deliveryState: "provider",
+            foregroundState: "ready",
+        })).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: true,
+            message: { localId: steerLocalIds[0], providerAction: "steer" },
+        });
+    });
+
+    it("keeps non-steer claims and non-steer candidates behind an unresolved claim", async () => {
+        const owner = await createAccount("steer-pipeline-fence-owner");
+        const sendSession = await createSession(owner.id);
+        const steerSession = await createSession(owner.id);
+        const heldSendLocalId = `steer-pipeline-held-send-${randomUUID()}`;
+        const steerBehindSendLocalId = `steer-pipeline-behind-send-${randomUUID()}`;
+        await enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: sendSession.id,
+            localId: heldSendLocalId,
+            ciphertext: `cipher-${heldSendLocalId}`,
+        });
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: sendSession.id,
+            deliveryState: "provider",
+            foregroundState: "ready",
+        })).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: heldSendLocalId, providerAction: "send" } });
+        await enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: sendSession.id,
+            localId: steerBehindSendLocalId,
+            ciphertext: `cipher-${steerBehindSendLocalId}`,
+            requestedAction: { v: 1, kind: "steer_if_active" },
+        });
+        // An unresolved send is a new provider turn, not a steer the provider queues natively.
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: sendSession.id,
+            deliveryState: "provider",
+            foregroundState: "active_steerable",
+        })).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: heldSendLocalId } });
+
+        const heldSteerLocalId = `steer-pipeline-held-steer-${randomUUID()}`;
+        const interruptLocalId = `steer-pipeline-interrupt-${randomUUID()}`;
+        await enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: steerSession.id,
+            localId: heldSteerLocalId,
+            ciphertext: `cipher-${heldSteerLocalId}`,
+            requestedAction: { v: 1, kind: "steer_if_active" },
+        });
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: steerSession.id,
+            deliveryState: "provider",
+            foregroundState: "active_steerable",
+        })).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: heldSteerLocalId, providerAction: "steer" } });
+        await enqueuePendingMessage({
+            actorUserId: owner.id,
+            sessionId: steerSession.id,
+            localId: interruptLocalId,
+            ciphertext: `cipher-${interruptLocalId}`,
+            requestedAction: { v: 1, kind: "send_now" },
+        });
+        // An interrupt is not a steer: it still waits for the unresolved steer claim.
+        await expect(materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: steerSession.id,
+            deliveryState: "provider",
+            foregroundState: "active_steerable",
+        })).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: heldSteerLocalId } });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: steerSession.id, localId: interruptLocalId } },
+            select: { deliveryState: true, providerAction: true },
+        })).resolves.toEqual({ deliveryState: null, providerAction: null });
     });
 
     it("updates only an unclaimed Pending row action and fences the action after provider claim", async () => {

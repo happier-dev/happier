@@ -25,6 +25,7 @@ import {
   MAX_EXECUTION_RUN_OBSERVATION_TIMEOUT_SECONDS,
   type ClientEncryptionRequirement,
 } from '@happier-dev/protocol'
+import { SOCKET_RPC_DEFAULT_RESPONSE_MAX_BYTES } from '@happier-dev/protocol/socketRpc'
 import packageJson from '../package.json'
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings'
 
@@ -219,6 +220,8 @@ class Configuration {
   public readonly installablesRuntimeAutoUpdateCheckIntervalMs: number
   // File system RPC limits (Files tab + transfers).
   public readonly filesReadMaxBytes: number
+  // Largest RPC reply payload; larger replies get RPC_RESPONSE_TOO_LARGE instead of a dropped socket.
+  public readonly rpcResponseMaxBytes: number
   // Prompt transfer payload limits (prompt assets + prompt registry items).
   public readonly promptTransferJsonMaxBytes: number
   public readonly filesTransferChunkBytes: number
@@ -250,6 +253,7 @@ class Configuration {
 
   // MCP server SSE keepalive (prevents client idle timeouts on long-lived streams).
   public readonly mcpSseKeepAliveIntervalMs: number | null
+  public readonly claudeMcpDirectHttpEnabled: boolean
   // MCP client request timeouts for tool calls proxied by Happier-owned bridges.
   public readonly mcpToolCallTimeoutMs: number
   public readonly mcpExecutionRunWaitTimeoutGraceMs: number
@@ -371,7 +375,7 @@ class Configuration {
       env: process.env,
       isDaemonProcess: this.isDaemonProcess,
     })
-    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv, packageVersion: packageJson.version }).ringId
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
     this.happyHomeDir = resolveCliHappyHomeDir(process.env)
@@ -482,6 +486,13 @@ class Configuration {
     // Default: 2.5MB. Defensive minimum: 1 byte.
     this.filesReadMaxBytes = resolveIntEnvWithBounds('HAPPIER_FILES_READ_MAX_BYTES', {
       min: 1, default: 2_500_000,
+    });
+
+    // Default: the largest reply packet the relay keeps the socket open for (its packet limit, or
+    // what the supported uplink uploads before the heartbeat deadline), minus reply framing.
+    // Raise it only on a faster uplink and within the relay's HAPPIER_SOCKET_MAX_HTTP_BUFFER_SIZE.
+    this.rpcResponseMaxBytes = resolveIntEnvWithBounds('HAPPIER_RPC_RESPONSE_MAX_BYTES', {
+      min: 1, default: SOCKET_RPC_DEFAULT_RESPONSE_MAX_BYTES,
     });
 
     // Default: 2.5MB. Defensive min: 1 byte; max: 10MB.
@@ -605,6 +616,11 @@ class Configuration {
       'HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS',
       { min: 0, max: 5_000, default: 25 },
     );
+
+    const claudeMcpDirectHttpRaw = String(process.env.HAPPIER_CLAUDE_MCP_DIRECT_HTTP ?? '').trim().toLowerCase();
+    // Off by default: Claude Code reaches MCP servers through Happier's stdio bridges.
+    this.claudeMcpDirectHttpEnabled =
+      claudeMcpDirectHttpRaw === '1' || claudeMcpDirectHttpRaw === 'true' || claudeMcpDirectHttpRaw === 'yes' || claudeMcpDirectHttpRaw === 'on';
 
     const mcpKeepAliveRaw = String(process.env.HAPPIER_MCP_SSE_KEEPALIVE_INTERVAL_MS ?? '').trim();
     const mcpKeepAliveMs = Number.parseInt(mcpKeepAliveRaw, 10);
