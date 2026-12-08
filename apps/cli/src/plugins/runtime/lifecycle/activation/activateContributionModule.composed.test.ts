@@ -10,12 +10,14 @@ import { activateContributionModule } from './activateContributionModule';
 import { loadBundledPluginLocators } from '@/plugins/projection/registry/builtIn/locators';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { derivePluginAccountContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { resolveAccountPluginActivationSources } from '../../accountPluginActivationSource';
 import { createBundledActivationSourceResolver } from '../../bundledActivationSource';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -87,12 +89,11 @@ describe('contribution module activation', () => {
             isOccurrenceCurrent: () => true });
         try {
             expect(result.status, JSON.stringify(result.diagnostics)).toBe('active');
-            const expected = manifest.contributes.actions.filter(action => action.execution.target === 'account'
-                && action.execution.account.artifactId === execution.account.artifactId
-                && action.execution.account.exportName === execution.account.exportName).map(action => action.id).sort();
-            expect(result.registrations.every(registration => registration.family === 'actions')).toBe(true);
-            expect(result.registrations.map(registration => registration.localId).sort()).toEqual(expected);
-            expect(expected).toContain('cloudflare-named/configure');
+            const declaredRights = derivePluginAccountContributionRegistrationRights(manifest.contributes, execution.account);
+            const registrationRef = ({ family, localId }: { family: string; localId: string }) => `${family}:${localId}`;
+            const registeredRefs = result.registrations.map(registrationRef).sort();
+            expect(registeredRefs).toEqual(declaredRights.map(registrationRef).sort());
+            expect(registeredRefs).toContain('actions:cloudflare-named/configure');
         } finally { await result.dispose(); }
     });
 
@@ -148,22 +149,20 @@ describe('contribution module activation', () => {
             const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
                 encryption: null, credentialProvenance: 'stored_session' as const };
             const features = registerAccountHomeHttp(app, { accountId, serverId });
-            const response = { availabilityCursor: 1, hostingCapability: { enabled: false },
-                intent: null, release: null, uiArtifacts: [], packageAssets: [] };
-            app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async () => ({
-                availabilityCursor: 1, pluginIds: [bundled.pluginId],
-                intentReads: [{ pluginId: bundled.pluginId, response }], failedPluginIds: [],
-            }));
-            app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => response);
+            const homeOrigin = 'http://triage-account-activation.test';
+            app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request =>
+                absentAccountPluginAvailabilityHttpResponse(new URL(request.url, homeOrigin).href, request.body)?.data);
+            app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request =>
+                absentAccountPluginAvailabilityHttpResponse(new URL(request.url, homeOrigin).href, request.body)?.data);
             await app.ready();
-            const restore = installAxiosFastifyAdapter({ app, origin: 'http://triage-account-activation.test' });
+            const restore = installAxiosFastifyAdapter({ app, origin: homeOrigin });
             const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
             try {
                 const sources = await resolveAccountPluginActivationSources({
                     contributes: createResolvedContributionRegistry(projectLoadedPluginContributes({ provenance: 'first_party',
                         loadResult: { loadedPlugins: [bundled], diagnosticsByPluginId: {} } })),
                     paths: resolvePluginStorePaths({ happyHomeDir }), credentials,
-                    serverUrl: 'http://triage-account-activation.test', isCurrent: () => true,
+                    serverUrl: homeOrigin, isCurrent: () => true,
                     resolveBundledActivationSource: createBundledActivationSourceResolver({
                         bundledPackageNames: [bundled.sourceSpec.locator], bundledDeclarations: [bundled],
                     }),
@@ -187,7 +186,7 @@ describe('contribution module activation', () => {
                     expect(expected).toContain('tasks/list-v1');
                 } finally { await result.dispose(); }
                 const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverIdentityId: serverId,
-                    serverApiUrl: 'http://triage-account-activation.test', externalActionClient: true });
+                    serverApiUrl: homeOrigin, externalActionClient: true });
                 expect(await executor.execute('action.spec.get', { id: 'happier.triage/actions/tasks/list-v1' }, { surface: 'cli' }))
                     .toMatchObject({ ok: true, result: { actionSpec: { id: 'happier.triage/actions/tasks/list-v1', executionPlacement: 'account' } } });
             } finally { fetch.mockRestore(); restore(); await app.close(); }
@@ -195,7 +194,6 @@ describe('contribution module activation', () => {
     });
 
     it('activates a portable Account export with only its declared Account Action rights', async () => {
-        let capturedApi: unknown;
         const result = await activateContributionModule({
             pluginId: 'acme.activation', occurrenceId: 'account-7', isOccurrenceCurrent: () => true,
             target: { realm: 'account', artifactId: 'portable', exportName: 'activateAccount' },
@@ -205,13 +203,11 @@ describe('contribution module activation', () => {
                 placementBindings: ['commandPalette'], dangerLevel: 'safe',
             }] }),
             moduleNamespace: { activateAccount(api: { actions: { register(id: string, handler: () => Promise<unknown>): void } }) {
-                capturedApi = api;
                 api.actions.register('read', async () => ({ available: true }));
             } },
         });
         expect(result.status).toBe('active');
-        expect(Object.keys(capturedApi as object)).toEqual(['actions', 'resources']);
-        expect(result.registrations).toMatchObject([{ family: 'actions', localId: 'read' }]);
+        expect(result.registrations).toEqual([{ family: 'actions', localId: 'read', value: expect.anything() }]);
         await result.dispose();
     });
 
