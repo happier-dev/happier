@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { realpathSync, writeSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
 import { describeRuntimeImportFailure, probeRuntimeImport } from '../utils/proc/runtimeImportProbe.mjs';
@@ -13,12 +13,14 @@ const self = fileURLToPath(import.meta.url);
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from './entry-graphs.mjs';
 export { ENTRY_GRAPHS } from './entry-graphs.mjs';
 
-export async function loadEntryGraph(graph, { signal, repoDir = repo, env = process.env, traceImports = false } = {}) {
+export async function loadEntryGraph(graph, {
+  signal, repoDir = repo, dependencyInstallDir = repoDir, env = process.env, traceImports = false,
+} = {}) {
   const home = await mkdtemp(join(tmpdir(), 'hstack-entry-load-'));
   try {
     // Each graph is actual installed-module consumption, after host admission.
     // Release between graphs so a queued refresh can publish before the next.
-    return await withDependencyConsumption({ installDir: repoDir, env, signal }, async readerEnv => {
+    return await withDependencyConsumption({ installDir: dependencyInstallDir, env, signal }, async readerEnv => {
       const ui = graph.id === 'ui-catalog';
       if (ui) {
         // Exact trees contain source inputs, not the ignored worklet/locale outputs.
@@ -53,7 +55,8 @@ export async function loadEntryGraph(graph, { signal, repoDir = repo, env = proc
       }
       if (traceImports) nodeArgs.push('--import', fileURLToPath(new URL('./import-trace.mjs', import.meta.url)));
       const entrypoint = graph.args ? join(repoDir, graph.entry) : ui
-        ? createRequire(join(repo, 'apps/ui/package.json')).resolve('vitest/vitest.mjs') : self;
+        ? createRequire(join(repoDir, 'apps/ui/package.json')).resolve('vitest/vitest.mjs')
+        : dependencyInstallDir === repoDir ? self : join(repoDir, relative(repo, self));
       const result = await probeRuntimeImport({ entrypoint,
         args: graph.args ?? (ui ? ['run', '--config', join(repoDir, 'apps/ui/vitest.config.ts'),
           ...(traceImports ? ['--reporter', fileURLToPath(new URL('./ui-import-trace.mjs', import.meta.url))] : []),

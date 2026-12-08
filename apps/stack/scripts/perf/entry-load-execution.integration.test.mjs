@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { dirname, relative } from 'node:path';
+import { withDependencyConsumption, withDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { refreshToolingPin } from '../../bin/localToolingPackagePin.mjs';
@@ -76,6 +77,38 @@ test('a moving-source CLI entry resolves aliases through the worker checkout rat
 
   const result = await loadEntryGraph({ id: 'daemon', entry: entrypoint, args: [], cwd: 'apps/cli', tsconfig },
     { repoDir: fixture.root, env: { ...process.env, NODE_OPTIONS: '', HAPPIER_STACK_TOOLING_PACKAGES: 'pinned' }, signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+});
+
+test('an archived entry inherits the mounted installation reader lease', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'entry-borrowed-install-' });
+  const owner = fixture.path('owner');
+  const repoDir = fixture.path('archive');
+  const dependency = 'node_modules/@entry-fixture';
+  await mkdir(fixture.path('owner', dependency), { recursive: true });
+  await mkdir(fixture.path('archive/node_modules'), { recursive: true });
+  await symlink(fixture.path('owner', dependency), fixture.path('archive', dependency), 'junction');
+  for (const dir of ['owner', 'archive']) {
+    await writeFile(fixture.path(dir, 'package.json'), '{"private":true,"packageManager":"pnpm@10.15.1"}');
+    await writeFile(fixture.path(dir, 'pnpm-lock.yaml'), `# ${dir} inputs\n`);
+  }
+  await writeFile(fixture.path('owner/node_modules/.modules.yaml'), 'installed generation\n');
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_DEV_TARGET_EXECUTION: '1',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0', NODE_OPTIONS: '' };
+  await withDependencyRefresh({ installDir: owner, env }, async () => {});
+  const entrypoint = 'probe.mjs';
+  const dependencyOwner = new URL('../utils/proc/dependency_refresh.mjs', import.meta.url).href;
+  await writeFile(fixture.path('archive', entrypoint), `
+    import { callerHoldsDependencyConsumption } from ${JSON.stringify(dependencyOwner)};
+    if (!callerHoldsDependencyConsumption({ installDir: ${JSON.stringify(owner)} })) {
+      throw new Error('archive child has no lender lease');
+    }
+  `);
+  await mkdir(fixture.path('archive/packages/cli-common'), { recursive: true });
+  await writeFile(fixture.path('archive/packages/cli-common/registerSourceRuntime.mjs'), 'export {};');
+  const graph = { id: 'daemon', entry: entrypoint, args: [], cwd: '.' };
+  const result = await withDependencyConsumption({ installDir: owner, env }, readerEnv =>
+    loadEntryGraph(graph, { repoDir, dependencyInstallDir: owner, env: readerEnv, signal: t.signal }));
   assert.equal(result.status, 'passed', JSON.stringify(result));
 });
 

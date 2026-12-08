@@ -404,8 +404,9 @@ export function routesExactCommitWorkToNl3(repo, env = process.env, ref = 'HEAD'
  * Entry loads of the exact commit tree. The tree's tracked bytes come from Git objects (`git archive`,
  * no worktree), its server clients and Protocol feature-policy module are derived from its own inputs,
  * and the shared installation is mounted read-only with every workspace resolving inside the tree. The
- * tree's own entry-load harness runs the selected graphs, so no shared-checkout source, finished or
- * not, takes part: a packet that needs another lane's uncommitted producer fails, and another lane's
+ * tree supplies the selected graph definitions and entry points. The tooling harness owns the read
+ * lease for the mounted installation, including when judging an older tree. A packet that needs
+ * another lane's uncommitted producer fails, and another lane's
  * unfinished edit never fails an unrelated packet (owner ruling 2026-11-18).
  *
  * Returns `{ findings, preexisting, results, selected, timings }`. A CLI or daemon load failure always refuses the candidate.
@@ -1138,7 +1139,7 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
   const { readWorkspacePackages } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const { withDependencyConsumption } = await import(new URL('apps/stack/scripts/utils/proc/dependency_refresh.mjs', tooling).href);
   assertCommitGateDisk(env, root);
-  return await withDependencyConsumption({ installDir, env, signal, wait: waitForDependencies }, async () => {
+  return await withDependencyConsumption({ installDir, env, signal, wait: waitForDependencies }, async readerEnv => {
     assertCommitGateDisk(env, root);
     const trees = join(commitGateScratchRoot(env), 'happier-commit-tree-scratch');
     await mkdir(trees, { recursive: true });
@@ -1156,7 +1157,7 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
       const mount = () => mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: dir, workspaceDirs, capturedOnly: true });
       await mount();
       report('mountMs');
-      return await run({ dir, mount, report });
+      return await run({ dir, mount, report, readerEnv });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1268,16 +1269,16 @@ async function loadWithActionDtoVerdict(context, ids, load) {
 }
 
 async function loadUnverifiedTreeGraphs(context, ids, rollingAction) {
-  const { repo, tree, installDir, root, env, signal, timings } = context;
-  return await withMountedCommitTree(context, async ({ dir, mount, report }) => {
-    const generatedKey = await prepareGeneratedInputs({ git: gitAt(repo), tree, dir, installDir, root, env, signal });
+  const { repo, tree, installDir, root, signal, timings } = context;
+  return await withMountedCommitTree(context, async ({ dir, mount, report, readerEnv }) => {
+    const generatedKey = await prepareGeneratedInputs({ git: gitAt(repo), tree, dir, installDir, root, env: readerEnv, signal });
     timings.generatedKey = generatedKey.slice(0, 12);
     // Prisma generation releases borrowed tool links; rebind them before loading entries.
     await mount();
     report('generatedMs');
     const harnessIds = ids.filter(id => id !== SERVER_ROUTES_GRAPH);
-    const results = harnessIds.length ? await runTreeHarness({ dir, selected: harnessIds, env, signal, rollingAction }) : [];
-    if (ids.includes(SERVER_ROUTES_GRAPH)) results.push(await runServerRoutes({ dir, env, signal }));
+    const results = harnessIds.length ? await runTreeHarness({ dir, installDir, selected: harnessIds, env: readerEnv, signal, rollingAction }) : [];
+    if (ids.includes(SERVER_ROUTES_GRAPH)) results.push(await runServerRoutes({ dir, env: readerEnv, signal }));
     report('loadsMs');
     const reported = new Set(results.map(result => result?.graph));
     if (results.length !== ids.length || ids.some(id => !reported.has(id))
@@ -1337,7 +1338,7 @@ await deriveRevisionGeneratedInputs({ captureDir: process.cwd(), sourceDir: proc
   if (status !== 0) throw new Error(`tree generated inputs exited ${status}: ${stderr.trim()}`);
 }
 
-async function runTreeHarness({ dir, selected, env, signal, rollingAction }) {
+async function runTreeHarness({ dir, installDir, selected, env, signal, rollingAction }) {
   // Only overlap the measured independent probes when the broker grants two
   // cores and the full entry-load memory floor. Other graphs remain serial.
   const coreGraphs = [DAEMON_GRAPH, CLI_GRAPH];
@@ -1354,7 +1355,9 @@ const reportActive = graphs => writeSync(1, ${JSON.stringify(ENTRY_ACTIVE)} + JS
 const stopAfterOom = () => {
   if (${initialOoms} !== null && readProcessJobScopeOomCount() > ${initialOoms}) throw new Error('cgroup memory exhausted');
 };
-const { ENTRY_GRAPHS, loadEntryGraph } = await import(${JSON.stringify(pathToFileURL(join(dir, ENTRY_LOAD_PATH)).href)});
+const { loadEntryGraph } = await import(${JSON.stringify(new URL(ENTRY_LOAD_PATH, tooling).href)});
+const { ENTRY_GRAPHS } = await import(${JSON.stringify(pathToFileURL(join(dir, ENTRY_GRAPHS_PATH)).href)});
+const source = { repoDir: ${JSON.stringify(dir)}, dependencyInstallDir: ${JSON.stringify(installDir)} };
 const ids = ${JSON.stringify(selected)};
 const graphs = ENTRY_GRAPHS.filter(graph => ids.includes(graph.id));
 const results = new Map();
@@ -1362,7 +1365,7 @@ if (${overlapCore}) {
   const core = graphs.filter(graph => ${JSON.stringify(coreGraphs)}.includes(graph.id));
   const env = { ...process.env, GOMAXPROCS: '1', UV_THREADPOOL_SIZE: '1', HAPPIER_ADMISSION_WORKERS: '1' };
   reportActive(core.map(graph => graph.id));
-  const settled = await Promise.allSettled(core.map(graph => loadEntryGraph(graph, { env })));
+  const settled = await Promise.allSettled(core.map(graph => loadEntryGraph(graph, { ...source, env })));
   stopAfterOom();
   for (const [i, result] of settled.entries()) {
     if (result.status === 'rejected') throw result.reason;
@@ -1373,8 +1376,8 @@ for (const graph of graphs) {
   if (!results.has(graph.id)) {
     reportActive([graph.id]);
     const options = graph.id === ${JSON.stringify(rollingAction ? ACTION_DTO_GRAPH : null)}
-      ? { env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(pluginSdkPreparedScriptEnv({}).NODE_OPTIONS)}, HAPPIER_ACTION_DTO_PROBE: '1' } } : undefined;
-    results.set(graph.id, await loadEntryGraph(graph, options));
+      ? { ...process.env, NODE_OPTIONS: ${JSON.stringify(pluginSdkPreparedScriptEnv({}).NODE_OPTIONS)}, HAPPIER_ACTION_DTO_PROBE: '1' } : process.env;
+    results.set(graph.id, await loadEntryGraph(graph, { ...source, env: options }));
     stopAfterOom();
   }
   console.log('ENTRY_RESULT ' + JSON.stringify(results.get(graph.id)));
