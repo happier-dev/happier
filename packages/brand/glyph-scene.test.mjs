@@ -760,3 +760,27 @@ test('the crest is dense and retyping at its centre, thins to nothing at its edg
     assert.ok(centreStep / centreCells > 1.5, `centre cells denser by ${(centreStep / centreCells).toFixed(2)} steps`);
     assert.ok(haloSeen > 0 && haloLift > 1.05 && haloLift <= 1 + 2.2 * 0.25 + 0.05, `halo lift ×${haloLift.toFixed(2)}`);
 });
+
+test('reused sampler dirty-rect clearing and flight caching match fresh frames across moves, dprs, and time jumps', async () => {
+    const { createGlyphFrameSampler, createLoadingMarkScene, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const sample = createGlyphFrameSampler();
+    const scene = createLoadingMarkScene(slowWave);
+    const steps = [
+        { view: { w: 1440, h: 900 }, dpr: 2, theme: 'dark', t: 0.45, origin: { cx: 260, cy: 240, R: loadingMarkRadius }, decodeFromS: 0, readyS: undefined },
+        { view: { w: 1440, h: 900 }, dpr: 2, theme: 'dark', t: 1.45, origin: { cx: 1120, cy: 620, R: loadingMarkRadius }, decodeFromS: 0, readyS: undefined },
+        { view: { w: 1440, h: 900 }, dpr: 1.5, theme: 'light', t: 1.65, origin: { cx: 720.5, cy: 450.5, R: 110 }, decodeFromS: 0, readyS: 1.5 },
+        { view: { w: 900, h: 1440 }, dpr: 1, theme: 'dark', t: 2.35, origin: { cx: 450, cy: 500, R: loadingMarkRadius }, decodeFromS: 0, readyS: undefined },
+        { view: { w: 1440, h: 900 }, dpr: 2, theme: 'dark', t: 0.0, origin: { cx: 720, cy: 450, R: loadingMarkRadius }, decodeFromS: undefined, readyS: undefined },
+        { view: { w: 1440, h: 900 }, dpr: 2, theme: 'dark', t: 5.2, origin: { cx: 720, cy: 450, R: loadingMarkRadius }, decodeFromS: 0, readyS: undefined },
+    ];
+    for (const step of steps) {
+        const layers = scene(step.t, step.origin, 1, step.decodeFromS, { ink: loadingInk[step.theme], colour: 0 }, undefined, step.readyS);
+        const reused = sample({ view: step.view, dpr: step.dpr, theme: step.theme, layers }, { time: step.t });
+        const freshLayers = createLoadingMarkScene(slowWave)(step.t, step.origin, 1, step.decodeFromS, { ink: loadingInk[step.theme], colour: 0 }, undefined, step.readyS);
+        const fresh = glyphFrame({ view: step.view, dpr: step.dpr, theme: step.theme, layers: freshLayers }, { time: step.t });
+        assert.deepEqual(reused.sprites.at, fresh.sprites.at, `at at t=${step.t} dpr=${step.dpr}`);
+        assert.deepEqual(reused.sprites.glyph, fresh.sprites.glyph, `glyph at t=${step.t} dpr=${step.dpr}`);
+        assert.deepEqual(reused.sprites.rgba, fresh.sprites.rgba, `rgba at t=${step.t} dpr=${step.dpr}`);
+        assert.deepEqual(reused.body.rgba, fresh.body.rgba, `body wash at t=${step.t} dpr=${step.dpr}`);
+    }
+});
