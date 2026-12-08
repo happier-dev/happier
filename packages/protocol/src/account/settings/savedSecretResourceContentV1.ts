@@ -247,8 +247,10 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
     ? { v: 2 as const, name: current.name, kind: current.kind, source: params.nextSource,
         ...('createdByPlugin' in current && current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
     : params.nextValue !== undefined
-      ? { v: 1 as const, name: current.name, kind: current.kind, value: params.nextValue,
-          ...('createdByPlugin' in current && current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
+      ? current.v === 1
+        ? { ...current, value: params.nextValue }
+        : { v: 1 as const, name: current.name, kind: current.kind, value: params.nextValue,
+            ...(current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
       : current;
   const content = SavedSecretResourceContentV1Schema.safeParse({ ...updated,
     ...(params.nextName === undefined ? {} : { name: params.nextName }),

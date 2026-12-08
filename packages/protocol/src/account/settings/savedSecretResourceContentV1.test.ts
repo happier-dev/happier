@@ -132,6 +132,21 @@ describe('savedSecretResourceContentV1', () => {
     });
     expect(prepareSavedSecretResourceUpdateContentV1({ ...input, resourceMode: 'e2ee' })).toBeNull();
   });
+  it('retains the same hosted delegation when rotating a Home-managed token', () => {
+    const original = SavedSecretResourceContentV1Schema.parse({
+      ...content,
+      hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+    });
+    const resourceId = 'delegated-token';
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: original });
+
+    expect(prepareSavedSecretResourceUpdateContentV1({
+      resourceId, resourceMode: 'plain', accountMode: 'e2ee', storedContent,
+      nextValue: 'rotated-token', toMode: 'plain',
+    })).toEqual({
+      content: { ...original, value: 'rotated-token' }, mode: 'plain', toMode: 'plain',
+    });
+  });
   it('persists plugin creation provenance through plain and E2EE content updates', () => {
     const createdByPlugin = { pluginId: 'acme.database', secretId: 'connection' };
     const original = SavedSecretResourceContentV1Schema.parse({ ...content, createdByPlugin });
