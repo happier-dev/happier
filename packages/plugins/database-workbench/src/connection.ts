@@ -1,26 +1,26 @@
 import { fileURLToPath } from 'node:url';
 import {
-    DatabaseBuiltinEngineIdV1Schema,
     type DatabaseEngineIdV1,
     type DatabaseCapabilityV1,
     type DatabaseOperationClassV1,
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
-import { builtinDatabaseConnectionEngine, databaseConnectionScheme, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { openSqliteConnection } from './sqlite.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
-function selectDatabaseConnection(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1) {
-    const scheme = databaseConnectionScheme(connectionString);
+function selectDatabaseConnection(address: string | URL, databaseEngines?: DatabaseEnginesServiceV1) {
+    const url = typeof address === 'string' ? databaseConnectionUrl(address) : address;
+    const scheme = databaseConnectionScheme(url);
     const candidates = databaseEngines?.list().filter(engine => engine.scheme === scheme) ?? [];
     if (candidates.length > 1) throw new PluginError({ code: 'plugin_service_unavailable' });
     const contributed = candidates[0];
     if (contributed && databaseEngines) return { engine: contributed.engineId, capabilities: contributed.capabilities,
         contributed: true, service: databaseEngines } as const;
-    if (!builtinDatabaseConnectionEngine(connectionString)) return undefined;
-    const connection = parseDatabaseConnectionUrl(connectionString);
+    if (!builtinDatabaseConnectionEngine(url)) return undefined;
+    const connection = parseDatabaseConnectionUrl(url);
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
 }
 
@@ -34,7 +34,7 @@ function publicDatabaseName(connection: ReturnType<typeof parseDatabaseConnectio
 }
 
 /** Cold discovery ignores URLs whose schemes have no enabled database engine. */
-export function findDatabaseConnectionDescriptor(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor | undefined {
+export function findDatabaseConnectionDescriptor(connectionString: string | URL, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor | undefined {
     const selected = selectDatabaseConnection(connectionString, databaseEngines);
     if (!selected) return undefined;
     const { engine, capabilities } = selected;
@@ -65,7 +65,7 @@ export async function openDatabaseConnection(input: Readonly<{
     });
     const databaseName = publicDatabaseName(descriptor.connection);
     const facts = databaseName ? { databaseName } : {};
-    const engine = DatabaseBuiltinEngineIdV1Schema.parse(descriptor.engine);
+    const engine = descriptor.engine;
     try {
         switch (engine) {
             case 'postgresql': {

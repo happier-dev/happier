@@ -186,12 +186,24 @@ describe('semantic database Action runtime', () => {
         const { collection } = createWorkbenchAccountCollectionFixture({
             definition: databaseConnections, pluginId: databasePlugin.manifest.id,
         });
+        const heldCollectionRead = createDeferred<void>();
+        const collectionReadStarted = createDeferred<void>();
+        let secretReads = 0;
+        const get = collection.get.bind(collection);
+        const parallelReads = { ...collection, async get(...args: Parameters<typeof get>) {
+            if (args[0] === databaseConnectionId({ kind: 'worktree', accountId: 'alice', installationId: 'installation',
+                projectKey: 'project', workspace }, secretRef)) {
+                collectionReadStarted.resolve();
+                await heldCollectionRead.promise;
+            }
+            return get(...args);
+        } };
         const storage: StorageService = {
             ...createMemoryDaemonStorageFixture().storage,
             account: {
                 get kv(): never { throw new Error('Private connections must be stored in a Collection'); },
                 collection(declared) {
-                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection);
+                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, parallelReads);
                 },
             },
         };
@@ -199,6 +211,7 @@ describe('semantic database Action runtime', () => {
         const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
             storage, secrets: {
                 async readSavedSecret(ref) {
+                    if (ref === secretRef) secretReads++;
                     const value = savedSecrets.get(ref);
                     if (value === undefined) throw new Error('Unknown Saved Secret');
                     return value;
@@ -220,9 +233,14 @@ describe('semantic database Action runtime', () => {
             });
             await expect.soft(collection.get(databaseConnectionId(scope, refusedRef))).resolves.toBeNull();
 
-            const descriptor = DatabaseDescriptorV1Schema.parse(await kit.invokeAction(connect, {
+            const connecting = kit.invokeAction(connect, {
                 scope, savedSecretRef: secretRef, label: 'Private database',
-            }, invocation));
+            }, invocation);
+            await Promise.race([collectionReadStarted.promise, connecting]);
+            const secretReadsWhileCollectionWasHeld = secretReads;
+            heldCollectionRead.resolve();
+            const descriptor = DatabaseDescriptorV1Schema.parse(await connecting);
+            expect(secretReadsWhileCollectionWasHeld).toBe(1);
             expect(descriptor.target).toMatchObject({ kind: 'connection', ownerAccountId: 'alice' });
             if (descriptor.target.kind !== 'connection') throw new Error('Expected the new connection address');
             const rowId = descriptor.target.connectionId;
@@ -233,6 +251,7 @@ describe('semantic database Action runtime', () => {
             await expect(collection.get(rowId)).resolves.toBeNull();
             expect(savedSecrets.has(secretRef)).toBe(true);
         } finally {
+            heldCollectionRead.resolve();
             await kit.dispose();
         }
     });

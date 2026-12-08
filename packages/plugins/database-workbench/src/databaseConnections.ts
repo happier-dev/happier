@@ -109,11 +109,15 @@ export async function connectDatabasePrivately(input: Readonly<{
     const collection = requireDatabaseConnectionCollection(context);
     const { signal, services } = context;
     const connectionId = databaseConnectionId(scope, savedSecretRef);
-    const stored = await collection.get(connectionId, { signal });
+    const storedRead = collection.get(connectionId, { signal });
+    const secretRead = services.secrets.readSavedSecret(savedSecretRef, { signal });
+    // Preserve the collection refusal when both reads fail.
+    void secretRead.catch(() => {});
+    const stored = await storedRead;
+    const connectionString = await secretRead;
     const agentAccess = input.agentAccess ?? stored?.value.agentAccess ?? 'read';
     const fields = { connectionId, ownerAccountId, label, savedSecretRef, agentAccess,
         projectKey: scope.projectKey, originScope: scope, placement: 'machine' } as const;
-    const connectionString = await services.secrets.readSavedSecret(savedSecretRef, { signal });
     const connection = await openDatabaseConnection({ connectionString, access: 'read', signal, databaseEngines: services.databaseEngines });
     try {
         const record = { ...fields, engine: connection.engine };

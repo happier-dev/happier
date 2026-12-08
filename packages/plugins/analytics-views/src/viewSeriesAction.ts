@@ -1,7 +1,7 @@
 import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
@@ -42,7 +42,7 @@ export async function readAnalyticsViewSeries(
     if (isPluginActionApprovalRequestCreated(output)) {
         throw new PluginError({ code: 'analytics_view_source_approval_required', details: output });
     }
-    const statement = DatabaseOperationResultV1Schema.parse(output);
+    const statement = output as DatabaseOperationResultV1;
     if (!statement.ok) throw new PluginError({ code: statement.code, details: statement });
     if (statement.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
     const [result, other] = statement.results;

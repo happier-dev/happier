@@ -1,10 +1,10 @@
 import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
-import type { JsonValue, PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-    DatabaseOperationResultV1Schema,
+    type DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -18,7 +18,7 @@ import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WI
 import {
     AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewParametersV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
-    type AnalyticsViewSeriesInputV1,
+    type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { readAnalyticsViewSeries } from './viewSeriesAction.js';
@@ -63,22 +63,20 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.create]: {
             ...write, title: 'Create analytics view', confirmation: { title: 'Create this analytics view?' },
             inputSchema: AnalyticsViewDefinitionInputV1Schema,
-            async run(raw: JsonValue, context: ActionContext) {
-                const input = AnalyticsViewDefinitionInputV1Schema.parse(raw);
+            async run(input: AnalyticsViewDefinitionInputV1, context: ActionContext) {
                 return projectNativeJsonValueForTransport(await createAnalyticsView(context, input));
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
             ...readOnly, title: 'List analytics views', inputSchema: listInput,
-            async run(raw: JsonValue, context: ActionContext) {
-                return projectNativeJsonValueForTransport(await listAnalyticsViews(context, listInput.parse(raw)));
+            async run(input: ReturnType<typeof listInput.parse>, context: ActionContext) {
+                return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input));
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.read]: {
             ...readOnly, title: 'Read analytics view',
             inputSchema: AnalyticsViewReadInputV1Schema,
-            async run(raw: JsonValue, context: ActionContext) {
-                const { artifactId, parameters, includeTrust } = AnalyticsViewReadInputV1Schema.parse(raw);
+            async run({ artifactId, parameters, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',
@@ -86,7 +84,8 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 };
                 const output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
-                const result = DatabaseOperationResultV1Schema.parse(output);
+                // The registered Workbench Action validates its result before returning it.
+                const result = output as DatabaseOperationResultV1;
                 if (!result.ok) return projectNativeJsonValueForTransport(result);
                 if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
                 const trustStatus = includeTrust ? result.provenance?.status : undefined;
@@ -123,8 +122,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.place]: {
             ...write, title: 'Add analytics view to work board',
             confirmation: { title: 'Add this view to the work board?' }, inputSchema: placeInput,
-            async run(raw: JsonValue, context: ActionContext) {
-                const { artifactId, accountId, serverId, boardId, instanceId } = placeInput.parse(raw);
+            async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
                 await readAnalyticsView(context, artifactId);
                 const placed = await context.services.actions.execute('widgets.item.add', {
                     surface: { serverId, accountId, owner: { kind: 'workBoard', boardId } },

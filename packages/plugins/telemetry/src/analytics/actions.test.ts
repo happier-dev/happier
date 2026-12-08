@@ -51,6 +51,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
     let previousAt = 900;
     let previous = true;
     let productContentUnavailable = false;
+    let holdEnvironmentRead: { entered: () => void; done: Promise<void> } | undefined;
     const steps = [{ event: 'view' }, { event: 'buy' }];
     const docsSteps = [{ event: 'docs' }, { event: 'cli' }];
     type Funnel = { revision: number; steps: typeof steps; funnels?: { id: string; name: string; steps: typeof steps }[] };
@@ -71,7 +72,11 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         patch?: { telemetryFunnel: Omit<Funnel, 'revision'> & { expectedRevision: number } };
     }) => {
         // The native Environment Action is a host boundary. The CLI content-writer suite exercises its real CAS.
-        if (id === 'deployments.environments.get') return { ok: true, environment };
+        if (id === 'deployments.environments.get') {
+            holdEnvironmentRead?.entered();
+            await holdEnvironmentRead?.done;
+            return { ok: true, environment };
+        }
         if (id === 'deployments.environments.update') {
             const { expectedRevision, ...content } = input.patch!.telemetryFunnel;
             if (input.expectedRevision !== environment.revision || expectedRevision !== funnel.revision) {
@@ -177,7 +182,21 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
                 requesterAccount: { accountId: 'team-member' },
                 ...(surface === 'agent' ? { agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent' } : {}),
             });
-        expect(await set(1, { funnelId: 'docs-cli', name: 'Docs to CLI', steps: docsSteps }, 'ui')).toEqual({ ok: true });
+        const environmentReadStarted = Promise.withResolvers<void>();
+        const releaseEnvironmentRead = Promise.withResolvers<void>();
+        holdEnvironmentRead = { entered: environmentReadStarted.resolve, done: releaseEnvironmentRead.promise };
+        const previousAdmissions = seen.length;
+        const setting = set(1, { funnelId: 'docs-cli', name: 'Docs to CLI', steps: docsSteps }, 'ui');
+        let concurrentAdmissions: number;
+        try {
+            await Promise.race([environmentReadStarted.promise, setting]);
+            concurrentAdmissions = seen.length - previousAdmissions;
+        } finally {
+            holdEnvironmentRead = undefined;
+            releaseEnvironmentRead.resolve();
+        }
+        expect(await setting).toEqual({ ok: true });
+        expect(concurrentAdmissions).toBe(1);
         for (const surface of ['ui', 'cli', 'mcp', 'agent'] as const) {
             const caller = { ...machine, surface, requesterAccount: { accountId: 'team-member' },
                 ...(surface === 'agent' ? { agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent' } : {}) };

@@ -177,8 +177,10 @@ export const DATABASE_ACTION_IDS_V1 = [
 
 export type DatabaseActionIdV1 = typeof DATABASE_ACTION_IDS_V1[number];
 
+const databaseActionIds: ReadonlySet<string> = new Set(DATABASE_ACTION_IDS_V1);
+
 export function isDatabaseActionIdV1(id: string): id is DatabaseActionIdV1 {
-    return DATABASE_ACTION_IDS_V1.some(actionId => actionId === id);
+    return databaseActionIds.has(id);
 }
 
 /** The manifest-local identity comes from the qualified canonical identity. */

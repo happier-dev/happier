@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as databases from '@happier-dev/databases';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { DatabaseOperationResultV1Schema, type DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
@@ -35,12 +34,19 @@ it('describes database endpoints without loading any network driver modules', as
 });
 
 it('parses the selected builtin connection once to describe its engine and public endpoint', () => {
-    const parse = vi.spyOn(databases, 'parseDatabaseConnectionUrl');
+    const NativeURL = URL;
+    let parses = 0;
+    vi.stubGlobal('URL', class extends NativeURL {
+        constructor(...args: ConstructorParameters<typeof NativeURL>) {
+            super(...args);
+            parses++;
+        }
+    });
     try {
         expect(findDatabaseConnectionDescriptor('postgresql://alice:private@[::1]:5432/billing?token=private'))
             .toMatchObject({ engine: 'postgresql', endpointLabel: '[::1]:5432' });
-        expect(parse).toHaveBeenCalledTimes(1);
-    } finally { parse.mockRestore(); }
+        expect(parses).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
 });
 
 describe('manual Saved Secret native connection selection', () => {

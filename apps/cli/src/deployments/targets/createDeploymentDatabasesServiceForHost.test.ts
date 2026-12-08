@@ -3,7 +3,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -55,6 +55,56 @@ vi.mock('mysql2', () => ({ createConnection }));
 afterEach(() => { vi.restoreAllMocks(); createConnection.mockReset(); });
 
 describe('managed database attachment at the deployment owner', () => {
+    it('matches the reviewed statistics target once and preserves the setup refusal', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const { id: environmentId, projectSourceId, revision } = stored.state.environment.environment;
+        const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId },
+            deploymentId: 'deployment-a', targetLinkId: 'target-link', serviceId: 'db', database: 'selected' } as const;
+        const setup = { operation: 'stats.enable', target } as const;
+        const action = parseQualifiedPluginActionId(DATABASE_STATS_ENABLE_ACTION_ID_V1)!;
+        const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'admitted-by-home', binding: {
+                serverIdentityId: 'home', accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.machineId, installationId: stored.host.installationId, custodianAccountId: 'owner',
+                admittedMachineRole: 'use', actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'stats-setup',
+                requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, { action, input: setup }),
+                deploymentDatabaseAccess: { agentLevel: 'read', policyEnvironmentId: environmentId,
+                    policyRevision: revision, summary: { canRead: true, canWrite: false, reason: 'database_editing_off' } },
+            },
+        });
+        const scope = authorization.binding.deploymentReadAdmission;
+        if (!scope || !('databaseTarget' in scope)) throw new Error('Expected the signed database target');
+        let targetReads = 0;
+        const signed = { ...authorization, binding: { ...authorization.binding, deploymentReadAdmission: {
+            ...scope, get databaseTarget() { targetReads++; return scope.databaseTarget; },
+        } } };
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        const signal = new AbortController().signal;
+        const service = createDeploymentDatabasesServiceForHost({
+            seed: { plugin: { id: action.pluginId, version: '0.0.0' },
+                contribution: { id: action.localId, qualifiedId: DATABASE_STATS_ENABLE_ACTION_ID_V1 },
+                occurrenceId: 'dbw', correlationId: 'stats-setup', surface: 'cli', signal,
+                approvalContext: { ...stored.request.context, authority: 'present_user', externalActionExecutionAuthorization: signed },
+                isOccurrenceCurrent: () => true },
+            contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+            readHost: async () => stored.host, createServices: owners.createServices,
+            resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+        });
+        try {
+            await expect(service.resolve({ ...setup, target: { ...target, database: 'different' } }, 'write'))
+                .rejects.toMatchObject({ code: 'target_mismatch' });
+            expect(stored.state.reads).toBe(0);
+            targetReads = 0;
+            const opened = await service.resolve(setup, 'write');
+            try {
+                await expect(opened.connection.execute(setup)).resolves.toMatchObject({ code: 'database_statistics_manage_required' });
+                expect(targetReads).toBe(1);
+            } finally { await opened.connection.close(); }
+        } finally { await owners.dispose(); }
+    });
+
     it.each([undefined, 'held'])('uses Home admission without an Environment read (subscription: %s)', async subscriptionId => {
         const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
         const { id: environmentId, projectSourceId, revision } = stored.state.environment.environment;

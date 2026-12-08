@@ -170,17 +170,24 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     { path: 'delete', title: 'Delete this funnel', widget: 'boolean' },
                     { path: 'funnels', title: 'Replace all funnels', widget: 'json' }],
                 async (input, context) => {
-                    const { serverId, environmentId, expectedRevision } = input;
-                    const current = await context.services.actions.execute('deployments.environments.get', { serverId, environmentId }, { signal: context.signal });
+                    const { serverId, environmentId, expectedRevision, funnelId } = input;
+                    const environmentRead = context.services.actions.execute('deployments.environments.get',
+                        { serverId, environmentId }, { signal: context.signal });
+                    const existingRead = !input.funnels && funnelId
+                        ? admit(input, context, database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1).then(({ readProductAnalytics }) => {
+                            if (!readProductAnalytics) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                            return readProductAnalytics();
+                        })
+                        : undefined;
+                    // Preserve the caller-facing Environment refusal when both reads fail.
+                    void existingRead?.catch(() => {});
+                    const current = await environmentRead;
                     if (!('ok' in current) || !current.ok) throw new PluginError({ code: 'ok' in current ? current.error : 'approval_required' });
                     const { environment } = current;
-                    let funnels = input.funnels;
-                    if (!funnels && input.funnelId) {
-                        const { readProductAnalytics } = await admit(input, context, database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
-                        if (!readProductAnalytics) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-                        const { funnel } = await readProductAnalytics();
-                        funnels = editFunnelList(funnel, { ...input, funnelId: input.funnelId });
-                    }
+                    const existing = await existingRead;
+                    const funnels = existing && funnelId
+                        ? editFunnelList(existing.funnel, { ...input, funnelId })
+                        : input.funnels;
                     if (funnels && new Set(funnels.map(funnel => funnel.id)).size !== funnels.length) {
                         throw new PluginError({ code: 'duplicate_funnel_id' });
                     }

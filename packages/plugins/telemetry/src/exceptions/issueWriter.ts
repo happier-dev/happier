@@ -77,7 +77,7 @@ export function createExceptionIssueWriter(
     store: Store;
     publicationBatch: ExceptionIssuePublicationBatch;
     /** D34: arms the Environment's Team grant on each record this writer creates. */
-    share?: (row: ExceptionIssueRow) => Promise<void>;
+    share?: (row: ExceptionIssueRow) => Promise<boolean>;
     now?: () => number;
   }>,
 ) {
@@ -198,10 +198,14 @@ export function createExceptionIssueWriter(
         if (!changed || !row) continue;
         if (options.share) {
           // A failed grant never withholds the owner's issue or its transition; the typed status reports it.
-          try { await options.share(row); }
-          catch (error) { if (signalAborted(error)) throw error; shareFailure = failureCode(error); }
-          // Arming a grant re-keys the row on the Account owner; read its new revision on next touch.
-          rows?.delete(id);
+          try {
+            // Arming a grant re-keys the row. Read its new revision on the next touch.
+            if (await options.share(row)) rows?.delete(id);
+          } catch (error) {
+            if (signalAborted(error)) throw error;
+            shareFailure = failureCode(error);
+            rows?.delete(id);
+          }
         }
         await publish({ phase: 'open', row, regressed: false });
         continue;

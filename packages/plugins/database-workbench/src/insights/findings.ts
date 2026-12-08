@@ -1,11 +1,11 @@
 import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, PluginError, selectCurrentTargetedContribution,
-    type PluginInvocationContext, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
+    type JsonValue, type PluginInvocationContext, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import {
     DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
-    DatabaseInsightSourceOperationSchemasV1,
+    type DatabaseInsightSourceOperationSchemasV1,
     type DatabaseInsightSourceReadSchemasV1,
     type DatabaseFindingDismissInputV1,
     type DatabaseFindingObservationV1,
@@ -56,10 +56,13 @@ async function productionDismissalKey({ source, evidenceKey }: ProductionFinding
     return dismissalStorageKey(accountId, targetKey, evidenceKey);
 }
 
+type InsightSourceRole = 'list' | 'detail';
+type InsightSourceOperationResult<Role extends InsightSourceRole> =
+    ReturnType<(typeof DatabaseInsightSourceOperationSchemasV1)[`${Role}Result`]['parse']>;
 type AdmittedSource = {
     contributor: TargetedContributionAdmittedEntry['contributor'];
     protocol: typeof DATABASE_INSIGHT_SOURCES_POINT_REF_V1.protocol;
-    operations: Record<'list' | 'detail', AdmittedTargetedOperationExecutionHandle>;
+    operations: { [Role in InsightSourceRole]: AdmittedTargetedOperationExecutionHandle<JsonValue, InsightSourceOperationResult<Role>, Role> };
 };
 type InsightSourceReadInput = ReturnType<typeof DatabaseInsightSourceReadSchemasV1.input.parse>;
 const sourcePoint = {
@@ -234,13 +237,14 @@ export function createDatabaseInsightProducers(options: Readonly<{
         });
         if (current.kind === 'unavailable') return { ok: false as const, status: 'unavailable' as const,
             code: 'database_insight_source_unavailable', reason: current.reason };
-        const operands = input.role === 'list' ? { target } : { target, recordKey: input.recordKey };
-        const raw = await context.services.actions.executeAdmittedTargetedOperation(
-            current.contribution.operations[role], projectNativeJsonValueForTransport(operands),
-            { signal: context.signal, expectedSelectedConnectedAccountRef: null },
-        );
-        return role === 'list' ? DatabaseInsightSourceOperationSchemasV1.listResult.parse(raw)
-            : DatabaseInsightSourceOperationSchemasV1.detailResult.parse(raw);
+        const operations = current.contribution.operations;
+        const execution = { signal: context.signal, expectedSelectedConnectedAccountRef: null };
+        if (input.role === 'list') {
+            return context.services.actions.executeAdmittedTargetedOperation(operations.list,
+                projectNativeJsonValueForTransport({ target }), execution);
+        }
+        return context.services.actions.executeAdmittedTargetedOperation(operations.detail,
+            projectNativeJsonValueForTransport({ target, recordKey: input.recordKey }), execution);
     }
     return {
         async listFindings(input, context) {

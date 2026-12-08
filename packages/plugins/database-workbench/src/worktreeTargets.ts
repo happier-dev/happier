@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput, PluginError, type DatabaseEnginesServi
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
-import { builtinDatabaseConnectionEngine, databaseConnectionScheme, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
+import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type {
     DatabaseDescriptorV1,
     DatabaseOperationClassV1,
@@ -29,11 +29,12 @@ type ListRequest = Request & Readonly<{ input: { scope: WorktreeListScope };
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'database_target_unavailable' }); }
-function selectableDotenvConnectionString(value: string | undefined): string | undefined {
+function selectableDotenvConnectionUrl(value: string | undefined): URL | undefined {
     if (!value) return undefined;
     try {
         // Local files require a contained-file selection before the driver can open them.
-        return builtinDatabaseConnectionEngine(value) === 'sqlite' ? undefined : value;
+        const url = databaseConnectionUrl(value);
+        return builtinDatabaseConnectionEngine(url) === 'sqlite' ? undefined : url;
     } catch (error) {
         if (!(error instanceof DatabaseConnectionUrlError)) throw error;
         return undefined;
@@ -132,7 +133,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 const value = await request.worktreeEnvironment?.readDotenv({
                     workspace: target.workspace, projectKey: target.projectKey, path: source.path, variable: source.variable,
                 });
-                return selectableDotenvConnectionString(value) ?? unavailable();
+                return selectableDotenvConnectionUrl(value) ? value : unavailable();
             } };
         }
         if (!entry) return unavailable();
@@ -140,7 +141,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             return (await entry.readEnvironment()).projectedEnvironment[source.variable];
         } };
     }
-    const descriptor = (target: DatabaseWorktreeTargetV1, connectionString: string, request: Request):
+    const descriptor = (target: DatabaseWorktreeTargetV1, connectionString: string | URL, request: Request):
         (Omit<DatabaseDescriptorV1, 'access' | 'target'> & { target: DatabaseWorktreeTargetV1 }) | undefined => {
         const { source, ...scope } = target;
         const { workspace } = scope;
@@ -157,7 +158,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             placement: { serverId: workspace.serverId, accountId: target.accountId,
                 machineId: machine.machineId, installationId: target.installationId } };
     };
-    const describeCandidate = (target: DatabaseWorktreeTargetV1, value: string, request: Request) => {
+    const describeCandidate = (target: DatabaseWorktreeTargetV1, value: string | URL, request: Request) => {
         try {
             return descriptor(target, value, request);
         }
@@ -238,9 +239,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             const dotenv = scope.kind === 'worktree' && dotenvScan ?
                 dotenvScan.candidates.map(({ path, variable, value }) => {
                     if (launchedVariables.has(variable)) return undefined;
-                    const connectionString = selectableDotenvConnectionString(value);
-                    return connectionString
-                        ? describeCandidate({ ...scope, source: { kind: 'env_file', path, variable } }, connectionString, request)
+                    const url = selectableDotenvConnectionUrl(value);
+                    return url
+                        ? describeCandidate({ ...scope, source: { kind: 'env_file', path, variable } }, url, request)
                         : undefined;
                 }).filter(item => item !== undefined) : [];
             const candidates = [...launched.map(item => item.selected), ...dotenv];

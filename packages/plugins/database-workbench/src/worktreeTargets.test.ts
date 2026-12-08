@@ -1,5 +1,5 @@
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -443,6 +443,8 @@ it('returns the typed unavailable refusal for a missing env file variable', asyn
 
 it('lists private dotenv candidates for the selected checkout without starting a service', async () => {
     const secret = 'postgresql://app:private-dotenv@localhost:5432/from_file';
+    const NativeURL = URL;
+    let parses = 0;
     const reads: unknown[] = [];
     const targets = createWorktreeDatabaseTargets();
     const request: Parameters<typeof targets.list>[0] = { input: { scope }, identity, requester: 'person', storage: emptyStorage,
@@ -463,7 +465,14 @@ it('lists private dotenv candidates for the selected checkout without starting a
     let release: (() => Promise<void>) | undefined;
     try {
         const list = () => targets.list(request);
-        const result = await list();
+        vi.stubGlobal('URL', class extends NativeURL {
+            constructor(...args: ConstructorParameters<typeof NativeURL>) {
+                super(...args);
+                if (args[0] === secret) parses++;
+            }
+        });
+        const result = await list().finally(() => vi.unstubAllGlobals());
+        expect(parses).toBe(1);
         expect(result).toMatchObject({ targets: [{ engine: 'postgresql', target: { ...scope,
             source: { kind: 'env_file', path: '.env.local', variable: 'DATABASE_URL' } } }], completeness: { complete: true } });
         expect(JSON.stringify(result)).not.toContain(secret);

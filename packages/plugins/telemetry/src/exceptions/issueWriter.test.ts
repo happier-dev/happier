@@ -77,7 +77,7 @@ function failure(spanId: string, version: string, atMs: number) {
 }
 
 async function fixture(
-  share?: (row: { rowId: string; revision: number }) => Promise<void>,
+  share?: (row: { rowId: string; revision: number }) => Promise<boolean>,
   triage?: PluginInvocationContext,
   beforePut?: () => Promise<void>,
 ) {
@@ -470,12 +470,24 @@ describe('native exception issue writer on the collector', () => {
     }
   });
 
+  it('uses the new issue revision on the next occurrence when no Team grant was armed', async () => {
+    const f = await fixture(async () => false);
+    try {
+      await f.post(failure('00000000000000d1', 'build-1', clock));
+      const reads = f.issueReads();
+      await f.post(failure('00000000000000d2', 'build-1', clock + 1));
+      expect(await f.rows()).toMatchObject([{ value: { count: 2 } }]);
+      expect(f.issueReads() - reads).toBe(0);
+    } finally { await f.close(); }
+  });
+
   it('arms the Team grant once per created issue, and a refused grant keeps the issue and its transition while reporting the typed state', async () => {
     const shared: string[] = [];
     let refuse = false;
     const f = await fixture(async (row) => {
       if (refuse) throw new PluginError({ code: 'collection_invalid_recipient_envelope', message: 'refused' });
       shared.push(row.rowId);
+      return true;
     });
     try {
       await f.post(failure('00000000000000c1', 'build-1', clock));

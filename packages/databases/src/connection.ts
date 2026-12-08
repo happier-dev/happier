@@ -24,28 +24,31 @@ export class DatabaseConnectionUrlError extends Error {
 const engines = { 'postgres:': 'postgresql', 'postgresql:': 'postgresql', 'mysql:': 'mysql', 'mariadb:': 'mysql',
     'sqlite:': 'sqlite', 'file:': 'sqlite' } as const;
 
-function connectionUrl(input: string): URL {
+/** Parse a connection address before selecting the engine that owns its scheme. */
+export function databaseConnectionUrl(input: string): URL {
     try { return new URL(input); } catch { throw new DatabaseConnectionUrlError(); }
 }
 
 /** Scheme selection shares the dialect URL boundary; it never publishes credentials. */
-export function databaseConnectionScheme(input: string): string {
-    return connectionUrl(input).protocol.slice(0, -1);
+export function databaseConnectionScheme(input: string | URL): string {
+    return (typeof input === 'string' ? databaseConnectionUrl(input) : input).protocol.slice(0, -1);
 }
 
 /** Builtin association only; contributed schemes come from the enabled plugin catalogue. */
-export function builtinDatabaseConnectionEngine(input: string): DatabaseConnection['engine'] | undefined {
-    const protocol = connectionUrl(input).protocol;
+export function builtinDatabaseConnectionEngine(input: string | URL): DatabaseConnection['engine'] | undefined {
+    const protocol = (typeof input === 'string' ? databaseConnectionUrl(input) : input).protocol;
     return Object.hasOwn(engines, protocol) ? engines[protocol as keyof typeof engines] : undefined;
 }
 
-function readConnectionUrl(input: string): { url: URL; connection: DatabaseConnection } {
+function readConnectionUrl(input: string | URL): { url: URL; connection: DatabaseConnection } {
     try {
-        const url = connectionUrl(input);
-        if (!Object.hasOwn(engines, url.protocol)) throw new DatabaseConnectionUrlError();
-        const engine = engines[url.protocol as keyof typeof engines];
+        const url = typeof input === 'string' ? databaseConnectionUrl(input) : input;
+        const engine = builtinDatabaseConnectionEngine(url);
+        if (!engine) throw new DatabaseConnectionUrlError();
+        const database = engine === 'sqlite' ? url.pathname : url.pathname.replace(/^\//, '');
         const connection = { engine, hostname: url.hostname, ...(url.port ? { port: Number(url.port) } : {}),
-            database: decodeURIComponent(engine === 'sqlite' ? url.pathname : url.pathname.replace(/^\//, '')),
+            // Match pg-connection-string: reserved URI escapes remain part of the PostgreSQL database name.
+            database: engine === 'postgresql' ? decodeURI(database) : decodeURIComponent(database),
             ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
             ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
             options: Object.fromEntries(url.searchParams),
@@ -55,7 +58,7 @@ function readConnectionUrl(input: string): { url: URL; connection: DatabaseConne
 }
 
 /** Private connection material; callers publish only the separately masked URL. */
-export function parseDatabaseConnectionUrl(input: string): DatabaseConnection {
+export function parseDatabaseConnectionUrl(input: string | URL): DatabaseConnection {
     return readConnectionUrl(input).connection;
 }
 

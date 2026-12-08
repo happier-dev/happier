@@ -1,10 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseFindingBriefBuildResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseInsightSourceContributionProtocolV1 as sourceProtocol, DatabaseInsightSourceOperationSchemasV1 as sourceSchemas } from '@happier-dev/database-protocol/v1';
 import { PLUGIN_MANIFEST, plugin } from './manifest.js';
+import { DatabaseFindingSummaryV1Schema } from '../../../plugin-sdk/src/database/schemas/databaseFindings.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 
 it('publishes the point external authors target for listing and reading findings', () => {
@@ -110,9 +111,13 @@ it('admits selected source reads and briefs before invoking the provider and pre
         const read = databaseActionLocalIdV1(DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1);
         const listInput = { target, role: 'list', sourceSelection: input.sourceSelection };
         const detailInput = { ...input, role: 'detail' };
-        await expect(kit.invokeAction(read, listInput, agent)).resolves.toEqual({
-            ok: true, findings: [{ recordKey, title: finding.title, summary: finding.summary }],
-        });
+        const summaryParses = vi.spyOn(DatabaseFindingSummaryV1Schema._zod, 'run');
+        const { listResult, parseCount } = await kit.invokeAction(read, listInput, agent)
+            .then(listResult => ({ listResult, parseCount: summaryParses.mock.calls.length }))
+            .finally(() => summaryParses.mockRestore());
+        expect(listResult).toEqual({ ok: true, findings: [{ recordKey, title: finding.title, summary: finding.summary }] });
+        // The contributor Action and the public read Action each own one executable schema.
+        expect(parseCount).toBe(2);
         const beforeDetail = policyReads;
         await expect(kit.invokeAction(read, detailInput, agent)).resolves.toEqual({ ok: true, finding });
         expect(policyReads - beforeDetail).toBe(1);

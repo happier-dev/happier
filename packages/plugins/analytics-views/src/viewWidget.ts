@@ -1,4 +1,4 @@
-import { DatabaseOperationResultV1Schema, type DatabaseCellV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -36,13 +36,14 @@ const runtime: PluginDynamicResourceRuntime = {
         }
         const value = outcome.result;
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
-            const failure = DatabaseOperationResultV1Schema.parse(value);
-            if (!failure.ok) throw new PluginError({ code: failure.code, details: failure });
+            const failure = value as DatabaseFailureV1;
+            throw new PluginError({ code: failure.code, details: failure });
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
             throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         }
-        const result = DatabaseOperationResultV1Schema.parse(value.result);
+        // The View Read Action forwards the result validated by the Workbench Action.
+        const result = value.result as DatabaseOperationResultV1;
         if (result.ok && result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
 
         const children: PluginUiDeclarativeNodeV2[] = [

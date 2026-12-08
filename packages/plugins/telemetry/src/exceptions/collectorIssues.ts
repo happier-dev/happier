@@ -42,8 +42,9 @@ export function startCollectorIssueProjection(
   // The existing Collection sharing owner keys the row and seals recipient envelopes; grantees only read.
   const share = async (row: ExceptionIssueRow) => {
     const teamId = input.teamOf(row.value.environmentId);
-    if (teamId === undefined) return;
+    if (teamId === undefined) return false;
     await issues.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: row.revision });
+    return true;
   };
   const writer = createExceptionIssueWriter({ issues, store: input.runtime.store, publicationBatch: input.publicationBatch, share });
   current = writer;

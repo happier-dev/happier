@@ -509,8 +509,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 const scope = authorization?.deploymentReadAdmission;
                 if (!authorization || !signedAccess || authorization.machineId !== host.machineId || authorization.installationId !== placement.installationId
                     || !scope || !('databaseTarget' in scope) || scope.access !== 'write'
-                    || formatQualifiedPluginActionId(scope.action) !== DATABASE_STATS_ENABLE_ACTION_ID_V1
-                    || !sameStrictJsonValue(scope.databaseTarget, target)) return refuse('target_mismatch');
+                    || formatQualifiedPluginActionId(scope.action) !== DATABASE_STATS_ENABLE_ACTION_ID_V1) return refuse('target_mismatch');
                 const engine = 'postgresql';
                 const connection = {
                     engine,
