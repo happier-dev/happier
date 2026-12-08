@@ -117,10 +117,13 @@ describe('PlanSupporterScreen', () => {
         planReads = 0;
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
-        setRuntimeFetch(async (input) => {
+        setRuntimeFetch(async (input, init) => {
             if (String(input).replace(/\?.*$/, '').endsWith('/v1/account/plan')) {
                 planReads += 1;
                 return respond();
+            }
+            if (String(input).endsWith('/v1/billing/checkout') && init?.method === 'POST') {
+                return Response.json({ url: 'https://buy.example.test/x' });
             }
             if (String(input).includes('/v2/sessions/leaving')) return leaving();
             if (String(input).includes('/v2/sessions/retention-summary')) return summary();
@@ -827,6 +830,9 @@ describe('PlanSupporterScreen', () => {
         respond = () => Response.json(plan(true));
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
+        const status = texts(screen.root as never);
+        expect(status).toContain(formatPlanDate(Date.UTC(2027, 1, 1)));
+        expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
         expect(screen.findAllByTestId('plan-ladder-current-lite')).toHaveLength(0);
         const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-lite' && node.props.title !== undefined);
         expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);

@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPlanRenewal, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutError, formatPlanPeriod, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -262,11 +262,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     <Text style={styles.statusLine}>
                         {[
                             t('planSurface.youreOn', { plan: cloudPlan?.name ?? t('planSurface.free') }),
-                            cloudPlan && cloudPlan.endsAt !== null
-                                ? (cloudPlan.renews
-                                    ? formatPlanRenewal(cloudPlan.endsAt, cloudPlanPrice)
-                                    : t('planSurface.planEndsLine', { date: formatPlanDate(cloudPlan.endsAt) }))
-                                : null,
+                            cloudPlan ? formatPlanPeriod(cloudPlan, cloudPlanPrice) : null,
                         ].filter(Boolean).join(' · ')}
                     </Text>
                     {cloudPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
@@ -318,6 +314,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }
 
     const offers = data.offers;
+    const memberPlanPeriod = data.plan ? formatPlanPeriod(data.plan,
+        monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })) : null;
     const ladder = props.plans && offers
         ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId })
         : [];
@@ -329,7 +327,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ? data.plan.id
         : null;
     const reportCheckout = (result: CheckoutOpenResult) => {
-        if (result !== 'opened') setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
+        if (result !== 'opened') setInlineError(formatPlanCheckoutError(result));
     };
     // A plan above the person's opens its upgrade sheet; with no current column to compare, checkout opens directly.
     const choosePlan = (chosenId: string) => {
@@ -467,13 +465,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 <Text style={styles.planName} accessibilityRole="header">
                                     {t('planSurface.planHeading', { plan: data.plan.name })}
                                 </Text>
-                                {data.plan.endsAt !== null ? (
-                                    <Text style={styles.planStatus}>
-                                        {data.plan.renews
-                                            ? formatPlanRenewal(data.plan.endsAt, monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] }))
-                                            : t('planSurface.planEndsLine', { date: formatPlanDate(data.plan.endsAt) })}
-                                    </Text>
-                                ) : null}
+                                {memberPlanPeriod ? <Text style={styles.planStatus}>{memberPlanPeriod}</Text> : null}
                             </View>
                             <Text style={styles.thanksLine}>
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}

@@ -2,7 +2,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
-import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
+import { showsHostedPrices, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -14,6 +14,14 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
  */
 
 const FREE_COLUMN_ID = 'free';
+
+export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'opened'>): string {
+    switch (result) {
+        case 'store_subscription_active': return t('planSurface.storeSubscriptionActive');
+        case 'unavailable': return t('planSurface.checkoutUnavailable');
+        case 'failed': return t('planSurface.checkoutOpenFailed');
+    }
+}
 
 export type PlanLadderColumn = Readonly<{
     id: string;
@@ -266,10 +274,22 @@ export function shownHostedAmount(amountMinor: number, currency: string, locale?
 }
 
 /** "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price is not shown ({@link shownPlanPrice}). */
-export function formatPlanRenewal(endsAt: number, price: PlanPriceV1 | null): string {
+function formatPlanRenewal(endsAt: number, price: PlanPriceV1 | null): string {
     const date = formatPlanDate(endsAt);
     const shown = shownPlanPrice(price);
     return shown ? t('planSurface.planRenewsLine', { date, price: shown.amount }) : t('planSurface.planRenewsOn', { date });
+}
+
+export function formatPlanPeriod(
+    plan: NonNullable<AccountPlanResponseV1['plan']>,
+    price: PlanPriceV1 | null,
+): string | null {
+    if (!plan.renews && plan.graceEndsAt !== null) {
+        return t('planSurface.planGraceEndsLine', { date: formatPlanDate(plan.graceEndsAt) });
+    }
+    if (plan.endsAt === null) return null;
+    return plan.renews ? formatPlanRenewal(plan.endsAt, price)
+        : t('planSurface.planEndsLine', { date: formatPlanDate(plan.endsAt) });
 }
 
 /** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */

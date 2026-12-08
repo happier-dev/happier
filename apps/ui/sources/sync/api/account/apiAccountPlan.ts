@@ -71,16 +71,21 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
 
 /**
  * A checkout this server makes for the account (`POST /v1/billing/checkout`): `product` is
- * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Null where it makes none
- * (self-hosted, older servers, provider unavailable); the caller then uses the static link.
+ * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. A store subscription
+ * refusal is authoritative. Other unavailable checkouts return null.
  */
-export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<string | null> {
+export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<
+    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' }> | null
+> {
     const response = await serverFetch('/v1/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
     });
+    if (response.status === 409 && await readErrorCode(response) === 'store_subscription_active') {
+        return { error: 'store_subscription_active' };
+    }
     if (!response.ok) return null;
     const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
-    return body.success ? body.data.url : null;
+    return body.success ? body.data : null;
 }
 
 /**

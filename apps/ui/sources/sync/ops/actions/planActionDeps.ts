@@ -105,7 +105,9 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 if (!offer || interval === 'once' || amountMinor !== undefined) return refusal('checkout_unavailable');
                 result = await openPlanCheckout({ plan: offer, interval, accountId });
             }
-            return result === 'opened' ? opened : refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
+            if (result === 'opened') return opened;
+            if (result === 'store_subscription_active') return refusal(result);
+            return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
         },
         'billing.manage.open': async () => {
             const plan = await readFocusedPlan();

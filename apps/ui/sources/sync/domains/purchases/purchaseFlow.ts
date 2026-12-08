@@ -36,7 +36,7 @@ import * as z from 'zod/mini';
  * Native store operations use the account reference offered by the Home.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active';
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
 /** Expo web also hosts the desktop shell. */
@@ -112,8 +112,8 @@ export function resolvePlanReturnUrl(): string {
 
 /**
  * Opens the hosted checkout in the system browser. Nothing is paid until the person finishes there.
- * Where this server bills the account (Happier Cloud) it makes the checkout itself; the static
- * checkout link is for self-hosted servers and for when that request fails.
+ * Where this server bills the account (Happier Cloud) it makes the checkout itself. The caller
+ * supplies a static link only for offers that can be sold without account billing admission.
  */
 async function openCheckout(params: Readonly<{
     checkoutUrl: string | null | undefined;
@@ -132,7 +132,8 @@ async function openCheckout(params: Readonly<{
             returnUrl: resolvePlanReturnUrl(),
         }).catch(() => null);
         if (!currentness.isCurrent()) return 'unavailable';
-        if (made) return (await openExternalUrl(made).catch(() => false)) ? 'opened' : 'failed';
+        if (made && 'error' in made) return made.error;
+        if (made) return (await openExternalUrl(made.url).catch(() => false)) ? 'opened' : 'failed';
     }
     if (!params.checkoutUrl) return 'unavailable';
     try {
@@ -163,7 +164,11 @@ export async function openPlanCheckout(params: Readonly<{
     const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
     if (!canPurchasePlanHere(params.plan, params.interval)) return 'unavailable';
     if (supportsHostedCheckout()) {
-        return openCheckout({ checkoutUrl: price?.checkoutUrl, accountId: params.accountId, product: `plan:${params.plan.id}:${params.interval}` });
+        return openCheckout({
+            checkoutUrl: usesAccountBilling() ? null : price?.checkoutUrl,
+            accountId: params.accountId,
+            product: `plan:${params.plan.id}:${params.interval}`,
+        });
     }
     if (!price) return 'unavailable';
     const scope = storeScope(params.accountId);

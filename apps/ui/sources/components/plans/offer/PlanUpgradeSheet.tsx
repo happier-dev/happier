@@ -24,6 +24,7 @@ import {
 } from '../planQuotaRows';
 
 import {
+  formatPlanCheckoutError,
   formatPrice,
   includesHostedCustody,
   planShortName,
@@ -98,12 +99,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     const result = await onConfirm();
     setBusy(false);
     if (result === 'opened') onClose();
-    else
-      setError(
-        result === 'unavailable'
-          ? t('planSurface.checkoutUnavailable')
-          : t('planSurface.checkoutOpenFailed'),
-      );
+    else setError(formatPlanCheckoutError(result));
   }, [onClose, onConfirm]);
 
   React.useEffect(() => {

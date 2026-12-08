@@ -188,7 +188,7 @@ describe('purchaseFlow', () => {
         expect(browserOpen).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal/session-1');
     });
 
-    it('opens a checkout the server makes on Cloud, naming the product and the way back, and the static link only when that fails', async () => {
+    it('uses the server to open Cloud plan checkout and preserves a store subscription refusal', async () => {
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         const plan = {
             id: 'plus', name: 'Plus',
@@ -208,11 +208,14 @@ describe('purchaseFlow', () => {
         expect(planCheckout).toEqual({ product: 'plan:plus:month', returnUrl: expect.stringMatching(/\/settings\/plan$/) });
         expect(supporterCheckout).toEqual({ product: 'supporter:monthly', amountCents: 500, returnUrl: planCheckout.returnUrl });
 
-        checkout = () => Response.json({ error: 'unavailable' }, { status: 503 });
+        checkout = () => Response.json({ error: 'store_subscription_active', store: 'play_store' }, { status: 409 });
         browserOpen.mockClear();
-        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('opened');
-        const fallback = new URL(browserOpen.mock.calls[0]![0]);
-        expect(fallback.origin + fallback.pathname).toBe('https://buy.polar.sh/plus');
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('store_subscription_active');
+        expect(browserOpen).not.toHaveBeenCalled();
+
+        checkout = () => Response.json({ error: 'unavailable' }, { status: 503 });
+        await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('unavailable');
+        expect(browserOpen).not.toHaveBeenCalled();
     });
 
     it('keeps the static checkout link on a self-hosted server, which makes no checkouts of its own', async () => {
