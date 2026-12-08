@@ -686,9 +686,9 @@ test('published partial candidates bind their version without completing rolling
   }
 });
 
-test('resume carries admitted verification risks through the real status producer and retains legacy recovery', () => {
+for (const mode of ['standard', 'nightly']) test(`${mode} resume carries admitted verification risks through the real status producer and retains legacy recovery`, () => {
   const risks = { cliUpgrade: false, sessionContinuity: true, relayUpgrade: false };
-  const projected = projectReleaseStatus('standard', {
+  const projected = projectReleaseStatus(mode, {
     RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
     RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'preview', SOURCE_SHA,
     VERIFICATION_RISKS_JSON: JSON.stringify(risks),
