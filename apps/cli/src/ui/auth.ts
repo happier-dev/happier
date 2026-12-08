@@ -1,3 +1,4 @@
+import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { decodeBase64, encodeBase64, encodeBase64Url } from "@/api/encryption";
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration, reloadConfiguration } from "@/configuration";
@@ -319,6 +320,9 @@ export async function doAuth(options: Readonly<{
             publicKey,
             supportsV2: true,
             claimSecretHash,
+            installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
+                pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
+            }),
             headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             ...(options.signal ? { signal: options.signal } : {}),
         });
@@ -856,8 +860,11 @@ async function waitForAuthentication(
                                 responseB64,
                                 claim.serverIdentityId,
                             );
-                            if (finalized) return finalized;
-                            return null;
+                            if (!finalized) return null;
+                            await recordPairedInstallationBinding({
+                                binding: claim.installationBinding, token, homeServerIdentityId: params.serverIdentityId,
+                            });
+                            return finalized;
                         } catch (e: any) {
                             const code = e?.response?.status;
                             const err = e?.response?.data?.error;

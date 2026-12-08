@@ -1,10 +1,19 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+    readVerifiedMachineInstallationPairingCandidateV1,
+    signMachineInstallationBindingV1,
+    type MachineInstallationBindingV1,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { parseToken } from '@/utils/auth/parseToken';
 import { authApproveWithTransport, type AuthApproveResult } from '@/auth/flows/approve';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveTerminalProvisioningMaterial } from './resolveProvisioningMaterial';
 import { buildTerminalProvisioningV3Response } from './terminalProvisioning';
 
@@ -26,6 +35,39 @@ export async function resolveTerminalPairingStorageMode(
     params: Parameters<typeof resolveTerminalPairingCurrentness>[0],
 ): Promise<'plain' | 'e2ee'> {
     return (await resolveTerminalPairingCurrentness(params)).mode;
+}
+
+/**
+ * Only a device holding the active recovery key signs the terminal's installation
+ * binding. Other approvers pair the Machine Full. The Home verifies the
+ * signature against the Account's enrolled key before it stores it.
+ */
+function createInstallationBindingSigner(params: Readonly<{
+    credentials: AuthCredentials;
+    homeId: string;
+    pairingSecret: Uint8Array;
+    terminalPublicKey: Uint8Array;
+}>): ((candidate: unknown) => Promise<MachineInstallationBindingV1 | null>) | undefined {
+    const { credentials } = params;
+    if (!isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return undefined;
+    return async (candidate) => {
+        const payload = readVerifiedMachineInstallationPairingCandidateV1({
+            candidate, pairingSecret: params.pairingSecret, terminalPublicKey: params.terminalPublicKey,
+            homeId: params.homeId, accountId: parseToken(credentials.token),
+        });
+        if (!payload) return null;
+        const recoverySecret = decodeBase64(credentials.secret, 'base64url');
+        const seed = deriveAccountSigningSeedV2(recoverySecret);
+        try {
+            return await signMachineInstallationBindingV1({
+                payload, recoverySecret, randomBytes: getRandomBytes,
+                accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+            });
+        } finally {
+            seed.fill(0);
+            recoverySecret.fill(0);
+        }
+    };
 }
 
 export async function approveTerminalPairing(params: Readonly<{
@@ -79,6 +121,12 @@ export async function approveTerminalPairing(params: Readonly<{
         publicKeyBase64: encodeBase64(params.requesterPublicKey),
         responseBase64: encodeBase64(sealedResponse),
         responseKind: material.type,
+        signInstallationBinding: createInstallationBindingSigner({
+            credentials: params.targetCredentials,
+            homeId: params.target.homeServerIdentityId,
+            pairingSecret: params.pairingContext.secret,
+            terminalPublicKey: params.requesterPublicKey,
+        }),
         signal: params.signal,
     });
 }

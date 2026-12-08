@@ -10,6 +10,7 @@ import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sess
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
+import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
@@ -84,6 +85,8 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   installationId: z.optional(z.nullable(z.string())),
   installationPublicKey: z.optional(z.nullable(z.string())),
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+  /** Account-signed binding of the installation keys; sealers verify it against their trusted Account key. */
+  installationBinding: z.optional(MachineInstallationBindingV1Schema),
   contentPublicKeyFingerprint: z.optional(z.nullable(z.string())),
   runnerContentKeyBinding: z.optional(z.nullable(RunnerMachineContentKeyBindingV1Schema)),
   operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1Schema)), null),

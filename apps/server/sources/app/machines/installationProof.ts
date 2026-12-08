@@ -6,6 +6,7 @@ import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, v
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
+import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
@@ -13,6 +14,8 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     installationXWingPublicKey?: Uint8Array<ArrayBuffer>;
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
+    /** Account-signed binding of exactly these keys, verified by the registration route. */
+    installationBinding?: MachineInstallationBindingV1;
 }>;
 
 export function computeContentPublicKeyFingerprint(contentPublicKey: Uint8Array): string {
@@ -35,6 +38,42 @@ function decodeBase64UrlField(value: string, expectedLength: number): Uint8Array
     } catch {
         return null;
     }
+}
+
+/** Project the stored binding only in its admitted shape; readers verify the signature themselves. */
+export function readStoredMachineInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationBindingV1 }> {
+    const parsed = value === null || value === undefined ? null : MachineInstallationBindingV1Schema.safeParse(value);
+    return parsed?.success ? { installationBinding: parsed.data } : {};
+}
+
+/**
+ * A pairing-signed binding is admitted only for exactly the installation keys
+ * this registration proved, under the Account's current ML-DSA-65 key.
+ * Returns null when it does not verify; the route refuses the registration.
+ */
+export async function verifyMachineInstallationBindingForRegistration(input: Readonly<{
+    binding: unknown;
+    identity: VerifiedMachineInstallationIdentity | null;
+    homeId: string;
+    accountId: string;
+    machineId: string;
+    accountSigningPublicKey: Uint8Array | null;
+}>): Promise<MachineInstallationBindingV1 | null> {
+    const { identity } = input;
+    if (!identity?.installationXWingPublicKey || !input.accountSigningPublicKey) return null;
+    return await verifyMachineInstallationBindingV1({
+        binding: input.binding,
+        expected: {
+            v: 1,
+            homeId: input.homeId,
+            accountId: input.accountId,
+            machineId: input.machineId,
+            installationId: identity.installationId,
+            installationEd25519Pk: Buffer.from(identity.installationPublicKey).toString('base64url'),
+            installationXWingPk: Buffer.from(identity.installationXWingPublicKey).toString('base64url'),
+        },
+        accountMlDsa65Pk: Buffer.from(input.accountSigningPublicKey).toString('base64url'),
+    });
 }
 
 export function validateMachineInstallationProof(params: Readonly<{

@@ -23,6 +23,12 @@ import {
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { deploymentAppTerminalEnrollmentIsActiveInTx } from '@/app/deployments/deploymentAppEnrollment';
+import {
+    MachineInstallationPairingCandidateV1Schema,
+    selectMachineInstallationBindingPayloadV1,
+    verifyMachineInstallationBindingV1,
+    type MachineInstallationBindingV1,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 const BASE64_URL_REGEX = /^[A-Za-z0-9_-]+$/;
 const EXPIRED_TERMINAL_AUTH_CLEANUP_LIMIT = 32;
@@ -88,18 +94,45 @@ function buildTerminalAuthAuthorizedPayload(params: {
     token: string;
     response: string;
     serverIdentityId: string;
+    installationBinding: unknown;
 }): {
     state: "authorized";
     token: string;
     response: string;
     serverIdentityId: string;
+    installationBinding?: unknown;
 } {
     return {
         state: "authorized",
         token: params.token,
         response: params.response,
         serverIdentityId: params.serverIdentityId,
+        ...(params.installationBinding === null || params.installationBinding === undefined
+            ? {} : { installationBinding: params.installationBinding }),
     };
+}
+
+/**
+ * Admit a signature only over the relayed installation facts for the approving
+ * Account. Before the Account has post-quantum keys nothing can be restricted,
+ * so the pairing completes Full and the receipt omits `installationBinding`.
+ */
+async function verifyApprovedInstallationBinding(input: Readonly<{
+    binding: unknown;
+    candidate: unknown;
+    homeId: string;
+    accountId: string;
+    accountSigningPublicKey: Uint8Array | null;
+}>): Promise<MachineInstallationBindingV1 | "account_not_enrolled" | null> {
+    if (!input.accountSigningPublicKey) return "account_not_enrolled";
+    const expected = selectMachineInstallationBindingPayloadV1({
+        candidate: input.candidate, homeId: input.homeId, accountId: input.accountId,
+    });
+    if (!expected) return null;
+    return await verifyMachineInstallationBindingV1({
+        binding: input.binding, expected,
+        accountMlDsa65Pk: Buffer.from(input.accountSigningPublicKey).toString("base64url"),
+    });
 }
 
 export function registerTerminalAuthRequestRoutes(
@@ -115,6 +148,7 @@ export function registerTerminalAuthRequestRoutes(
                 publicKey: z.string(),
                 supportsV2: z.nullish(z.boolean()),
                 claimSecretHash: z.nullish(z.string().check(z.length(43), z.regex(BASE64_URL_REGEX))),
+                installationBindingCandidate: z.optional(z.unknown()),
             }),
             response: {
                 200: z.union([
@@ -124,9 +158,11 @@ export function registerTerminalAuthRequestRoutes(
                         token: z.string(),
                         response: z.string(),
                         serverIdentityId: z.optional(z.string()),
+                        installationBinding: z.optional(z.unknown()),
                     }),
                     z.strictObject({ state: z.literal('authorized') }),
                 ]),
+                400: z.strictObject({ error: z.literal('invalid_installation_binding_candidate') }),
                 409: z.object({ error: z.enum([
                     'claim_mismatch',
                     'credential_authentication_evidence_unavailable',
@@ -158,6 +194,12 @@ export function registerTerminalAuthRequestRoutes(
         debug({ module: 'auth-request' }, `Terminal auth request - id: ${requestId}`);
 
         const claimSecretHash = (request.body.claimSecretHash ?? null) ? String(request.body.claimSecretHash) : null;
+        const candidateInput = request.body.installationBindingCandidate;
+        const installationBindingCandidate = candidateInput === undefined
+            ? undefined : MachineInstallationPairingCandidateV1Schema.safeParse(candidateInput);
+        if (installationBindingCandidate && !installationBindingCandidate.success) {
+            return reply.code(400).send({ error: "invalid_installation_binding_candidate" as const });
+        }
 
         const existing = await db.terminalAuthRequest.findUnique({
             where: { publicKey: publicKeyHex },
@@ -188,6 +230,7 @@ export function registerTerminalAuthRequestRoutes(
                     publicKey: publicKeyHex,
                     supportsV2: supportsV2 ?? false,
                     ...(claimSecretHash ? { claimSecretHash } : {}),
+                    ...(installationBindingCandidate?.success ? { installationBindingCandidate: installationBindingCandidate.data } : {}),
                 },
             });
 
@@ -224,6 +267,7 @@ export function registerTerminalAuthRequestRoutes(
                 token: tokenResult.token,
                 response: answer.response,
                 serverIdentityId,
+                installationBinding: answer.installationBinding,
             }));
         }
 
@@ -240,7 +284,8 @@ export function registerTerminalAuthRequestRoutes(
             response: {
                 200: z.object({
                     status: z.enum(['not_found', 'pending', 'authorized']),
-                    supportsV2: z.boolean()
+                    supportsV2: z.boolean(),
+                    installationBindingCandidate: z.optional(z.unknown()),
                 })
             }
         }
@@ -278,7 +323,11 @@ export function registerTerminalAuthRequestRoutes(
             return reply.send({ status: 'authorized', supportsV2: authRequest.supportsV2 });
         }
 
-        return reply.send({ status: 'pending', supportsV2: authRequest.supportsV2 });
+        return reply.send({
+            status: 'pending',
+            supportsV2: authRequest.supportsV2,
+            ...(authRequest.installationBindingCandidate === null ? {} : { installationBindingCandidate: authRequest.installationBindingCandidate }),
+        });
     });
 
     app.post("/v1/auth/request/claim", {
@@ -296,6 +345,7 @@ export function registerTerminalAuthRequestRoutes(
                         token: z.string(),
                         response: z.string(),
                         serverIdentityId: z.optional(z.string()),
+                        installationBinding: z.optional(z.unknown()),
                     }),
                 ]),
                 409: z.object({ error: z.enum([
@@ -398,7 +448,9 @@ export function registerTerminalAuthRequestRoutes(
         if (tokenResult.status === "evidence_unavailable") {
             return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
         }
-        return reply.send(buildTerminalAuthAuthorizedPayload({ token: tokenResult.token, response, serverIdentityId }));
+        return reply.send(buildTerminalAuthAuthorizedPayload({
+            token: tokenResult.token, response, serverIdentityId, installationBinding: authRequest.installationBinding,
+        }));
 
     });
 
@@ -412,6 +464,7 @@ export function registerTerminalAuthRequestRoutes(
                 publicKey: z.string(),
                 responseKind: z.optional(z.enum(["tokenOnly", "dataKey", "rotatedContent"])),
                 authorizeUnattendedTeamAccess: z.optional(z.boolean()),
+                installationBinding: z.optional(z.unknown()),
             }),
             response: {
                 200: TerminalApprovalSuccessSchema,
@@ -425,6 +478,7 @@ export function registerTerminalAuthRequestRoutes(
                         "provisioning_material_unavailable",
                         "already_completed",
                         "enrollment_unavailable",
+                        "installation_binding_invalid",
                     ]),
                 }),
                 426: z.strictObject({ error: z.literal("terminal_provisioning_update_required") }),
@@ -453,10 +507,14 @@ export function registerTerminalAuthRequestRoutes(
         }
         const publicKeyHex = privacyKit.encodeHex(publicKey);
         const requestedUnattendedAccess = request.body.authorizeUnattendedTeamAccess === true;
-        const approved = (hasEvidenceSnapshot: boolean) => {
-            const receipt: TerminalApprovalSuccess = requestedUnattendedAccess && !hasEvidenceSnapshot
-                ? { success: true, unattendedTeamAccess: "authentication_evidence_unavailable" }
-                : { success: true };
+        const submittedInstallationBinding = request.body.installationBinding;
+        const bindingHomeId = submittedInstallationBinding === undefined ? null : await getOrCreateServerIdentityId(process.env);
+        const approved = (hasEvidenceSnapshot: boolean, bindingStored: boolean) => {
+            const receipt: TerminalApprovalSuccess = {
+                success: true,
+                ...(requestedUnattendedAccess && !hasEvidenceSnapshot ? { unattendedTeamAccess: "authentication_evidence_unavailable" as const } : {}),
+                ...(bindingStored ? { installationBinding: "stored" as const } : {}),
+            };
             return { status: "success", receipt } as const;
         };
         const outcome = await inTx(async (tx) => {
@@ -480,6 +538,7 @@ export function registerTerminalAuthRequestRoutes(
                     contentPublicKey: true,
                     contentPublicKeySig: true,
                     pqRecoveryRotationProofV1: true,
+                    pqSigningPublicKey: true,
                     tokenEpoch: true,
                 },
             });
@@ -493,13 +552,26 @@ export function registerTerminalAuthRequestRoutes(
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;
             }
+            const verifiedBinding = submittedInstallationBinding === undefined || bindingHomeId === null
+                ? null
+                : await verifyApprovedInstallationBinding({
+                    binding: submittedInstallationBinding,
+                    candidate: authRequest.installationBindingCandidate,
+                    homeId: bindingHomeId,
+                    accountId: request.userId,
+                    accountSigningPublicKey: account.pqSigningPublicKey,
+                });
+            if (submittedInstallationBinding !== undefined && verifiedBinding === null) {
+                return { status: "installation_binding_invalid" } as const;
+            }
+            const installationBinding = verifiedBinding === "account_not_enrolled" ? null : verifiedBinding;
 
             if (authRequest.response !== null || authRequest.responseAccountId !== null) {
                 const existingAuthorized = authRequest.approvalTokenEpoch !== null;
                 return authRequest.response === request.body.response
                     && authRequest.responseAccountId === request.userId
                     && existingAuthorized === requestedUnattendedAccess
-                    ? approved(authRequest.authenticationEvidence !== null)
+                    ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding !== null)
                     : { status: "already_completed" } as const;
             }
             const evidence = requestedUnattendedAccess
@@ -523,6 +595,7 @@ export function registerTerminalAuthRequestRoutes(
                     responseAccountId: request.userId,
                     authenticationEvidence: evidenceSnapshot,
                     approvalTokenEpoch: requestedUnattendedAccess ? account.tokenEpoch : null,
+                    ...(installationBinding === null ? {} : { installationBinding }),
                 },
             });
             if (completed.count === 1) {
@@ -533,16 +606,16 @@ export function registerTerminalAuthRequestRoutes(
                     method: authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing",
                     notify: true,
                 });
-                return approved(evidenceSnapshot !== null);
+                return approved(evidenceSnapshot !== null, installationBinding !== null);
             }
             const raced = await tx.terminalAuthRequest.findUnique({
                 where: { id: authRequest.id },
-                select: { response: true, responseAccountId: true, approvalTokenEpoch: true, authenticationEvidence: true },
+                select: { response: true, responseAccountId: true, approvalTokenEpoch: true, authenticationEvidence: true, installationBinding: true },
             });
             return raced?.response === request.body.response
                 && raced.responseAccountId === request.userId
                 && (raced.approvalTokenEpoch !== null) === requestedUnattendedAccess
-                ? approved(raced.authenticationEvidence !== null)
+                ? approved(raced.authenticationEvidence !== null, raced.installationBinding !== null)
                 : { status: "already_completed" } as const;
         });
 
@@ -563,6 +636,7 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(409).send({ error: "already_completed" });
         }
         if (outcome.status === 'enrollment_unavailable') return reply.code(409).send({ error: 'enrollment_unavailable' });
+        if (outcome.status === "installation_binding_invalid") return reply.code(409).send({ error: "installation_binding_invalid" });
         const statusCode = outcome.reason === "invalid_provisioning_response" ? 400 : 409;
         return reply.code(statusCode).send({ error: outcome.reason });
     });

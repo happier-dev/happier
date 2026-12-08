@@ -98,6 +98,7 @@ import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationBindingV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionFamily.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -2013,6 +2014,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationId: typeof ExternalActionTargetIdV1Schema;
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+        installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
     }, z.core.$strict>>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
@@ -2039,6 +2041,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationId: ExternalActionTargetIdV1Schema,
     installationPublicKey: MachineInstallationPublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    /** Account-signed binding of these keys; the sealer verifies it before sealing. */
+    installationBinding: z.optional(MachineInstallationBindingV1Schema),
   })),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),

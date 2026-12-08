@@ -18,6 +18,15 @@ import { authRoutes } from "./authRoutes";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
+import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import {
+    readVerifiedMachineInstallationPairingCandidateV1,
+    signMachineInstallationBindingV1,
+    tagMachineInstallationPairingCandidateV1,
+} from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
@@ -1173,5 +1182,117 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
 
         await app.close();
+    });
+
+    it("carries the Account-signed installation binding from the pairing transcript to the claiming terminal", async () => {
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        const recoverySecret = new Uint8Array(32).fill(41);
+        const accountMlDsa65Pk = encodeBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        const account = await createE2eeAccountWithCurrentContentKey();
+        await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.from(accountMlDsa65Pk, "base64url") } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+
+        const terminal = createTerminalKeypair();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const claimSecret = new Uint8Array(randomBytes(32));
+        const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(43));
+        const candidate = tagMachineInstallationPairingCandidateV1({
+            candidate: {
+                v: 1, installationId: "installation-paired", machineId: "machine-paired",
+                installationEd25519Pk: encodeBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey),
+                installationXWingPk: encodeBase64Url(xwing),
+            },
+            pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
+        });
+        const created = await app.inject({
+            method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: sha256Base64Url(claimSecret),
+                installationBindingCandidate: candidate },
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const status = await app.inject({ method: "GET", url: `/v1/auth/request/status?publicKey=${encodeURIComponent(terminal.publicKeyBase64)}` });
+        expect(status.json()).toEqual({ status: "pending", supportsV2: true, installationBindingCandidate: candidate });
+
+        const payload = readVerifiedMachineInstallationPairingCandidateV1({
+            candidate: status.json().installationBindingCandidate, pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
+            homeId: serverIdentityId, accountId: account.id,
+        });
+        expect(payload).not.toBeNull();
+        const sign = (machineId: string) => signMachineInstallationBindingV1({
+            payload: { ...payload!, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const respond = (installationBinding: unknown) => app.inject({
+            method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
+            payload: {
+                publicKey: terminal.publicKeyBase64, responseKind: "dataKey", installationBinding,
+                response: createTerminalProvisioningResponse({ kind: "dataKey", recipientPublicKey: terminal.publicKeyRaw }),
+            },
+        });
+        // A binding for a Machine id the terminal never offered is refused before approval.
+        const foreign = await respond(await sign("machine-elsewhere"));
+        expect(foreign.statusCode, foreign.body).toBe(409);
+        expect(foreign.json()).toEqual({ error: "installation_binding_invalid" });
+
+        const binding = await sign("machine-paired");
+        const approved = await respond(binding);
+        expect(approved.statusCode, approved.body).toBe(200);
+        expect(approved.json()).toEqual({ success: true, installationBinding: "stored" });
+        const claimed = await app.inject({
+            method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(claimSecret) },
+        });
+        expect(claimed.statusCode, claimed.body).toBe(200);
+        expect(claimed.json()).toMatchObject({ state: "authorized", installationBinding: binding });
+    });
+
+    it("pairs Full without storing a binding before the Account has post-quantum keys", async () => {
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        const recoverySecret = new Uint8Array(32).fill(51);
+        const accountMlDsa65Pk = encodeBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        const account = await createE2eeAccountWithCurrentContentKey();
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const terminal = createTerminalKeypair();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const claimSecret = new Uint8Array(randomBytes(32));
+        const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(53));
+        const candidate = tagMachineInstallationPairingCandidateV1({
+            candidate: {
+                v: 1, installationId: "installation-unenrolled", machineId: "machine-unenrolled",
+                installationEd25519Pk: encodeBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(52)).publicKey),
+                installationXWingPk: encodeBase64Url(xwing),
+            },
+            pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
+        });
+        const created = await app.inject({
+            method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: sha256Base64Url(claimSecret),
+                installationBindingCandidate: candidate },
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const payload = readVerifiedMachineInstallationPairingCandidateV1({
+            candidate, pairingSecret, terminalPublicKey: terminal.publicKeyRaw, homeId: serverIdentityId, accountId: account.id,
+        });
+        const binding = await signMachineInstallationBindingV1({
+            payload: payload!, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const approved = await app.inject({
+            method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
+            payload: {
+                publicKey: terminal.publicKeyBase64, responseKind: "dataKey", installationBinding: binding,
+                response: createTerminalProvisioningResponse({ kind: "dataKey", recipientPublicKey: terminal.publicKeyRaw }),
+            },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        expect(approved.json()).toEqual({ success: true });
+        const claimed = await app.inject({
+            method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(claimSecret) },
+        });
+        expect(claimed.statusCode, claimed.body).toBe(200);
+        expect(claimed.json()).not.toHaveProperty("installationBinding");
     });
 });

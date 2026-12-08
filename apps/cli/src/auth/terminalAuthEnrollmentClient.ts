@@ -1,3 +1,4 @@
+import type { MachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import axios from '@/api/client/credentialAxios';
 import type { AxiosRequestConfig } from 'axios';
 import { createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -258,6 +259,8 @@ export async function createTerminalAuthRequest(params: Readonly<{
   publicKey: string;
   supportsV2?: boolean;
   claimSecretHash: string;
+  /** This installation's pairing-transcript facts for the approver to sign. */
+  installationBindingCandidate?: MachineInstallationPairingCandidateV1;
   headers?: Readonly<Record<string, string>>;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -269,6 +272,7 @@ export async function createTerminalAuthRequest(params: Readonly<{
     publicKey: params.publicKey,
     ...(typeof params.supportsV2 === 'boolean' ? { supportsV2: params.supportsV2 } : {}),
     claimSecretHash: params.claimSecretHash,
+    ...(params.installationBindingCandidate ? { installationBindingCandidate: params.installationBindingCandidate } : {}),
   }, {
     ...(params.headers ? { headers: params.headers } : {}),
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),

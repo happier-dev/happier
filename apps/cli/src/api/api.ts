@@ -1618,6 +1618,7 @@ export class ApiClient {
                 replacesMachineId: registrationIdentity.replacesMachineId,
                 replacementReason: registrationIdentity.replacementReason,
                 contentPublicKeyFingerprint: registrationIdentity.contentPublicKeyFingerprint,
+                installationBinding: registrationIdentity.installationBinding,
               }
             : null),
         },
@@ -1766,6 +1767,7 @@ export class ApiClient {
       ...(identity.replacementReason ? { replacementReason: identity.replacementReason } : null),
       ...(identity.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint } : null),
       ...(identity.replacementCandidateAccountId ? { replacementCandidateAccountId: identity.replacementCandidateAccountId } : null),
+      ...(identity.installationBinding ? { installationBinding: identity.installationBinding } : null),
     };
   }
 

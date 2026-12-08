@@ -1,3 +1,4 @@
+import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -189,6 +190,9 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       publicKey,
       supportsV2: true,
       claimSecretHash,
+      installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
+        pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: verified.homeServerIdentityId,
+      }),
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       timeoutMs: remainingMs(deadlineMs),
       signal: params.signal,
@@ -279,6 +283,9 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
           : opened.code === 'AUTH_REQUEST_EXPIRED' ? 'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED' : 'AUTH_ENROLL_REMOTE_INVALID_RESPONSE';
         throw enrollmentError(code, opened.message);
       }
+      await recordPairedInstallationBinding({
+        binding: claimData.installationBinding, token, homeServerIdentityId: verified.homeServerIdentityId,
+      });
       throwIfStopped(params.signal, deadlineMs);
       const complete = async () => {
         throwIfStopped(params.signal, deadlineMs);

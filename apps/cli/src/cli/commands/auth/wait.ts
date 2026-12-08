@@ -1,3 +1,4 @@
+import { recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -353,6 +354,9 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
       if (opened.type === 'failure') {
         throw new AuthWaitError(opened.code, opened.message);
       }
+      await recordPairedInstallationBinding({
+        binding: claimData.installationBinding, token, homeServerIdentityId: state.serverIdentityId,
+      });
 
       signal?.throwIfAborted();
       let machineId: string;

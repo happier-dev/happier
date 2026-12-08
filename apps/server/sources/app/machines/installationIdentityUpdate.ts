@@ -8,6 +8,8 @@ import { invalidateManagedMachinesInTx, readManagedAdmissionState } from "./mana
 import { invalidatePresetInTx, readStoredPresetPublicationAudienceInTx } from "./managed/machinePresetService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 /** Normalize persistence only; callers must verify the complete signed proof first. */
 export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
@@ -28,6 +30,7 @@ type ExistingMachineInstallationIdentity = Readonly<{
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
     installationXWingPublicKey?: Uint8Array | null;
+    installationBinding?: unknown;
     contentPublicKeyFingerprint?: string | null;
 }>;
 
@@ -38,6 +41,7 @@ export type InstallationIdentityUpdateResolution =
             installationId?: string;
             installationPublicKey?: Uint8Array<ArrayBuffer>;
             installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
+            installationBinding?: MachineInstallationBindingV1 | null;
             contentPublicKeyFingerprint?: string | null;
         };
     }>
@@ -75,6 +79,13 @@ export function resolveInstallationIdentityUpdate(
         return { ok: false, reason: "installation_xwing_recipient_conflict" };
     }
     const writesRecipient = replacingInstallation || (!machine.installationXWingPublicKey && !!identity.installationXWingPublicKey);
+    // The signed binding names exactly these keys: a new signature replaces it,
+    // and a replaced installation without one leaves no binding to accept.
+    const storedBinding = machine.installationBinding ?? null;
+    const nextBinding = identity.installationBinding ?? (replacingInstallation ? null : storedBinding);
+    const writesBinding = nextBinding === null
+        ? storedBinding !== null
+        : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);
 
     return {
         ok: true,
@@ -82,6 +93,7 @@ export function resolveInstallationIdentityUpdate(
             ...(changesInstallationId ? { installationId: identity.installationId } : {}),
             ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
+            ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationBindingV1 | null } : {}),
             ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
                 ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
                 : {}),
@@ -131,9 +143,14 @@ export async function updateMachineInstallationIdentityInTx(
     data: InstallationIdentityWrites,
 ) {
     const changesKey = changesMachineInstallationKey(data);
+    const { installationBinding, ...keys } = data;
     const updated = await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
-        data: { ...data, ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}) },
+        data: {
+            ...keys,
+            ...(installationBinding === undefined ? {} : { installationBinding: installationBinding ?? getActivePrismaRuntime().DbNull }),
+            ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
+        },
     }).then(decodeMachineStoredContent);
     if (data.installationId && data.installationId !== machine.installationId) {
         const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);

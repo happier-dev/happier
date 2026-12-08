@@ -8,6 +8,7 @@ import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallati
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { readMachineReplacementCandidateForActiveServer } from './machineReplacementCandidates';
+import { readPairedInstallationBinding } from './pairedInstallationBinding';
 
 export type ResolvedMachineRegistrationIdentity = MachineRegistrationIdentity & Readonly<{
     payload: MachineInstallationProofPayloadV1;
@@ -26,9 +27,13 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     }
     const identity = params.rePairInstallation ?? await readOrCreateInstallationIdentity();
     const replacementCandidate = params.rePairInstallation ? null : await readMachineReplacementCandidateForActiveServer({ accountId });
+    const installationXWingPublicKey = await readInstallationXWingPublicKey(identity);
+    const installationBinding = await readPairedInstallationBinding({
+        machineId: params.machineId, accountId, installation: identity, installationXWingPublicKey,
+    });
     const proof = buildInstallationProofForMachine({
         identity,
-        installationXWingPublicKey: await readInstallationXWingPublicKey(identity),
+        installationXWingPublicKey,
         machineId: params.machineId,
         token: params.token,
         contentPublicKey: params.contentPublicKey,
@@ -51,5 +56,6 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
         ...(proof.replacementReason ? { replacementReason: proof.replacementReason } : null),
         ...(proof.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint } : null),
         ...(proof.replacesMachineId && accountId ? { replacementCandidateAccountId: accountId } : null),
+        ...(installationBinding ? { installationBinding } : null),
     };
 }

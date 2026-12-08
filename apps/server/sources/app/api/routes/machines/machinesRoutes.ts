@@ -1,3 +1,4 @@
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
@@ -26,6 +27,8 @@ import {
     computeContentPublicKeyFingerprint,
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
+    readStoredMachineInstallationBinding,
+    verifyMachineInstallationBindingForRegistration,
 } from "@/app/machines/installationProof";
 import {
     acquireMachineRegistrationAccountsInTx,
@@ -163,7 +166,11 @@ async function readAccessibleMachineProjectionsInTx(
                 }),
                 ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
                     && machine.installationPublicKey && machine.installationXWingPublicKey
-                    ? { installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url') } : {}),
+                    ? {
+                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                        // Sealers verify this against the Account signing key from their own trusted scope.
+                        ...readStoredMachineInstallationBinding(machine.installationBinding),
+                    } : {}),
                 ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
             };
             if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
@@ -344,6 +351,8 @@ export function machinesRoutes(app: Fastify) {
                 installationPublicKey: z.optional(z.string()),
                 installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
                 installationProof: z.optional(z.unknown()),
+                /** Account-signed binding of these installation keys from pairing (machineInstallationBindingV1). */
+                installationBinding: z.optional(z.unknown()),
                 replacesMachineId: z.optional(z.string()),
                 replacementReason: z.optional(z.string()),
                 rePairSignIn: z.optional(z.literal(true)),
@@ -365,6 +374,7 @@ export function machinesRoutes(app: Fastify) {
             installationPublicKey,
             installationXWingPublicKey,
             installationProof,
+            installationBinding,
             replacesMachineId,
             replacementReason,
             rePairSignIn,
@@ -379,6 +389,7 @@ export function machinesRoutes(app: Fastify) {
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
+                    pqSigningPublicKey: true,
                 },
             }),
             db.machine.findFirst({
@@ -629,10 +640,23 @@ export function machinesRoutes(app: Fastify) {
         if (!installationRegistration.ok) {
             return reply.code(400).send({ error: "invalid-params", reason: installationRegistration.reason });
         }
-        const verifiedInstallationIdentity = installationRegistration.identity;
-        if ((managedEnrollment || rePairSignIn) && !verifiedInstallationIdentity) {
+        if ((managedEnrollment || rePairSignIn) && !installationRegistration.identity) {
             return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
         }
+        const verifiedInstallationBinding = installationBinding === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
+            binding: installationBinding,
+            identity: installationRegistration.identity,
+            homeId: await getOrCreateServerIdentityId(process.env),
+            accountId: userId,
+            machineId: id,
+            accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
+        });
+        if (verifiedInstallationBinding === null) {
+            return reply.code(400).send({ error: "invalid-params", reason: "machine_installation_binding_invalid" });
+        }
+        const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding
+            ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
+            : installationRegistration.identity;
         const terminalCredential = request.authTerminalCredential;
         const registrationCredential = {
             managedEnrollment,

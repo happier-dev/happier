@@ -4214,6 +4214,49 @@ ciphertext subsequently obtained under those keys, including content the former 
 had not previously opened. Current authorization must therefore gate future retrieval;
 removing access is not cryptographic revocation.
 
+### Machine installation binding (unreleased 0.3)
+
+`machines/identity/machineInstallationBindingV1.ts` owns one Account-signed fact per
+Machine installation: `{v:1, homeId, accountId, machineId, installationId,
+installationEd25519Pk, installationXWingPk}`, signed with the Account ML-DSA-65 key
+over `J({domain:"happier:machine-installation-binding:v1",binding})`. It extends the
+Runner's creator-signed binding to persistent Machines, so a Home that substitutes its
+own receiving key cannot pass a sealer's check.
+
+- **Transcript.** The terminal sends its installation facts with `POST /v1/auth/request`
+  as `installationBindingCandidate`, tagged with HMAC-SHA256 under the out-of-band pairing
+  secret and bound to the terminal's ephemeral key. The Home stores the candidate and
+  returns it on the status read, but it never sees the pairing secret, so it cannot alter it.
+  The terminal chooses its Machine id per Account only after sign-in. The candidate
+  therefore offers the id kept for the Account it last used on this Home, keyed by an
+  Account digest, and the id it will use for any other Account.
+- **Signing.** The approving app (`approveTerminalPairing`) verifies the tag and signs
+  with no prompt, but only when it holds the active recovery key. Any other approver (a
+  CLI, or a browser without the recovery key) pairs the Machine as Full.
+  `POST /v1/auth/response` accepts `installationBinding` only when it verifies under
+  `Account.pqSigningPublicKey` for exactly the stored candidate and the approving Account
+  (`installation_binding_invalid` otherwise). Before the Account has post-quantum keys
+  nothing can be restricted: the Home stores no binding and the pairing completes Full.
+  The approval receipt carries `installationBinding: "stored"` only when the Home stored
+  one. The claim returns the binding to the terminal, which keeps it in its Machine
+  registration file (`installationBindingByMachineId`) until it registers.
+- **Storage.** `POST /v1/machines` admits `installationBinding` only for the installation
+  keys the same registration proved (`machine_installation_binding_invalid` otherwise). It
+  is stored as `Machine.installationBinding`, beside `installationXWingPublicKey`. A later
+  registration that replaces the installation without a new signature clears it, so a
+  binding for the old keys is never served again. Re-pairing writes the new one.
+- **Readers.** The prepared-birth Machine projection and the `session.spawn_new`
+  installation carry the stored binding. A sealer to an installation key verifies it with
+  `verifyMachineInstallationBindingV1` against the Account ML-DSA-65 key from its own
+  verified Account binding, never against a key taken from the Machine row. The sealers
+  for Restricted delivery adopt this check as they land; no current sealer requires it yet.
+- **Unsigned Machines.** Machines paired before this change, or paired by an approver
+  without the recovery key, have no binding. They stay Full and are signed at their next
+  pairing. There is no prompt and no migration job.
+
+Restricted Machines require this binding. Signing becomes reachable only once the
+Account has enrolled its post-quantum keys.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

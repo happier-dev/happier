@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -393,6 +394,7 @@ export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   replacementReason: mini.optional(MachineReplacementReasonSchema),
   contentPublicKeyFingerprint: mini.optional(ContentPublicKeyFingerprintSchema),
   replacementCandidateAccountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  installationBinding: mini.optional(MachineInstallationBindingV1Schema),
 }))
 
 export type MachineRegistrationIdentity = Readonly<

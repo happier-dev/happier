@@ -14,6 +14,7 @@ import {
     createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
@@ -558,5 +559,53 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
             installationPublicKey: f.installation.publicKey, signInId: verified?.signIn?.id, installationKeyIsPredecessor: false,
         });
+    });
+
+    it("stores the Account-signed installation binding and refuses it once the installation is replaced", async () => {
+        const f = await fixture();
+        const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+        const recoverySecret = new Uint8Array(32).fill(61);
+        const accountMlDsa65Pk = toB64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(accountMlDsa65Pk, "base64url") } });
+        const terminal = await auth.createToken(f.account.id, { session: randomUUID() }, {
+            signIn: "new", kind: "terminal", authority: "account_automation",
+        });
+        const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey);
+        const proposal = (key: { publicKey: Uint8Array; secretKey: Uint8Array }, installationId: string) => ({
+            id: f.id, metadata: "opaque-metadata", installationId,
+            installationPublicKey: toB64(key.publicKey), installationXWingPublicKey: recipient,
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, installationXWingPublicKey: recipient },
+                privateKey: key.secretKey,
+            }),
+        });
+        const incumbent = proposal(f.installation, randomUUID());
+        const payload = {
+            v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
+            installationId: incumbent.installationId, installationEd25519Pk: incumbent.installationPublicKey, installationXWingPk: recipient,
+        };
+        const sign = (machineId: string) => signMachineInstallationBindingV1({
+            payload: { ...payload, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const moved = await f.register(terminal, { ...incumbent, installationBinding: await sign(randomUUID()) });
+        expect(moved.statusCode, moved.body).toBe(400);
+        expect(moved.json()).toMatchObject({ reason: "machine_installation_binding_invalid" });
+
+        const binding = await sign(f.id);
+        const accepted = await f.register(terminal, { ...incumbent, installationBinding: binding });
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        const again = await f.register(terminal, incumbent);
+        expect(again.statusCode, again.body).toBe(200);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(binding);
+        const owner = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const prepared = await app.inject({
+            method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
+            headers: { authorization: `Bearer ${owner}`, accept: "application/json;happier-machine-projection=prepared-birth" },
+        });
+        expect(prepared.json()).toMatchObject({ results: [{ status: "found", machine: { installationBinding: binding } }] });
+
+        const replaced = await f.register(terminal, proposal(tweetnacl.sign.keyPair(), randomUUID()));
+        expect(replaced.statusCode, replaced.body).toBe(200);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
     });
 });

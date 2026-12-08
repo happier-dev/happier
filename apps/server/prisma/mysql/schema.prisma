@@ -1760,6 +1760,10 @@ model TerminalAuthRequest {
     responseAccountId String?
     authenticationEvidence Json?
     approvalTokenEpoch Int?
+    /// Terminal installation facts relayed for the approver to sign (machineInstallationBindingV1 pairing candidate).
+    installationBindingCandidate Json?
+    /// Account-signed installation binding returned to the claiming terminal.
+    installationBinding Json?
     responseAccount   Account? @relation(fields: [responseAccountId], references: [id])
     createdAt         DateTime @default(now())
     updatedAt         DateTime @updatedAt
@@ -3097,6 +3101,8 @@ model Machine {
     installationId     String?
     installationPublicKey Bytes?
     installationXWingPublicKey Bytes?
+    /// Account-signed binding of these installation keys from pairing (machineInstallationBindingV1); cleared when the installation is replaced.
+    installationBinding Json?
     /// Retained 0.2 installation identity. No 0.3 key write can set this flag.
     installationKeyIsPredecessor Boolean @default(false)
     /// Scoped installation content-root request, delivery, or durable acknowledgement.

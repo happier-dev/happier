@@ -77,7 +77,7 @@ const MACHINE_OPENING_BASE_SELECT = {
     deploymentAppDeploymentId: true,
 } as const;
 type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_BASE_SELECT }>
-    & Readonly<{ installationXWingPublicKey?: Uint8Array | null }>;
+    & Readonly<{ installationXWingPublicKey?: Uint8Array | null; installationBinding?: Prisma.JsonValue | null }>;
 type MachineOpeningStorageRow = MachineOpeningBaseRow & Pick<MachineAdmissionFacts, 'grants'>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
@@ -546,7 +546,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
     // An owner's grants cannot change their role; read base Machine rows first
     // and load grants only for foreign Machines when role resolution is needed.
     const machineSelect = { ...MACHINE_OPENING_BASE_SELECT,
-        ...(input.includeInstallationRecipient ? { installationXWingPublicKey: true } as const : {}) };
+        ...(input.includeInstallationRecipient ? { installationXWingPublicKey: true, installationBinding: true } as const : {}) };
     const baseRows: MachineOpeningBaseRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(input.machineIds)], bindingsPerValue: 1,
         fixedBindings: input.discovery?.persistentOnly ? 4 : 3 })) {

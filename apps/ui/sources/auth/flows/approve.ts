@@ -1,11 +1,14 @@
 import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
 import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 
 interface AuthRequestStatus {
     status: 'not_found' | 'pending' | 'authorized';
     supportsV2: boolean;
+    /** The terminal's pairing-transcript installation facts, relayed unverified by the Home. */
+    installationBindingCandidate?: unknown;
 }
 
 export type AuthApproveResult = 'approved' | 'approved_without_team_access' | 'already_authorized' | 'not_found';
@@ -35,6 +38,8 @@ type AuthApprovePayload = Readonly<{
     responseBase64: string;
     /** Canonical provisioning discriminant; must match the sealed v3 payload bytes. */
     responseKind: TerminalProvisioningV2Response['type'];
+    /** Signs the relayed installation candidate; only a device holding the recovery key provides it. */
+    signInstallationBinding?: (candidate: unknown) => Promise<MachineInstallationBindingV1 | null>;
     signal?: AbortSignal;
 }>;
 
@@ -67,6 +72,10 @@ async function authApproveWithRequest(
         return 'already_authorized';
     }
 
+    const installationBinding = statusData.installationBindingCandidate !== undefined && params.signInstallationBinding
+        ? await params.signInstallationBinding(statusData.installationBindingCandidate)
+        : null;
+    params.signal?.throwIfAborted();
     const response = await fetchAt('/v1/auth/response', {
         method: 'POST',
         signal: params.signal,
@@ -81,6 +90,7 @@ async function authApproveWithRequest(
             // Approving this terminal is the explicit unattended-use decision;
             // ordinary device pairing/recovery use their separate endpoints.
             authorizeUnattendedTeamAccess: true,
+            ...(installationBinding ? { installationBinding } : {}),
         }),
     }, { includeAuth: false });
     if (!response.ok) {

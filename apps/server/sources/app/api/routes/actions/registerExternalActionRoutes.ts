@@ -1,3 +1,4 @@
+import { readStoredMachineInstallationBinding } from "@/app/machines/installationProof";
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -997,7 +998,7 @@ export function registerExternalActionRoutes(
                     replacedByMachineId: true,
                     installationId: true,
                     installationPublicKey: true,
-                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const } : {}),
+                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
                 },
             });
             const installationPublicKey = selectedInstallation
@@ -1123,6 +1124,7 @@ export function registerExternalActionRoutes(
                         installationId: machine.installationId,
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                        ...readStoredMachineInstallationBinding(machine.installationBinding),
                     }
                     : undefined;
                 return reply.header("cache-control", "no-store").send({

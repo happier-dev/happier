@@ -1,3 +1,4 @@
+import { buildTerminalInstallationBindingCandidate } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { randomBytes, createHash } from 'node:crypto';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -97,6 +98,9 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
       publicKey: publicKeyB64,
       supportsV2: true,
       claimSecretHash,
+      installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
+        pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
+      }),
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...(signal ? { signal } : {}),
     });

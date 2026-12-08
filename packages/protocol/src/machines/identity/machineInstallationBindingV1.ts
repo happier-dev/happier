@@ -1,0 +1,217 @@
+import { hmac } from '@noble/hashes/hmac';
+import { sha256 } from '@noble/hashes/sha2';
+
+import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import {
+    ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
+    ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+    deriveAccountMlDsa65PublicKey,
+    signAccountMlDsa65,
+    verifyAccountMlDsa65,
+} from '../../crypto/accountMlDsa65.js';
+import { encodeCanonicalLengthDelimited } from '../../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
+
+/**
+ * Account-signed binding of one Machine installation's keys.
+ *
+ * A recovery-key holder approving a terminal pairing signs the installation
+ * facts it read from the pairing transcript. Every party that later seals to
+ * the installation verifies the binding against the Account ML-DSA-65 key from
+ * its own trusted scope, so a Home cannot substitute its own receiving key.
+ * The binding is stored beside the installation keys on the Machine row; a
+ * replaced installation no longer matches it and is refused.
+ */
+const utf8 = new TextEncoder();
+const SHA256_BYTES = 32;
+const ID_MAX = 256;
+
+function canonicalKey(bytes: number, valid?: (decoded: Uint8Array) => boolean) {
+    return z.string().check(z.refine(value => {
+        const decoded = decodeCanonicalBase64UrlFixedLength(value, bytes);
+        return decoded !== null && (valid?.(decoded) ?? true);
+    }));
+}
+
+const identifier = () => z.string().check(z.minLength(1), z.maxLength(ID_MAX), z.refine(value => value.trim() === value));
+
+const InstallationFactsV1Shape = {
+    installationId: identifier(),
+    installationEd25519Pk: canonicalKey(ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey),
+    installationXWingPk: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+};
+
+export const MachineInstallationBindingPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+    accountId: identifier(),
+    machineId: identifier(),
+    ...InstallationFactsV1Shape,
+}));
+export type MachineInstallationBindingPayloadV1 = z.infer<typeof MachineInstallationBindingPayloadV1Schema>;
+
+export const MachineInstallationBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    ...MachineInstallationBindingPayloadV1Schema.shape,
+    accountSignature: canonicalKey(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+}));
+export type MachineInstallationBindingV1 = z.infer<typeof MachineInstallationBindingV1Schema>;
+
+export function createMachineInstallationBindingSigningInputV1(binding: MachineInstallationBindingPayloadV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-installation-binding:v1', binding }));
+}
+
+function readPayload(value: unknown): MachineInstallationBindingPayloadV1 | null {
+    if (value === null || typeof value !== 'object') return null;
+    const { accountSignature: _signature, ...rest } = value as Record<string, unknown>;
+    const parsed = MachineInstallationBindingPayloadV1Schema.safeParse(rest);
+    return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Sign from the recovery key. Returns null when that key's signing key is not
+ * the enrolled Account key the caller verified, so a stale recovery key never
+ * produces a binding no verifier accepts.
+ */
+export async function signMachineInstallationBindingV1(input: Readonly<{
+    payload: MachineInstallationBindingPayloadV1;
+    recoverySecret: Uint8Array;
+    /** The Account's verified current ML-DSA-65 key (canonical base64url). */
+    accountMlDsa65Pk: string;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<MachineInstallationBindingV1 | null> {
+    const payload = MachineInstallationBindingPayloadV1Schema.parse(input.payload);
+    if (input.recoverySecret.length !== SHA256_BYTES) return null;
+    const seed = deriveAccountSigningSeedV2(input.recoverySecret);
+    try {
+        if (encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(seed)) !== input.accountMlDsa65Pk) return null;
+        const signature = await signAccountMlDsa65(createMachineInstallationBindingSigningInputV1(payload), seed, input.randomBytes);
+        return { ...payload, accountSignature: encodeCanonicalBase64Url(signature) };
+    } finally {
+        seed.fill(0);
+    }
+}
+
+/**
+ * Verify a binding against the current installation facts and the Account
+ * signing key. `accountMlDsa65Pk` must come from the verifier's trusted scope
+ * (its verified Account post-quantum binding), never from the Machine row.
+ */
+export async function verifyMachineInstallationBindingV1(input: Readonly<{
+    binding: unknown;
+    expected: MachineInstallationBindingPayloadV1;
+    accountMlDsa65Pk: string;
+}>): Promise<MachineInstallationBindingV1 | null> {
+    const binding = MachineInstallationBindingV1Schema.safeParse(input.binding);
+    const expected = MachineInstallationBindingPayloadV1Schema.safeParse(input.expected);
+    if (!binding.success || !expected.success) return null;
+    const payload = readPayload(binding.data);
+    if (!payload || createCanonicalJsonSigningInput(payload) !== createCanonicalJsonSigningInput(expected.data)) return null;
+    const publicKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(binding.data.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    if (!publicKey || !signature) return null;
+    return await verifyAccountMlDsa65(createMachineInstallationBindingSigningInputV1(payload), signature, publicKey)
+        ? binding.data : null;
+}
+
+/**
+ * Pairing transcript: the terminal's installation facts, relayed by the Home and
+ * authenticated with the out-of-band pairing secret. The terminal picks its
+ * Machine id per Account after sign-in, so it offers the id it keeps for the
+ * Account it last used on this Home and the id it will use for any other one.
+ */
+export const MachineInstallationPairingCandidateV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    ...InstallationFactsV1Shape,
+    machineId: identifier(),
+    previousAccount: z.optional(z.strictObject({
+        accountDigest: canonicalKey(SHA256_BYTES),
+        machineId: identifier(),
+    })),
+    tag: canonicalKey(SHA256_BYTES),
+}));
+export type MachineInstallationPairingCandidateV1 = z.infer<typeof MachineInstallationPairingCandidateV1Schema>;
+type UntaggedCandidate = Omit<MachineInstallationPairingCandidateV1, 'tag'>;
+
+export function computeMachineInstallationPairingAccountDigestV1(homeId: string, accountId: string): string {
+    return encodeCanonicalBase64Url(sha256(encodeCanonicalLengthDelimited([
+        'happier/pairing/machine-installation-account/v1', homeId, accountId,
+    ])));
+}
+
+function computeCandidateTag(candidate: UntaggedCandidate, pairingSecret: Uint8Array, terminalPublicKey: Uint8Array): Uint8Array {
+    if (pairingSecret.length !== SHA256_BYTES) throw new RangeError('Invalid pairing secret length');
+    return hmac(sha256, pairingSecret, encodeCanonicalLengthDelimited([
+        'happier/pairing/machine-installation-candidate/v1',
+        terminalPublicKey,
+        createCanonicalJsonSigningInput(candidate),
+    ]));
+}
+
+export function tagMachineInstallationPairingCandidateV1(input: Readonly<{
+    candidate: UntaggedCandidate;
+    pairingSecret: Uint8Array;
+    terminalPublicKey: Uint8Array;
+}>): MachineInstallationPairingCandidateV1 {
+    const { tag: _ignored, ...candidate } = MachineInstallationPairingCandidateV1Schema.parse({
+        ...input.candidate, tag: encodeCanonicalBase64Url(new Uint8Array(SHA256_BYTES)),
+    });
+    return { ...candidate, tag: encodeCanonicalBase64Url(computeCandidateTag(candidate, input.pairingSecret, input.terminalPublicKey)) };
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    let difference = 0;
+    for (let index = 0; index < a.length; index += 1) difference |= a[index]! ^ b[index]!;
+    return difference === 0;
+}
+
+/** Authenticate the relayed candidate and return the binding the approving Account signs. */
+export function readVerifiedMachineInstallationPairingCandidateV1(input: Readonly<{
+    candidate: unknown;
+    pairingSecret: Uint8Array;
+    terminalPublicKey: Uint8Array;
+    homeId: string;
+    accountId: string;
+}>): MachineInstallationBindingPayloadV1 | null {
+    const parsed = MachineInstallationPairingCandidateV1Schema.safeParse(input.candidate);
+    if (!parsed.success || input.pairingSecret.length !== SHA256_BYTES) return null;
+    const { tag, ...candidate } = parsed.data;
+    const expectedTag = computeCandidateTag(candidate, input.pairingSecret, input.terminalPublicKey);
+    const presented = decodeCanonicalBase64UrlFixedLength(tag, SHA256_BYTES);
+    if (!presented || !equalBytes(presented, expectedTag)) return null;
+    return selectMachineInstallationBindingPayloadV1({ candidate: parsed.data, homeId: input.homeId, accountId: input.accountId });
+}
+
+/**
+ * The binding a stored candidate yields for one Account. The Home, which cannot
+ * check the tag, uses it to require that a submitted signature covers exactly
+ * the relayed installation facts and the Machine id the terminal offered.
+ */
+export function selectMachineInstallationBindingPayloadV1(input: Readonly<{
+    candidate: unknown;
+    homeId: string;
+    accountId: string;
+}>): MachineInstallationBindingPayloadV1 | null {
+    const parsed = MachineInstallationPairingCandidateV1Schema.safeParse(input.candidate);
+    if (!parsed.success) return null;
+    const candidate = parsed.data;
+    const previous = candidate.previousAccount;
+    const machineId = previous && previous.accountDigest === computeMachineInstallationPairingAccountDigestV1(input.homeId, input.accountId)
+        ? previous.machineId : candidate.machineId;
+    const payload = MachineInstallationBindingPayloadV1Schema.safeParse({
+        v: 1,
+        homeId: input.homeId,
+        accountId: input.accountId,
+        machineId,
+        installationId: candidate.installationId,
+        installationEd25519Pk: candidate.installationEd25519Pk,
+        installationXWingPk: candidate.installationXWingPk,
+    });
+    return payload.success ? payload.data : null;
+}
