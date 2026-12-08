@@ -223,8 +223,6 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return query(statement, maxRows);
             };
             if (input.operation === 'stats.read') {
-                // An absent extension can be installed without ending the native session.
-                if (readsStatementStats && setup?.pgStatStatements === null) setup = undefined;
                 executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, backendKey.processID ?? undefined);
             }
             const result = await executePostgresqlOperation(input, queryOperation, executionOptions);
@@ -235,14 +233,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             } else {
                 committing = true;
                 await query({ text: 'COMMIT', values: [] });
+                if (result.operation === 'stats.enable' && result.status === 'enabled') setup = undefined;
             }
             transaction = false;
             return result;
         } catch (error) {
             const failureCause = postgresqlFailureCause(error);
             const stats = executionOptions.stats;
-            const missingStatsRelation = readsStatementStats && stats?.pgStatStatements != null && failureCause.code === '42P01';
-            if (transaction && !closed && (!indexAdvice || missingStatsRelation)) {
+            if (transaction && !closed && !indexAdvice) {
                 try { await query({ text: 'ROLLBACK', values: [] }); }
                 catch { await close().catch(() => {}); }
             }
@@ -264,17 +262,6 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (readsStatementStats && failureCause.code === '55000' && executionOptions.stats) {
                 return statsOperationResultV1('postgresql', input.request,
                     { status: 'unavailable', reason: 'preload_restart_required' }, [], executionOptions.stats);
-            }
-            if (missingStatsRelation && input.operation === 'stats.read') {
-                // The held relation can disappear. Confirm the extension was dropped before
-                // replacing the native error with setup guidance, and refresh the held facts.
-                setup = undefined;
-                const current = await loadSetup(query).catch(() => undefined);
-                if (operationSignal?.aborted || closed) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
-                if (current?.pgStatStatements === null) {
-                    return statsOperationResultV1('postgresql', input.request,
-                        { status: 'unavailable', reason: 'extension_missing' }, [], stats);
-                }
             }
             return { ok: false, status: 'failed', code: failureCause.source === 'engine' ? 'database_engine_error' : 'database_transport_error', cause: failureCause };
         } finally {

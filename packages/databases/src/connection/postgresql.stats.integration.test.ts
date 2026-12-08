@@ -112,7 +112,17 @@ it.each([
         const enable = async (login: string) => {
             const connection = await openPostgresqlConnection(`postgresql://${login}@localhost/postgres?host=${encodeURIComponent(directory)}`);
             try {
-                return await connection.execute({ operation: 'stats.enable', target: selected });
+                const read = { operation: 'stats.read', target: selected, request: {
+                    kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' },
+                } } as const;
+                if (preloaded) expect(await connection.execute(read)).toMatchObject({
+                    ok: true, observation: { status: 'unavailable', reason: 'extension_missing' },
+                });
+                const result = await connection.execute({ operation: 'stats.enable', target: selected });
+                if (preloaded && login === 'fixture') expect(await connection.execute(read)).toMatchObject({
+                    ok: true, observation: { status: 'available', group: 'statements' },
+                });
+                return result;
             } finally { await connection.close(); }
         };
         if (preloaded) {
@@ -136,10 +146,13 @@ it('preserves user statement counts and Activity while excluding Workbench metad
     let ownedPid: string | undefined;
     let external: Client | undefined;
     const opened: Awaited<ReturnType<typeof openPostgresqlConnection>>[] = [];
+    const postgresLog = join(directory, 'postgres.log');
+    const setupQueries = async () => (await readFile(postgresLog, 'utf8')).split('\n')
+        .filter(line => line.includes('LEFT JOIN pg_catalog.pg_extension e ON e.extname=')).length;
     try {
         await run(join(binaries, 'initdb'), ['-D', join(directory, 'data'), '-A', 'trust', '-U', 'fixture', '--no-locale', '-E', 'UTF8']);
-        await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-l', join(directory, 'postgres.log'),
-            '-o', `-c listen_addresses='' -c shared_preload_libraries=pg_stat_statements -k ${directory}`, '-w', 'start']);
+        await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-l', postgresLog,
+            '-o', `-c listen_addresses='' -c shared_preload_libraries=pg_stat_statements -c log_statement=all -k ${directory}`, '-w', 'start']);
         ownedPid = (await readFile(join(directory, 'data/postmaster.pid'), 'utf8')).split('\n')[0];
         await run(join(binaries, 'psql'), ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', directory, '-U', 'fixture', '-d', 'postgres',
             '-c', `CREATE EXTENSION pg_stat_statements; CREATE ROLE happier_ro LOGIN NOSUPERUSER; GRANT pg_read_all_data TO happier_ro;
@@ -272,20 +285,42 @@ it('preserves user statement counts and Activity while excluding Workbench metad
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_namespace'))).toEqual([]);
         expect.soft(statementRows.filter(row => row.shape?.includes('pg_stat_statements'))).toEqual([]);
 
-        // Simulate Refresh after an administrator removes the extension. Keep the
-        // Workbench connection open so this exercises its held setup facts.
+        // External DDL leaves the opened demand's setup facts intact until Refresh.
         const admin = new Client({ host: directory, user: 'fixture', database: 'postgres' });
         try {
             await admin.connect();
             await admin.query('DROP EXTENSION pg_stat_statements');
-            expect(await connection.execute({ operation: 'stats.read', target, request: requests[1] }))
-                .toMatchObject({ ok: true, operation: 'stats.read', observation: {
-                    status: 'unavailable', group: 'statements', reason: 'extension_missing',
-                } });
+            const missing = { ok: true, operation: 'stats.read', observation: { status: 'unavailable', reason: 'extension_missing' } };
+            const statementRequest = { operation: 'stats.read', target, request: requests[1] } as const;
+            const setupAtOpen = await setupQueries();
+            expect(setupAtOpen).toBeGreaterThan(0);
+            expect(await connection.execute(statementRequest)).toMatchObject({
+                ok: false, code: 'database_engine_error', cause: { code: '42P01' },
+            });
+            expect(await setupQueries()).toBe(setupAtOpen);
             expect(await read('SELECT 1')).toMatchObject({ ok: true });
+
+            const absent = await openPostgresqlConnection(
+                `postgresql://happier_ro@localhost/postgres?host=${encodeURIComponent(directory)}`, undefined, { access: 'read' });
+            opened.push(absent);
+            expect(await absent.execute(statementRequest)).toMatchObject(missing);
+            expect(await setupQueries()).toBe(setupAtOpen + 1);
+            expect(await absent.execute(statementRequest)).toMatchObject(missing);
+            expect(await absent.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'indexAdvice', selection: { statementKey: '1' },
+            } })).toMatchObject({ ok: true, operation: 'stats.read', observation: {
+                status: 'unavailable', reason: 'hypopg_missing',
+            } });
+            expect(await setupQueries()).toBe(setupAtOpen + 1);
             await admin.query('CREATE EXTENSION pg_stat_statements');
-            expect(await connection.execute({ operation: 'stats.read', target, request: requests[1] }))
-                .toMatchObject({ ok: true, observation: { status: 'available', group: 'statements' } });
+            expect(await absent.execute(statementRequest)).toMatchObject(missing);
+            const refreshed = await openPostgresqlConnection(
+                `postgresql://happier_ro@localhost/postgres?host=${encodeURIComponent(directory)}`, undefined, { access: 'read' });
+            opened.push(refreshed);
+            expect(await refreshed.execute(statementRequest)).toMatchObject({
+                ok: true, observation: { status: 'available', group: 'statements' },
+            });
+            expect(await setupQueries()).toBe(setupAtOpen + 2);
         } finally { await admin.end(); }
     } finally {
         await external?.end();
