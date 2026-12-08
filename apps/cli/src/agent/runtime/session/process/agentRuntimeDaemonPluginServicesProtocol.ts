@@ -77,10 +77,11 @@ const OptionalConnectedAccountsServiceScopeSchema = {
 const HttpMethodSchema =
     lazyZodSchema(() => z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']));
 const StringRecordKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const hasSupportedStringRecordEntryCount = (value: Record<string, string>) => Object.keys(value).length <= 512;
 const StringRecordSchema = lazyZodSchema(() => z.record(
     StringRecordKeySchema,
     BoundedTextSchema,
-).check(z.refine((value) => Object.keys(value).length <= 512)));
+).check(z.refine(hasSupportedStringRecordEntryCount)));
 const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({
         kind: z.literal('session'),
@@ -1267,7 +1268,8 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),
             requiredFiles: z.optional(z.array(BoundedTextSchema)),
-            env: StringRecordSchema,
+            // Resolved values travel intact to the child process, which owns the platform limit.
+            env: z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount)),
             launchEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
             cwd: z.optional(z.string()),
             stdin: z.optional(Base64Schema),

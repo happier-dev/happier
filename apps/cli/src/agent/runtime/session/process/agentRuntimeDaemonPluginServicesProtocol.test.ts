@@ -179,6 +179,9 @@ describe('runner daemon PluginServices v1 protocol', () => {
         ['cwd', { cwd: `/${'d'.repeat(32_768)}` }],
         ['argument length', { args: ['a'.repeat(65_537)] }],
         ['argument count', { args: Array.from({ length: 4_097 }, () => 'argument') }],
+        ['generated permission environment', { env: { KILO_PERMISSION: JSON.stringify(Object.fromEntries(
+            Array.from({ length: 3_000 }, (_, index) => [`fixture_server_tool_${index}`, 'ask']),
+        )) } }],
     ] as const)('preserves resolved Agent launch tuples beyond unrelated request bounds: %s', (_field, values) => {
         const operation = {
             kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
