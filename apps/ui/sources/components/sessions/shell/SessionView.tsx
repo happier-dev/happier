@@ -177,6 +177,7 @@ import { SessionViewerScope } from "@/components/sessions/viewer/SessionViewerSc
 import { useSessionDestinationAccountBinding, useSessionViewerDestinationScope } from "@/components/sessions/viewer/SessionViewerDestinationScope";
 import { SessionViewerStickySlot } from "@/components/sessions/viewer/SessionViewerStickySlot";
 import { WarningActionBanner } from "./view/WarningActionBanner";
+import { SessionExternalRestrictedBanner } from "@/components/sessions/work/SessionExternalRestrictedBanner";
 import { ComposerBannerCollapseProvider } from "@/components/sessions/composerBanners/ComposerBannerCollapseProvider";
 import { readExternalSessionLink } from "@/sync/domains/session/external/readExternalSessionLink";
 import { resolveSessionViewHeaderProps } from "./view/resolveSessionViewHeaderProps";
@@ -2591,6 +2592,13 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   externalControl={externalControlFooter}
               />
               {externalTranscriptSnapshotNotice}
+              {sessionRouteServerId ? (
+                  <SessionExternalRestrictedBanner
+                      session={session}
+                      serverId={sessionRouteServerId}
+                      frame={ComposerAuxiliaryFrame}
+                  />
+              ) : null}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
           </>
       );

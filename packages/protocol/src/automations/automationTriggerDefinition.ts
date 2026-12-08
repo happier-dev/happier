@@ -1,4 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+export {
+  resolveDefaultSessionApprovalProfileIdForSource,
+  type SessionOriginSourceKindV1,
+} from '../actions/approvalProfiles.js';
 import { AutomationSubjectV1Schema, AutomationSubjectStructuralV1Schema, checkAutomationSubjectStructuralV1 } from './automationSubjectV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationPullRequestTriggerSchema } from './pullRequestTrigger.js';
@@ -42,6 +47,7 @@ export { AutomationOnceScheduleSchema } from './automationSchedule.js';
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
   schedule: AutomationScheduleSchema,
+  defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 export type AutomationScheduleTrigger = z.infer<typeof AutomationScheduleTriggerSchema>;
 
@@ -138,6 +144,7 @@ export const AutomationPluginEventDefinitionTriggerSchema = lazyZodSchema(() => 
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
   filter: z.nullable(AutomationEventFilterV1Schema),
   maximumObservationAgeMs: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
+  defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 export type AutomationPluginEventDefinitionTrigger = z.infer<
   typeof AutomationPluginEventDefinitionTriggerSchema
@@ -167,6 +174,7 @@ export type AutomationEncryptedTriggerDefinitionEnvelopeV1 = z.infer<
 export const AutomationAuthoredPullRequestTriggerSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationPullRequestTriggerSchema.shape,
   deadline: z.optional(AutomationOnceScheduleSchema),
+  defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 
 export const AutomationPullRequestEncryptedTriggerSchema = lazyZodSchema(() => z.strictObject({

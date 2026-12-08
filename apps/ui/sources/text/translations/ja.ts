@@ -10038,6 +10038,17 @@ localTailscale: {
     accessWithdrawnBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されました。`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されたため、このセッションは停止しました。`,
     accessWithdrawnContinue: '新しいセッションで続ける',
+    externalRestricted: {
+      defaultSource: '外部ソース',
+      bannerBody: ({ source }: { source: string }) =>
+        `${source}から開始 · 外部への送信とメモリへの書き込みには承認が必要です`,
+      trustAction: 'スレッドを信頼',
+      confirmTitle: 'このスレッドを信頼しますか？',
+      confirmBody:
+        'このセッションのみ、次のアクションからアカウントのデフォルト承認設定に戻ります。すでに保留中の承認は保留のまま残ります。',
+      trustedBody:
+        'スレッドを信頼済み · 次のアクションからアカウントのデフォルト承認設定が適用されます。',
+    },
     inactiveResumable: "非アクティブ（再開可能）",
     inactiveArchived: "アーカイブ済み",
     inactiveMachineOffline: "非アクティブ（マシンがオフライン）",

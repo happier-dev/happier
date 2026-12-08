@@ -9414,6 +9414,17 @@ export const zhHans: TranslationStructure = {
     accessWithdrawnBody: ({ machine }: { machine: string }) => `对 ${machine} 的访问权限已撤销。`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `你对 ${machine} 的访问权限被撤销时，此会话已停止。`,
     accessWithdrawnContinue: '在新会话中继续',
+    externalRestricted: {
+      defaultSource: '外部来源',
+      bannerBody: ({ source }: { source: string }) =>
+        `由${source}启动 · 对外发送和写入记忆需要你的批准`,
+      trustAction: '信任此对话',
+      confirmTitle: '信任此对话？',
+      confirmBody:
+        '仅此会话将从下一次操作起恢复为你的账户默认审批设置。已挂起的审批仍保持挂起。',
+      trustedBody:
+        '已信任此对话 · 账户默认审批设置将从下一次操作起生效。',
+    },
     inactiveResumable: "未激活（可恢复）",
     inactiveArchived: "已归档",
     inactiveMachineOffline: "未激活（机器离线）",

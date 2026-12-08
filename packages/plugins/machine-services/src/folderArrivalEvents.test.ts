@@ -1,0 +1,511 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { watch, type FSWatcher } from 'node:fs';
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
+import {
+    FOLDER_FILE_ARRIVED_EVENT,
+    createFolderArrivalEventSourceAdapter,
+    validateFolderWatchPathV1,
+} from './folderArrivalEvents.js';
+
+const pluginId = 'happier.machine.services';
+const tempDirs: string[] = [];
+
+async function makeTempWatchDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-folder-arrival-'));
+    tempDirs.push(dir);
+    return dir;
+}
+
+afterEach(async () => {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop()!;
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+function createMemoryStorageContext() {
+    const store = new Map<string, { version: number; value: unknown }>();
+    const context = {
+        signal: new AbortController().signal,
+        materialization: { pluginId, machineId: 'machine-1', materializationId: 'installed' },
+        services: {
+            storage: {
+                account: {
+                    kv: {
+                        async get(key: string) {
+                            return store.get(key) ?? null;
+                        },
+                        async set(key: string, value: unknown) {
+                            const nextVersion = (store.get(key)?.version ?? 0) + 1;
+                            store.set(key, { version: nextVersion, value });
+                            return { version: nextVersion };
+                        },
+                    },
+                },
+            },
+        },
+    } as unknown as BackgroundServiceContext;
+    return { context, store };
+}
+
+function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointedEventSourceDefinitionV1 {
+    return {
+        automationId: '11111111-1111-4111-8111-111111111111',
+        triggerId: 'folder-trig-1',
+        triggerRevision: 1,
+        sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+        eventRef: { pluginId, localId: FOLDER_FILE_ARRIVED_EVENT },
+        sourceInstanceId: `folder:${directoryPath}`,
+        sourceContractVersion: 1,
+        sourceConfig: {
+            v: 1,
+            machineId: 'machine-1',
+            directoryPath,
+            settleMs,
+        },
+        observationTransport: {
+            kind: 'checkpointedPull',
+            watcherMaterializationRef: { pluginId, machineId: 'machine-1', materializationId: 'installed' },
+        },
+        filter: null,
+        maximumObservationAgeMs: null,
+    };
+}
+
+describe('settled machine-local folder file-arrival observer', () => {
+    it('refuses root and system paths at setup validation', () => {
+        expect(validateFolderWatchPathV1('/').ok).toBe(false);
+        expect(validateFolderWatchPathV1('/etc').ok).toBe(false);
+        expect(validateFolderWatchPathV1('/proc/self').ok).toBe(false);
+        expect(validateFolderWatchPathV1('/tmp/invoices').ok).toBe(true);
+    });
+
+    it('captures explicit initial baseline with 0 events on pre-existing files and 0 idle polls', async () => {
+        const dir = await makeTempWatchDir();
+        await writeFile(join(dir, 'preexisting-1.pdf'), 'hello');
+        await writeFile(join(dir, 'preexisting-2.pdf'), 'world');
+
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+        const wakeSpy = vi.fn(async () => {});
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def);
+        expect(decoded).not.toBeNull();
+
+        const sub = adapter.subscribeWake!(wakeSpy);
+        try {
+            const first = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded!,
+                isCurrent: async () => true,
+            });
+            expect(first.observations).toHaveLength(0);
+            expect(first.nextEligibleAt).toBeNull();
+            expect(first.complete).toBe(true);
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded!,
+                isCurrent: async () => true,
+                checkpoint: first.checkpoint!,
+            });
+
+            // Idle period: 0 wakes, 0 polls
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            expect(wakeSpy).not.toHaveBeenCalled();
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('emits exactly 1 event once a newly written file settles via native fs.watch', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 60);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+
+        let resolveWake!: () => void;
+        const woke = new Promise<void>((resolve) => {
+            resolveWake = resolve;
+        });
+        const wakeSpy = vi.fn(async () => {
+            resolveWake();
+        });
+
+        const sub = adapter.subscribeWake!(wakeSpy);
+        try {
+            // Establish empty baseline
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(baseline.observations).toHaveLength(0);
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            // Drop a new file into the watched folder
+            await writeFile(join(dir, 'receipt.pdf'), 'pdf-bytes-12345');
+
+            // Wait for fs.watch + settle timer to wake the observer
+            await Promise.race([
+                woke,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake')), 2000)),
+            ]);
+
+            const arrival = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(arrival.observations).toHaveLength(1);
+            expect(arrival.observations[0]?.eventRef).toEqual({ pluginId, localId: FOLDER_FILE_ARRIVED_EVENT });
+            expect(arrival.observations[0]?.payload).toMatchObject({
+                relativePath: 'receipt.pdf',
+                sizeBytes: Buffer.byteLength('pdf-bytes-12345'),
+                sourceInstanceId: def.sourceInstanceId,
+            });
+            expect(arrival.nextEligibleAt).toBeNull();
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('surfaces visible observation_gap on daemon reconnect after offline period and re-baselines cleanly', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+
+        // Session 1: establish initial baseline then go offline (dispose)
+        const firstAdapter = createFolderArrivalEventSourceAdapter();
+        const decoded = firstAdapter.decode(def)!;
+        const sub1 = firstAdapter.subscribeWake!(async () => {});
+        const initial = await firstAdapter.observe({
+            context,
+            definition: def,
+            definitions: [def],
+            source: decoded,
+            isCurrent: async () => true,
+        });
+        await firstAdapter.save({
+            context,
+            definition: def,
+            definitions: [def],
+            source: decoded,
+            isCurrent: async () => true,
+            checkpoint: initial.checkpoint!,
+        });
+        sub1.dispose();
+
+        // While daemon is offline, a file arrives in the folder
+        await writeFile(join(dir, 'arrived-while-offline.pdf'), 'offline-data');
+
+        // Session 2: fresh adapter instance (daemon reconnect)
+        const reconnectedAdapter = createFolderArrivalEventSourceAdapter();
+        const sub2 = reconnectedAdapter.subscribeWake!(async () => {});
+        try {
+            const reconnectResult = await reconnectedAdapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(reconnectResult.status).toEqual({ state: 'degraded', code: 'observation_gap' });
+            expect(reconnectResult.observations).toHaveLength(0);
+            expect(reconnectResult.complete).toBe(true);
+            expect(reconnectResult.nextEligibleAt).toBeNull();
+        } finally {
+            sub2.dispose();
+        }
+    });
+
+    it('handles FSWatcher error events without crashing and surfaces degraded watcher status on next observation', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+
+        let capturedWatcher: FSWatcher | null = null;
+        const watchSpy = ((...args: Parameters<typeof watch>) => {
+            const w = watch(...args);
+            capturedWatcher = w;
+            return w;
+        }) as typeof watch;
+
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchSpy);
+        const decoded = adapter.decode(def)!;
+        const sub = adapter.subscribeWake!(async () => {});
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            expect(capturedWatcher).not.toBeNull();
+            const closeSpy = vi.spyOn(capturedWatcher!, 'close');
+
+            // Emitting an FSWatcher error must not throw an uncaught exception.
+            expect(() => {
+                capturedWatcher!.emit('error', Object.assign(new Error('watch failed'), { code: 'EIO' }));
+            }).not.toThrow();
+            expect(closeSpy).toHaveBeenCalled();
+
+            const afterError = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(afterError.status).toEqual({ state: 'degraded', code: 'watcher_error' });
+            expect(afterError.observations).toHaveLength(0);
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('surfaces degraded watcher status without crashing when the watched directory is removed', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+        const sub = adapter.subscribeWake!(async () => {});
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            await rm(dir, { recursive: true, force: true });
+
+            const afterRemoval = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(afterRemoval.status).toEqual({ state: 'degraded', code: 'watcher_error' });
+            expect(afterRemoval.observations).toHaveLength(0);
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('does not drop settled arrivals when save() fails', async () => {
+        const dir = await makeTempWatchDir();
+        const { context, store } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+
+        let resolveWake!: () => void;
+        const woke = new Promise<void>((resolve) => {
+            resolveWake = resolve;
+        });
+        const sub = adapter.subscribeWake!(async () => {
+            resolveWake();
+        });
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            await writeFile(join(dir, 'invoice.pdf'), 'important-invoice');
+            await Promise.race([
+                woke,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake')), 2000)),
+            ]);
+
+            const firstAttempt = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(firstAttempt.observations).toHaveLength(1);
+            expect(firstAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
+
+            // Simulate a failing KV save.
+            const failingContext = {
+                ...context,
+                services: {
+                    storage: {
+                        account: {
+                            kv: {
+                                get: (context.services as any).storage.account.kv.get,
+                                async set() {
+                                    throw new Error('transient KV write failure');
+                                },
+                            },
+                        },
+                    },
+                },
+            } as unknown as BackgroundServiceContext;
+
+            await expect(adapter.save({
+                context: failingContext,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: firstAttempt.checkpoint!,
+            })).rejects.toThrow('transient KV write failure');
+
+            // Retry observation after failed save: the settled arrival must NOT have been dropped.
+            const retryAttempt = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(retryAttempt.observations).toHaveLength(1);
+            expect(retryAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
+
+            // Once save() succeeds, the queue is drained and subsequent observations emit 0.
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: retryAttempt.checkpoint!,
+            });
+            expect(store.size).toBe(1);
+
+            const afterCommit = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(afterCommit.observations).toHaveLength(0);
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('prunes deleted files from the saved checkpoint files map during steady-state observation', async () => {
+        const dir = await makeTempWatchDir();
+        await writeFile(join(dir, 'keep.pdf'), 'keep-me');
+        await writeFile(join(dir, 'remove.pdf'), 'delete-me');
+
+        const { context, store } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+
+        let resolveWake!: () => void;
+        let woke = new Promise<void>((resolve) => {
+            resolveWake = resolve;
+        });
+        const sub = adapter.subscribeWake!(async () => {
+            resolveWake();
+        });
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            const initialSaved = Array.from(store.values())[0]?.value as { files: Record<string, unknown> };
+            expect(Object.keys(initialSaved.files).sort()).toEqual(['keep.pdf', 'remove.pdf']);
+
+            // Delete one of the tracked files and wait for fs.watch wake.
+            await unlink(join(dir, 'remove.pdf'));
+            await Promise.race([
+                woke,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake on delete')), 2000)),
+            ]);
+
+            const afterDelete = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(afterDelete.observations).toHaveLength(0);
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: afterDelete.checkpoint!,
+            });
+
+            const prunedSaved = Array.from(store.values())[0]?.value as { files: Record<string, unknown> };
+            expect(Object.keys(prunedSaved.files)).toEqual(['keep.pdf']);
+            expect('remove.pdf' in prunedSaved.files).toBe(false);
+        } finally {
+            sub.dispose();
+        }
+    });
+});

@@ -5,6 +5,13 @@ import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/pro
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
+    projectTriggerDispositionTrailV1,
+    type AutomationTriggerDispositionCodeV1,
+    type AutomationTriggerDispositionEntryV1,
+    type AutomationTriggerDispositionTrailV1,
+} from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -366,12 +373,173 @@ function resultForEveryDefinition(
     });
 }
 
+let triggerDispositionSequence = 0;
+
 function assignGroupResult(
     results: Array<AutomationEventAdmitItemResultV1 | undefined>,
-    group: DefinitionGroup<unknown>,
+    group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
     result: AutomationEventAdmitItemResultV1,
 ): void {
     for (const index of group.indexes) results[index] = result;
+    const triggerId = group.definition.triggerId;
+    const automationId = group.definition.automationId;
+    if (triggerId && automationId) {
+        const disposition = classifyAutomationAdmissionDispositionV1(result);
+        const runId = result.kind === "admitted" || result.kind === "rejoined" ? result.runId : undefined;
+        const reasonCode = "reason" in result && typeof result.reason === "string" ? result.reason : undefined;
+        const observedAt = Date.now();
+        triggerDispositionSequence += 1;
+        recordTriggerDispositionV1({
+            id: `${triggerId}:${observedAt}:${triggerDispositionSequence}:${group.key}`,
+            triggerId,
+            automationId,
+            disposition,
+            observedAt,
+            ...(runId ? { runId } : {}),
+            ...(reasonCode ? { reasonCode } : {}),
+        });
+    }
+}
+
+export function classifyAutomationAdmissionDispositionV1(
+    result: AutomationEventAdmitItemResultV1,
+): AutomationTriggerDispositionCodeV1 {
+    switch (result.kind) {
+        case "blocked":
+        case "refreshDefinition":
+            return "source_unavailable";
+        case "skipped":
+            return "filter_rejected";
+        case "admitted":
+        case "rejoined":
+            return "admitted_ran";
+        case "observed":
+            return "no_matching_event";
+    }
+}
+
+export type TriggerDispositionRecordInputV1 = Readonly<{
+    id: string;
+    triggerId: string;
+    automationId: string;
+    disposition: AutomationTriggerDispositionCodeV1;
+    observedAt: number;
+    runId?: string;
+    reasonCode?: string;
+    filterRuleIndex?: number;
+    contentLocked?: boolean;
+    payloadExcerpt?: string;
+}>;
+
+export type BoundedTriggerDispositionTrailStoreV1 = Readonly<{
+    record(entry: TriggerDispositionRecordInputV1): void;
+    readTrail(params: Readonly<{
+        triggerId: string;
+        canDecryptContent: boolean;
+        sourceUnavailable?: Readonly<{ code?: string; observedAt: number }> | null;
+        limit?: number;
+    }>): AutomationTriggerDispositionTrailV1;
+    listForAutomation(params: Readonly<{
+        automationId: string;
+        canDecryptContent: boolean;
+        limit?: number;
+    }>): readonly AutomationTriggerDispositionEntryV1[];
+}>;
+
+/**
+ * Lazy per-trigger bounded ring store for explainable trigger history dispositions.
+ * Keeps zero startup backfill and caps memory to `maxPerTrigger` entries per trigger.
+ */
+export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
+    maxPerTrigger?: number;
+}>): BoundedTriggerDispositionTrailStoreV1 {
+    const maxPerTrigger = Math.max(1, params?.maxPerTrigger ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1);
+    const byTrigger = new Map<string, AutomationTriggerDispositionEntryV1[]>();
+
+    return {
+        record(input) {
+            const entry: AutomationTriggerDispositionEntryV1 = {
+                v: 1,
+                id: input.id,
+                triggerId: input.triggerId,
+                automationId: input.automationId,
+                disposition: input.disposition,
+                observedAt: input.observedAt,
+                ...(input.runId !== undefined ? { runId: input.runId } : {}),
+                ...(input.reasonCode !== undefined ? { reasonCode: input.reasonCode } : {}),
+                ...(input.filterRuleIndex !== undefined ? { filterRuleIndex: input.filterRuleIndex } : {}),
+                contentLocked: input.contentLocked ?? false,
+                ...(input.payloadExcerpt !== undefined && !input.contentLocked ? { payloadExcerpt: input.payloadExcerpt } : {}),
+            };
+            let list = byTrigger.get(input.triggerId);
+            if (!list) {
+                list = [];
+                byTrigger.set(input.triggerId, list);
+            }
+            list.push(entry);
+            if (list.length > maxPerTrigger) {
+                list.splice(0, list.length - maxPerTrigger);
+            }
+        },
+        readTrail(readParams) {
+            const raw = byTrigger.get(readParams.triggerId) ?? [];
+            return projectTriggerDispositionTrailV1({
+                triggerId: readParams.triggerId,
+                entries: raw,
+                canDecryptContent: readParams.canDecryptContent,
+                sourceUnavailable: readParams.sourceUnavailable,
+                limit: readParams.limit ?? maxPerTrigger,
+            });
+        },
+        listForAutomation(readParams) {
+            const limit = Math.max(1, Math.min(readParams.limit ?? maxPerTrigger, maxPerTrigger));
+            const matching: AutomationTriggerDispositionEntryV1[] = [];
+            for (const entries of byTrigger.values()) {
+                for (const entry of entries) {
+                    if (entry.automationId === readParams.automationId) {
+                        matching.push(entry);
+                    }
+                }
+            }
+            matching.sort((a, b) => b.observedAt - a.observedAt);
+            return matching.slice(0, limit).map((entry): AutomationTriggerDispositionEntryV1 => {
+                if (!readParams.canDecryptContent || entry.contentLocked) {
+                    const { payloadExcerpt: _omitted, ...safeMetadata } = entry;
+                    return {
+                        ...safeMetadata,
+                        contentLocked: true,
+                    };
+                }
+                return {
+                    ...entry,
+                    contentLocked: false,
+                };
+            });
+        },
+    };
+}
+
+const defaultTriggerDispositionTrailStore = createBoundedTriggerDispositionTrailStore();
+
+export function recordTriggerDispositionV1(entry: TriggerDispositionRecordInputV1): void {
+    defaultTriggerDispositionTrailStore.record(entry);
+}
+
+export function readTriggerDispositionTrailV1(params: Readonly<{
+    triggerId: string;
+    canDecryptContent: boolean;
+    sourceUnavailable?: Readonly<{ code?: string; observedAt: number }> | null;
+    limit?: number;
+}>): AutomationTriggerDispositionTrailV1 {
+    return defaultTriggerDispositionTrailStore.readTrail(params);
+}
+
+export function listTriggerDispositionsForAutomation(params: Readonly<{
+    automationId: string;
+    canDecryptContent: boolean;
+    limit?: number;
+}>): readonly AutomationTriggerDispositionEntryV1[] {
+    return defaultTriggerDispositionTrailStore.listForAutomation(params);
 }
 
 function assertAllResults(

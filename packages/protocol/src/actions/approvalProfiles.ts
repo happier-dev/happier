@@ -16,7 +16,108 @@ import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPoli
 import { ApprovalProfileIdV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
 export { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
 const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
+
 export type ApprovalProfileMergeModeV1 = 'full' | 'tighten-only';
+
+export const EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID = 'builtin:external_restricted' as const;
+
+export const EXTERNAL_RESTRICTED_APPROVAL_SURFACES = [
+  'agent',
+  'mcp',
+  'plugin',
+  'api',
+  'cli',
+  'voice',
+] as const;
+
+/**
+ * Outbound send, memory write, approval-control, and dangerous Actions tightened to `Ask`
+ * by the built-in `"External / Restricted"` preset. Dynamic/contributed mutating or
+ * external-effect Actions are additionally tightened at `resolveActionApprovalRouting`
+ * when this preset is active.
+ */
+export const EXTERNAL_RESTRICTED_APPROVAL_ACTION_IDS = [
+  'session.message.send',
+  'session.pending.sendNow',
+  'session.pending.sendAsNew',
+  'execution.run.send',
+  'memory.remember',
+  'memory.decision.save',
+  'memory.update',
+  'memory.forget',
+  'memory.clear_index',
+  'session.memory.set',
+  'session.approval_profile.set',
+  'session.spawn_new',
+  'session.stop',
+  'deployments.deploy',
+] as const;
+
+export const EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({
+  id: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+  name: 'External / Restricted',
+  actions: Object.freeze(
+    Object.fromEntries(
+      EXTERNAL_RESTRICTED_APPROVAL_ACTION_IDS.map((actionId) => [
+        actionId,
+        Object.freeze({
+          approvalRequiredSurfaces: [...EXTERNAL_RESTRICTED_APPROVAL_SURFACES],
+        }),
+      ]),
+    ),
+  ),
+});
+
+export function isExternalRestrictedApprovalProfileIdV1(id: string | null | undefined): boolean {
+  return id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+}
+
+export function getBuiltInApprovalProfileV1(id: string | null | undefined): ApprovalProfileV1 | null {
+  if (id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) {
+    return EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1;
+  }
+  return null;
+}
+
+export type SessionOriginSourceKindV1 =
+  | 'interactive'
+  | 'webhook'
+  | 'external_channel'
+  | 'external_event'
+  | 'github_event'
+  | 'mcp_event'
+  | 'folder_drop'
+  | 'plugin_event'
+  | 'schedule';
+
+const UNTRUSTED_EXTERNAL_SESSION_SOURCE_KINDS: ReadonlySet<SessionOriginSourceKindV1> = new Set([
+  'webhook',
+  'external_channel',
+  'external_event',
+  'github_event',
+  'mcp_event',
+  'folder_drop',
+  'plugin_event',
+]);
+
+/**
+ * Resolves the default `approvalProfileId` attached when a source creates or delivers into
+ * a Session: honors an explicit per-source `defaultApprovalProfileId` (including `null` to
+ * opt out to the Account default), defaults untrusted external sources to
+ * `EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID`, and leaves interactive/scheduled Sessions `undefined`.
+ */
+export function resolveDefaultSessionApprovalProfileIdForSource(input: Readonly<{
+  sourceKind: SessionOriginSourceKindV1;
+  defaultApprovalProfileId?: string | null;
+}>): string | null | undefined {
+  if (input.defaultApprovalProfileId !== undefined) {
+    return input.defaultApprovalProfileId;
+  }
+  if (UNTRUSTED_EXTERNAL_SESSION_SOURCE_KINDS.has(input.sourceKind)) {
+    return EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  }
+  return undefined;
+}
 
 /**
  * Narrow, closed auto-decision bounds for session attention actions
@@ -170,6 +271,8 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
   /** Carries the caller Session's own rows (`sessionApprovalConsents`), bound once by the executor at admission. */
   context?: Pick<ActionExecutorContext, 'surface' | 'callerSurface' | 'actionCaller' | 'actionsSettings' | 'authority' | 'sessionApprovalConsents'>;
   targetApproval?: ActionTargetApprovalV1;
+  /** True when the Action spec declares a mutating, external, or dangerous effect that the built-in External / Restricted profile must tighten. */
+  restrictActionBySpec?: boolean;
 }>;
 
 function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: ActionsSettingsV1,
@@ -209,15 +312,30 @@ function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: Actio
 export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, approvalProfileId: string | null | undefined,
   options: ProfiledActionsSettingsOptionsV1 = {}):
   Readonly<{ settings: ActionsSettingsV1; profile?: ApprovalProfileResolutionV1 }> {
+  const builtInProfile = options.boundProfile === undefined ? getBuiltInApprovalProfileV1(approvalProfileId) : null;
   const selected = options.boundProfile !== undefined ? options.boundProfile
+    : builtInProfile && approvalProfileId
+      ? { profile: builtInProfile, resolution: { status: 'available' as const, requestedId: approvalProfileId } }
     : approvalProfileId ? { profile: null, resolution: { status: 'missing' as const, requestedId: approvalProfileId } } : undefined;
   // Order (F-4): Account, the person's full profile, the Session rows, then the target owner's
-  // Ask and the retained invitation below. An inherited Team or Group profile tightens last.
+  // Ask and the retained invitation below. An inherited Team or Group profile (and the built-in
+  // External / Restricted preset) tightens last.
   const sessionConsents = options.context?.sessionApprovalConsents;
-  const profiled = !selected?.profile ? applySessionApprovalConsentsV1(settings, sessionConsents)
-    : options.approvalProfileTeamOrGroupDerived === true
-      ? applyApprovalProfileOverlayV1(applySessionApprovalConsentsV1(settings, sessionConsents), selected.profile, 'tighten-only')
-      : applySessionApprovalConsentsV1(applyApprovalProfileOverlayV1(settings, selected.profile, 'full'), sessionConsents);
+  const isExternalRestricted = selected?.profile?.id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  const effectiveProfile = isExternalRestricted && selected.profile && options.actionId && options.restrictActionBySpec === true
+    && !selected.profile.actions?.[options.actionId]
+    ? {
+        ...selected.profile,
+        actions: {
+          ...selected.profile.actions,
+          [options.actionId]: { approvalRequiredSurfaces: [...EXTERNAL_RESTRICTED_APPROVAL_SURFACES] },
+        },
+      }
+    : selected?.profile ?? null;
+  const profiled = !effectiveProfile ? applySessionApprovalConsentsV1(settings, sessionConsents)
+    : options.approvalProfileTeamOrGroupDerived === true || isExternalRestricted
+      ? applyApprovalProfileOverlayV1(applySessionApprovalConsentsV1(settings, sessionConsents), effectiveProfile, 'tighten-only')
+      : applySessionApprovalConsentsV1(applyApprovalProfileOverlayV1(settings, effectiveProfile, 'full'), sessionConsents);
   const effective = applyAdmittedTargetApproval(settings, profiled, options);
   const context = options.context;
   const retainedInvitationPolicy = options.actionId && isDiscussionInviteActionIdV1(options.actionId)

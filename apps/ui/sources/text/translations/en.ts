@@ -10690,12 +10690,23 @@ const enSession = {
     acpProbeFailed: 'ACP probe failed.',
     loadSessionFalse: 'Agent does not support loading sessions.',
   },
+  machineDeleted: "Machine deleted",
+  machineDeletedBody: "This session stopped when its machine was deleted.",
   accessWithdrawn: "Access withdrawn",
   accessWithdrawnBody: ({ machine }: { machine: string }) => `Access to ${machine} was withdrawn.`,
   accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `This session stopped when your access to ${machine} was withdrawn.`,
   accessWithdrawnContinue: 'Continue in a new session',
-  machineDeleted: "Machine deleted",
-  machineDeletedBody: "This session stopped when its machine was deleted.",
+  externalRestricted: {
+    defaultSource: 'an external source',
+    bannerBody: ({ source }: { source: string }) =>
+      `Started from ${source} · Outbound sends and memory writes ask for your approval`,
+    trustAction: 'Trust thread',
+    confirmTitle: 'Trust this thread?',
+    confirmBody:
+      'Only this session switches back to your Account default approval settings starting from the next Action. Approvals already held stay held.',
+    trustedBody:
+      'Thread trusted · Account default approval settings apply from the next Action.',
+  },
   inactiveResumable: 'Inactive (resumable)',
   inactiveArchived: 'Archived',
   inactiveMachineOffline: 'Inactive (machine offline)',

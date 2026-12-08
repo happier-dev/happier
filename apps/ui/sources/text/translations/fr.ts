@@ -9568,6 +9568,17 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `L’accès à ${machine} a été retiré.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Cette session s’est arrêtée quand votre accès à ${machine} a été retiré.`,
     accessWithdrawnContinue: 'Continuer dans une nouvelle session',
+    externalRestricted: {
+      defaultSource: 'une source externe',
+      bannerBody: ({ source }: { source: string }) =>
+        `Démarrée depuis ${source} · Les envois sortants et écritures en mémoire demandent votre approbation`,
+      trustAction: 'Faire confiance au fil',
+      confirmTitle: 'Faire confiance à ce fil ?',
+      confirmBody:
+        'Seule cette session revient aux paramètres d’approbation par défaut de votre compte à partir de la prochaine action. Les approbations déjà en attente restent en attente.',
+      trustedBody:
+        'Fil approuvé · Les paramètres d’approbation par défaut du compte s’appliquent dès la prochaine action.',
+    },
     inactiveResumable: "Inactive (reprenable)",
     inactiveArchived: "Archivée",
     inactiveMachineOffline: "Inactive (machine hors ligne)",

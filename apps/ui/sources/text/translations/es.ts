@@ -9728,6 +9728,17 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `Se retiró el acceso a ${machine}.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Esta sesión se detuvo cuando se retiró tu acceso a ${machine}.`,
     accessWithdrawnContinue: 'Continuar en una nueva sesión',
+    externalRestricted: {
+      defaultSource: 'una fuente externa',
+      bannerBody: ({ source }: { source: string }) =>
+        `Iniciada desde ${source} · Los envíos salientes y escrituras en memoria requieren tu aprobación`,
+      trustAction: 'Confiar en el hilo',
+      confirmTitle: '¿Confiar en este hilo?',
+      confirmBody:
+        'Solo esta sesión vuelve a la configuración de aprobación predeterminada de tu cuenta a partir de la siguiente acción. Las aprobaciones ya retenidas siguen retenidas.',
+      trustedBody:
+        'Hilo de confianza · La configuración de aprobación predeterminada de la cuenta se aplica desde la siguiente acción.',
+    },
     inactiveResumable: "Inactiva (reanudable)",
     inactiveArchived: "Archivada",
     inactiveMachineOffline: "Inactiva (máquina sin conexión)",

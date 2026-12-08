@@ -1,0 +1,225 @@
+import { describe, expect, it } from 'vitest';
+
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
+import { getActionSpec } from './actionSpecs.js';
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
+import {
+  ApprovalProfileV1Schema,
+  EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+  EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1,
+  getBuiltInApprovalProfileV1,
+  isExternalRestrictedApprovalProfileIdV1,
+  resolveDefaultSessionApprovalProfileIdForSource,
+} from './approvalProfiles.js';
+import {
+  AutomationAuthoredPullRequestTriggerSchema,
+  AutomationPluginEventDefinitionTriggerSchema,
+  AutomationScheduleTriggerSchema,
+} from '../automations/automationTriggerDefinition.js';
+
+describe('External / Restricted built-in ApprovalProfileV1 preset (U2)', () => {
+  it('exposes a schema-valid built-in preset and resolves it without affecting legacy missing IDs', () => {
+    expect(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID).toBe('builtin:external_restricted');
+    expect(ApprovalProfileV1Schema.safeParse(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1).success).toBe(true);
+    expect(isExternalRestrictedApprovalProfileIdV1(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toBe(true);
+    expect(isExternalRestrictedApprovalProfileIdV1('custom:other')).toBe(false);
+    expect(isExternalRestrictedApprovalProfileIdV1(null)).toBe(false);
+
+    expect(getBuiltInApprovalProfileV1(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toEqual(
+      EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1,
+    );
+    expect(bindApprovalProfileV1([], EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toEqual({
+      profile: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1,
+      resolution: { status: 'available', requestedId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+    });
+
+    for (const legacyId of ['deleted', 'builtin:full-trust', 'builtin:read-propose']) {
+      expect(getBuiltInApprovalProfileV1(legacyId)).toBeNull();
+      expect(bindApprovalProfileV1([], legacyId)).toEqual({
+        profile: null,
+        resolution: { status: 'missing', requestedId: legacyId },
+      });
+    }
+  });
+
+  it('tightens outbound sends, memory writes, and mutating/dangerous Actions even when Account auto-allow waivers exist', () => {
+    const restrictedActionIds = [
+      'session.message.send',
+      'execution.run.send',
+      'memory.remember',
+      'memory.update',
+      'memory.forget',
+      'deployments.deploy',
+      'session.stop',
+    ] as const;
+
+    let settings = normalizeActionsSettingsV1({
+      v: 1,
+      actions: {},
+      approvalWaivedSurfaces: Object.fromEntries(restrictedActionIds.map(id => [id, ['agent', 'mcp', 'plugin']])),
+    });
+    settings = setScopedActionApprovalPreference({
+      settings,
+      actionId: 'deployments.deploy',
+      scope: { kind: 'environment', environmentId: 'prod' },
+      surface: 'agent',
+      mode: 'waived',
+    });
+
+    const restrictedContext = {
+      surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+    };
+
+    for (const actionId of restrictedActionIds) {
+      const decision = resolveActionApprovalRouting({
+        actionId,
+        spec: getActionSpec(actionId),
+        settings,
+        context: restrictedContext,
+        ...(actionId === 'deployments.deploy'
+          ? { approvalScope: { kind: 'environment' as const, environmentId: 'prod' } }
+          : {}),
+      });
+      expect(decision, `expected ${actionId} to require person approval under External / Restricted`).toMatchObject({
+        required: true,
+        profile: { status: 'available', requestedId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+      });
+    }
+
+    // Without the restricted profile, the Account waiver applies as before.
+    const normalDecision = resolveActionApprovalRouting({
+      actionId: 'session.message.send',
+      spec: getActionSpec('session.message.send'),
+      settings,
+      context: { surface: 'agent', authority: 'account_automation' },
+    });
+    expect(normalDecision.required).toBe(false);
+  });
+
+  it('does not block read-only Actions and still prevents agent self-weakening of the Session approval profile', () => {
+    const settings = normalizeActionsSettingsV1({
+      v: 1,
+      actions: {},
+      approvalWaivedSurfaces: {
+        'session.approval_profile.set': ['agent'],
+        'session.spawn_new': ['agent'],
+      },
+    });
+    const restrictedContext = {
+      surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+    };
+
+    const readDecision = resolveActionApprovalRouting({
+      actionId: 'memory.read',
+      spec: getActionSpec('memory.read'),
+      settings,
+      context: restrictedContext,
+    });
+    expect(readDecision.required).toBe(false);
+
+    // Agent trying to switch its own Session back to Account default (null) must still require person approval.
+    const selfWeakenDecision = resolveActionApprovalRouting({
+      actionId: 'session.approval_profile.set',
+      spec: getActionSpec('session.approval_profile.set'),
+      settings,
+      input: { approvalProfileId: null },
+      context: restrictedContext,
+    });
+    expect(selfWeakenDecision.required).toBe(true);
+  });
+});
+
+describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U2)', () => {
+  it('defaults untrusted external sources to External / Restricted and interactive sessions to undefined', () => {
+    for (const sourceKind of [
+      'webhook',
+      'external_channel',
+      'external_event',
+      'github_event',
+      'mcp_event',
+      'folder_drop',
+      'plugin_event',
+    ] as const) {
+      expect(resolveDefaultSessionApprovalProfileIdForSource({ sourceKind })).toBe(
+        EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+      );
+    }
+
+    expect(resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: 'interactive' })).toBeUndefined();
+    expect(resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: 'schedule' })).toBeUndefined();
+  });
+
+  it('respects user-configured per-source defaultApprovalProfileId overrides including explicit null opt-out', () => {
+    expect(
+      resolveDefaultSessionApprovalProfileIdForSource({
+        sourceKind: 'webhook',
+        defaultApprovalProfileId: 'custom:github-triage',
+      }),
+    ).toBe('custom:github-triage');
+
+    expect(
+      resolveDefaultSessionApprovalProfileIdForSource({
+        sourceKind: 'external_channel',
+        defaultApprovalProfileId: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveDefaultSessionApprovalProfileIdForSource({
+        sourceKind: 'interactive',
+        defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+      }),
+    ).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+  });
+
+  it('accepts optional defaultApprovalProfileId on event, PR, and schedule trigger definitions', () => {
+    const scheduleParsed = AutomationScheduleTriggerSchema.safeParse({
+      kind: 'schedule',
+      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null },
+      defaultApprovalProfileId: 'custom:scheduled-review',
+    });
+    expect(scheduleParsed.success).toBe(true);
+    if (scheduleParsed.success) {
+      expect(scheduleParsed.data.defaultApprovalProfileId).toBe('custom:scheduled-review');
+    }
+
+    const prParsed = AutomationAuthoredPullRequestTriggerSchema.safeParse({
+      kind: 'prComment',
+      pullRequest: { repository: 'happier-dev/happier', number: 42 },
+      defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+    });
+    expect(prParsed.success).toBe(true);
+    if (prParsed.success) {
+      expect(prParsed.data.defaultApprovalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    }
+
+    const pluginEventParsed = AutomationPluginEventDefinitionTriggerSchema.safeParse({
+      kind: 'pluginEvent',
+      eventRef: { pluginId: 'com.acme.github', localId: 'issues-opened' },
+      sourceInstanceId: 'src-1',
+      sourceContractVersion: 1,
+      sourceConfig: {},
+      displayLabel: 'GitHub issues',
+      observationTransport: {
+        kind: 'checkpointedPull',
+        watcherMaterializationRef: {
+          machineId: 'machine-1',
+          materializationId: 'mat-1',
+          pluginId: 'com.acme.github',
+        },
+      },
+      filter: null,
+      maximumObservationAgeMs: null,
+      defaultApprovalProfileId: 'custom:issues-profile',
+    });
+    expect(pluginEventParsed.success).toBe(true);
+    if (pluginEventParsed.success) {
+      expect(pluginEventParsed.data.defaultApprovalProfileId).toBe('custom:issues-profile');
+    }
+  });
+});

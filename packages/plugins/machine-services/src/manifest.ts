@@ -24,6 +24,7 @@ import { deploymentEvents, deploymentEventActions, deploymentEventBackgroundServ
 import { managedSetupEvents, managedSetupEventActions, managedSetupEventBackgroundServices } from './managedSetupEvents.js';
 import { mcpUpdateEvents, mcpUpdateEventActions, mcpUpdateEventBackgroundServices } from './mcpUpdateEvents.js';
 import { machinePresenceEvents, machinePresenceEventActions } from './machinePresenceEvents.js';
+import { folderArrivalEvents, folderArrivalEventActions, folderArrivalEventBackgroundServices } from './folderArrivalEvents.js';
 import { createHealthCheckSourceInstanceIdV1, HEALTH_SETUP_OPEN_ACTION_ID, MACHINE_SERVICES_PLUGIN_ID,
     MachineServiceHealthSetupOpenInputV1Schema } from './healthSetup.js';
 
@@ -46,7 +47,7 @@ export const plugin = definePlugin({
         translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [], configuration: { automationEventSources: true } },
-    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions,
+    actions: { ...httpRequestActions, ...machineOutcomeEventActions, ...monitorActions, ...healthCatalogActions, ...retainedHealthActions, ...savedHealthRemovalActions, ...savedHealthActions, ...savedHealthTransitionActions, ...deploymentEventActions, ...managedSetupEventActions, ...mcpUpdateEventActions, ...machinePresenceEventActions, ...folderArrivalEventActions,
         [HEALTH_SETUP_OPEN_ACTION_ID]: {
             title: 'Open health check setup', scopes: ['global', 'machine'], surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'safe',
             placementBindings: [],
@@ -118,7 +119,7 @@ export const plugin = definePlugin({
         // Subscription declarations require activation registration. Delivery
         // work belongs to the observer's disposable subscribeWake lifetime.
         handler() {},
-    }])), ...deploymentEvents, ...managedSetupEvents, ...mcpUpdateEvents, ...machinePresenceEvents, ...Object.fromEntries(([
+    }])), ...deploymentEvents, ...managedSetupEvents, ...mcpUpdateEvents, ...machinePresenceEvents, ...folderArrivalEvents, ...Object.fromEntries(([
         [HEALTH_STATUS_EVENT, 'healthStatus', 'Health status changed', 'A saved health check failed or recovered.'],
         [HEALTH_CHECK_FAILED_EVENT, 'healthCheckFailed', 'Health check failed', 'A saved health check entered a failed condition.'],
         [HEALTH_CHECK_RECOVERED_EVENT, 'healthCheckRecovered', 'Health check recovered', 'A failed saved health check returned to healthy.'],
@@ -135,9 +136,9 @@ export const plugin = definePlugin({
     // Machine roles (OWNER-RULINGS 2026-11-12): local service health and events belong to the Deployments role.
     machineRoles: { services: { title: 'Machine services', description: 'Saved health checks and service events on this Machine.', partOf: 'deployments',
         backgroundServices: ['health-observer', ...[...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices,
-            ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices].map(service => service.declaration.id)] } },
+            ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices, ...folderArrivalEventBackgroundServices].map(service => service.declaration.id)] } },
     backgroundServices: [{ declaration: { id: 'health-observer', title: 'Saved health checks', placement: 'daemon' }, runner: runHealthCheckObserver },
-        ...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices, ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices],
+        ...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices, ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices, ...folderArrivalEventBackgroundServices],
     hostAccess: { required: [{ id: 'health-status-storage', capability: 'storage.account',
         reason: 'Retain the last admitted health status and pending transition for enabled saved checks.', scope: { enabled: true },
     }, { id: 'systemd-process', capability: 'process',

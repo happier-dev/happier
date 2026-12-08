@@ -9767,6 +9767,17 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         accessWithdrawnBody: ({ machine }: { machine: string }) => `Der Zugriff auf ${machine} wurde entzogen.`,
         accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Diese Session wurde beendet, als dir der Zugriff auf ${machine} entzogen wurde.`,
         accessWithdrawnContinue: 'In einer neuen Session fortfahren',
+        externalRestricted: {
+            defaultSource: 'einer externen Quelle',
+            bannerBody: ({ source }: { source: string }) =>
+                `Gestartet von ${source} · Ausgehende Sendungen und Speicherschreibvorgänge erfordern deine Freigabe`,
+            trustAction: 'Thread vertrauen',
+            confirmTitle: 'Diesem Thread vertrauen?',
+            confirmBody:
+                'Nur diese Session kehrt ab der nächsten Aktion zu den Standard-Freigabeeinstellungen deines Kontos zurück. Bereits zurückgehaltene Freigaben bleiben zurückgehalten.',
+            trustedBody:
+                'Thread vertraut · Die Standard-Freigabeeinstellungen des Kontos gelten ab der nächsten Aktion.',
+        },
         inactiveResumable: 'Inaktiv (fortsetzbar)',
         inactiveArchived: 'Archiviert',
         inactiveMachineOffline: 'Inaktiv (Rechner offline)',

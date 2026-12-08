@@ -9098,6 +9098,17 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         accessWithdrawnBody: ({ machine }: { machine: string }) => `S’ha revocat l’accés a ${machine}.`,
         accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Aquesta sessió s’ha aturat quan s’ha revocat el teu accés a ${machine}.`,
         accessWithdrawnContinue: 'Continua en una sessió nova',
+        externalRestricted: {
+            defaultSource: 'una font externa',
+            bannerBody: ({ source }: { source: string }) =>
+                `Iniciada des de ${source} · Els enviaments sortints i les escriptures a la memòria demanen la teva aprovació`,
+            trustAction: 'Confia en el fil',
+            confirmTitle: 'Vols confiar en aquest fil?',
+            confirmBody:
+                'Només aquesta sessió torna a la configuració d’aprovació predeterminada del teu compte a partir de la propera acció. Les aprovacions ja retingudes continuen retingudes.',
+            trustedBody:
+                'Fil de confiança · La configuració d’aprovació predeterminada del compte s’aplica a partir de la propera acció.',
+        },
         inactiveResumable: 'Inactiva (es pot reprendre)',
         inactiveArchived: 'Arxivada',
         inactiveMachineOffline: 'Inactiva (màquina fora de línia)',

@@ -8,7 +8,7 @@ import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '..
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 export { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
-import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema,
+import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema, getBuiltInApprovalProfileV1,
   type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from './approvalProfiles.js';
 
 export const ApprovalProfileContentV1Schema = lazyZodSchema(() => z.omit(ApprovalProfileV1Schema, { id: true }));
@@ -68,7 +68,7 @@ export function listReadableApprovalProfilesV1(resources: readonly ArtifactShari
 }
 
 export function bindApprovalProfileV1(rows: readonly ReadableApprovalProfileV1[], requestedId: string): BoundApprovalProfileV1 {
-  const profile = rows.find(row => row.id === requestedId)?.profile ?? null;
+  const profile = rows.find(row => row.id === requestedId)?.profile ?? getBuiltInApprovalProfileV1(requestedId);
   return { profile, resolution: { status: profile ? 'available' : 'missing', requestedId } };
 }
 

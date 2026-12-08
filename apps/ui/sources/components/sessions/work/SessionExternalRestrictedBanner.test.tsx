@@ -1,0 +1,132 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { Session } from '@/sync/domains/state/storageTypes';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const executeActionMock = vi.fn();
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+
+vi.mock('@hugeicons/react-native', () => ({
+    HugeiconsIcon: (props: Record<string, unknown>) => React.createElement('HugeiconsIcon', props),
+}));
+
+vi.mock('@/components/ui/text/Text', () => ({
+    Text: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
+        React.createElement('Text', props, props.children),
+}));
+
+vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
+    useApprovalProfiles: () => ({
+        binding: { serverId: 'server-1', accountId: 'account-1' },
+        profiles: [],
+        displayProfiles: [],
+        machineApprovalProfiles: {},
+    }),
+}));
+
+vi.mock('@/components/approvals/ApprovalProfileAction', () => ({
+    ApprovalProfileAction: ({ request }: { request: { run: (execute: typeof executeActionMock) => Promise<void> } }) => {
+        React.useEffect(() => {
+            void request.run(executeActionMock);
+        }, [request]);
+        return null;
+    },
+}));
+
+function makeSession(approvalProfileId: string | null, accessLevel?: 'view'): Session {
+    return {
+        id: 'session-ext-1',
+        metadataVersion: 7,
+        ...(accessLevel ? { accessLevel } : {}),
+        metadata: {
+            path: '/repo',
+            host: 'machine-1',
+            machineId: 'machine-1',
+            approvalProfileId,
+        },
+    } as unknown as Session;
+}
+
+const { SessionExternalRestrictedBanner } = await import('./SessionExternalRestrictedBanner');
+
+describe('SessionExternalRestrictedBanner (U2)', () => {
+    beforeEach(() => {
+        executeActionMock.mockReset();
+        executeActionMock.mockResolvedValue({ ok: true });
+    });
+
+    afterEach(() => {
+        standardCleanup();
+    });
+
+    it('hides for a Session using the normal Account default approval profile', async () => {
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner session={makeSession(null)} serverId="server-1" />,
+        );
+
+        expect(screen.findByTestId('session-external-restricted-banner')).toBeNull();
+    });
+
+    it('renders calmly for External / Restricted and switches to Account default via session.approval_profile.set with confirm and Undo', async () => {
+        const restrictedSession = makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner session={restrictedSession} serverId="server-1" />,
+        );
+
+        // 1. Calm neutral banner with Trust thread button.
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-trust')).not.toBeNull();
+
+        // 2. Clicking Trust thread opens the small inline confirm without calling the Action yet.
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-trust'));
+        expect(screen.findByTestId('session-external-restricted-confirm')).not.toBeNull();
+        expect(executeActionMock).not.toHaveBeenCalled();
+
+        // 3. Confirming invokes the existing person-only session.approval_profile.set Action with approvalProfileId: null.
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-confirm-apply'));
+        expect(executeActionMock).toHaveBeenCalledWith('session.approval_profile.set', {
+            sessionId: 'session-ext-1',
+            serverId: 'server-1',
+            expectedMetadataRevision: 7,
+            approvalProfileId: null,
+        });
+
+        // 4. Re-render with updated Session metadata (Account default) -> shows quiet one-line Undo state.
+        await screen.update(
+            <SessionExternalRestrictedBanner session={makeSession(null)} serverId="server-1" />,
+        );
+        expect(screen.findByTestId('session-external-restricted-trusted')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-undo')).not.toBeNull();
+
+        // 5. Clicking Undo re-applies External / Restricted via session.approval_profile.set.
+        executeActionMock.mockClear();
+        await pressTestInstanceAsync(screen.findByTestId('session-external-restricted-undo'));
+        expect(executeActionMock).toHaveBeenCalledWith('session.approval_profile.set', {
+            sessionId: 'session-ext-1',
+            serverId: 'server-1',
+            expectedMetadataRevision: 7,
+            approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+        });
+    });
+
+    it('hides the Trust thread action for read-only viewers who cannot change the Session approval profile', async () => {
+        const screen = await renderScreen(
+            <SessionExternalRestrictedBanner
+                session={makeSession(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, 'view')}
+                serverId="server-1"
+            />,
+        );
+
+        expect(screen.findByTestId('session-external-restricted-banner')).not.toBeNull();
+        expect(screen.findByTestId('session-external-restricted-trust')).toBeNull();
+    });
+});

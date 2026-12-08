@@ -9957,6 +9957,17 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `L’accesso a ${machine} è stato revocato.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Questa sessione si è fermata quando il tuo accesso a ${machine} è stato revocato.`,
     accessWithdrawnContinue: 'Continua in una nuova sessione',
+    externalRestricted: {
+      defaultSource: 'una fonte esterna',
+      bannerBody: ({ source }: { source: string }) =>
+        `Avviata da ${source} · Gli invii in uscita e le scritture in memoria richiedono la tua approvazione`,
+      trustAction: 'Fidati della conversazione',
+      confirmTitle: 'Fidarti di questa conversazione?',
+      confirmBody:
+        'Solo questa sessione torna alle impostazioni di approvazione predefinite del tuo account a partire dalla prossima azione. Le approvazioni già in sospeso restano in sospeso.',
+      trustedBody:
+        'Conversazione attendibile · Le impostazioni di approvazione predefinite dell’account si applicano dalla prossima azione.',
+    },
     inactiveResumable: "Inattiva (riprendibile)",
     inactiveArchived: "Archiviata",
     inactiveMachineOffline: "Inattiva (macchina offline)",

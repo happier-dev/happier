@@ -7598,6 +7598,17 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         folderless: folderlessSessionTranslations.zhHant.display,
         access: sessionAccessTranslations['zh-Hant'],
         untitled: '未命名工作階段',
+        externalRestricted: {
+            defaultSource: '外部來源',
+            bannerBody: ({ source }: { source: string }) =>
+                `由${source}啟動 · 對外傳送與寫入記憶需要你的核准`,
+            trustAction: '信任此對話',
+            confirmTitle: '信任此對話？',
+            confirmBody:
+                '僅此工作階段將從下一次操作起恢復為你的帳戶預設核准設定。已保留的核准仍會維持保留。',
+            trustedBody:
+                '已信任此對話 · 帳戶預設核准設定將從下一次操作起生效。',
+        },
         ...sessionResponsibilityTranslations['zh-Hant'],
         collaboration: sessionCollaborationTranslations['zh-Hant'],
         follow: sessionFollowTranslations['zh-Hant'],

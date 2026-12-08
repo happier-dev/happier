@@ -10194,6 +10194,17 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     accessWithdrawnBody: ({ machine }: { machine: string }) => `Доступ к ${machine} отозван.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Эта сессия остановилась, когда ваш доступ к ${machine} был отозван.`,
     accessWithdrawnContinue: 'Продолжить в новой сессии',
+    externalRestricted: {
+      defaultSource: 'внешнего источника',
+      bannerBody: ({ source }: { source: string }) =>
+        `Запущено из ${source} · Исходящие отправки и запись в память требуют вашего одобрения`,
+      trustAction: 'Доверять цепочке',
+      confirmTitle: 'Доверять этой цепочке?',
+      confirmBody:
+        'Только эта сессия вернётся к настройкам одобрения аккаунта по умолчанию, начиная со следующего действия. Уже удерживаемые одобрения останутся удерживаемыми.',
+      trustedBody:
+        'Цепочке оказано доверие · Настройки одобрения аккаунта по умолчанию применяются со следующего действия.',
+    },
     inactiveResumable: "Неактивна (можно возобновить)",
     inactiveArchived: "В архиве",
     inactiveMachineOffline: "Неактивна (машина не в сети)",

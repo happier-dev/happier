@@ -1,0 +1,596 @@
+import { watch, type FSWatcher } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
+import { join, normalize, resolve } from 'node:path';
+import {
+    computeCanonicalDomainSeparatedDigest,
+    createCanonicalJsonSigningInput,
+    type PluginInvocationContext,
+} from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
+import {
+    defineProtocolLiteral,
+    defineProtocolNumber,
+    defineProtocolObject,
+    defineProtocolString,
+} from '@happier-dev/plugin-sdk/protocol';
+import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import {
+    runCheckpointedPluginEventObserverV1,
+    type BackgroundServiceContext,
+    type PluginCheckpointedEventSourceAdapterV1,
+    type PluginCheckpointedEventSourceDefinitionV1,
+} from '@happier-dev/plugin-sdk/background-services';
+import { MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
+
+export const FOLDER_FILE_ARRIVED_EVENT = 'folder.file_arrived' as const;
+export const FOLDER_WATCH_SETUP_ACTION_ID = 'folder_watch/setup' as const;
+export const DEFAULT_FOLDER_SETTLE_MS = 5_000;
+
+const BLOCKED_SYSTEM_PREFIXES = [
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/bin',
+    '/sbin',
+    '/usr',
+    '/boot',
+    '/var/run',
+    '/run',
+] as const;
+
+export type FolderWatchPathValidationV1 =
+    | Readonly<{ ok: true; canonicalPath: string }>
+    | Readonly<{ ok: false; code: 'invalid_folder_path' | 'blocked_system_path'; message: string }>;
+
+/**
+ * Validates that a Machine-local watched directory is an absolute, normalized path
+ * and refuses root `/` or unapproved system directories.
+ */
+export function validateFolderWatchPathV1(rawPath: string): FolderWatchPathValidationV1 {
+    const trimmed = rawPath.trim();
+    if (trimmed.length === 0 || !trimmed.startsWith('/')) {
+        return {
+            ok: false,
+            code: 'invalid_folder_path',
+            message: 'Folder watch path must be a non-empty absolute path.',
+        };
+    }
+    const normalized = normalize(resolve(trimmed));
+    if (normalized === '/' || normalized === '') {
+        return {
+            ok: false,
+            code: 'blocked_system_path',
+            message: 'Watching the filesystem root is not allowed.',
+        };
+    }
+    for (const prefix of BLOCKED_SYSTEM_PREFIXES) {
+        if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+            return {
+                ok: false,
+                code: 'blocked_system_path',
+                message: `Watching system directory ${prefix} is not allowed.`,
+            };
+        }
+    }
+    return { ok: true, canonicalPath: normalized };
+}
+
+const idSchema = defineProtocolString({ minLength: 1 });
+const nonNegIntSchema = defineProtocolNumber({ integer: true, minimum: 0 });
+const settleMsSchema = defineProtocolNumber({ integer: true, minimum: 10, maximum: 300_000 });
+
+export const FolderArrivalSourceConfigV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1),
+    machineId: idSchema,
+    directoryPath: idSchema,
+    settleMs: settleMsSchema.optional(),
+}, { policy: 'closed' });
+
+export type FolderArrivalSourceConfigV1 = Readonly<{
+    v: 1;
+    machineId: string;
+    directoryPath: string;
+    settleMs?: number;
+}>;
+
+export const FolderFileArrivedPayloadV1Schema = defineProtocolObject({
+    relativePath: idSchema,
+    sizeBytes: nonNegIntSchema,
+    arrivedAt: nonNegIntSchema,
+    sourceInstanceId: idSchema,
+}, { policy: 'closed' });
+
+type FileSnapshot = Readonly<{ sizeBytes: number; mtimeMs: number }>;
+
+type FolderCheckpointV1 = Readonly<{
+    v: 1;
+    basis: string;
+    directoryPath: string;
+    files: Readonly<Record<string, FileSnapshot>>;
+    lastObservedAt: number;
+}>;
+
+type PendingSettledFile = Readonly<{
+    relativePath: string;
+    sizeBytes: number;
+    mtimeMs: number;
+    arrivedAt: number;
+}>;
+
+type FolderCheckpointCandidate = Readonly<{
+    key: string;
+    expectedVersion: number | 'absent';
+    value: FolderCheckpointV1;
+    committedSettled?: ReadonlyArray<readonly [string, PendingSettledFile]>;
+}>;
+
+function checkpointKey(sourceInstanceId: string): string {
+    return `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.checkpoint.v1', [sourceInstanceId])}`;
+}
+
+async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
+    const entries = await readdir(directoryPath, { withFileTypes: true });
+    const snapshot: Record<string, FileSnapshot> = {};
+    for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        try {
+            const info = await stat(join(directoryPath, entry.name));
+            if (info.isFile()) {
+                snapshot[entry.name] = {
+                    sizeBytes: info.size,
+                    mtimeMs: Math.trunc(info.mtimeMs),
+                };
+            }
+        } catch {
+            // File disappeared before stat; ignore transient entry.
+        }
+    }
+    return snapshot;
+}
+
+function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
+    if (!value || typeof value !== 'object') return false;
+    const candidate = value as Partial<FolderCheckpointV1>;
+    return candidate.v === 1
+        && typeof candidate.basis === 'string'
+        && typeof candidate.directoryPath === 'string'
+        && typeof candidate.files === 'object'
+        && candidate.files !== null;
+}
+
+/**
+ * Native `fs.watch` settled folder file-arrival adapter reusing `checkpointedObserver.ts`.
+ *
+ * Guarantees:
+ * - Zero idle polling (`nextEligibleAt: null`; wakes strictly on native `fs.watch` events).
+ * - Explicit initial baseline (pre-existing files emit 0 events).
+ * - Write-settle check (emits 1 event only after writes settle for `settleMs`).
+ * - Visible `observation_gap` on daemon reconnect after an offline period.
+ */
+export function createFolderArrivalEventSourceAdapter(
+    now: () => number = Date.now,
+    watchDirectory: typeof watch = watch,
+): PluginCheckpointedEventSourceAdapterV1<FolderArrivalSourceConfigV1, FolderCheckpointCandidate> {
+    type LiveWatchState = {
+        basis: string;
+        directoryPath: string;
+        settleMs: number;
+        watcher: FSWatcher | null;
+        watcherError: string | null;
+        settleTimers: Map<string, ReturnType<typeof setTimeout>>;
+        settledQueue: Map<string, PendingSettledFile>;
+    };
+
+    const liveWatchers = new Map<string, LiveWatchState>();
+    let wakeCallback: ((sourceInstanceId?: string) => Promise<void>) | null = null;
+
+    function disposeWatchState(state: LiveWatchState): void {
+        for (const timer of state.settleTimers.values()) clearTimeout(timer);
+        state.settleTimers.clear();
+        try {
+            state.watcher?.close();
+        } catch {
+            // Best-effort close on teardown.
+        }
+        state.watcher = null;
+    }
+
+    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string): void {
+        const existingTimer = state.settleTimers.get(filename);
+        if (existingTimer) clearTimeout(existingTimer);
+
+        const fullPath = join(state.directoryPath, filename);
+        const timer = setTimeout(() => {
+            void (async () => {
+                state.settleTimers.delete(filename);
+                try {
+                    const firstStat = await stat(fullPath);
+                    if (!firstStat.isFile()) {
+                        state.settledQueue.delete(filename);
+                        await wakeCallback?.(sourceInstanceId);
+                        return;
+                    }
+                    const sizeBytes = firstStat.size;
+                    const mtimeMs = Math.trunc(firstStat.mtimeMs);
+                    state.settledQueue.set(filename, {
+                        relativePath: filename,
+                        sizeBytes,
+                        mtimeMs,
+                        arrivedAt: now(),
+                    });
+                    await wakeCallback?.(sourceInstanceId);
+                } catch {
+                    // File was removed or renamed before settling; wake observer so steady-state
+                    // observation prunes deleted files from checkpoint.value.files.
+                    state.settledQueue.delete(filename);
+                    await wakeCallback?.(sourceInstanceId);
+                }
+            })();
+        }, state.settleMs);
+        timer.unref?.();
+        state.settleTimers.set(filename, timer);
+    }
+
+    function attachWatcher(sourceInstanceId: string, state: LiveWatchState): boolean {
+        try {
+            const watcher = watchDirectory(state.directoryPath, (_eventType, rawFilename) => {
+                if (!rawFilename) return;
+                const filename = typeof rawFilename === 'string' ? rawFilename : rawFilename.toString('utf8');
+                if (!filename || filename.includes('/') || filename.includes('\\')) return;
+                scheduleSettleCheck(sourceInstanceId, state, filename);
+            });
+            watcher.on('error', () => {
+                disposeWatchState(state);
+                state.watcherError = 'watcher_error';
+                void Promise.resolve(wakeCallback?.(sourceInstanceId)).catch(() => {});
+            });
+            watcher.unref?.();
+            state.watcher = watcher;
+            return true;
+        } catch {
+            disposeWatchState(state);
+            state.watcherError = 'watcher_error';
+            return false;
+        }
+    }
+
+    function ensureNativeWatcher(sourceInstanceId: string, basis: string, source: FolderArrivalSourceConfigV1): {
+        state: LiveWatchState;
+        newlyAttached: boolean;
+        watcherDegraded: boolean;
+    } {
+        const existing = liveWatchers.get(sourceInstanceId);
+        if (existing && existing.basis === basis) {
+            if (existing.watcher !== null && existing.watcherError === null) {
+                return { state: existing, newlyAttached: false, watcherDegraded: false };
+            }
+            const hadError = existing.watcherError !== null;
+            existing.watcherError = null;
+            const attached = attachWatcher(sourceInstanceId, existing);
+            return { state: existing, newlyAttached: attached, watcherDegraded: hadError || !attached };
+        }
+        if (existing) disposeWatchState(existing);
+
+        const state: LiveWatchState = {
+            basis,
+            directoryPath: source.directoryPath,
+            settleMs: source.settleMs ?? DEFAULT_FOLDER_SETTLE_MS,
+            watcher: null,
+            watcherError: null,
+            settleTimers: new Map(),
+            settledQueue: new Map(),
+        };
+        const attached = attachWatcher(sourceInstanceId, state);
+        liveWatchers.set(sourceInstanceId, state);
+        return { state, newlyAttached: attached, watcherDegraded: !attached };
+    }
+
+    return {
+        decode(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
+            if (definition.eventRef.localId !== FOLDER_FILE_ARRIVED_EVENT) return null;
+            const parsed = FolderArrivalSourceConfigV1Schema.safeParse(definition.sourceConfig);
+            if (!parsed.success) return null;
+            const validated = validateFolderWatchPathV1(parsed.data.directoryPath);
+            if (!validated.ok) return null;
+            return {
+                ...parsed.data,
+                directoryPath: validated.canonicalPath,
+            };
+        },
+
+        subscribeWake(wake) {
+            wakeCallback = wake;
+            return {
+                dispose() {
+                    if (wakeCallback === wake) wakeCallback = null;
+                    for (const state of liveWatchers.values()) disposeWatchState(state);
+                    liveWatchers.clear();
+                },
+            };
+        },
+
+        async observe({ context, definition, source }) {
+            const storage = requireAccountStorage(context, {
+                code: 'folder_arrival_storage_unavailable',
+                message: 'Folder arrival checkpoint storage is unavailable',
+            }).kv;
+            const key = checkpointKey(definition.sourceInstanceId);
+            const basis = createCanonicalJsonSigningInput({
+                sourceInstanceId: definition.sourceInstanceId,
+                directoryPath: source.directoryPath,
+                machineId: source.machineId,
+            });
+            const retained = await storage.get(key, { signal: context.signal });
+            const stored = retained && !('deleted' in retained) && isStoredCheckpoint(retained.value)
+                ? retained.value
+                : null;
+            const expectedVersion: number | 'absent' = retained?.version ?? 'absent';
+
+            const { state, newlyAttached, watcherDegraded } = ensureNativeWatcher(definition.sourceInstanceId, basis, source);
+            const observedAt = now();
+
+            if (state.watcher === null) {
+                return {
+                    observations: [],
+                    complete: true,
+                    nextEligibleAt: observedAt + 30_000,
+                    status: { state: 'degraded', code: 'watcher_error' },
+                };
+            }
+
+            // 1. Explicit initial baseline: capture existing files and emit 0 events.
+            if (!stored || stored.basis !== basis) {
+                let baselineFiles: Record<string, FileSnapshot>;
+                try {
+                    baselineFiles = await scanDirectorySnapshot(source.directoryPath);
+                } catch {
+                    disposeWatchState(state);
+                    state.watcherError = 'watcher_error';
+                    return {
+                        observations: [],
+                        complete: true,
+                        nextEligibleAt: observedAt + 30_000,
+                        status: { state: 'degraded', code: 'watcher_error' },
+                    };
+                }
+                return {
+                    observations: [],
+                    checkpoint: {
+                        key,
+                        expectedVersion,
+                        value: {
+                            v: 1,
+                            basis,
+                            directoryPath: source.directoryPath,
+                            files: baselineFiles,
+                            lastObservedAt: observedAt,
+                        },
+                    },
+                    complete: true,
+                    nextEligibleAt: null,
+                    ...(watcherDegraded ? { status: { state: 'degraded' as const, code: 'watcher_error' } } : {}),
+                };
+            }
+
+            // 2. Reconnect after offline period: detect missed arrivals, surface observation_gap, re-baseline cleanly.
+            if (newlyAttached) {
+                let currentFiles: Record<string, FileSnapshot>;
+                try {
+                    currentFiles = await scanDirectorySnapshot(source.directoryPath);
+                } catch {
+                    disposeWatchState(state);
+                    state.watcherError = 'watcher_error';
+                    return {
+                        observations: [],
+                        complete: true,
+                        nextEligibleAt: observedAt + 30_000,
+                        status: { state: 'degraded', code: 'watcher_error' },
+                    };
+                }
+                const missedAny = Object.keys(currentFiles).some((name) => !(name in stored.files));
+                const status = watcherDegraded
+                    ? { state: 'degraded' as const, code: 'watcher_error' }
+                    : (missedAny ? { state: 'degraded' as const, code: 'observation_gap' } : undefined);
+                return {
+                    observations: [],
+                    checkpoint: {
+                        key,
+                        expectedVersion,
+                        value: {
+                            v: 1,
+                            basis,
+                            directoryPath: source.directoryPath,
+                            files: currentFiles,
+                            lastObservedAt: observedAt,
+                        },
+                    },
+                    complete: true,
+                    nextEligibleAt: null,
+                    ...(status ? { status } : {}),
+                };
+            }
+
+            // 3. Steady-state live watch: prune deleted files and emit only settled newly arrived files.
+            let presentEntries: Set<string>;
+            try {
+                presentEntries = new Set(await readdir(source.directoryPath));
+            } catch {
+                disposeWatchState(state);
+                state.watcherError = 'watcher_error';
+                return {
+                    observations: [],
+                    complete: true,
+                    nextEligibleAt: observedAt + 30_000,
+                    status: { state: 'degraded', code: 'watcher_error' },
+                };
+            }
+            const nextFiles: Record<string, FileSnapshot> = {};
+            for (const [name, snap] of Object.entries(stored.files)) {
+                if (presentEntries.has(name)) {
+                    nextFiles[name] = snap;
+                }
+            }
+            const observations = [];
+            const committedSettled = Array.from(state.settledQueue.entries());
+            for (const [relativePath, settled] of committedSettled) {
+                const prev = stored.files[relativePath];
+                if (prev && prev.sizeBytes === settled.sizeBytes && prev.mtimeMs === settled.mtimeMs) {
+                    continue;
+                }
+                if (presentEntries.has(relativePath)) {
+                    nextFiles[relativePath] = {
+                        sizeBytes: settled.sizeBytes,
+                        mtimeMs: settled.mtimeMs,
+                    };
+                }
+                const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
+                    definition.sourceInstanceId,
+                    relativePath,
+                    String(settled.sizeBytes),
+                    String(settled.mtimeMs),
+                ]);
+                observations.push({
+                    eventRef: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT },
+                    sourceInstanceId: definition.sourceInstanceId,
+                    sourceContractVersion: 1,
+                    occurrenceId,
+                    occurredAt: settled.arrivedAt,
+                    payload: {
+                        relativePath,
+                        sizeBytes: settled.sizeBytes,
+                        arrivedAt: settled.arrivedAt,
+                        sourceInstanceId: definition.sourceInstanceId,
+                    },
+                });
+            }
+
+            return {
+                observations,
+                checkpoint: {
+                    key,
+                    expectedVersion,
+                    value: {
+                        v: 1,
+                        basis,
+                        directoryPath: source.directoryPath,
+                        files: nextFiles,
+                        lastObservedAt: observedAt,
+                    },
+                    committedSettled,
+                },
+                complete: true,
+                nextEligibleAt: null,
+                ...(watcherDegraded ? { status: { state: 'degraded' as const, code: 'watcher_error' } } : {}),
+            };
+        },
+
+        async save({ context, definition, checkpoint }) {
+            const storage = requireAccountStorage(context, {
+                code: 'folder_arrival_storage_unavailable',
+                message: 'Folder arrival checkpoint storage is unavailable',
+            }).kv;
+            await storage.set(checkpoint.key, checkpoint.value, {
+                signal: context.signal,
+                ...(checkpoint.expectedVersion === 'absent'
+                    ? { expectedVersion: 0 }
+                    : { expectedVersion: checkpoint.expectedVersion }),
+            });
+            if (checkpoint.committedSettled && checkpoint.committedSettled.length > 0) {
+                const state = liveWatchers.get(definition.sourceInstanceId);
+                if (state) {
+                    for (const [relativePath, committed] of checkpoint.committedSettled) {
+                        if (state.settledQueue.get(relativePath) === committed) {
+                            state.settledQueue.delete(relativePath);
+                        }
+                    }
+                }
+            }
+        },
+
+        retryAt({ now: currentNow }) {
+            return currentNow + 30_000;
+        },
+    };
+}
+
+export async function runFolderArrivalObserver(context: BackgroundServiceContext): Promise<void> {
+    await runCheckpointedPluginEventObserverV1({
+        context,
+        source: createFolderArrivalEventSourceAdapter(),
+    });
+}
+
+export const folderArrivalEventActions = {
+    [FOLDER_WATCH_SETUP_ACTION_ID]: {
+        title: 'Watch local folder for arrived files',
+        execution: { target: 'daemon' as const },
+        scopes: ['global', 'machine'] as const,
+        surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
+        dangerLevel: 'safe' as const,
+        approvalScope: 'automationTrigger' as const,
+        inputSchema: FolderArrivalSourceConfigV1Schema,
+        resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, FolderArrivalSourceConfigV1Schema.jsonSchema),
+        async run(input: unknown, _context: PluginInvocationContext) {
+            const parsed = FolderArrivalSourceConfigV1Schema.parse(input);
+            const validated = validateFolderWatchPathV1(parsed.directoryPath);
+            if (!validated.ok) {
+                throw new PluginError({ code: validated.code, message: validated.message });
+            }
+            const sourceConfig: FolderArrivalSourceConfigV1 = {
+                v: 1,
+                machineId: parsed.machineId,
+                directoryPath: validated.canonicalPath,
+                ...(parsed.settleMs !== undefined ? { settleMs: parsed.settleMs } : {}),
+            };
+            const sourceInstanceId = `folder:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.source.v1', [
+                sourceConfig.machineId,
+                sourceConfig.directoryPath,
+            ])}`;
+            return {
+                v: 1 as const,
+                sourceInstanceId,
+                sourceContractVersion: 1,
+                sourceConfig,
+                displayLabel: sourceConfig.directoryPath,
+            };
+        },
+    },
+};
+
+export const folderArrivalEvents = {
+    [FOLDER_FILE_ARRIVED_EVENT]: {
+        declaration: {
+            kind: 'event' as const,
+            title: { key: 'machineServices.events.folderFileArrived.title', fallback: 'File arrived in folder' },
+            description: {
+                key: 'machineServices.events.folderFileArrived.description',
+                fallback: 'A newly written file settled in a watched folder on this Machine.',
+            },
+            payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema,
+            automation: {
+                v: 1 as const,
+                eligible: true as const,
+                subjectKinds: ['machine' as const],
+                source: {
+                    sourceContractVersion: 1,
+                    supportedObservationTransports: ['checkpointedPull' as const],
+                    sourceConfigSchema: FolderArrivalSourceConfigV1Schema.jsonSchema,
+                    setupActionRef: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_WATCH_SETUP_ACTION_ID },
+                },
+            },
+        },
+    },
+};
+
+export const folderArrivalEventBackgroundServices = [
+    {
+        declaration: {
+            id: 'folder-arrival-observer',
+            title: 'Watched folder file arrivals',
+            placement: 'daemon' as const,
+        },
+        runner: runFolderArrivalObserver,
+    },
+];

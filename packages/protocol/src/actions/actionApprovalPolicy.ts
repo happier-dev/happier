@@ -1,7 +1,7 @@
 import { ACTION_IDS } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { ActionIdSchema, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
@@ -417,18 +417,28 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const policyActionId = args.profileActionId ?? args.actionId;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything
   // below decides once on the merged settings, with the same floors and person-class defaults.
-  const profiled = args.settings || args.context?.approvalProfile?.profile || args.context?.sessionApprovalConsents?.rows.length
+  const isExternalRestricted = isExternalRestrictedApprovalProfileIdV1(args.context?.approvalProfileId)
+    || isExternalRestrictedApprovalProfileIdV1(args.context?.approvalProfile?.profile?.id);
+  const restrictActionBySpec = args.spec.safety === 'danger'
+    || args.spec.sideEffectClass === 'external'
+    || args.spec.sideEffectClass === 'write'
+    || args.spec.sideEffectClass === 'danger'
+    || args.spec.approvalPolicy?.agentDefault === 'egress';
+  const profiled = args.settings || args.context?.approvalProfile?.profile || isExternalRestricted || args.context?.sessionApprovalConsents?.rows.length
     ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, args.context?.approvalProfileId, {
     actionId: policyActionId,
     boundProfile: args.context?.approvalProfile,
     approvalProfileTeamOrGroupDerived: args.context?.approvalProfileTeamOrGroupDerived,
     context: args.context ?? undefined,
+    restrictActionBySpec,
     ...(args.targetApproval ? { targetApproval: { actionId: policyActionId,
       databaseAgentLevel: args.targetApproval.databaseAgentLevel, approvalScope: args.approvalScope } } : {}),
   }) : undefined;
   // A change to approval rules, including profile control, is decided on the person's
-  // Account settings only. No profile or Session row can waive it (owner Q6).
-  const settings = isApprovalRuleChangeActionId(args.actionId) ? args.settings : profiled?.settings ?? args.settings;
+  // Account settings only. No profile or Session row can waive it (owner Q6), while the
+  // strictly tighten-only External / Restricted preset still blocks agent self-weakening.
+  const settings = isApprovalRuleChangeActionId(args.actionId) && !isExternalRestricted
+    ? args.settings : profiled?.settings ?? args.settings;
   const profile = profiled?.profile ?? (args.context?.approvalProfileId
     ? { status: 'missing' as const, requestedId: args.context.approvalProfileId } : undefined);
   const unattendedPresetPreparation = args.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1
