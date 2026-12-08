@@ -1068,6 +1068,9 @@ same repository, on the requested channel branch and source SHA; the artifact
 must be the sole non-expired exact-name match from that run. Download then uses
 the admitted immutable artifact ID rather than a caller-selected name.
 
+Repository control children select authored workspace exports through the canonical
+source loader; packaged-artifact smoke processes receive no source-loader arguments.
+
 The signed checksum manifest covers all five archives and both Darwin
 notarization evidence JSON files. Promotion verifies the complete nine-file
 envelope with workflow-control verifier bytes and the trusted workflow-control

@@ -3,6 +3,7 @@
 import { join, resolve } from 'node:path';
 
 import { normalizePublicReleaseChannel } from '../lib/public-release-rings.mjs';
+import { releaseControlNodeArgs } from '../lib/release-script-arguments.mjs';
 import { getBinaryPublishProductSpec } from './product-specs.mjs';
 
 const DEFAULT_PUBLIC_KEY_PATH = 'scripts/release/installers/happier-release.pub';
@@ -128,7 +129,7 @@ export function resolveArtifactVerifyExecution({ repoRoot, source, options }) {
   return {
     type: 'command',
     command: process.execPath,
-    args: [
+    args: releaseControlNodeArgs([
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       target.artifactsDir,
@@ -137,7 +138,7 @@ export function resolveArtifactVerifyExecution({ repoRoot, source, options }) {
         publicKey: target.publicKeyPath,
         skipSmoke: target.skipSmoke,
       }),
-    ],
+    ]),
     cwd: repoRoot,
   };
 }

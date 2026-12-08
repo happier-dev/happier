@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
 import { downloadReleaseAssetWithRetry, isUploadHostConnectionError, resolveRollingUploadRetryPolicy } from './lib/release-asset-transfer.mjs';
 import { inspectImmutableReleaseCandidate } from '../release/lib/immutable-release-candidate.mjs';
+import { releaseControlNodeArgs } from '../release/lib/release-script-arguments.mjs';
 
 const FULL_SHA = /^[a-f0-9]{40}$/;
 const DEFAULT_ASSET_READ_ATTEMPTS = 4;
@@ -407,13 +408,13 @@ async function auditDownloadedAssetDirectory({ directory, expectedDir, assetPlan
       await copyFile(join(directory, name), join(signedDestination, sourceName));
     }
     const { checksumsName } = await inspectImmutableReleaseCandidate({ directory: signedDestination, sourceTag });
-    run(process.execPath, [
+    run(process.execPath, releaseControlNodeArgs([
       'scripts/pipeline/release/verify-artifacts.mjs',
       '--artifacts-dir', signedDestination,
       '--checksums', join(signedDestination, checksumsName),
       '--public-key', publicKey,
       '--skip-smoke',
-    ]);
+    ]));
     await assertAssetPlanEqual(expectedDir, directory, assetPlan);
   } finally {
     await rm(signedDestination, { recursive: true, force: true });
@@ -497,13 +498,13 @@ async function main() {
         fail(`Immutable source tag ${sourceTag} changed while release ${immutableRelease.id} was audited.`);
       }
       const { assetNames, checksumsName, signatureName } = await inspectImmutableReleaseCandidate({ directory: sourceDir, sourceTag });
-      run(process.execPath, [
+      run(process.execPath, releaseControlNodeArgs([
         'scripts/pipeline/release/verify-artifacts.mjs',
         '--artifacts-dir', sourceDir,
         '--checksums', join(sourceDir, checksumsName),
         '--public-key', publicKey,
         '--skip-smoke',
-      ]);
+      ]));
       assetPlan = buildRollingAssetPlan({
         immutableNames: [...assetNames, checksumsName, signatureName].sort(),
         payloadNames: assetNames,

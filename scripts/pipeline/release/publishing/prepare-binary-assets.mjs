@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 
 import { parseArtifactFilename } from '../lib/manifests.mjs';
 import { normalizePublicReleaseChannel } from '../lib/public-release-rings.mjs';
+import { releaseControlNodeArgs } from '../lib/release-script-arguments.mjs';
 import * as runnerPackaging from '../lib/runner-packaging.mjs';
 import { resolveArtifactVerifyExecution, resolveArtifactVerifyTarget } from './artifact-verify-target.mjs';
 import { getBinaryPublishProductSpec } from './product-specs.mjs';
@@ -299,7 +300,7 @@ export async function prepareBinaryReleaseAssets(params) {
     }
   } else {
     await ensureCleanBinaryArtifactsDir(repoRoot, productSpec, opts);
-    runBinaryAssetStep(opts, process.execPath, [productSpec.buildScriptPath, '--channel', channel, '--version', version], {
+    runBinaryAssetStep(opts, process.execPath, releaseControlNodeArgs([productSpec.buildScriptPath, '--channel', channel, '--version', version]), {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -311,7 +312,7 @@ export async function prepareBinaryReleaseAssets(params) {
   runBinaryAssetStep(
     opts,
     process.execPath,
-    [
+    releaseControlNodeArgs([
       MANIFEST_PUBLISH_SCRIPT_RELATIVE_PATH,
       `--product=${productSpec.manifestProduct}`,
       '--channel',
@@ -330,7 +331,7 @@ export async function prepareBinaryReleaseAssets(params) {
       String(params.buildWorkflowRunId ?? params.workflowRunId ?? ''),
       '--publication-workflow-run-id',
       String(params.publicationWorkflowRunId ?? params.workflowRunId ?? ''),
-    ],
+    ]),
     { cwd: repoRoot },
   );
 

@@ -49,6 +49,9 @@ test('artifact verification target helper resolves server execution through the 
     type: 'command',
     command: process.execPath,
     args: [
+      '--conditions=happier-source',
+      '--import',
+      resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
       resolve(repoRoot, 'scripts', 'pipeline', 'release', 'verify-artifacts.mjs'),
       '--artifacts-dir',
       resolve(repoRoot, 'dist/release-assets/server'),

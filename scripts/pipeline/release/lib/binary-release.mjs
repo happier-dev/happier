@@ -12,7 +12,7 @@ import '../../../../packages/cli-common/registerSourceRuntime.mjs';
 import { resolveTarCreateArgs } from './archive-tar-options.mjs';
 import { fileSha256 } from './artifact-checksums.mjs';
 import { prepareMinisignSecretKeyFile } from './minisign-secret-key.mjs';
-import { parseArgs } from './release-script-arguments.mjs';
+import { parseArgs, releaseControlNodeArgs } from './release-script-arguments.mjs';
 
 const { listPublicReleaseRingCatalogEntries, normalizePublicReleaseRingId } = await import('@happier-dev/release-runtime/releaseRings');
 
@@ -343,7 +343,7 @@ async function createArchiveViaNodeBackend({
     try {
       await execOrThrow(
         process.execPath,
-        [
+        releaseControlNodeArgs([
           NODE_ARCHIVE_HELPER_PATH,
           '--source-path',
           sourcePath,
@@ -351,7 +351,7 @@ async function createArchiveViaNodeBackend({
           sourceName,
           '--artifact-path',
           artifactPath,
-        ],
+        ]),
         {
           env: process.env,
           timeoutMs,

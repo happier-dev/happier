@@ -1,5 +1,18 @@
 // @ts-check
 
+import { fileURLToPath } from 'node:url';
+
+const SOURCE_RUNTIME_LOADER = fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+
+/**
+ * Repository control scripts consume authored workspace exports after an isolated install.
+ * Apply these arguments explicitly at control launches, never to shipped-artifact smokes.
+ * @param {string[]} args
+ */
+export function releaseControlNodeArgs(args) {
+  return ['--conditions=happier-source', '--import', SOURCE_RUNTIME_LOADER, ...args];
+}
+
 export function parseArgs(argv) {
   const kv = new Map();
   const flags = new Set();

@@ -25,6 +25,7 @@ import {
 import { withCurrentVersionLine } from '../lib/rolling-release-notes.mjs';
 import { resolveGitHubRepoSlug } from '../../github/resolve-github-repo-slug.mjs';
 import { getBinaryPublishProductSpec } from './product-specs.mjs';
+import { releaseControlNodeArgs } from '../lib/release-script-arguments.mjs';
 
 const GITHUB_RELEASE_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/github/publish-release.mjs';
 const ROLLING_PROMOTION_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/github/promote-rolling-release.mjs';
@@ -333,7 +334,7 @@ export async function publishBinaryReleaseMain(options = {}) {
     });
   }
   if (checkInstallers) {
-    run(opts, process.execPath, [INSTALLER_SYNC_SCRIPT_RELATIVE_PATH, '--check'], { cwd: repoRoot });
+    run(opts, process.execPath, releaseControlNodeArgs([INSTALLER_SYNC_SCRIPT_RELATIVE_PATH, '--check']), { cwd: repoRoot });
   }
 
   if (!finalizedArtifacts) {
@@ -345,7 +346,7 @@ export async function publishBinaryReleaseMain(options = {}) {
     if (githubOutputPath) fs.appendFileSync(githubOutputPath, `version=${version}\n`, 'utf8');
     const repoSlug = resolveGitHubRepoSlug({ repoRoot, env: process.env });
     if (!repoSlug) throw new Error('Unable to resolve GitHub repo slug for rolling promotion.');
-    run(opts, process.execPath, [
+    run(opts, process.execPath, releaseControlNodeArgs([
       ROLLING_PROMOTION_SCRIPT_RELATIVE_PATH,
       '--source-tag', versionTag,
       '--rolling-tag', rollingTag,
@@ -357,7 +358,7 @@ export async function publishBinaryReleaseMain(options = {}) {
       '--repo', repoSlug,
       '--public-key', RELEASE_PUBLIC_KEY_RELATIVE_PATH,
       ...(opts.dryRun ? ['--dry-run'] : []),
-    ], { cwd: repoRoot });
+    ]), { cwd: repoRoot });
     return { product: productSpec.id, channel, version };
   }
 
@@ -411,7 +412,7 @@ export async function publishBinaryReleaseMain(options = {}) {
 
     const artifactsDir = withinRepo(repoRoot, productSpec.artifactsDir);
 
-    run(opts, process.execPath, [
+    run(opts, process.execPath, releaseControlNodeArgs([
       GITHUB_RELEASE_SCRIPT_RELATIVE_PATH,
       '--tag', versionTag,
       '--title', versionTitle,
@@ -425,10 +426,10 @@ export async function publishBinaryReleaseMain(options = {}) {
       '--prune-assets', 'false',
       `--release-message=${releaseMessage}`,
       ...(opts.dryRun ? ['--dry-run'] : []),
-    ], { cwd: repoRoot });
+    ]), { cwd: repoRoot });
 
     if (phase === 'publish') {
-      run(opts, process.execPath, [
+      run(opts, process.execPath, releaseControlNodeArgs([
         ROLLING_PROMOTION_SCRIPT_RELATIVE_PATH,
         '--source-tag', versionTag,
         '--rolling-tag', rollingTag,
@@ -440,7 +441,7 @@ export async function publishBinaryReleaseMain(options = {}) {
         '--repo', repoSlug,
         '--public-key', RELEASE_PUBLIC_KEY_RELATIVE_PATH,
         ...(opts.dryRun ? ['--dry-run'] : []),
-      ], { cwd: repoRoot });
+      ]), { cwd: repoRoot });
     }
 
     if (!opts.dryRun && productSpec.id === 'cli') {

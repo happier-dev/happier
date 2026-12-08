@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as tar from 'tar';
 
 import { resolveTarCreateArgs } from '../pipeline/release/lib/archive-tar-options.mjs';
+import { releaseControlNodeArgs } from '../pipeline/release/lib/release-script-arguments.mjs';
 import {
   createBaseCliRuntimeSmokeFixtureFiles,
   createMinisignTestSigner,
@@ -83,7 +84,7 @@ async function createComponentFixture({
     await writeFile(checksumsPath, (await Promise.all(names.map(async (name) => `${await sha256(join(artifactsDir, name))}  ${name}\n`))).join(''));
   };
   await resealPrimary();
-  const run = (args = [], env = process.env) => JSON.parse(execFileSync(process.execPath, [verifyArtifactsPath, '--artifacts-dir', artifactsDir, '--checksums', checksumsPath, '--public-key', publicKeyPath, ...args], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe', env }));
+  const run = (args = [], env = process.env, nodeArgs = []) => JSON.parse(execFileSync(process.execPath, [...nodeArgs, verifyArtifactsPath, '--artifacts-dir', artifactsDir, '--checksums', checksumsPath, '--public-key', publicKeyPath, ...args], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe', env }));
   return { workspace, artifactsDir, archiveName, stageRoot, archiveStem, componentChecksumsPath, checksumsPath, resealPrimary, seal, run };
 }
 
@@ -1340,9 +1341,15 @@ test('verify-artifacts accepts a CLI binary whose version matches its archive ve
 
 test('verify-artifacts exercises the isolated runtime payload of a native base CLI', async () => {
   const version = '1.2.3';
+  const files = createBaseCliRuntimeSmokeFixtureFiles(version);
+  files['package-dist/index.mjs'] = `
+if (process.execArgv.length || /happier-source|registerSourceRuntime/.test(process.env.NODE_OPTIONS || '')) {
+  throw new Error('repository source loader leaked into packaged-artifact smoke');
+}
+${files['package-dist/index.mjs']}`;
   const fixture = await createComponentFixture({
     product: 'happier',
-    files: createBaseCliRuntimeSmokeFixtureFiles(version),
+    files,
   });
   try {
     const markerPath = join(fixture.workspace, 'runtime-smoke-markers.txt');
@@ -1350,7 +1357,7 @@ test('verify-artifacts exercises the isolated runtime payload of a native base C
       ...process.env,
       HAPPIER_TEST_RUNTIME_SMOKE_MARKER: markerPath,
       NODE_PATH: join(fixture.workspace, 'outside-node-modules'),
-    });
+    }, releaseControlNodeArgs([]));
     assert.deepEqual(result.baseCliRuntimeSmokes, [fixture.archiveName]);
     const markers = new Set((await readFile(markerPath, 'utf8')).trim().split('\n'));
     assert.deepEqual(markers, new Set([
