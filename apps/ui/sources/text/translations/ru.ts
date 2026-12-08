@@ -19062,6 +19062,7 @@ settingsSession: {
             composeUnavailable: "За этот период недостаточно данных для карточки.",
             composeFailed: "Не удалось подготовить карточку",
             exportFailed: "Не удалось создать изображение",
+            previewChanged: "Предпросмотр изменился. Проверьте его перед повторной попыткой.",
             deliveryUnconfirmed: "Окно отправки открылось, но завершение подтвердить не удалось. Проверьте выбранное приложение перед повторной попыткой.",
             statMergedPrs: "связанные слитые PR",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

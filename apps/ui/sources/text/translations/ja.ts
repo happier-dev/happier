@@ -19393,6 +19393,7 @@ settingsSession: {
             composeUnavailable: "この期間にはカードを作れるだけの記録がありません。",
             composeFailed: "カードを準備できませんでした",
             exportFailed: "画像を作成できませんでした",
+            previewChanged: "プレビューが更新されました。内容を確認してからもう一度お試しください。",
             deliveryUnconfirmed: "共有シートは開きましたが、完了を確認できませんでした。再試行する前に選択したアプリを確認してください。",
             statMergedPrs: "紐づいたマージ済み PR",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,

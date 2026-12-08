@@ -17981,6 +17981,7 @@ settingsSession: {
       turnsCount: ({ count }: { count: string | number }) => `Tury: ${count}`,
       countOf: ({ count, total }: { count: string | number; total: string | number }) => `${count} z ${total}`,
     }, recap: {
+      previewChanged: "Podgląd się zmienił. Sprawdź go przed ponowną próbą.",
       deliveryUnconfirmed: "Otwarto systemowy panel udostępniania, ale nie można potwierdzić zakończenia. Przed ponowną próbą sprawdź wybraną aplikację.",
       statMergedPrs: "powiązane scalone PR",
       headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

@@ -17034,6 +17034,7 @@ settingsSession: {
           turnsCount: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'torn' : 'torns'}`,
           countOf: ({ count, total }: { count: string | number; total: string | number }) => `${count} de ${total}`,
         }, recap: {
+            previewChanged: "La previsualització ha canviat. Revisa-la abans de tornar-ho a provar.",
             deliveryUnconfirmed: "S’ha obert el full per compartir, però no s’ha pogut confirmar el resultat. Comprova l’aplicació triada abans de tornar-ho a provar.",
             statMergedPrs: "PR fusionades vinculades",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

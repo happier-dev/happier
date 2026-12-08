@@ -9,10 +9,11 @@ import { PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
 
 export const USAGE_RECAP_STYLES = ['daybreak', 'sigil', 'editorial', 'glass', 'holo', 'skyline', 'terminal'] as const;
 export const USAGE_RECAP_FORMATS = ['square', 'story', 'link-preview'] as const;
+export const USAGE_RECAP_SOURCE_SELECTIONS = ['whole_usage', 'happier_only'] as const;
 export const USAGE_RECAP_FIELDS = ['tokens', 'activeDays', 'streak', 'modelMix', 'agentMix', 'cache', 'rhythm', 'parallel', 'night', 'work', 'coach', 'highlights', 'names', 'dollars'] as const;
 export const UsageRecapFieldSchema = lazyZodSchema(() => z.enum(USAGE_RECAP_FIELDS));
 export type UsageRecapField = z.infer<typeof UsageRecapFieldSchema>;
-export const UsageRecapSourceSelectionSchema = lazyZodSchema(() => z.enum(['whole_usage', 'happier_only']));
+export const UsageRecapSourceSelectionSchema = lazyZodSchema(() => z.enum(USAGE_RECAP_SOURCE_SELECTIONS));
 export type UsageRecapSourceSelection = z.infer<typeof UsageRecapSourceSelectionSchema>;
 
 /** One closed input for private preview and subsequent client image rendering. */

@@ -1,10 +1,11 @@
 import { USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { UsageRecapComposeResultSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_FIELDS, USAGE_RECAP_PUBLIC_FIELDS,
+import { UsageRecapComposeResultSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_FIELDS, USAGE_RECAP_FORMATS, USAGE_RECAP_PUBLIC_FIELDS, USAGE_RECAP_SOURCE_SELECTIONS,
   resolveUsageRecapQuery, type UsageRecapSourceSelection } from '@happier-dev/protocol/usage/usageRecap';
 import { type UsageRecapField } from '@happier-dev/protocol/usage/usageRecap';
 import {
@@ -54,11 +55,6 @@ import {
 } from './usageStatCardStyles';
 
 const PERIODS: readonly UsagePeriod[] = ['30days', '90days', 'year', 'all'];
-const FORMATS: readonly UsageRecapFormat[] = [
-  'square',
-  'story',
-  'link-preview',
-];
 /** Names and dollars are private and off by default; everything else starts on. */
 const PRIVATE_FIELDS: readonly UsageRecapField[] = ['names', 'dollars'];
 const DEFAULT_FIELDS: readonly UsageRecapField[] = [
@@ -211,7 +207,6 @@ type RecapImageSource = 'usage' | 'public_profile';
 const RECAP_IMAGE_SOURCES = ['usage', 'public_profile'] as const satisfies readonly RecapImageSource[];
 const isPublicRecapField = (field: UsageRecapField): field is (typeof USAGE_RECAP_PUBLIC_FIELDS)[number] =>
   (USAGE_RECAP_PUBLIC_FIELDS as readonly UsageRecapField[]).includes(field);
-const USAGE_RECAP_SOURCE_SELECTIONS = ['whole_usage', 'happier_only'] as const satisfies readonly UsageRecapSourceSelection[];
 const OUTPUTS = [
   { id: 'image', icon: 'image' },
   { id: 'profile_link', icon: 'link' },
@@ -365,7 +360,7 @@ function UsageRecapImageOutput(
   const deliver = React.useCallback(
     async (intent: 'copy' | 'save' | 'share', invocation: CurrentUiContextCommandInvocation, commandSignal?: AbortSignal) => {
       if (!executionIsCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
-      if (state.kind !== 'ready') {
+      if (state.kind !== 'ready' || !model) {
         return { ok: false as const, code: 'usage_recap_export_unavailable', errorCode: 'usage_recap_export_unavailable' };
       }
       if (deliveryController.current !== null) {
@@ -377,7 +372,16 @@ function UsageRecapImageOutput(
       setDelivery(intent);
       setNotice(null);
       try {
-        const operation = { signal: cancellation.signal };
+        let previewChanged = false;
+        const { asOfMs: _previewAsOf, ...preview } = model;
+        const operation = { signal: cancellation.signal, executorOptions: {
+          reviewUsageRecapPreview(current: UsageRecapComposed) {
+            // Observation freshness is export metadata. Compare what the card actually draws.
+            const { asOfMs: _currentAsOf, ...next } = buildUsageStatCardModel(current);
+            previewChanged = !sameStrictJsonValue(preview, next, { omitUndefinedObjectMembers: true });
+            return !previewChanged;
+          },
+        } };
         // The same source that composed the card delivers it: public through the public Action, never a private fallback.
         const executed = state.query === null
           ? await invocation.execute(execution, USAGE_PUBLIC_RECAP_ACTION_IDS.deliver, { source: { kind: 'public_profile' }, style, format,
@@ -394,7 +398,7 @@ function UsageRecapImageOutput(
         const result = UsageRecapDeliveryResultSchema.parse(executed.result);
         if (result.compose.kind === 'composed') setState({ kind: 'ready', result: result.compose, query: state.query });
         setNotice(
-          result.kind === 'cancelled' ? null : result.kind === 'delivered'
+          previewChanged ? t('usage.board.recap.previewChanged') : result.kind === 'cancelled' ? null : result.kind === 'delivered'
             ? intent === 'copy'
               ? t('usage.board.recap.copied')
               : null
@@ -419,7 +423,7 @@ function UsageRecapImageOutput(
         }
       }
     },
-    [state, execution, executionIsCurrent, sourceSelection, style, format, selectedFields],
+    [state, model, execution, executionIsCurrent, sourceSelection, style, format, selectedFields],
   );
 
   const toggle = React.useCallback((field: UsageRecapField, on: boolean) => {
@@ -438,7 +442,7 @@ function UsageRecapImageOutput(
     ...USAGE_STAT_CARD_STYLES.map(id => ({ key: `style:${id}`,
       title: `${t('usage.board.recap.styleLabel')}: ${t(`usage.board.recap.style_${id}`)}`,
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setStyle(id); } })),
-    ...FORMATS.map(id => ({ key: `format:${id}`,
+    ...USAGE_RECAP_FORMATS.map(id => ({ key: `format:${id}`,
       title: t(`usage.board.recap.format_${id === 'link-preview' ? 'linkPreview' : id}`),
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setFormat(id); } })),
     ...(props.setImageSource ? RECAP_IMAGE_SOURCES.map(id => ({ key: `imageSource:${id}`,
@@ -484,7 +488,7 @@ function UsageRecapImageOutput(
       segmentSizing="content"
       activeTabId={format}
       onSelectTab={id => { void commands.invoke(`format:${id}`); }}
-      tabs={FORMATS.map((id) => ({
+      tabs={USAGE_RECAP_FORMATS.map((id) => ({
         id,
         label: t(
           `usage.board.recap.format_${id === 'link-preview' ? 'linkPreview' : id}`,

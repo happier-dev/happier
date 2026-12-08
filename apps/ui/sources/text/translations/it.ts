@@ -19485,6 +19485,7 @@ settingsSession: {
             composeUnavailable: "Non c’è abbastanza utilizzo registrato in questo periodo per una scheda.",
             composeFailed: "Impossibile preparare la scheda",
             exportFailed: "Impossibile creare l’immagine",
+            previewChanged: "L’anteprima è cambiata. Controllala prima di riprovare.",
             deliveryUnconfirmed: "Il pannello di condivisione si è aperto, ma non è stato possibile confermare il risultato. Controlla l’app scelta prima di riprovare.",
             statMergedPrs: "PR unite collegate",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

@@ -940,6 +940,7 @@ function deferActionPort<T>(create: () => T): () => T {
   machineReboot?: NonNullable<ActionExecutorDeps['machineReboot']>;
   /** A mounted recap preview may provide the same client rasterization boundary. */
   usageRecapRender?: Parameters<typeof createUiUsageActionPorts>[1];
+  reviewUsageRecapPreview?: NonNullable<ActionExecutorDeps['usageActions']>['reviewRecapPreview'];
   /** Existing Resource acquisition; the Action still owns input, policy and approval. */
   usageQueryRead?: import('@happier-dev/protocol/actions/executor/usageActions').UsageActionPorts['query'];
   /** Local export document receiver bound to the mounted invocation. */
@@ -1731,6 +1732,7 @@ function deferActionPort<T>(create: () => T): () => T {
     } finally { settlement?.dispose(); }
   };
   const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
+    ...(opts?.reviewUsageRecapPreview ? { reviewRecapPreview: opts.reviewUsageRecapPreview } : {}),
     ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}),
     ...(opts?.usageExportDocument ? { receiveExportDocument: opts.usageExportDocument } : {}) } : undefined);
   const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {

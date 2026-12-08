@@ -19265,6 +19265,7 @@ settingsSession: {
             composeUnavailable: "In diesem Zeitraum gibt es zu wenig erfasste Nutzung für eine Karte.",
             composeFailed: "Karte konnte nicht vorbereitet werden",
             exportFailed: "Bild konnte nicht erstellt werden",
+            previewChanged: "Die Vorschau hat sich geändert. Prüfe sie, bevor du es erneut versuchst.",
             deliveryUnconfirmed: "Das Teilen-Menü wurde geöffnet, der Abschluss konnte aber nicht bestätigt werden. Prüfe die gewählte App, bevor du es erneut versuchst.",
             statMergedPrs: "verknüpfte gemergte PRs",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

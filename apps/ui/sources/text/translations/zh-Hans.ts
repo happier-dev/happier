@@ -18754,6 +18754,7 @@ settingsSession: {
             composeUnavailable: "此期间记录的用量不足以生成卡片。",
             composeFailed: "无法准备卡片",
             exportFailed: "无法生成图片",
+            previewChanged: "预览已更新。请查看后重试。",
             deliveryUnconfirmed: "系统分享面板已打开，但无法确认是否完成。重试前请检查所选应用。",
             statMergedPrs: "已关联的已合并 PR",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,

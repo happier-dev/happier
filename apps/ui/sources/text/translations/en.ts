@@ -21911,6 +21911,7 @@ const enUsage = {
       composeUnavailable: "There isn’t enough recorded usage in this period for a card.",
       composeFailed: "Couldn’t prepare the card",
       exportFailed: "Couldn’t make the image",
+      previewChanged: "Your preview changed. Review it before trying again.",
       deliveryUnconfirmed: "The system share sheet opened, but completion couldn’t be confirmed. Check the chosen app before trying again.",
       statMergedPrs: "linked merged PRs",
       headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

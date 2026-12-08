@@ -18984,6 +18984,7 @@ settingsSession: {
             composeUnavailable: "Pas assez d’utilisation enregistrée sur cette période pour une carte.",
             composeFailed: "Impossible de préparer la carte",
             exportFailed: "Impossible de créer l’image",
+            previewChanged: "L’aperçu a changé. Vérifiez-le avant de réessayer.",
             deliveryUnconfirmed: "La feuille de partage s’est ouverte, mais son résultat n’a pas pu être confirmé. Vérifiez l’application choisie avant de réessayer.",
             statMergedPrs: "PR fusionnées liées",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period} : ${facts}.`,

@@ -19110,6 +19110,7 @@ settingsSession: {
             composeUnavailable: "No hay suficiente uso registrado en este periodo para una tarjeta.",
             composeFailed: "No se pudo preparar la tarjeta",
             exportFailed: "No se pudo crear la imagen",
+            previewChanged: "La vista previa cambió. Revísala antes de volver a intentarlo.",
             deliveryUnconfirmed: "Se abrió la hoja de compartir, pero no se pudo confirmar el resultado. Comprueba la aplicación elegida antes de volver a intentarlo.",
             statMergedPrs: "PR fusionadas vinculadas",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,

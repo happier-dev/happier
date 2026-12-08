@@ -9,6 +9,7 @@ import { installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit'
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { openUsageRecapComposer, UsageRecapComposer } from './UsageRecapComposer';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -166,6 +167,52 @@ describe('recap composer through authorized query and composition', () => {
         expect(await pending).toMatchObject({ ok: true, result: { value: { status: 'delivered' } } });
       });
       expect(download).toMatchObject({ href: exportPng, download: expect.stringMatching(/\.png$/) });
+      expect(download.click).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      captureImage.mockReset();
+    }
+  });
+
+  it('shows a backfilled total and waits for another Save before downloading it', async () => {
+    let response = accounting;
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(response) : undefined,
+      undefined, undefined, { modal: true });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')?.props.accessibilityLabel).toContain('12'));
+    response = { ...accounting, totals: { ...accounting.totals, tokens: { ...accounting.totals.tokens, input: 120, total: 122 } } };
+    invalidateUsageQueryResources();
+    const save = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.save')!;
+    const download = { click: vi.fn(), style: {} };
+    captureImage.mockResolvedValue('data:image/png;base64,iVBORw==');
+    try {
+      const invokeSave = () => executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+        input: { commandId: save.id }, context: { surface: 'ui' } });
+      const settleSave = async () => {
+        let pending!: ReturnType<typeof invokeSave>;
+        await act(async () => { pending = invokeSave(); });
+        const stage = await Promise.race([
+          vi.waitFor(() => expect(screen.findByTestId('usage-recap-image.stage')).not.toBeNull())
+            .then(() => screen.findByTestId('usage-recap-image.stage')),
+          pending.then(() => null),
+        ]);
+        let result!: Awaited<typeof pending>;
+        await act(async () => {
+          if (stage) {
+            vi.stubGlobal('document', { createElement: () => download });
+            stage.props.onLayout();
+          }
+          result = await pending;
+        });
+        return result;
+      };
+      const renewed = await settleSave();
+      expect({
+        result: renewed,
+        card: screen.findByTestId('usage-recap-composer.card')?.props.accessibilityLabel,
+        downloads: download.click.mock.calls.length,
+      }).toMatchObject({ result: { ok: false, errorCode: 'cancelled' }, card: expect.stringContaining('122'), downloads: 0 });
+      expect(screen.getTextContent()).toContain('usage.board.recap.previewChanged');
+      expect(await settleSave()).toMatchObject({ ok: true, result: { value: { status: 'delivered' } } });
       expect(download.click).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();

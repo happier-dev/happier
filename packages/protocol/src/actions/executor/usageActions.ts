@@ -46,6 +46,8 @@ export type UsageActionPorts = Readonly<{
   /** Optional client-only rasterization boundary. Headless hosts can read query/B facts without image rendering. */
   renderRecap?(compose: UsageRecapComposed, context: ActionExecutorContext): Promise<
     Readonly<{ kind: 'rendered'; base64: string }> | Readonly<{ kind: 'unavailable'; reason: 'render_target_unavailable' | 'render_failed' }>>;
+  /** Mounted delivery can decline fresh facts until the person has seen the updated preview. */
+  reviewRecapPreview?(compose: UsageRecapComposed): boolean;
   /** Consumes only bytes produced and validated by the same admitted invocation. */
   deliverRecap?(file: UsageRecapImageResult, intent: UsageRecapDeliveryInput['intent'], context: ActionExecutorContext): Promise<UsageRecapDeliveryOutcome>;
   readPublicProfile?(context: ActionExecutorContext): Promise<PublicProfileReadResultV1 | ActionExecuteFailure>;
@@ -154,6 +156,9 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     if ('ok' in compose) return compose;
     if (actionId === recapActionIds.compose) return { ok: true, result: compose };
     if (compose.kind !== 'composed') return { ok: true, result: { kind: 'unavailable', reason: 'compose_unavailable', compose } };
+    if (delivery && ports.reviewRecapPreview?.(compose) === false) {
+      return { ok: true, result: { kind: 'cancelled', compose } };
+    }
     if (!ports.renderRecap) return { ok: true, result: { kind: 'unavailable', reason: 'render_target_unavailable', compose } };
     const rendered = await ports.renderRecap(compose, context);
     if (context.signal?.aborted) return failure('cancelled');

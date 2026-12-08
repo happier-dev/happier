@@ -19218,6 +19218,7 @@ settingsSession: {
             composeUnavailable: "Não há uso registrado suficiente neste período para um cartão.",
             composeFailed: "Não foi possível preparar o cartão",
             exportFailed: "Não foi possível criar a imagem",
+            previewChanged: "A pré-visualização mudou. Revê-a antes de tentar novamente.",
             deliveryUnconfirmed: "A folha de partilha abriu, mas não foi possível confirmar a conclusão. Verifica a aplicação escolhida antes de tentar novamente.",
             statMergedPrs: "PRs integrados vinculados",
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
