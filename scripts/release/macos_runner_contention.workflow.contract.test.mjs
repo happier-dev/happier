@@ -13,13 +13,17 @@ assert.ok(job.steps.some(s=>s.uses?.startsWith('actions/upload-artifact@')&&s.wi
 }
 assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);
 });
-test('nightly admission yields to a running release before candidate work',()=>{
-const job=YAML.parse(readFileSync(`${root}/.github/workflows/nightly-dev.yml`,'utf8')).jobs.resolve_resume;
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name}: nightly admission yields to a running release before candidate work`,()=>{
+const workflow=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8'));
+const job=workflow.jobs.resolve_resume;
 assert.ok(job.needs.includes('release_priority'));assert.match(job.if,/admitted/);
+assert.equal(workflow.jobs.release_priority.uses, './.github/workflows/nightly-release-priority.yml');
 });
 
 test('nightly admission consumes the release API result and propagates transport failure', async () => {
-  const job=YAML.parse(readFileSync(`${root}/.github/workflows/nightly-dev.yml`,'utf8')).jobs.release_priority;
+  const workflow=YAML.parse(readFileSync(`${root}/.github/workflows/nightly-release-priority.yml`,'utf8'));
+  assert.equal(workflow.on.workflow_call.outputs.admitted.value, '${{ jobs.release_priority.outputs.admitted }}');
+  const job=workflow.jobs.release_priority;
   const step=job.steps.find(s=>s.id==='release');
   const execute=new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',step.with.script);
   for(const count of [0,1]) {

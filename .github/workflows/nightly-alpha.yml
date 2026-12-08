@@ -29,7 +29,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release_priority:
+    uses: ./.github/workflows/nightly-release-priority.yml
+
   resolve_resume:
+    needs: [release_priority]
+    if: ${{ needs.release_priority.outputs.admitted == 'true' }}
     name: Resolve verified prior nightly candidates
     uses: ./.github/workflows/resolve-release-resume.yml
     with:

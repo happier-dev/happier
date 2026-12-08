@@ -853,22 +853,7 @@ async function main() {
     const baseEnv = /** @type {Record<string, string>} */ ({ ...process.env, ...easProfileEnv, ...expoWebModalEnv });
     const buildEnvBase = withUtf8LocaleDefaults(baseEnv);
     const buildEnv = createEasLocalBuildEnv({ baseEnv: buildEnvBase, platform });
-    const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
-      opts,
-      uiDir,
-      platform,
-      profile,
-      env: easCommandEnv,
-    });
-    buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = usesMobileFingerprintRuntime(profileAppEnv) ? canonicalFingerprintHash : '';
-    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
-    if (platform === 'ios') {
-      // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
-      // Force a known UTF-8 locale for the local build subprocess tree.
-      buildEnv.LANG = 'en_US.UTF-8';
-      buildEnv.LC_ALL = 'en_US.UTF-8';
-    }
-
+    // Refuse missing local tools before project fingerprinting starts external work.
     if (platform === 'ios' && !dryRun) {
       if (!commandExists('fastlane', buildEnv)) {
         fail(
@@ -890,6 +875,22 @@ async function main() {
           ].join('\n'),
         );
       }
+    }
+
+    const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
+      opts,
+      uiDir,
+      platform,
+      profile,
+      env: easCommandEnv,
+    });
+    buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = usesMobileFingerprintRuntime(profileAppEnv) ? canonicalFingerprintHash : '';
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
+    if (platform === 'ios') {
+      // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
+      // Force a known UTF-8 locale for the local build subprocess tree.
+      buildEnv.LANG = 'en_US.UTF-8';
+      buildEnv.LC_ALL = 'en_US.UTF-8';
     }
 
     const stageForEas = shouldStageRepoForEasLocalBuild({ env: baseEnv, dryRun });
