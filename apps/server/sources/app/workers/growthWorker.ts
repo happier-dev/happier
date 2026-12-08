@@ -221,7 +221,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     ? { kind: 'succeeded' as const, ...(usageSettlementError ? { errorCode: usageSettlementError } : {}) }
                     : { kind: 'outcome_uncertain' as const, errorCode: result.value.status === 'partial'
                         ? 'social_partial' : 'social_outcome_unknown' }
-                : { kind: result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
+                : { kind: (claim.recoveryOnly && result.error !== 'verified_unsent')
+                    || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
                     ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
             await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
         } finally {
@@ -284,10 +285,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         syncGsc: (job: GscSyncJob) => run(job.signal, signal => executeGscSync(job, env, signal)),
         publish: ({ claim, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
-                const bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-                    accountId: claim.requesterAccountId, teamId: claim.teamId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
+                const bucket = claim.recoveryOnly ? null : await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+                    accountId: claim.requesterAccountId, teamId: claim.teamId,
+                    env, now: new Date(), metric: 'growth_social_jobs', units: 1,
                 }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
-                if (!bucket.ok) return bucket;
+                if (bucket && !bucket.ok) return bucket;
                 let result: SocialPublishResult;
                 let settledUnits = 0;
                 try {
@@ -319,6 +321,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 } catch (error) {
                     result = growthFailure(error, attemptSignal);
                 }
+                if (!bucket) return result;
                 try {
                     await inTx(tx => settleHostedUsageBucketInTx(tx, {
                         ...bucket.bucket, accountId: claim.requesterAccountId,

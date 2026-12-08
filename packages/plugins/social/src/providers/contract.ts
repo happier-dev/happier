@@ -40,6 +40,10 @@ export type PublicationResult =
     | { status: 'failed'; cause: PublicationFailure; error?: PluginError };
 export type Container = { id: string; createdAt: number; expiresAt?: number; finalizing?: boolean };
 export type Inspection = PublicationResult | { status: 'processing'; retryAfterMs: number } | { status: 'ready' };
+export type OutcomeLookup =
+    | { status: 'published'; post: Post }
+    | { status: 'not_published' }
+    | { status: 'outcome_unknown' };
 export type PublicationAttempt = {
     key?: string;
     resume?: Container;
@@ -47,6 +51,7 @@ export type PublicationAttempt = {
     sleep?(milliseconds: number): Promise<void>;
 };
 export type PublicationOptions = Omit<PublicationAttempt, 'checkpoint'> & {
+    signal?: AbortSignal;
     checkpoint?(container: Container, posts: readonly Post[]): Promise<void>;
 };
 export type Adapter = {
@@ -56,6 +61,7 @@ export type Adapter = {
     createPublication(part: Part, reply?: ReplyTarget, options?: PublicationAttempt): Promise<PublicationResult>;
     inspectPublication?(container: Container): Promise<Inspection>;
     finalizePublication?(container: Container): Promise<PublicationResult>;
+    lookupOutcome?(container: Container): Promise<OutcomeLookup>;
     reply?(targetId: string, part: Part, rootPostId?: string, key?: string): Promise<Post>;
     listReplies?(postId: string, cursor?: string): Promise<Replies>;
     readPostMetrics?(postId: string): Promise<{ asOf: number; counts: Record<string, number> }>;

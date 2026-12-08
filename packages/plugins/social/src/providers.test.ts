@@ -25,6 +25,32 @@ function body(request: HttpRequest) {
 }
 
 describe('social provider publication', () => {
+    it('looks up a retained Facebook video without another publication request', async () => {
+        const responses = [
+            { published: true, status: { video_status: 'ready' }, permalink_url: 'https://www.facebook.com/watch/?v=video-1' },
+            { published: false, status: { video_status: 'error' } },
+            { published: false, status: { video_status: 'processing' } },
+        ];
+        const { calls, http } = fixture(() => ({ body: responses.shift() }));
+        const adapter = social.openNativeProvider('facebook-pages', JSON.stringify(grant), { http, signal });
+        const container = { id: 'video-1', createdAt: 1000 };
+        await expect(adapter.lookupOutcome?.(container)).resolves.toEqual({
+            status: 'published', post: { id: 'video-1', url: 'https://www.facebook.com/watch/?v=video-1' },
+        });
+        await expect(adapter.lookupOutcome?.(container)).resolves.toEqual({ status: 'not_published' });
+        await expect(adapter.lookupOutcome?.(container)).resolves.toEqual({ status: 'outcome_unknown' });
+        expect(calls).toHaveLength(3);
+        expect(calls.every(call => call.method === undefined && call.url.includes('/video-1?fields='))).toBe(true);
+    });
+    it('does not look up or resend a Facebook video when the upload response lost its ID', async () => {
+        const { calls, http } = fixture(() => { throw new Error('upload response lost'); });
+        const part = { text: 'Clip', media: [{ type: 'video/mp4' as const, name: 'clip.mp4', size: 3,
+            deliveryUrl: 'https://example.com/clip.mp4', read: async () => Uint8Array.of(1, 2, 3) }] };
+        await expect(social.publishThread(async () => social.openNativeProvider('facebook-pages', JSON.stringify(grant), { http, signal }),
+            [part])).resolves.toMatchObject({ status: 'outcome_unknown', failedIndex: 0 });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.method).toBe('POST');
+    });
     it('classifies a consented hosted grant before the provider effect', () => {
         for (const candidate of nativeProviders.filter(provider => provider.cloudEligible)) {
             expect(HostedWorkerSecretPurposeV1Schema.safeParse(hostedSecretPurpose(candidate.id)).success).toBe(true);

@@ -122,15 +122,27 @@ export function threadsProvider(io: Transport, grant: Grant) { return containerP
 export function facebookProvider(io: Transport, { identity, token }: Grant): Adapter {
     const owner = META_GRAPH_VERSION + '/' + encodeURIComponent(identity.id);
     const call = graph(io, token);
+    const observeVideo = async (id: string) => {
+        const video = await call(FACEBOOK_GRAPH + META_GRAPH_VERSION + '/' + encodeURIComponent(id) + '?fields=published,status,permalink_url');
+        const state = asObject(video.status).video_status;
+        if (video.published === true && state === 'ready') return { status: 'published', post: {
+            id, url: typeof video.permalink_url === 'string'
+                ? new URL(video.permalink_url, 'https://www.facebook.com').href : 'https://www.facebook.com/' + encodeURIComponent(id),
+        } } as const;
+        if (video.published === false && state === 'error') return { status: 'not_published' } as const;
+        if (state === 'processing') return { status: 'processing' } as const;
+        return { status: 'outcome_unknown' } as const;
+    };
+    const lookupOutcome: NonNullable<Adapter['lookupOutcome']> = async ({ id }) => {
+        const observed = await observeVideo(id);
+        return observed.status === 'processing' ? { status: 'outcome_unknown' } : observed;
+    };
     const inspectPublication = async ({ id }: Container): Promise<Inspection> => {
-        const video = await call(FACEBOOK_GRAPH + META_GRAPH_VERSION + '/' + encodeURIComponent(id) + '?fields=status,permalink_url');
-        switch (asObject(video.status).video_status) {
-            case 'ready': return { status: 'completed', post: { id, url: typeof video.permalink_url === 'string'
-                ? new URL(video.permalink_url, 'https://www.facebook.com').href : 'https://www.facebook.com/' + encodeURIComponent(id) } };
-            case 'processing': return { status: 'processing', retryAfterMs: 60_000 };
-            case 'error': return { status: 'failed', cause: { code: 'media_invalid' } };
-            default: return { status: 'outcome_unknown' };
-        }
+        const observed = await observeVideo(id);
+        if (observed.status === 'published') return { status: 'completed', post: observed.post };
+        if (observed.status === 'not_published') return { status: 'failed', cause: { code: 'media_invalid' } };
+        if (observed.status === 'processing') return { status: 'processing', retryAfterMs: 60_000 };
+        return observed;
     };
     const watchVideo = async (container: Container, options: Parameters<Adapter['createPublication']>[2] = {}) => {
         try {
@@ -145,7 +157,7 @@ export function facebookProvider(io: Transport, { identity, token }: Grant): Ada
     return {
         info: { ...identity, provider: 'facebook-pages', constraints: facebookConstraints },
         countLength: text => [...text].length,
-        inspectPublication,
+        inspectPublication, lookupOutcome,
         async createPublication(part, _reply, options = {}) {
             if (options.resume) return watchVideo(options.resume, options);
             const media = part.media?.[0];
@@ -154,7 +166,7 @@ export function facebookProvider(io: Transport, { identity, token }: Grant): Ada
                 // The video upload also requests publication. Wait for the provider's encoding result.
                 const result = await call(FACEBOOK_VIDEO + owner + '/videos', { file_url: url, description: part.text, published: 'true' }, true);
                 const container = { id: field(result.id, 'outcome_unknown'), createdAt: Date.now() };
-                try { await options.checkpoint?.(container); }
+                try { await options.checkpoint?.({ ...container, finalizing: true }); }
                 catch { return { status: 'outcome_unknown' }; }
                 return watchVideo(container, options);
             }

@@ -36,7 +36,8 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     let providerId: string | undefined;
     const occurrence = { scheduledPostId: claim.scheduledPostId, automationId: claim.automationId,
         siteId: claim.siteId, scheduledFor: claim.causeScheduledFor,
-        occurrenceKey: claim.occurrenceKey, teamId: claim.teamId };
+        occurrenceKey: claim.occurrenceKey, teamId: claim.teamId,
+        ...(claim.recoveryOnly ? { recoveryOnly: true as const } : {}) };
     const execution: ScheduledPublishExecution = {
         signal, invokedAtMs: Date.now(),
         store: {

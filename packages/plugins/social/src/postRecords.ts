@@ -4,7 +4,7 @@ import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountR
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import type { Post } from './providers/contract.js';
+import { asObject, type Container, type Post } from './providers/contract.js';
 import type { PublishOutcome } from './providers.js';
 import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
 
@@ -46,6 +46,15 @@ export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
+
+/** Read only worker checkpoint evidence from the existing loose receipt format. */
+export function retainedScheduledPublication(outcome: unknown): Container | undefined {
+    const receipt = asObject(outcome);
+    const container = asObject(receipt.container);
+    if (receipt.status !== 'outcome_unknown' || typeof container.id !== 'string' || !container.id
+        || typeof container.createdAt !== 'number' || !Number.isFinite(container.createdAt)) return undefined;
+    return { id: container.id, createdAt: container.createdAt };
+}
 
 export function recordedPosts(outcome: Record<string, unknown>): readonly Post[] {
     return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);

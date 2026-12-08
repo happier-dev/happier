@@ -50,6 +50,7 @@ export async function openContributedProvider(context: PluginInvocationContext, 
     const details = await execute(operations.accountInfo, { account }, { signal });
     const inspect = operations.inspectPublication;
     const finalize = operations.finalizePublication;
+    const lookup = operations.lookupOutcome;
     const replies = operations.listReplies;
     const reply = operations.reply;
     const metrics = operations.readPostMetrics;
@@ -65,13 +66,17 @@ export async function openContributedProvider(context: PluginInvocationContext, 
                 await execute(operations.createPublication, {
                     account, part: toProviderPart(part), ...(target ? { target } : {}), ...(options.key ? { key: options.key } : {}),
                 }, { signal });
-            if (result.status === 'outcome_unknown' && result.container && inspectPublication && finalizePublication) {
+            if (result.status === 'outcome_unknown' && result.container) {
                 if (!options.resume) await options.checkpoint?.(result.container);
-                return finishContainer(context, result.container, options, inspectPublication, finalizePublication);
+                if (inspectPublication && finalizePublication) {
+                    return finishContainer(context, result.container, options, inspectPublication, finalizePublication);
+                }
             }
             return result;
         },
         inspectPublication, finalizePublication,
+        ...(lookup ? { lookupOutcome: (container: Parameters<NonNullable<Adapter['lookupOutcome']>>[0]) =>
+            execute(lookup, { account, container }, { signal }) } : {}),
         ...(replies ? { listReplies: (postId, cursor) =>
             execute(replies, { account, postId, ...(cursor ? { cursor } : {}) }, { signal }) } : {}),
         ...(reply ? { reply: (postId, part, rootPostId, key) =>

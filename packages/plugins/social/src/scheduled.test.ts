@@ -7,6 +7,7 @@ import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import * as social from './manifest.js';
+import { openNativeProvider } from './providers.js';
 import { part, scheduledPosts } from './postRecords.js';
 import { socialProviderProtocol } from './providerProtocol.js';
 type TargetedContributionsService = PluginInvocationContext['services']['targetedContributions'];
@@ -342,6 +343,52 @@ describe('Social scheduled publication', () => {
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
             occurrenceKey: scheduledCause.occurrenceKey, teamId: null }, execution)).rejects.toMatchObject({ code: 'already_settled' });
         expect(fixture.calls).toHaveLength(1);
+    });
+    it('settles a checkpointed Facebook video only from definitive provider evidence', async () => {
+      for (const observed of [
+        { published: true, status: { video_status: 'ready' }, permalink_url: 'https://www.facebook.com/watch/?v=video-1' },
+        { published: false, status: { video_status: 'error' } },
+        { published: false, status: { video_status: 'processing' } },
+      ]) {
+        const selected = { ...account, service: { ...account.service, localId: 'facebook-pages' } };
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+        const scheduledPostId = 'facebook-video-post';
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Clip' }], scheduledAt: 2000,
+            automationId: 'automation-1', siteId: 'site-1', outcome: null }, { expectedRevision: 'absent' });
+        const calls: HttpRequest[] = [];
+        const http = { async request(request: HttpRequest) {
+            calls.push(request);
+            if (request.method === 'POST') return { status: 200, headers: {}, finalUrl: request.url,
+                body: Buffer.from(JSON.stringify({ id: 'video-1' })) };
+            if (calls.length === 2) throw new Error('status response lost');
+            return { status: 200, headers: {}, finalUrl: request.url, body: Buffer.from(JSON.stringify(observed)) };
+        } };
+        const signal = new AbortController().signal;
+        const execution = { signal, invokedAtMs: 2000,
+            store: { read: (id: string) => collection.get(id),
+                put: (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) =>
+                    collection.put(value, { expectedRevision: revision }) },
+            prepareParts: async () => [{ text: 'Clip', media: [{ type: 'video/mp4' as const, name: 'clip.mp4', size: 3,
+                deliveryUrl: 'https://example.com/clip.mp4', read: async () => Uint8Array.of(1, 2, 3) }] }],
+            acquireProvider: async () => openNativeProvider('facebook-pages', JSON.stringify({ token: 'access',
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://www.facebook.com/alice' } }),
+                { http, signal }),
+        };
+        const due = { scheduledPostId, automationId: 'automation-1', siteId: 'site-1', teamId: null,
+            scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey };
+        if (observed.published === true) {
+            await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'published',
+                posts: [{ id: 'video-1' }] });
+        } else if (observed.status.video_status === 'error') {
+            await expect(executeHostedScheduledPost(due, execution)).rejects.toMatchObject({ code: 'verified_unsent' });
+        } else {
+            await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'outcome_unknown' });
+        }
+        expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
+        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: observed.published ? 'published'
+            : observed.status.video_status === 'error' ? 'failed' : 'outcome_unknown',
+            ...(observed.status.video_status === 'processing' ? { container: { id: 'video-1' } } : {}) });
+      }
     });
     it('binds per-network copy at approval and dispatches the account override', async () => {
         const fixture = harness();

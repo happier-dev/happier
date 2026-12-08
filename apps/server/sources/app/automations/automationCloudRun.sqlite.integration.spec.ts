@@ -604,6 +604,43 @@ describe('Cloud Automation occurrence', () => {
             .toEqual({ state: 'succeeded', errorCode: null, attempt: 1 });
     });
 
+    it('reclaims a checkpointed Social effect for one provider lookup without readmitting a send', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        const store = createHostedGrowthStore(account.id);
+        await store.createPlacement(siteId, { kind: 'cloud' });
+        const due = new Date(now.getTime() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        const saved = { id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'facebook-pages' }, accountId: 'pub-1' },
+            parts: [{ text: 'A checkpointed video' }], scheduledAt: due.getTime(), automationId: automation.id,
+            outcome: null, cloudCredential: { resourceId: 'secret-1', revision: 1 } };
+        expect(await store.createScheduledSocialPost(saved)).toMatchObject({ ok: true, revision: 1 });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
+        expect(claim.scheduledPostId).toBe(scheduledPostId);
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
+        expect(await store.putScheduledSocialPost({ ...saved,
+            outcome: { status: 'outcome_unknown', code: 'publish_in_progress', container: { id: 'video-1', createdAt: now.getTime() } } }, 1)).toMatchObject({ ok: true });
+        await db.automationRun.update({ where: { id: claim!.runId },
+            data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+        const recoveryWorker = randomUUID();
+        const recovered = await claimNextCloudAutomationRun({ workerId: recoveryWorker });
+        expect(recovered).toMatchObject({ runId: claim.runId, scheduledPostId, attempt: 2, recoveryOnly: true });
+        expect(await startCloudAutomationRun({ runId: claim.runId, workerId, attempt: 1 })).toBe(false);
+        expect(await startCloudAutomationRun({ runId: claim.runId, workerId: recoveryWorker, attempt: 2 })).toBe(true);
+    });
+
+
     for (const jobKind of ['social_publish', 'gsc_sync'] as const) it(`refuses a stale ${jobKind} worker start after requester cancellation`, async () => {
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

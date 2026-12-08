@@ -7,6 +7,7 @@ import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { readScheduledSocialPostInTx } from '@/app/growth/growthStore';
+import { retainedScheduledPublication } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
@@ -29,7 +30,7 @@ type CloudClaimBase = Readonly<{
 
 export type CloudAutomationClaim = CloudClaimBase & (
     Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string | null;
-        teamId: string | null; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
+        teamId: string | null; recoveryOnly?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
     | Readonly<{ jobKind: 'gsc_sync'; siteId: string; gscTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }> | null }>
     | Readonly<{ jobKind: 'data_view_run'; dataViewId: string; dataViewRevision: number }>
 );
@@ -132,7 +133,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             }
             const previousState = run.state === 'queued' ? 'queued'
                 : run.state === 'claimed' ? 'claimed' : 'running';
-            if (run.state === 'running' && run.cloudJobKind === 'social_publish') {
+            let recoveryOnly = false;
+            if (run.state !== 'queued' && run.cloudJobKind === 'social_publish') {
                 let receipt: Awaited<ReturnType<typeof readScheduledSocialPostInTx>> = null;
                 if (run.cloudScheduledPostId) {
                     try { receipt = await readScheduledSocialPostInTx(tx, run.accountId, run.cloudScheduledPostId); }
@@ -147,13 +149,17 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
                     && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code : null;
+                recoveryOnly = retainedScheduledPublication(outcome) !== undefined;
                 const settledState = status === 'published' ? 'succeeded'
-                    : status === 'failed' && errorCode ? 'failed' : 'outcome_uncertain';
-                await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
-                    previousState: 'running', state: settledState,
-                    errorCode: settledState === 'outcome_uncertain' ? 'cloud_effect_outcome_unknown' : errorCode,
-                    now, revision: run.revision });
-                return { kind: 'skip' as const };
+                    : status === 'failed' && errorCode ? 'failed'
+                        : run.state === 'running' && !recoveryOnly ? 'outcome_uncertain' : null;
+                if (settledState !== null) {
+                    await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
+                        previousState, state: settledState,
+                        errorCode: settledState === 'outcome_uncertain' ? 'cloud_effect_outcome_unknown' : errorCode,
+                        now, revision: run.revision });
+                    return { kind: 'skip' as const };
+                }
             }
             const automation = await tx.automation.findFirst({ where: { id: run.automationId, accountId: run.accountId },
                 select: { enabled: true, deletedAt: true, cloudSiteId: true, cloudJobKind: true,
@@ -182,7 +188,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 && trigger.revision === run.causeTriggerRevision && handoffs.success;
             if (!current) {
                 await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
-                    previousState, state: 'failed', errorCode: 'cloud_occurrence_superseded',
+                    previousState, state: recoveryOnly ? 'outcome_uncertain' : 'failed',
+                    errorCode: recoveryOnly ? 'cloud_effect_outcome_unknown' : 'cloud_occurrence_superseded',
                     now, revision: run.revision });
                 return { kind: 'skip' as const };
             }
@@ -219,7 +226,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             const target = run.cloudJobKind === 'social_publish'
                 ? { jobKind: 'social_publish' as const, siteId: run.cloudSiteId!,
                     scheduledPostId: run.cloudScheduledPostId, teamId: run.cloudTeamId,
-                    mediaHandoffs: handoffs.data! }
+                    mediaHandoffs: handoffs.data!, ...(recoveryOnly ? { recoveryOnly: true as const } : {}) }
                 : run.cloudJobKind === 'gsc_sync'
                     ? { jobKind: 'gsc_sync' as const, siteId: run.cloudSiteId!, gscTarget: gscTarget?.success ? gscTarget.data : null }
                     : { jobKind: 'data_view_run' as const, dataViewId: run.cloudDataViewId!,

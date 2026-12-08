@@ -17,7 +17,7 @@ export { BlueskySessions, blueskyAdapter } from './providers/bluesky.js';
 
 export type PublishOutcome =
     | { status: 'published'; posts: Post[] }
-    | { status: 'outcome_unknown'; posts: Post[]; failedIndex: number; profileUrl: string }
+    | { status: 'outcome_unknown'; posts: Post[]; failedIndex: number; profileUrl: string; container?: Container }
     | { status: 'partial'; posts: Post[]; failedIndex: number; cause: { code: string; details?: JsonValue } };
 
 export function validateParts(adapter: Adapter, parts: readonly Part[]) {
@@ -42,22 +42,54 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
     }
 }
 
+/** Provider observations can close an attempt. Transport failures leave it uncertain. */
+export async function lookupPublicationOutcome(adapter: Adapter, container: Container, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    try {
+        if (adapter.lookupOutcome) return await adapter.lookupOutcome(container);
+        const inspection = await adapter.inspectPublication?.(container);
+        return inspection?.status === 'completed' ? { status: 'published', post: inspection.post } as const
+            : { status: 'outcome_unknown' } as const;
+    } catch {
+        signal?.throwIfAborted();
+        return { status: 'outcome_unknown' } as const;
+    }
+}
+
 export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = [], options: PublicationOptions = {}): Promise<PublishOutcome> {
     const adapter = await acquire();
     validateParts(adapter, parts);
     const posts = [...previous];
-    const { checkpoint, ...attempt } = options;
+    const { checkpoint, signal, ...attempt } = options;
     for (const [index, part] of parts.entries()) {
+        let container = index === 0 ? attempt.resume : undefined;
         try {
             const parent = posts.at(-1);
             const key = options.key === undefined ? undefined : `${options.key}:${previous.length + index}`;
-            posts.push(asPost(await adapter.createPublication(part, parent ? { parent, root: posts[0]! } : undefined, {
-                ...attempt, key, resume: index === 0 ? attempt.resume : undefined,
-                checkpoint: checkpoint && (container => checkpoint(container, posts)),
-            })));
+            const result = container && (container.finalizing || adapter.lookupOutcome) ? { status: 'outcome_unknown' as const }
+                : await adapter.createPublication(part, parent ? { parent, root: posts[0]! } : undefined, {
+                    ...attempt, key, resume: container,
+                    async checkpoint(next) {
+                        container = next;
+                        await checkpoint?.(next, posts);
+                    },
+                });
+            if (result.status === 'outcome_unknown' && container && (container.finalizing || adapter.lookupOutcome)) {
+                const lookup = await lookupPublicationOutcome(adapter, container, signal);
+                if (lookup.status === 'published') {
+                    posts.push(lookup.post);
+                    continue;
+                }
+                if (lookup.status === 'not_published') throw refusal('verified_unsent');
+                return { status: 'outcome_unknown', posts, failedIndex: previous.length + index,
+                    profileUrl: adapter.info.profileUrl, container };
+            }
+            posts.push(asPost(result));
         } catch (error) {
+            signal?.throwIfAborted();
             if (isPluginError(error) && error.code === 'outcome_unknown') {
-                return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl };
+                return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl,
+                    ...(container ? { container } : {}) };
             }
             if (!posts.length) throw error;
             const cause = isPluginError(error) ? { code: error.code, ...(error.details !== undefined ? { details: error.details } : {}) }

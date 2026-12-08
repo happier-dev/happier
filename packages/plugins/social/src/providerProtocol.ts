@@ -80,6 +80,14 @@ export const socialProviderProtocol = defineContributionProtocol({
         finalizePublication: {
             required: false, input: protocolInput(defineProtocolObject({ account, container }, closed)), resultSchema: result, action: write,
         },
+        lookupOutcome: {
+            required: false, input: protocolInput(defineProtocolObject({ account, container }, closed)),
+            resultSchema: defineProtocolUnion([
+                defineProtocolObject({ status: defineProtocolLiteral('published'), post }, closed),
+                defineProtocolObject({ status: defineProtocolLiteral('not_published') }, closed),
+                defineProtocolObject({ status: defineProtocolLiteral('outcome_unknown') }, closed),
+            ]), action: read,
+        },
         listReplies: {
             required: false, input: protocolInput(defineProtocolObject({ account, postId: text, cursor: text.optional() }, closed)),
             resultSchema: replyPage, action: read,

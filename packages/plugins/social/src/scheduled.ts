@@ -11,12 +11,12 @@ import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
     campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, recordedPosts,
-    recordPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim, providerOperand, selection, sha256, text, timestamp,
+    recordPublication, retainedScheduledPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim, providerOperand, selection, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
-import { publishThread, validateParts } from './providers.js';
+import { lookupPublicationOutcome, publishThread, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
 import type { StoredPart } from './postRecords.js';
 import { nativeProvider } from './providerRegistry.js';
@@ -271,7 +271,7 @@ export type ScheduledPostStore = {
     put(value: SavedPostValue, expectedRevision: SavedPostRevision, signal: AbortSignal): Promise<{ revision: SavedPostRevision }>;
 };
 
-export type ScheduledOccurrence = { scheduledPostId: string; automationId: string; siteId: string; scheduledFor: number; occurrenceKey: string; teamId: string | null };
+export type ScheduledOccurrence = { scheduledPostId: string; automationId: string; siteId: string; scheduledFor: number; occurrenceKey: string; teamId: string | null; recoveryOnly?: true };
 
 export type ScheduledPublishExecution = {
     store: ScheduledPostStore;
@@ -306,7 +306,11 @@ async function sendSaved(
 ) {
     const row = saved.value;
     const { signal, invokedAtMs, store } = execution;
-    const progress: Record<string, JsonValue> = previous.length ? { posts: previous, failedIndex: previous.length } : {};
+    const resume = retainedScheduledPublication(row.outcome);
+    const progress: Record<string, JsonValue> = {
+        ...(previous.length ? { posts: previous, failedIndex: previous.length } : {}),
+        ...(resume ? { container: resume } : {}),
+    };
     const claimed = await store.put({ ...row, outcome: { ...scheduledPublicationClaim, ...progress } }, saved.revision, signal).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_collection_conflict') throw refusal('already_settled');
         throw error;
@@ -314,6 +318,23 @@ async function sendSaved(
     activeSends.add(row.id);
     let revision = claimed.revision;
     try {
+        if (resume) {
+            const adapter = await execution.acquireProvider(row.account, signal, row);
+            const lookup = await lookupPublicationOutcome(adapter, resume, signal);
+            if (lookup.status === 'not_published') throw refusal('verified_unsent');
+            const posts = [...previous];
+            let recovered: PublishOutcome;
+            if (lookup.status === 'outcome_unknown') {
+                recovered = { status: 'outcome_unknown', posts, failedIndex: posts.length,
+                    profileUrl: adapter.info.profileUrl, container: resume };
+            } else {
+                posts.push(lookup.post);
+                recovered = posts.length === row.parts.length ? { status: 'published', posts }
+                    : { status: 'partial', posts, failedIndex: posts.length, cause: { code: 'verified_unsent' } };
+            }
+            return await recordPublication(recovered, invokedAtMs, receipt =>
+                store.put({ ...row, outcome: receipt }, revision, signal));
+        }
         const remaining = row.parts.slice(previous.length);
         requireMediaDigest(remaining, row.contentHash ?? expectedHash);
         const draft = await execution.prepareParts(remaining, signal, occurrence);
@@ -324,7 +345,7 @@ async function sendSaved(
         }
         if (manual && row.automationId !== null && await execution.disableAutomation?.(row.automationId)) throw refusal('approval_required');
         const outcome = await publishThread(() => execution.acquireProvider(row.account, signal, row), draft, previous, {
-            key: row.id,
+            key: row.id, signal,
             async checkpoint(container, posts) {
                 const checkpoint = await store.put({ ...row, outcome: {
                     ...scheduledPublicationClaim, ...(posts.length ? { posts, failedIndex: posts.length } : {}), container,
@@ -335,7 +356,7 @@ async function sendSaved(
         return await recordPublication(outcome, invokedAtMs, receipt =>
             store.put({ ...row, outcome: receipt }, revision, signal));
     } catch (error) {
-        if (!isPluginError(error) || signal.aborted) throw error;
+        if (!isPluginError(error) || signal.aborted || (resume && error.code !== 'verified_unsent')) throw error;
         const { path } = asObject(error.details);
         const outcome = { status: 'failed', code: error.code, ...progress, ...(typeof path === 'string' ? { mediaPath: path } : {}) };
         try {
@@ -361,9 +382,10 @@ export async function executeHostedScheduledPost(
     if (row.siteId !== due.siteId) throw refusal('scheduled_occurrence_mismatch');
     if ((row.teamId ?? null) !== due.teamId) throw refusal('connected_account_not_authorized');
     if (execution.invokedAtMs < row.scheduledAt) throw refusal('not_due');
-    if (row.outcome !== null) throw refusal('already_settled');
+    const resume = retainedScheduledPublication(row.outcome);
+    if ((row.outcome !== null || due.recoveryOnly) && !resume) throw refusal('already_settled');
     if (due.scheduledFor !== row.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
-    return sendSaved(saved, execution, [], undefined, false, due);
+    return sendSaved(saved, execution, recordedPosts(asObject(row.outcome)), undefined, false, due);
 }
 
 export async function fire(request: ReturnType<typeof fireInput.parse>, context: PluginInvocationContext) {
@@ -377,10 +399,12 @@ export async function fire(request: ReturnType<typeof fireInput.parse>, context:
     if (row.siteId !== undefined) throw refusal('scheduled_automation_required');
     if (caller.automationId !== row.automationId) throw refusal('scheduled_automation_required');
     if (invokedAtMs < row.scheduledAt) throw refusal('not_due');
-    if (row.outcome !== null) throw refusal('already_settled');
+    if (row.outcome !== null && !retainedScheduledPublication(row.outcome)) {
+        throw refusal('already_settled');
+    }
     if (caller.cause.evidence.scheduledFor !== row.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
     await selectedRowAccount(row, context, request);
-    return sendSaved(saved, localExecution(context, row));
+    return sendSaved(saved, localExecution(context, row), recordedPosts(asObject(row.outcome)));
 }
 
 export async function publish(request: ReturnType<typeof publishInput.parse>, context: PluginInvocationContext) {
