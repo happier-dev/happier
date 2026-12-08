@@ -468,9 +468,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     const platforms = props.platformAvailable === true && props.platforms ? props.platforms : ownPlatforms;
     const platformTargets = platforms.state.status === 'ready' ? platforms.state.targets : NO_PLATFORM_TARGETS;
-    // A door's place wins; then, stepped, the place this person last deployed an app to from this device (Where's
-    // "Last used", lab dt10/dt12) while it is still offered; then the Machine.
-    const [pickedTargetKey, setTargetKey] = React.useState<string | null>(props.initialTargetKey ?? null);
+    // In Where, an explicit place or Machine takes precedence over the device's last-used place.
+    const [pickedTargetKey, setTargetKey] = React.useState<string | null>(
+      props.initialTargetKey ?? (stepped && props.initialMachineId ? OWN_SERVER_TARGET : null),
+    );
     const lastUsedTargetKey = useDeployTargetLastUsed(stepped ? props.lifetime?.scope ?? null : null);
     const lastUsedOffered = lastUsedTargetKey !== null && (lastUsedTargetKey === OWN_SERVER_TARGET
       || platformTargets.some((target) => target.key === lastUsedTargetKey)) ? lastUsedTargetKey : null;

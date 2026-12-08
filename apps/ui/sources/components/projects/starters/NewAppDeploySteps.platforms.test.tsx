@@ -40,6 +40,8 @@ const { captureLazyActionAccountContext } =
 const { publishMachineInventoryForTest } =
   await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { readDeployTargetLastUsed, rememberDeployTargetLastUsed } =
+  await import('@/sync/domains/state/deployTargetUiState');
 const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } =
   await import('@/components/projects/deployments/deploymentPlatformTargetPlugin.testFixture');
 const { installPortableAccountPluginReleaseForTest } =
@@ -179,7 +181,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
     }
   });
 
-  it('a platform card carries its declared plan facts, and the Machine stays in the Machine card when a platform is chosen (journey-deploy where)', async () => {
+  it('keeps the explicit Machine over the last-used platform and shows plan facts when that platform is chosen', async () => {
     const serverId = await homes.addHome({ name: 'Deploy plans', serverUrl: 'https://deploy-steps-plans.test', accountId: 'alice',
       serverIdentityId: `srv_${'p'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -199,15 +201,20 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const lastUsed = `${pluginId}/alpha`;
+      rememberDeployTargetLastUsed(account.accountLifetime.scope, lastUsed);
+      expect(readDeployTargetLastUsed(account.accountLifetime.scope)).toBe(lastUsed);
       let latestFrame: import('@/components/projects/deployments/DeploymentEnvironmentDraft').DeploymentDraftFrame | null = null;
       const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
-        machineId={null} phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);
-      const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
+        machineId="runtime" phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);
+      const alpha = `project-deployments.draft.target:${lastUsed}`;
       const hasMachineField = (testID: string) => (screen.findHostByTestId(testID)
         ?.findAll(child => child.props?.testID === 'project-deployments.draft.machine').length ?? 0) > 0;
       // The row says what the place is; its plans are one Compare plans away, for every place at once (dt12 / deploy-flow-final-1203).
       await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha), 'the platform row shows').not.toBeNull());
+      expect(screen.findHostByTestId(alpha)?.props.accessibilityState?.checked, 'the remembered platform yields to the explicit Machine').toBe(false);
+      expect(screen.findHostByTestId('project-deployments.draft.target:own-server')?.props.accessibilityState?.checked).toBe(true);
       expect(screen.findHostByTestId(alpha)?.props.accessibilityHint, 'the row carries the declared description').toContain('Hosting for web apps');
       expect(screen.findHostByTestId('project-deployments.draft.comparePlans')).not.toBeNull();
       const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
