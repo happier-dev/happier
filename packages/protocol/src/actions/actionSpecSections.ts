@@ -1,7 +1,6 @@
 import type { ActionDiscoveryDefinitionV1 } from './actionDefinitionV1.js';
 import { forEachJsonSchemaChild, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { ACTION_IDS } from './actionIds.js';
-import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from './actionSpecs.js';
 
 const ACTION_ID_SET = new Set<string>(ACTION_IDS);
 
@@ -119,6 +118,33 @@ export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefin
   return { actionSpec, schemaSections };
 }
 
+type ActionSpecGetOutputResultV1 = Readonly<{
+  actionSpec: ActionDiscoveryDefinitionV1;
+  schemaSections?: readonly Readonly<{ path: string; description: string }>[];
+  schemaSection?: Readonly<{ path: string; schema: JsonSchemaObject }>;
+}>;
+
+type ActionSpecGetOutputParserV1 = Readonly<{
+  parse: (value: unknown) => ActionSpecGetOutputResultV1;
+}>;
+
+let actionSpecGetOutputSchemaPromise: Promise<ActionSpecGetOutputParserV1> | undefined;
+
+function loadActionSpecGetOutputSchema(): Promise<ActionSpecGetOutputParserV1> {
+  actionSpecGetOutputSchemaPromise ??= import('./actionSpecsAsync.js')
+    .then(async ({ loadActionSpecAsync }) => {
+      const spec = await loadActionSpecAsync('action.spec.get');
+      const outputSchema = spec?.surfaceBindings?.api?.outputSchema ?? spec?.outputSchema;
+      if (!outputSchema) throw new Error('missing_action_spec_get_output_schema');
+      return outputSchema as unknown as ActionSpecGetOutputParserV1;
+    })
+    .catch((error) => {
+      actionSpecGetOutputSchemaPromise = undefined;
+      throw error;
+    });
+  return actionSpecGetOutputSchemaPromise;
+}
+
 /** Restore the existing sectioned discovery format before freezing executable schemas. */
 export async function readCompleteActionSpecV1(params: Readonly<{
   actionId: string;
@@ -133,7 +159,9 @@ export async function readCompleteActionSpecV1(params: Readonly<{
     const result = await params.read({ id: params.actionId, includeOutputSchema,
       ...(schemaPath !== undefined ? { schemaPath } : {}) });
     params.signal?.throwIfAborted();
-    const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result);
+    const outputSchema = await loadActionSpecGetOutputSchema();
+    params.signal?.throwIfAborted();
+    const parsed = outputSchema.parse(result);
     if (parsed.actionSpec.id !== params.actionId || (schemaPath === undefined
       ? parsed.schemaSection !== undefined : parsed.schemaSection?.path !== schemaPath)) {
       throw new Error('invalid_action_schema_section');

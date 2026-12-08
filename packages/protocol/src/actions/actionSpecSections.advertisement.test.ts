@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
 import { ACTION_IDS } from './actionIds.js';
 import { projectActionSchemaForToolAdvertisement } from './actionSpecSections.js';
@@ -26,4 +26,72 @@ describe('sectioned tool advertisement', () => {
     // Catalog growth cannot add catalog ids or section bodies to the advertisement.
     expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(Buffer.byteLength(before));
   });
+
+  it('loads actionSpecSections and reads complete sectioned specs without importing monolithic actionSpecs', async () => {
+    vi.resetModules();
+    vi.doMock('./actionSpecs.js', () => {
+      throw new Error('actionSpecSections must not import monolithic actionSpecs');
+    });
+    try {
+      const {
+        projectActionSchemaForToolAdvertisement: projectTool,
+        projectActionSpecSchemaSections: projectSections,
+        readCompleteActionSpecV1: readComplete,
+      } = await import('./actionSpecSections.js');
+
+      const advertised = projectTool({
+        type: 'object',
+        properties: { shape: { $ref: '#/definitions/shape' } },
+        definitions: { shape: { type: 'object', properties: { value: { type: 'string' } } } },
+      });
+      expect(advertised.definitions).toBeUndefined();
+
+      const fullDefinition = {
+        kindVersion: 1 as const,
+        id: 'action.spec.get',
+        title: 'Get action spec',
+        description: 'Fixture discovery definition',
+        safety: 'safe' as const,
+        placements: [],
+        slash: null,
+        bindings: null,
+        examples: null,
+        inputHints: null,
+        surfaces: {
+          ui: true,
+          voice: true,
+          agent: true,
+          mcp: true,
+          cli: true,
+          rpc: false,
+          api: true,
+          plugin: false,
+        },
+        inputSchema: {
+          type: 'object',
+          properties: { filter: { $ref: '#/definitions/filter' } },
+          definitions: { filter: { type: 'object', properties: { query: { type: 'string' } } } },
+        },
+        outputSchema: {
+          type: 'object',
+          properties: { result: { $ref: '#/definitions/result' } },
+          definitions: { result: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+        },
+      };
+
+      const restored = await readComplete({
+        actionId: fullDefinition.id,
+        read: async input => projectSections(fullDefinition, input.schemaPath),
+      });
+      expect(restored).toEqual(fullDefinition);
+
+      await expect(readComplete({
+        actionId: fullDefinition.id,
+        read: async () => ({ unexpected: true }),
+      })).rejects.toThrow();
+    } finally {
+      vi.doUnmock('./actionSpecs.js');
+      vi.resetModules();
+    }
+  }, 60_000);
 });
