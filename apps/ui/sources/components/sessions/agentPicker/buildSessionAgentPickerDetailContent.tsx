@@ -85,13 +85,14 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
     const connectedAccountPurposeBindings = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
     const consumer = params.agentCatalogEntry.identity
         ?? parseQualifiedPluginContributionKey(params.agentCatalogEntry.qualifiedId);
-    const connectedServices = consumer && connectedAccountPurposeBindings
+    const defaultConnectedServices = consumer && connectedAccountPurposeBindings
         ? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(resolveAgentConnectedAccountPurposeDefaults({
             purposeBindings: connectedAccountPurposeBindings,
             consumer,
             declarations: params.agentCatalogEntry.connectedAccounts,
         }))
         : null;
+    const connectedServices = needsDefaults ? defaultConnectedServices : params.connectedServices;
     const capabilityProbeContext = resolveNewSessionModelCapabilityProbeContext({
         backendTarget: params.backendTarget,
         modelId: params.selection.modelId,
@@ -101,7 +102,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
         accountScope: params.accountScope,
         selectedProfileId: params.selectedProfileId,
         runtimeDescriptorV1: params.runtimeDescriptorV1,
-        connectedServices: 'connectedServices' in params ? params.connectedServices : connectedServices,
+        connectedServices,
     });
 
     return (
@@ -112,13 +113,14 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             capabilityServerId={params.capabilityServerId}
             cwd={params.cwd}
             capabilityProbeContext={capabilityProbeContext}
-            connectedServices={'connectedServices' in params ? params.connectedServices : connectedServices}
+            connectedServices={connectedServices}
             includeProviderConnectedAccounts={params.includeProviderConnectedAccounts}
             refreshProbe={params.refreshProbe}
             modelSummary={params.modelSummary}
             modelRoutingHint={params.agentCatalogEntry.connectedAccounts.length > 0 ? (
                 <SessionModelRoutingHint
                     entry={params.agentCatalogEntry}
+                    connectedServices={connectedServices}
                     machineId={params.selectedMachineId}
                     serverId={params.capabilityServerId}
                     accountScope={params.accountScope}

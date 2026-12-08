@@ -4944,8 +4944,11 @@ creating this safe-read file does not create calendar entries. UI and headless c
 Actions open only the explicitly selected connected accounts through the existing
 authorized retained-quota read; this does not refresh a provider or enumerate an
 Account catalog, or depend on an accounting-ready query snapshot whose quota is still
-pending. Clients already holding admitted quota facts may compose from
-those same facts. Billing navigation
+pending. Supply the scheduled fact's `eventKey` to export the exact reset or
+renewal shown. If it has changed, the Action returns `usage_calendar_fact_unavailable`.
+Requests without a key select the current admitted fact for the named account,
+event kind, and meter. Clients already holding admitted quota facts may compose
+from those same facts. Billing navigation
 uses `connectedServices.billing.open` on the client and only the destination
 admitted by the connected-account descriptor; no guessed provider URL is used.
 

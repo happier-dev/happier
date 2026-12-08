@@ -7,6 +7,7 @@ import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } 
 import { normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { resolveUsagePageAggregation } from '../../usage/resolveUsagePageAggregation.js';
 import { UsageFileResultSchema } from '../../usage/usageExport.js';
+import { projectUsageScheduledEvents } from '../../usage/usageCalendarExport.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import type { ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistorySchemasV1.js';
 import { buildProviderAccountUsageRecordId } from '../../connect/providerAccountUsagePrimitives.js';
@@ -106,6 +107,23 @@ describe('calendar export through admitted Usage Action reads', () => {
         query: async request => read(reads)(request.queries),
       }, {})).toMatchObject({ ok: false, errorCode: 'usage_calendar_fact_unavailable' });
     }
+  });
+
+  it('exports the selected reset or refuses if the admitted meter has rolled over', async () => {
+    const reset = projectUsageScheduledEvents([quota]).find(event => event.kind === 'reset')!;
+    const input = { query, selectedEvents: [{ ...selectedEvents[0], eventKey: reset.key }] };
+    const nextResetAtMs = resetAtMs + 7 * 86_400_000;
+    const changed = { ...quota, current: { ...quota.current!, meters: [{
+      ...quota.current!.meters[0]!, resetAtMs: nextResetAtMs, resetsAt: nextResetAtMs,
+    }] } };
+    const execute = (readQuota: () => Promise<ConnectedServiceQuotaGetResultV1>) =>
+      executeUsageAction('usage.calendar.export', input, {
+        query: async () => { throw new Error('Calendar selected B does not require accounting'); },
+        readQuota,
+      }, {});
+
+    await expect(execute(async () => quota)).resolves.toMatchObject({ ok: true, result: { mediaType: 'text/calendar' } });
+    await expect(execute(async () => changed)).resolves.toMatchObject({ ok: false, errorCode: 'usage_calendar_fact_unavailable' });
   });
 
   it('retires calendar bytes when the captured read is cancelled', async () => {

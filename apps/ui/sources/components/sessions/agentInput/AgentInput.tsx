@@ -174,7 +174,6 @@ import { useAgentInputDefaultMaxHeight } from './useAgentInputDefaultMaxHeight';
 import { shouldRenderPermissionChip } from './permissionChipVisibility';
 import { type AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
-import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import { SessionModelSourceBrowseHandoffContext, type SessionModelSourceBrowseHandoff } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import {
     SessionInstrumentStrip,
@@ -561,6 +560,7 @@ interface AgentInputProps {
     modelOptionsOverrideProbe?: OptionPickerProbeState & ModelCatalogNames;
     /** Optional domain-owned model list UI; AgentInput still owns the surrounding engine detail. */
     modelContentOverride?: React.ReactNode;
+    modelRoutingHint?: React.ReactNode;
     /**
      * `none` hides the agent/engine picker entirely, including sections the agent's own settings
      * would contribute. Used by an embedded presentation that offers no configuration. Default `auto`.
@@ -3056,9 +3056,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             // probe surfaces that feed the engine popover (CLI detection, models, modes/config).
             modelProbe={unifiedEnginePickerProbe}
             modelContentOverride={props.modelContentOverride}
-            modelRoutingHint={props.agentCatalogIdentity ? (
-                <SessionModelRoutingHint entry={props.agentCatalogIdentity.entry} machineId={props.agentCatalogIdentity.machineId} />
-            ) : undefined}
+            modelRoutingHint={props.modelRoutingHint}
             onSelectModel={(value) => {
                 hapticsLight();
                 props.onModelModeChange?.(value);
@@ -3094,7 +3092,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         shouldShowModelOptionDescriptions,
         props.onAcpConfigOptionChange,
         props.modelContentOverride,
-        props.agentCatalogIdentity,
+        props.modelRoutingHint,
         props.onModelModeChange,
         handleSelectModelOptionValue,
         submitCustomModel,

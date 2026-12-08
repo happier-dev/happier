@@ -3,6 +3,7 @@ import * as React from 'react';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t, type TranslationKey } from '@/text';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -685,7 +686,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         } finally { account.dispose(); restoreExecutor(); transport.mockRestore(); await connection.dispose(); }
     });
 
-    it('reads a shared routing-hint pool once per Account and clears the previous Account selection', async () => {
+    it('reads the selected routing-hint pool instead of the Account default, and clears it on a profile or Account switch', async () => {
         const restoreExecutor = await installRealActionExecutorModuleLoader();
         const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
         const { resolveAgentCatalogProjection } = await import('@/agents/backendCatalog/agentCatalogProjection');
@@ -694,11 +695,18 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const declaration = catalogEntry.connectedAccounts[0];
         if (!identity || !declaration) throw new Error('Expected the bundled Agent purpose');
         const { service } = declaration;
-        const group = { service, groupId: 'identical-pool' };
+        const group = { service, groupId: 'selected-pool' };
+        const serviceKey = buildQualifiedPluginContributionKey(service);
         const entry = { ...catalogEntry, connectedAccounts: [declaration, { ...declaration, purpose: 'another-pool-purpose' }] };
         const record = { key: 'purposes', value: { v: 1, bindings: entry.connectedAccounts.map(({ purpose }) => ({
-            purpose: { consumer: identity, purpose }, target: { kind: 'group' as const, ...group },
+            purpose: { consumer: identity, purpose }, target: { kind: 'group' as const, service, groupId: 'default-pool' },
         })) } } as const;
+        const poolBindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            [serviceKey]: { source: 'connected', selection: 'group', groupId: group.groupId },
+        } };
+        const profileBindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            [serviceKey]: { source: 'connected', selection: 'profile', profileId: 'ready-account' },
+        } };
         const accountA = createDeferred<unknown>();
         const accountB = createDeferred<unknown>();
         poolSelectionRpc.mockReset().mockReturnValueOnce(accountA.promise).mockReturnValueOnce(accountB.promise);
@@ -733,9 +741,15 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const transport = observePickerRpc();
         try {
             install(first.home.id, 'account-a');
-            const picker = await renderScreen(<InjectedAuthProvider credentials={first.credentials}><SessionModelRoutingHint entry={entry} machineId="machine-1" /></InjectedAuthProvider>);
+            const body = (connectedServices: ConnectedServiceBindingsV2) => (
+                <InjectedAuthProvider credentials={first.credentials}>
+                    <SessionModelRoutingHint entry={entry} machineId="machine-1" connectedServices={connectedServices} />
+                </InjectedAuthProvider>
+            );
+            const picker = await renderScreen(body(poolBindings));
             try {
                 await vi.waitFor(() => expect(poolSelectionRpc, picker.getTextContent()).toHaveBeenCalledTimes(1));
+                expect(poolSelectionRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ group }) }));
                 await act(async () => { accountA.resolve(selection(18)); });
                 await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '18%' })));
                 let next: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -749,6 +763,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                     await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(2));
                     await act(async () => { accountB.resolve(selection(72)); });
                     await vi.waitFor(() => expect(picker.getTextContent()).toContain(t('usage.board.plans.cellLeft', { percent: '72%' })));
+                    await picker.update(body(profileBindings));
+                    expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '72%' }));
+                    expect(poolSelectionRpc).toHaveBeenCalledTimes(2);
                 } finally { await next?.dispose(); }
             } finally { await picker.unmount(); }
         } finally { transport.mockRestore(); await first.dispose(); restoreExecutor(); }

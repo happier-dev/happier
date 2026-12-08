@@ -127,8 +127,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const selectedEvents = projection.events.flatMap<UsageCalendarExportInput['selectedEvents'][number]>(event => {
     const account = projection.accounts.find(account => account.key === event.accountKey)?.source?.ref;
     if (!account) return [];
-    if (event.kind === 'renews') return [{ account, kind: 'renewal' as const }];
-    if (event.kind === 'reset' && event.window) return [{ account, kind: 'reset' as const, meterId: event.window.meterId }];
+    if (event.kind === 'renews') return [{ account, kind: 'renewal', eventKey: event.key }];
+    if (event.kind === 'reset' && event.window) return [{ account, kind: 'reset', meterId: event.window.meterId, eventKey: event.key }];
     return [];
   });
   const walletRows = () => withCredits.map((account) => {

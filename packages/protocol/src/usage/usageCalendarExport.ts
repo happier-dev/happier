@@ -12,8 +12,10 @@ import type { ConnectedServiceQuotaMeterV1 } from '../connect/connectedServiceSc
 export const UsageCalendarExportInputSchema = lazyZodSchema(() => z.strictObject({
   query: UsageQuerySchema,
   selectedEvents: z.array(z.discriminatedUnion('kind', [
-    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), kind: z.literal('reset'), meterId: z.string().check(z.minLength(1)) }),
-    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), kind: z.literal('renewal') }),
+    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), kind: z.literal('reset'),
+      meterId: z.string().check(z.minLength(1)), eventKey: z.optional(z.string().check(z.minLength(1))) }),
+    z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), kind: z.literal('renewal'),
+      eventKey: z.optional(z.string().check(z.minLength(1))) }),
   ])).check(z.minLength(1)),
 }));
 export type UsageCalendarExportInput = z.infer<typeof UsageCalendarExportInputSchema>;
@@ -74,7 +76,8 @@ export function buildUsageCalendarFileResult(input: UsageCalendarExportInput, re
   const selected = new Map<string, UsageScheduledEvent>();
   for (const selection of request.selectedEvents) {
     const matches = facts.filter(fact => accountKey(fact.account) === accountKey(selection.account) && fact.kind === selection.kind &&
-      (selection.kind !== 'reset' || fact.meterId === selection.meterId));
+      (selection.kind !== 'reset' || fact.meterId === selection.meterId) &&
+      (selection.eventKey === undefined || fact.key === selection.eventKey));
     if (matches.length !== 1) return null;
     selected.set(matches[0]!.key, matches[0]!);
   }

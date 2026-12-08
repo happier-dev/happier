@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -10,7 +11,6 @@ import { readUsageWidgetSelection } from '@/components/settings/usage/usageWidge
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import {
   type ConnectedServiceQuotaAccountPresentation,
   type ConnectedServiceQuotaSummary,
@@ -38,12 +38,13 @@ import {
 const EMPTY_SELECTIONS: ReadonlyMap<string, SessionModelRoutingHintSelection> = new Map();
 
 /**
- * Shows the account selected by the daemon and the preference order for the selected Agent's pools.
+ * Shows the daemon's selected account and preference order for the picker's admitted pools.
  * Mounted only while the picker is open; off means no read at all.
  */
 export function SessionModelRoutingHint(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
+    connectedServices: ConnectedServiceBindingsV2 | null | undefined;
     machineId: string | null;
     serverId?: string;
     accountScope?: ServerAccountScope | null;
@@ -61,27 +62,23 @@ export function SessionModelRoutingHint(
 function RoutingHintSelection(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
+    connectedServices: ConnectedServiceBindingsV2 | null | undefined;
     machineId: string | null;
     testID?: string;
     onHide: () => void;
   }>,
 ) {
-  const { catalog } = useConnectedAccountPurposeDefaults();
-  const { entry } = props;
+  const declarations = props.entry.connectedAccounts;
+  const bindings = props.connectedServices?.bindingsByServiceId;
   const targets = React.useMemo(
     (): readonly SessionModelRoutingHintTarget[] =>
-      entry.identity && catalog.value
-        ? resolveAgentConnectedAccountPurposeDefaults({
-            purposeBindings: catalog.value,
-            consumer: entry.identity,
-            declarations: entry.connectedAccounts,
-          }).flatMap((value) => (value.target ? [value.target] : []))
-        : [],
-    [
-      catalog.value,
-      entry.connectedAccounts,
-      entry.identity,
-    ],
+      bindings ? declarations.flatMap<SessionModelRoutingHintTarget>(({ service }) => {
+        const binding = bindings[buildQualifiedPluginContributionKey(service)];
+        return binding?.source === 'connected' && binding.selection === 'group'
+          ? [{ kind: 'group', service, groupId: binding.groupId }]
+          : [];
+      }) : [],
+    [bindings, declarations],
   );
   const pools = React.useMemo(() => collectSessionModelRoutingHintPools(targets), [targets]);
   const poolsKey = React.useMemo(() => JSON.stringify([...pools.keys()].sort()), [pools]);

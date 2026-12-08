@@ -49,10 +49,12 @@ export type UsageActionInputById = {
         selectedEvents: ({
             account: ActionDtoShape_8d1c121da3206070;
             kind: 'renewal';
+            eventKey?: string | undefined;
         } | {
             account: ActionDtoShape_8d1c121da3206070;
             kind: 'reset';
             meterId: string;
+            eventKey?: string | undefined;
         })[];
     };
     readonly "usage.recap.export": ActionDtoShape_39b26fe1532ff88d & {

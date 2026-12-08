@@ -1018,10 +1018,14 @@ Partial history does not establish your complete past usage or how a different
 plan would have behaved. When every eligible pool member is blocked by exhausted
 quota and the selector knows when it can retry, Plans shows the next known retry.
 
+The reset planner exports the selected reset or renewal as an `.ics` file. If
+the schedule changes before export, select the updated event and try again.
+
 ### Routing hints in the model picker
 
-The model picker can show **Uses first** for the selected Agent's pools, including
-the account in use, the order that follows and why an active account is kept.
+The model picker can show **Uses first** for the connected pools chosen for the
+selected Agent and model, including the account in use, the order that follows,
+and why an active account is kept.
 This reads the existing account selector's decision. Opening or hiding the hint
 does not switch accounts, and it does not rank unrelated Agents' allowances.
 Choose **Hide** in the hint, or change **Routing hints in the model picker** in

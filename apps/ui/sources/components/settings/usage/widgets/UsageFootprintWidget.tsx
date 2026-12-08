@@ -8,6 +8,7 @@ import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredToke
 import { getPreferredLanguage, t } from '@/text';
 import {
   UsageBodyInsufficient,
+  UsageBodyNoUsage,
   UsageCoverageLine,
   useUsagePluginTheme,
   type UsageBodyProps,
@@ -25,6 +26,9 @@ export function UsageFootprintWidget(props: UsageBodyProps) {
   const footprint = props.slice.howYouWork?.footprint ?? null;
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
+  if (!footprint && !props.slice.accounting) {
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
+  }
   if (!footprint) {
     return (
       <UsageBodyInsufficient

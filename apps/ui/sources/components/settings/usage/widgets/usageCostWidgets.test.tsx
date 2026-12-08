@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChartDatum, CompositionStrip, HappierDataMetric, HappierDataRows, HappierProvenanceChip, HappierDataTable, RankedRows, StackedSeriesChart, UsageAgentRiver, UsageConstellation } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui/components';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { resolveUsageComparisonQuery, resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { resolveUsageComparisonQuery, resolveUsagePageAggregation, type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectUsagePageCost, resolveUsageCostForSelection} from '@happier-dev/protocol/usage/usageCostFacts';
 import { repriceUsageAnalyticsResponse} from '@happier-dev/protocol/usage/usageCost';
 import { type UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -547,15 +547,12 @@ describe('one selected money basis across Usage bodies', () => {
     await screen.pressByTestIdAsync('river.riverChart-values-toggle');
     const marks = () => [...new Set(chart().findAll(node => node.props.fillOpacity === 0.9 && typeof node.props.d === 'string')
       .map(node => node.props.d))];
-    const shares = () => [...new Set(chart().findAll(node => typeof node.props.testID === 'string'
-      && node.props.testID.startsWith('river.riverChart.week.') && node.props.datum)
-      .map(node => node.props.datum.value))].sort();
     const exactValues = () => screen.findByType(HappierDataTable).props.rows;
     const drawn = marks();
     const measured = exactValues();
     expect(drawn).toHaveLength(2);
-    expect(shares()).toEqual(['0%', '100%']);
     expect(measured).toHaveLength(2);
+    for (const row of measured) expect(row.slice(-2).sort()).toEqual(['0%', '100%']);
     expect(chart().props.model.coverage).toBeUndefined();
 
     const updates = [
@@ -565,7 +562,6 @@ describe('one selected money basis across Usage bodies', () => {
     for (const { notice, ...snapshot } of updates) {
       await screen.update(body([{ query, ...snapshot, value: accounting }]));
       expect.soft(marks()).toEqual(drawn);
-      expect.soft(shares()).toEqual(['0%', '100%']);
       expect.soft(exactValues()).toEqual(measured);
       expect.soft(chart().props.model.coverage).toBeUndefined();
       expect.soft(screen.getTextContent()).toContain(notice);
@@ -700,6 +696,24 @@ describe('one selected money basis across Usage bodies', () => {
     const screen = await renderScreen(<UsageCostFactsWidget {...props} id="usage_cost_facts" testID="facts" />);
     const reported = screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.basis.detail');
     expect(reported?.props.datum.subtitle).toContain('4,186,010');
+  });
+  it('distinguishes an unread Footprint from an observed accounting result', async () => {
+    const props = mountedCosts();
+    const body = (snapshot: UsageAccountingSourceSnapshot) => {
+      const slice = resolveUsagePageAggregation({ queries: [props.query], accounting: [snapshot] },
+        bundledUsageModelPriceCatalog).results[0]!;
+      return <UsageFootprintWidget {...props} slice={slice} id="usage_footprint" testID="footprint" />;
+    };
+    const screen = await renderScreen(body({ query: props.query, status: 'pending' }));
+    expect.soft(screen.findByTestId('footprint.loading')).toBeTruthy();
+    expect.soft(screen.findByTestId('footprint.empty')).toBeFalsy();
+
+    await screen.update(body({ query: props.query, status: 'error', errorCode: 'usage_query_failed' }));
+    expect.soft(screen.findByTestId('footprint.unavailable')).toBeTruthy();
+    expect.soft(screen.getTextContent()).toContain(t('common.retry'));
+
+    await screen.update(body({ query: props.query, status: 'available', value: props.slice.accounting! }));
+    expect(screen.getTextContent()).toContain(formatTokenCount(20));
   });
   it('keeps the private footprint as an accounted-token proxy with no fabricated estimate', async () => {
     const props = mountedCosts(false, 2093005);

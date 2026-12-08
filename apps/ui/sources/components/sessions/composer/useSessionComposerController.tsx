@@ -339,6 +339,7 @@ import { presentSessionProviderBinding } from "@/providers/session/presentation"
 import { useProviderModelProjection } from "@/providers/hooks/useProviderModelProjection";
 import { useConfirmExperimentalProviderModel } from "@/providers/hooks/useConfirmExperimentalProviderModel";
 import { ExistingSessionModelPicker } from "@/components/sessions/modelPicker/ExistingSessionModelPicker";
+import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { SessionModelNativeSourceLabelContext } from "@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff";
 import { hiddenModelVisibilityKeys, type SessionModelProjectionGroup } from "@/components/sessions/modelPicker/buildSessionModelPickerSections";
@@ -4428,9 +4429,11 @@ export function useSessionComposerController({
         if (!await publishModelSelection(ref, modelOptionsContext)) return false;
         return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
     }, [publishAcpConfigOptionOverride, publishModelSelection]);
+    const boundConnectedServices = React.useMemo(() => agentId
+        ? readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId })
+        : null, [agentId, ownerMetadata]);
     const existingSessionModelPicker = React.useMemo(() => {
         if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
-        const boundConnectedServices = readSessionConnectedServiceBindings({ metadata: ownerMetadata, agentId });
         const includeProviderConnectedAccounts = providersFeatureEnabled && !embedded?.allowedModels && boundConnectedServices !== null;
         return <SessionModelDiscoveryDetail
             agentId={agentId}
@@ -4558,6 +4561,7 @@ export function useSessionComposerController({
         />;
     }, [
         agentId,
+        boundConnectedServices,
         declarationContext,
         resolveSessionModelDiscoveryContext,
         confirmExperimentalProviderModel,
@@ -6645,6 +6649,10 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
         current: agentCatalogCurrent,
     } : undefined, [currentSessionAgentCatalogEntry, agentCatalogMachineId, sessionRouteServerId, agentCatalogCurrent]);
+    const modelRoutingHint = React.useMemo(() => currentSessionAgentCatalogEntry && boundConnectedServices
+        ? <SessionModelRoutingHint entry={currentSessionAgentCatalogEntry} connectedServices={boundConnectedServices}
+            machineId={agentCatalogMachineId} serverId={sessionRouteServerId ?? undefined} accountScope={sessionAccountScope} />
+        : undefined, [currentSessionAgentCatalogEntry, boundConnectedServices, agentCatalogMachineId, sessionRouteServerId, sessionAccountScope]);
     const hasComposerInput = shouldShowInput && draftsAdmitted;
     const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
         && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (
@@ -6986,6 +6994,7 @@ export function useSessionComposerController({
                     sessionActionDefaultBackendEntryTitle: sessionActionDefaultBackendEntry?.title ?? null,
                 }) || undefined : undefined}
                 agentCatalogIdentity={agentCatalogIdentity}
+                modelRoutingHint={modelRoutingHint}
                 armedContinuationTarget={armedContinuationTarget}
                 sendMenuModes={canChooseComposerSendActions ? composerSendActions.modes : undefined}
                 alternateSendMode={composerSendActions.alternateMode}
