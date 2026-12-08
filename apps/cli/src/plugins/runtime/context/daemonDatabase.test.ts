@@ -111,6 +111,55 @@ function observedRowsResponseCount(): number {
 const sequentialWorkerTestTimeoutMs = 120_000;
 
 describe('plugin daemon database owner', () => {
+    it('registers cold databases without workers and preserves the first-use storage error', async () => {
+        const home = await makeHappyHome();
+        const paths = resolvePluginStorePaths({ happyHomeDir: home });
+        const limits = { maximumDatabaseBytes: 1_048_576, maximumInputBytes: 16_384,
+            maximumResultBytes: 16_384, maximumResultRows: 100,
+            maximumAffectedRows: 1_000, maximumElapsedMs: 5_000 } as const;
+        const openHost = () => createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: {
+            protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits,
+        } });
+        let host = openHost();
+        const definition = { migrations: [{ version: 1, id: 'events', up: async (tx: DaemonDatabaseMigrationTransaction) => {
+            await tx.execute('CREATE TABLE events (value INTEGER)');
+        } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => {
+            await tx.query('SELECT value FROM events');
+        } } };
+        const input = { pluginId: 'acme.capture', occurrenceId: 'cold', signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true, deferStorageOpen: true,
+            declarations: ['healthy', 'damaged'].map(id => ({ id, migrations: [{ version: 1, id: 'events' }], incumbentQueryFixtureId: 'events' })),
+            runtime: { healthy: definition, damaged: definition } };
+        try {
+            const before = observedWorkers.started;
+            await host.prepare(input);
+            expect(observedWorkers.started - before).toBe(0);
+            expect(host.readCapability(input.pluginId)).toMatchObject({ status: 'available' });
+            const directory = join(paths.storageDir, input.pluginId, 'databases');
+            await mkdir(directory, { recursive: true });
+            await writeFile(join(directory, 'damaged.sqlite'), 'invalid sqlite bytes');
+            const service = host.bind(input);
+            await expect(service.database('damaged', definition)).rejects.toMatchObject({
+                code: 'daemon_database_unavailable', message: expect.stringContaining('ERR_SQLITE_ERROR'),
+            });
+            const database = await service.database('healthy', definition);
+            expect(await database.query('SELECT value FROM events')).toEqual([]);
+            expect(observedWorkers.started - before).toBeGreaterThan(0);
+            await host.close();
+            host = openHost();
+            const beforeReplacement = observedWorkers.started;
+            await host.prepare(input);
+            await host.quiesce([input.pluginId]);
+            expect(host.readPreparedContracts(input.pluginId)).toContainEqual({
+                id: 'healthy', incumbentQueryFixtureId: 'events', incumbentQueryFixture: definition.incumbentQueryFixture,
+            });
+            expect(observedWorkers.started - beforeReplacement).toBe(0);
+        } finally {
+            await host.close();
+            await rm(home, { recursive: true, force: true });
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
     it('reserves percentage disk headroom and enforces growth at the byte budget', async () => {
         const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
@@ -258,10 +307,11 @@ describe('plugin daemon database owner', () => {
             maximumResultBytes: 16_384, maximumResultRows: 100,
             maximumAffectedRows: 1_000, maximumElapsedMs: 5_000,
         } as const;
-        const host = createStablePluginDaemonDatabaseHost({
+        const openHost = () => createStablePluginDaemonDatabaseHost({
             paths: resolvePluginStorePaths({ happyHomeDir }),
             daemonDatabaseLimits: { protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits },
         });
+        let host = openHost();
         const runtime = {
             main: {
                 migrations: [{ version: 1, id: 'create-observations', up: async (tx: import('@happier-dev/plugin-sdk/storage').DaemonDatabaseMigrationTransaction) => {
@@ -275,23 +325,29 @@ describe('plugin daemon database owner', () => {
         const controller = new AbortController();
         const errors: unknown[] = [];
         try {
-            await host.prepare({ pluginId: 'acme.capture', occurrenceId: '1', signal: controller.signal,
+            const input = { pluginId: 'acme.capture', occurrenceId: '1', signal: controller.signal,
                 isOccurrenceCurrent: () => true, runtime,
                 declarations: [{ id: 'main', migrations: [{ version: 1, id: 'create-observations' }],
                     incumbentQueryFixtureId: 'read-observations', retention: [{ table: 'observations', timeColumn: 'at' }] }],
-            });
-            const database = await host.bind({ pluginId: 'acme.capture', occurrenceId: '1', signal: controller.signal,
-                isOccurrenceCurrent: () => true }).database('main', runtime.main);
+            };
+            await host.prepare(input);
+            let database = await host.bind(input).database('main', runtime.main);
             // Cross the owner's 1000 affected-row boundary: one unbounded DELETE rolls back.
             await database.execute("WITH RECURSIVE batch(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM batch WHERE n < 1000) INSERT INTO observations SELECT 0, 'old' FROM batch");
             await database.execute("INSERT INTO observations VALUES (0, 'old'), (86400000, 'recent')");
             const count = async () => (await database.query('SELECT COUNT(*) AS count FROM observations'))[0]?.count;
             expect(await count()).toBe(1002);
+            await host.close();
+            host = openHost();
+            const before = observedWorkers.started;
+            await host.prepare({ ...input, deferStorageOpen: true });
+            expect(observedWorkers.started - before).toBe(0);
             const retention = createLogRetentionOwner({ happyHomeDir, currentLogPaths: () => [],
                 daemonDatabases: host, onError: error => errors.push(error) });
             expect(await retention.run(null, 86400000)).toMatchObject({ pruned: 0, nextDueAtMs: null });
-            expect(await count()).toBe(1002);
+            expect(observedWorkers.started - before).toBe(0);
             expect(await retention.run(1, 86400000)).toMatchObject({ pruned: 1001, nextDueAtMs: 172800000 });
+            database = await host.bind(input).database('main', runtime.main);
             expect(await count()).toBe(1);
             expect(await database.query('SELECT value FROM unrelated')).toEqual([{ value: 'keep' }]);
             // Recording has stopped; the host's retained database remains eligible.

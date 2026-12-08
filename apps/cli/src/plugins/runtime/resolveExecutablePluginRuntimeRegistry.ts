@@ -2317,6 +2317,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const composePluginConsumerSignal = consumerAssembly.composeSignal;
     const prepareDaemonDatabases = async (input: Readonly<{
         pluginIds: readonly string[];
+        deferStorageOpen?: boolean;
         incumbentContractsByPluginId?: ReadonlyMap<
             string,
             readonly PluginDaemonDatabasePreparedContract[]
@@ -2342,6 +2343,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 isOccurrenceCurrent: lifecycle.isCurrent,
                 declarations,
                 runtime: readDaemonDatabaseRuntimeProjection(module),
+                deferStorageOpen: input.deferStorageOpen,
                 ...(incumbentContracts
                     ? { incumbentContracts }
                     : {}),

@@ -685,24 +685,17 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             && target.manifest.contributes.daemonDatabases.length > 0
           ))
         ));
-        // A disable, uninstall, or declaration removal has no candidate
-        // declaration to select, but its incumbent can still own native SQLite
-        // handles. Read the active host's prepared contracts as the one
-        // authoritative proof that it must be quiesced before adoption.
+        // A registered cold owner can start its first open while replacement
+        // is preparing. Quiesce it even before it has a prepared fixture.
         const incumbentDaemonDatabasePluginIds = changedPluginIdList.filter((pluginId) => (
-          (activeRegistry?.readPreparedDaemonDatabaseContracts?.(pluginId)?.length ?? 0) > 0
+          activeRegistry?.readDaemonDatabaseCapability?.(pluginId).status === 'available'
+          || (activeRegistry?.readPreparedDaemonDatabaseContracts?.(pluginId)?.length ?? 0) > 0
         ));
         const daemonDatabasePluginIds = [...new Set([
           ...candidateDaemonDatabasePluginIds,
           ...incumbentDaemonDatabasePluginIds,
         ])].sort();
         if (daemonDatabasePluginIds.length > 0) {
-          const incumbentContractsByPluginId = new Map(
-            candidateDaemonDatabasePluginIds.map((pluginId) => [
-              pluginId,
-              activeRegistry?.readPreparedDaemonDatabaseContracts?.(pluginId) ?? Object.freeze([]),
-            ]),
-          );
           if (incumbentDaemonDatabasePluginIds.length > 0) {
             incumbentDatabaseQuiescence = await activeRegistry?.quiesceDaemonDatabases(
               incumbentDaemonDatabasePluginIds,
@@ -711,7 +704,10 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           if (candidateDaemonDatabasePluginIds.length > 0) {
             await registry.prepareDaemonDatabases({
               pluginIds: candidateDaemonDatabasePluginIds,
-              incumbentContractsByPluginId,
+              incumbentContractsByPluginId: new Map(candidateDaemonDatabasePluginIds.map((pluginId) => [
+                pluginId,
+                activeRegistry?.readPreparedDaemonDatabaseContracts?.(pluginId) ?? Object.freeze([]),
+              ])),
             });
           }
         }

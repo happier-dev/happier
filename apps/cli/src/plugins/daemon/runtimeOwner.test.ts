@@ -895,7 +895,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     const events: string[] = [];
     const prepareDaemonDatabases = vi.fn(async (input: Readonly<{ pluginIds: readonly string[] }>) => {
       if (input.pluginIds.includes('com.acme.bundled-indexer')) {
-        throw new PluginContextServiceError('daemon_database_ledger_invalid', 'Restore the retained plugin database migration ledger');
+        throw new PluginContextServiceError('daemon_database_declaration_mismatch', 'Database callbacks must match their declarations');
       }
       events.push(`database-prepared:${input.pluginIds.join(',')}`);
     });
@@ -942,16 +942,16 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     await owner.initialize();
 
     // Each participant is prepared on its own so a rejection cannot take its peers with it.
-    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.acme.bundled-indexer'] });
-    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.zeta.external-indexer'] });
+    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.acme.bundled-indexer'], deferStorageOpen: true });
+    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.zeta.external-indexer'], deferStorageOpen: true });
     expect(events).toEqual(['database-prepared:com.zeta.external-indexer', 'published']);
     // The rejected participant is fenced once at the canonical activation owner;
     // the healthy peer is left untouched.
     expect(fencing.fenced.map((entry) => entry.pluginId)).toEqual(['com.acme.bundled-indexer']);
     expect(fencing.fenced[0]?.failure).toMatchObject({
       code: 'plugin_activation_failed',
-      message: expect.stringContaining('Restore the retained plugin database migration ledger'),
-      details: { failureCause: { errorCode: 'daemon_database_ledger_invalid' } },
+      message: expect.stringContaining('Database callbacks must match their declarations'),
+      details: { failureCause: { errorCode: 'daemon_database_declaration_mismatch' } },
     });
     expect(fencedCreateRuntime).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();

@@ -391,6 +391,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** DATA-DAEMON-DB's one named candidate preparation step. */
     prepareDaemonDatabases(input: Readonly<{
         pluginIds: readonly string[];
+        deferStorageOpen?: boolean;
         incumbentContractsByPluginId?: ReadonlyMap<
             string,
             readonly PluginDaemonDatabasePreparedContract[]

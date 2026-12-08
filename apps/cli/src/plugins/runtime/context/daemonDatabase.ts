@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { PluginDaemonDatabaseContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
@@ -127,6 +128,14 @@ const DATABASE_FILE_SUFFIX = '.sqlite';
 
 function fail(code: string, message: string, retryable = false): never {
     throw new PluginContextServiceError(code, message, retryable);
+}
+
+function projectDatabaseOpenError(error: unknown): unknown {
+    if (isPluginError(error)) return error;
+    const code = isNonArrayRecord(error) && typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code)
+        ? ` (${error.code})`
+        : '';
+    return new PluginContextServiceError('daemon_database_unavailable', `Could not open plugin daemon database storage${code}`);
 }
 
 function requirePositiveSafeInteger(value: number, name: string): number {
@@ -1375,6 +1384,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     readGrowthAllowance?: ReadDatabaseGrowthAllowance;
     declarations: readonly PluginDaemonDatabaseContributionV1[];
     analyticsRetentionDays?: number;
+    coldDatabaseOptions?: ReadonlyMap<string, DatabaseOpenOptions>;
     onRetention?(databaseId: string, change: DaemonDatabaseRetentionChange): void;
     /** Exact adopted prior-generation fixtures, keyed by declared database id. */
     incumbentContracts?: ReadonlyMap<string, PreparedDatabaseContract>;
@@ -1656,7 +1666,10 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         const normalizedOptions = normalizeDatabaseOpenOptions(options);
         // Reused handles must match the same declared runtime contract.
         const declaration = validateRuntimeContract({ localId, declarations, options: normalizedOptions });
-        const entry = await readOrOpenEntry(localId);
+        const entry = await readOrOpenEntry(localId).catch((error: unknown) => {
+            assertOwnerUsable(options.signal);
+            throw projectDatabaseOpenError(error);
+        });
         assertOwnerUsable(options.signal);
         if (!entry.initialized) {
             const discard = async () => {
@@ -1680,7 +1693,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 return initialized;
             }, async (error: unknown) => {
                 await discard();
-                throw error;
+                throw projectDatabaseOpenError(error);
             });
         }
         const initialized = await entry.initialized;
@@ -1720,9 +1733,15 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             for (const declaration of declarations) {
                 const retentionDays = declaration.retentionClass === 'analytics' ? analyticsDays : days;
                 if (retentionDays === null || !declaration.retention?.length) continue;
-                const entry = entries.get(declaration.id);
-                if (!entry) continue;
-                await entry.initialized;
+                let entry = entries.get(declaration.id);
+                if (!entry) {
+                    const options = params.coldDatabaseOptions?.get(declaration.id);
+                    if (options && (params.retainedFileBytes?.get(pluginDatabaseFileName(declaration.id)) ?? 0) > 0) {
+                        await operation.beforeEffect?.();
+                        entry = await initializeDatabase(declaration.id, options, true);
+                    }
+                }
+                if (!entry || !await entry.initialized) continue;
                 const pass = await runDatabaseRetention({ database: publicHandle(entry), retention: declaration.retention,
                     days: retentionDays, nowMs, maximumAffectedRows: limits.maximumAffectedRows, maximumResultRows: limits.maximumResultRows, operation,
                     onRetention: change => params.onRetention?.(declaration.id, change) });
@@ -1740,7 +1759,25 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 fail('daemon_database_quiesced', 'Plugin daemon database owner is already quiesced');
             }
             ownerQuiesced = true;
-            await closeOpenEntries();
+            try {
+                await closeOpenEntries();
+                if (params.coldDatabaseOptions) {
+                    // Replacement must still prove compatibility with the prior
+                    // declaration when this process has not opened retained data.
+                    const census = await readCensus(params.signal);
+                    for (const [id, options] of params.coldDatabaseOptions) {
+                        if (preparedContracts.has(id) || !(census.get(pluginDatabaseFileName(id)) ?? 0)) continue;
+                        preparedContracts.set(id, Object.freeze({
+                            id,
+                            incumbentQueryFixtureId: options.incumbentQueryFixture.id,
+                            incumbentQueryFixture: options.incumbentQueryFixture,
+                        }));
+                    }
+                }
+            } catch (error) {
+                ownerQuiesced = false;
+                throw error;
+            }
             let resumed = false;
             return Object.freeze({
                 async resume(): Promise<void> {
@@ -1806,8 +1843,8 @@ export type PluginDaemonDatabaseCapability = Readonly<
 export type StablePluginDaemonDatabaseHost = Readonly<{
     runRetention(days: number | null, nowMs: number, operation?: DaemonDatabaseRetentionOperation): Promise<DaemonDatabaseRetentionPassResult>;
     /**
-     * Candidate bootstrap performs migration/fixture proof before it exposes
-     * any generation-owned owner through invocation storage.
+     * Registers exact callbacks and allocation. Replacement candidates also
+     * prove migrations and the incumbent fixture before adoption.
      */
     prepare(input: Readonly<{
         pluginId: string;
@@ -1816,6 +1853,7 @@ export type StablePluginDaemonDatabaseHost = Readonly<{
         isOccurrenceCurrent(): boolean;
         declarations: readonly PluginDaemonDatabaseContributionV1[];
         runtime: PluginDaemonDatabaseRuntimeProjection;
+        deferStorageOpen?: boolean;
         incumbentContracts?: readonly PluginDaemonDatabasePreparedContract[];
     }>): Promise<void>;
     /** Binds the one prepared owner to an individual invocation lifetime. */
@@ -2121,12 +2159,16 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
                 readGrowthAllowance: resolved?.readGrowthAllowance,
                 analyticsRetentionDays: params.analyticsRetentionDays,
                 declarations: normalized.map(({ declaration }) => declaration),
+                ...(input.deferStorageOpen ? { coldDatabaseOptions: new Map(normalized
+                    .map(({ declaration, options }) => [declaration.id, options])) } : {}),
                 onRetention: (databaseId, change) => input.runtime[databaseId]?.onRetention?.(change),
                 ...(incumbentContracts.size > 0 ? { incumbentContracts } : {}),
             });
             try {
-                for (const { declaration, options } of normalized) {
-                    await owner.prepareDatabase(declaration.id, options);
+                if (!input.deferStorageOpen) {
+                    for (const { declaration, options } of normalized) {
+                        await owner.prepareDatabase(declaration.id, options);
+                    }
                 }
             } catch (error) {
                 await owner.close().catch(() => undefined);

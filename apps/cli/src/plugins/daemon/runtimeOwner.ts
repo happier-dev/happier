@@ -959,7 +959,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       };
       const prepareDaemonDatabase = (registry: ResolvedExecutablePluginRuntimeRegistry, pluginId: string) =>
         isolateReadinessParticipant(registry, pluginId, 'daemonDatabases', async () => {
-          await registry.prepareDaemonDatabases({ pluginIds: [pluginId] });
+          await registry.prepareDaemonDatabases({ pluginIds: [pluginId], deferStorageOpen: true });
         });
       const beforeInitialPublish = async (registry: ResolvedExecutablePluginRuntimeRegistry, publish: () => void) => {
         const publishCurrent = () => {

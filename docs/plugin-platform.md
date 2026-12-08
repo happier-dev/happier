@@ -3672,13 +3672,14 @@ including `backgroundServices` itself and UI. Availability reports the bindings
 actually supplied; a missing binding yields a typed unavailable service. This is
 process placement for trusted plugin code, not a sandbox.
 
-In 0.3 development, the daemon prepares declared databases and releases each
-SQLite child when its preparation queue drains. A role can hold the prepared
-database binding without keeping a process or SQLite connection open. The host
-opens a child on admitted SQL work, can reuse it for already queued operations on
-that database, and closes it when the queue drains. The child enters the SQLite
-stdin protocol directly before CLI bootstrap. The database file and its prepared
-migration contract survive that close.
+In 0.3 development, daemon startup registers database declarations, callbacks,
+and allocation. The host opens SQLite for the first admitted database use or
+when the existing retention pass has retained data to prune. A storage-open
+failure reports `daemon_database_unavailable` with its cause to the caller.
+The host can reuse the SQLite child for queued operations on that database
+and closes it when the queue drains. The child enters the SQLite stdin
+protocol directly before CLI bootstrap. The database file and migration
+history survive that close.
 
 A standalone read-only `query()` reads the committed SQLite snapshot without
 reserving a write lock. An explicit `transaction()` may read and write on its
