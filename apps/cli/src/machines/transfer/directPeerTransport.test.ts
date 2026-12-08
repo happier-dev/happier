@@ -81,6 +81,29 @@ async function requestAdmittedDirectPeer(target: Readonly<{ port: number; localC
 }
 
 describe('direct peer machine transfer', () => {
+  it('requires carrier admission for routed prepared transfers after activation', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const transferId = 'routed-prepared-transfer';
+      const publication = await lifecycle.publishTransferWhenReady({ transferId, payload: Buffer.from([1, 2, 3]) });
+      const request = {
+        t: 'prepared_machine_transfer_v1',
+        httpMethod: 'POST',
+        path: buildDirectPeerOpenUrl(transferId),
+        authorizationToken: publication.transferToken,
+        recipientPublicKeyBase64: Buffer.alloc(32, 1).toString('base64'),
+      } as const;
+
+      await expect(lifecycle.requestPreparedTransfer(request)).resolves.toMatchObject({ status: 200 });
+      writerActivation.enabled = true;
+      const response = await lifecycle.requestPreparedTransfer(request);
+      expect(response.status).toBe(401);
+      expect(JSON.parse(response.body)).toMatchObject({ errorCode: 'machine_carrier_unavailable' });
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
   it.each([
     { kind: 'direct export', bindsGrant: false },
     { kind: 'grant-bound Session handoff publication', bindsGrant: true },

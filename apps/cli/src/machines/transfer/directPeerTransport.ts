@@ -1439,7 +1439,7 @@ export async function startDirectPeerTransferServer(params: Readonly<{
     activity: importSessionManager.activity,
     requestPreparedTransfer: async (input, admission) => {
       const request = PreparedTransferRpcRequestV1Schema.parse(input);
-      const envelope = bindTransferEnvelope(selectTransferEnvelopeFormat({ protectedWrite: false, preferFinite: admission !== undefined }), admission);
+      const envelope = bindTransferEnvelope(selectTransferEnvelopeFormat({ protectedWrite: true, preferFinite: admission !== undefined }), admission);
       if (envelope.format === 'unavailable') return { status: 401, body: JSON.stringify({ success: false, errorCode: envelope.errorCode }) };
       const response = await routedEnvelope.run(envelope, async () => await app.inject({
         method: request.httpMethod,
