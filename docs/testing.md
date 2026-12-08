@@ -870,6 +870,12 @@ that retry path. A writer encountering the controller disk floor keeps its
 earned arrival and waits for disk capacity outside the publication lock.
 The gate logs the available bytes and required floor before retrying.
 
+A prepared ordinary writer may publish ahead of still-preparing writers when
+all of their preparation inputs are tied to the current parent and their
+changed paths and import closures are disjoint. The gate checks overlap before
+taking the publication lock and confirms the same parent and preparation
+records under it. Older writers keep their arrivals and recheck a moved parent.
+
 For a packet with a measured slow preparation, run `commit-partial.sh` with
 `P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
 ticket after admission and exact-tree preparation. A disjoint ref advance can

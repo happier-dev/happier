@@ -639,6 +639,104 @@ for (const dependencySucceeds of [false, true]) {
 }
 
 
+for (const overlap of [false, true]) {
+  test(`a prepared packet ${overlap ? 'waits for an older transitive importer' : 'publishes while an older disjoint packet prepares'}`,
+    { skip: !hasFlock, timeout: 30_000 }, async t => {
+      const { repo, git } = await writerFixture(t);
+      const write = async (path, content, options) => {
+        await mkdir(dirname(join(repo, path)), { recursive: true });
+        await writeFile(join(repo, path), content, options);
+      };
+      const input = 'packages/plugins/design/src/manifest.mjs';
+      const leaf = 'packages/plugins/design/src/leaf.mjs';
+      await write('package.json', '{"private":true,"type":"module"}');
+      await write('apps/cli/package.json', '{"name":"fixture-cli"}');
+      await write('packages/cli-common/package.json', '{"name":"@happier-dev/cli-common"}');
+      await write('packages/cli-common/registerSourceRuntime.mjs', 'export {};');
+      await write('packages/plugins/design/package.json', '{"name":"@happier-dev/plugins-design"}');
+      await write(input, 'export const original = 0;\n');
+      await write('packages/plugins/design/src/middle.mjs', "export { leaf } from './leaf.mjs';\n");
+      await write(leaf, 'export const leaf = 0;\n');
+      await write('notes.txt', 'base\n');
+      await write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', `
+        import { access, writeFile } from 'node:fs/promises';
+        import { join } from 'node:path';
+        import { setTimeout as delay } from 'node:timers/promises';
+        if (process.env.TEST_WRITER === 'oldest') {
+          const fixture = process.env.TEST_REPO;
+          await writeFile(join(fixture, 'oldest-check-started'), '');
+          while (!await access(join(fixture, 'release')).then(() => true, () => false)) await delay(20);
+        }
+      `);
+      git('add', '.');
+      git('commit', '-qm', 'manifest fixture');
+      const base = git('rev-parse', 'HEAD');
+      const packet = async (label, path, bytes) => {
+        const env = { ...process.env, GIT_INDEX_FILE: join(repo, '.git', `${label}.index`) };
+        const privateGit = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+        privateGit('read-tree', base);
+        await write(path, bytes);
+        privateGit('add', '--', path);
+        const commit = privateGit('commit-tree', privateGit('write-tree'), '-p', base, '-m', label);
+        await write(`${label}.patch`, privateGit('diff', '--binary', '--full-index', base, commit) + '\n');
+        await write(`${label}.message`, label + '\n');
+        return commit;
+      };
+      const oldest = await packet('oldest', input,
+        "export const original = 0;\nexport { leaf as design } from './middle.mjs';\n");
+      const later = overlap ? await packet('later', leaf, 'export const leaf = 1;\n')
+        : await packet('later', 'notes.txt', 'published independently\n');
+      await write('apps/stack/bin/hstack-exec', `#!/bin/sh
+set -eu
+while [ "$1" != -- ]; do shift; done; shift
+"$@"
+: > "$TEST_REPO/$TEST_WRITER-prepared"
+`, { mode: 0o755 });
+      const ref = git('symbolic-ref', 'HEAD');
+      const start = (label, candidate, arrival) => {
+        const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
+          '--packet=' + join(repo, `${label}.patch`), '--message=' + join(repo, `${label}.message`)], {
+          cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
+            P03_CP_PREPARE_OFF_QUEUE: 'false', TEST_REPO: repo, TEST_WRITER: label },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let output = '';
+        for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+        t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+        return once(child, 'close').then(([status]) => ({ status, output }));
+      };
+      const waitFor = async (file, writer) => {
+        const until = performance.now() + 10_000;
+        while (!await access(join(repo, file)).then(() => true, () => false)) {
+          const settled = await Promise.race([writer, delay(20, null)]);
+          if (settled) assert.fail(settled.output);
+          assert.ok(performance.now() < until, `${file} should be reached`);
+        }
+      };
+      const first = start('oldest', oldest, 1);
+      let second;
+      try {
+        await waitFor('oldest-check-started', first);
+        second = start('later', later, 2);
+        await waitFor('later-prepared', second);
+        const published = await Promise.race([second, delay(1700, null, { ref: false })]);
+        if (overlap) {
+          assert.equal(published, null);
+          assert.equal(git('rev-parse', 'HEAD'), base);
+        } else {
+          assert.ok(published, 'the disjoint packet should publish before releasing the oldest check');
+          assert.equal(published.status, 0, published.output);
+          assert.equal(git('show', 'HEAD:notes.txt'), 'published independently');
+        }
+      } finally {
+        await write('release', '');
+        await Promise.all([first, second]);
+      }
+      for (const result of [await first, await second]) assert.equal(result.status, 0, result.output);
+      assert.equal(git('log', '-2', '--format=%s'), overlap ? 'later\noldest' : 'oldest\nlater');
+    });
+}
+
 for (const [overlap, offQueue, breaksImport] of [[false, false], [true, false], [false, true], [true, true], [true, false, true]]) {
   test(breaksImport ? 'a transitive export removed after preparation is refused before publication' : offQueue && !overlap ? 'an off-queue packet publishes after a disjoint advance without rerunning import closure'
     : offQueue ? 'an off-queue transitive producer change reruns closure before reuse' : overlap

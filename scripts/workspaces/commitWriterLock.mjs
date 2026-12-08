@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, watch,
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
   writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gitIn } from './commitProducerClosure.mjs';
@@ -107,7 +107,8 @@ export async function withCommitLock(options, run) {
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
   prepareOffQueue, waitForDisk, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
-  stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, headAlertMs = 5 * 60_000 }, run) {
+  stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
+  headAlertMs = 5 * 60_000 }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
   const prepare = async (action, result) => {
     result ??= await action();
@@ -203,6 +204,59 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       }
     }
     const pendingPredecessor = () => predecessors().next().value;
+    const preparingFile = entry => join(queue, entry, 'preparing');
+    const preparingIdentity = file => {
+      try {
+        const { dev, ino, ctimeNs } = statSync(file, { bigint: true });
+        return [dev, ino, ctimeNs].join(':');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      }
+    };
+    const planOnQueue = async options => {
+      if (!checkDisjoint || ticket.name === ticket.priorityName) return await plan(options);
+      const file = preparingFile(ticket.name);
+      const draft = file + '.tmp';
+      try {
+        return await plan({ ...options, reportDisjointInputs(inputs) {
+          writeFileSync(draft, JSON.stringify(inputs), { mode: 0o600 });
+          renameSync(draft, file);
+        } });
+      } finally {
+        for (const path of [file, draft]) {
+          try { rmSync(path, { force: true }); }
+          catch (error) { console.error('commit gate: could not clear preparation overlap evidence (' + error.message + ')'); }
+        }
+      }
+    };
+    const disjointPredecessors = prepared => {
+      if (!checkDisjoint || !prepared?.commit || !prepared.disjointInputs || ticket.name === ticket.priorityName) return;
+      const snapshots = new Map();
+      try {
+        if (prepared.head !== currentHead()) return;
+        for (const entry of predecessors()) {
+          if (entry.startsWith(priorityPrefix + '-')) return;
+          const file = preparingFile(entry);
+          const identity = preparingIdentity(file);
+          const inputs = identity && readRecord(file);
+          if (!inputs || !checkDisjoint(prepared.disjointInputs, inputs)) return;
+          snapshots.set(entry, identity);
+        }
+        if (snapshots.size) return snapshots;
+      } catch (error) {
+        console.error('commit gate: preparation overlap evidence unavailable (' + error.message + ')');
+      }
+    };
+    const canPublishAhead = (prepared, disjoint) => {
+      if (!disjoint || prepared.head !== currentHead()) return false;
+      try {
+        return [...predecessors()].every(entry => disjoint.get(entry) === preparingIdentity(preparingFile(entry)));
+      } catch (error) {
+        console.error('commit gate: could not confirm preparation overlap evidence (' + error.message + ')');
+        return false;
+      }
+    };
     const reportHead = (event, attempt) => onQueueHead?.({
       event, attemptedBy: label, lane, pid: process.pid, ref: scopeRef,
       ticket: attempt.name, attempt: attempt.attempt, headAt: attempt.headAt,
@@ -300,13 +354,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     let prepared = prepareOffQueue ? await prepare(prepareOffQueue, initialPreparation) : undefined;
     let yielded = false;
     for (;;) {
-      if (plan && !prepared) prepared = await prepare(() => plan({ writerPriority: ticket.name === ticket.priorityName }));
-      await waitForPredecessors();
+      if (plan && !prepared) prepared = await prepare(() => planOnQueue({ writerPriority: ticket.name === ticket.priorityName }));
+      const disjoint = disjointPredecessors(prepared);
+      if (!disjoint) await waitForPredecessors();
       beforeAdmission?.();
 
       // Keep the FIFO ticket while walking the ordinary packet's moved basis.
       // A verified repair can still advance the ref before we take flock.
-      const observedHead = !initialPreparation && refresh && prepared && currentHead();
+      const observedHead = !disjoint && !initialPreparation && refresh && prepared && currentHead();
       const observed = observedHead && observedHead !== prepared.head
         ? await refresh(prepared, observedHead, { beforeLock: true })
         : prepared;
@@ -315,7 +370,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
       lockedAt = performance.now();
-      if (!pendingPredecessor()) {
+      const ahead = pendingPredecessor();
+      const publishAhead = ahead && canPublishAhead(prepared, disjoint);
+      if (!ahead || publishAhead) {
+        if (publishAhead) console.error('commit gate: publishing prepared packet ahead of disjoint preparations');
         if (plan) console.error(`commit gate: ref lock acquisition ${Math.round(lockedAt - waitingAt)} ms`);
         const head = plan && currentHead();
         if (plan && prepared.head !== head) {
@@ -378,7 +436,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             // The ordinary head can recheck outside flock while keeping its FIFO turn.
             // A verified repair can still move ahead using its existing priority ticket.
             console.error(`commit gate: prepared ref moved; keeping the ${keepRestorationPriority ? 'restoration' : 'ordinary'} turn during recheck`);
-            prepared = await prepare(() => plan({ writerPriority: true }));
+            prepared = await prepare(() => planOnQueue({ writerPriority: true }));
             continue;
           }
           console.error('commit gate: prepared ref moved; releasing writer ticket during recheck');

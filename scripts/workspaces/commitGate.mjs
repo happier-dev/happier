@@ -58,22 +58,23 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
 }
 
 async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env,
-  observe, freshness }) {
+  observe, freshness, reportDisjointInputs }) {
   const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshness });
+    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshness, reportDisjointInputs });
   } finally {
     if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
-async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshness }) {
+async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshness, reportDisjointInputs }) {
   const notes = [];
   let checkedFreshness = freshness ?? { inputs: [] };
   let publicationGate;
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ verdict: 'refused', check, findings, notes });
-  const readView = createRevisionViewReader(repo, { trackedOnly: phase === 'commit', observe });
+  const importReads = observe ?? (reportDisjointInputs ? importObservation() : undefined);
+  const readView = createRevisionViewReader(repo, { trackedOnly: phase === 'commit', observe: importReads });
   const baselinePath = 'scripts/testing/lib/rawUiStyleBaseline.json';
   const baselineGrowth = await judge('UI style literal baseline', () => {
     if (!commitChangedPaths({ repo, base, tree }).some(entry => entry.path === baselinePath)) return [];
@@ -112,6 +113,13 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     const paths = commitChangedPaths({ repo, base, tree });
     const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
     if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
+    if (reportDisjointInputs && !paths.some(({ path }) => DEPENDENCY_INPUT.test(path) || RESOLUTION_INPUT.test(path))) {
+      // Capture the import proof before the potentially long generated-output checks.
+      if (paths.some(({ path, status }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path))) {
+        await judge('publication overlap inputs', () => observeCommitImportClosure({ paths, view: readView(tree) }));
+      }
+      if (!importReads.unstable) reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads) });
+    }
     if (freshness === undefined) {
       checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes });
       if (checkedFreshness.gate) return checkedFreshness.gate;
@@ -246,7 +254,8 @@ function composePacketAgainstHead({ git, head, packet, replayScratchRoot }) {
   return head === packet.base ? packet : composeReplayedPacket({ git, packet, head, scratchRoot: replayScratchRoot });
 }
 
-async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshness, reuse, refreshFreshness }) {
+async function checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe, freshness, reuse, refreshFreshness,
+  reportDisjointInputs }) {
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
@@ -287,7 +296,7 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     }
     return {};
   }
-  const gate = await runFastCommitGate({ ...basis, observe, freshness });
+  const gate = await runFastCommitGate({ ...basis, observe, freshness, reportDisjointInputs });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
   return gate.verdict === 'pass'
     ? { inputs: gate.inputs, publicationGate: gate.publicationGate, inheritedManifestDrift: gate.inheritedManifestDrift }
@@ -462,12 +471,21 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
 }
 
 const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
+const DISJOINT_INPUTS = 'HAPPIER_COMMIT_GATE_DISJOINT_INPUTS ';
 
 const importObservation = () => ({
   files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set(),
 });
 const serializeImportObservation = observe => Object.fromEntries(Object.entries(observe).map(([name, value]) =>
   [name, typeof value === 'boolean' ? value : [...value]]));
+
+function preparationsAreDisjoint(repo, left, right) {
+  if (left.head !== right.head) return false;
+  if (left.paths.some(({ path }) => right.paths.some(({ path: other }) =>
+    path === other || path.startsWith(other + '/') || other.startsWith(path + '/')))) return false;
+  return reuseCommitImportClosure({ repo, head: right.tree, intervening: right.paths, previous: left.imports })
+    && reuseCommitImportClosure({ repo, head: left.tree, intervening: left.paths, previous: right.imports });
+}
 
 const touchesGeneratedInputs = (path, inputs) => inputs.some(input => path === input || path.startsWith(`${input}/`));
 
@@ -537,7 +555,7 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
 }
 
 async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous, offQueue,
-  generatedOutputs = [], freshnessRepair }) {
+  generatedOutputs = [], freshnessRepair, reportDisjointInputs }) {
   const diskLow = localDiskShortage({ repo, replayScratchRoot });
   if (diskLow) return { diskLow };
   if (freshnessRepair) {
@@ -568,7 +586,7 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     try {
       const observe = offQueue ? importObservation() : undefined;
       const freshness = offQueue && !exact.generated ? reusableFreshness({ repo, head, tree: exact.tree, previous }) : undefined;
-      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness });
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness, reportDisjointInputs });
       const importClosure = observe && serializeImportObservation(observe);
       const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
       if (result.inputs && exact.generated) result.inputs = [...new Set([...generationInputs, ...result.inputs])];
@@ -579,14 +597,14 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
   }
 }
 
-async function prepareAdmittedPacket(request) {
+async function prepareAdmittedPacket(request, reportDisjointInputs) {
   const diskLow = localDiskShortage(request);
   if (diskLow) return { diskLow };
   const { repo } = request;
   const launcher = join(repo, 'apps/stack/bin/hstack-exec');
   if (process.platform === 'win32' || !existsSync(launcher)) {
     if (request.offQueue) throw new CommitGateUnavailable('preparation admission', 'Off-queue preparation requires the controller admission launcher.');
-    return await preparePacket(request);
+    return await preparePacket({ ...request, reportDisjointInputs });
   }
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(launcher, [
@@ -596,7 +614,15 @@ async function prepareAdmittedPacket(request) {
       '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
     ], { cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
       stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true });
-    let stdout = '';
+    let outcome;
+    const output = createInterface({ input: child.stdout });
+    output.on('line', line => {
+      if (line.startsWith(PREPARED_PACKET)) outcome = line;
+      if (reportDisjointInputs && line.startsWith(DISJOINT_INPUTS)) {
+        try { reportDisjointInputs(JSON.parse(line.slice(DISJOINT_INPUTS.length))); }
+        catch (error) { console.error(`commit gate: preparation overlap evidence unavailable (${error.message})`); }
+      }
+    });
     let admissionDiskShortage;
     const diagnostics = createInterface({ input: child.stderr });
     diagnostics.on('line', line => {
@@ -605,7 +631,6 @@ async function prepareAdmittedPacket(request) {
     });
     child.stderr.pipe(process.stderr, { end: false });
     let failure;
-    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     child.on('error', error => { failure = error; });
     child.stdin.on('error', error => { failure ??= error; });
     child.on('close', (nativeCode, nativeSignal) => {
@@ -613,14 +638,13 @@ async function prepareAdmittedPacket(request) {
       try {
         if (status === COMMIT_GATE_EXIT.unavailable && admissionDiskShortage) return resolve({ diskLow: admissionDiskShortage });
         if (status !== 0 || failure) throw failure ?? new Error(`admitted process exited (${signal ?? status})`);
-        const result = stdout.split('\n').find(line => line.startsWith(PREPARED_PACKET));
-        if (!result) throw new Error('admitted process returned no exact-tree result');
-        resolve(JSON.parse(result.slice(PREPARED_PACKET.length)));
+        if (!outcome) throw new Error('admitted process returned no exact-tree result');
+        resolve(JSON.parse(outcome.slice(PREPARED_PACKET.length)));
       } catch (error) {
         reject(new CommitGateUnavailable('preparation admission', error));
       }
     });
-    child.stdin.end(JSON.stringify(request));
+    child.stdin.end(JSON.stringify({ ...request, captureDisjointInputs: Boolean(reportDisjointInputs) }));
   });
 }
 
@@ -750,9 +774,18 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       proof = updated;
       return prepared;
     };
-    const plan = async ({ writerPriority, previous, offQueue } = {}) => {
+    const checkDisjoint = !priority && !dry ? (left, right) => preparationsAreDisjoint(repo, left, right) : undefined;
+    const plan = async ({ writerPriority, previous, offQueue, reportDisjointInputs } = {}) => {
       writerReload?.beforeAdmission();
-      const prepared = await prepareAdmittedPacket({ ...request, writerPriority, previous, offQueue, submitted: Date.now() });
+      let disjointInputs;
+      const capture = checkDisjoint && (inputs => {
+        disjointInputs = inputs;
+        reportDisjointInputs?.(inputs);
+      });
+      const prepared = await prepareAdmittedPacket({ ...request, writerPriority, previous, offQueue, submitted: Date.now() }, capture);
+      if (disjointInputs && disjointInputs.head === prepared.head && disjointInputs.tree === prepared.tree) {
+        prepared.disjointInputs = disjointInputs;
+      }
       if (prepared.diskLow) return prepared;
       timing.attempts++;
       for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
@@ -807,7 +840,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       return { commit, head, tree, ...(prepared.inheritedManifestDrift?.length ?
         { inheritedManifestDrift: prepared.inheritedManifestDrift } : {}) };
     };
-    return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
+    return await withCommitLock({ repo, ref, label, arrival, plan, refresh, checkDisjoint, maxSpeculativePreparations,
       prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
@@ -949,7 +982,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
     if (args.includes('--prepare-packet')) {
       const request = JSON.parse(readFileSync(0, 'utf8'));
-      const prepared = await preparePacket({ ...request, repo });
+      const reportDisjointInputs = request.captureDisjointInputs
+        ? inputs => console.log(DISJOINT_INPUTS + JSON.stringify(inputs)) : undefined;
+      const prepared = await preparePacket({ ...request, repo, reportDisjointInputs });
       console.log(PREPARED_PACKET + JSON.stringify(prepared));
     } else if (option('candidate')) {
       const patch = option('packet');
