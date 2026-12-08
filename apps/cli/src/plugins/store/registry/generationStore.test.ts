@@ -141,6 +141,7 @@ describe('immutable plugin generation store', () => {
     const approvedAuthorityManifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({
       id: 'acme.plugin',
       version: '1.0.0',
+      engines: { happier: '>=0.3.0' },
     }));
     const state: PluginInstallationStateRevision = {
       ...stateRevision(),
