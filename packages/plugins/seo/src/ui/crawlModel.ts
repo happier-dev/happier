@@ -2,39 +2,15 @@
  * Crawl and indexation view model: graph-backed findings grouped for the summary, crawlers by purpose with their
  * vendor, the read-only Search Console URL Inspection, and IndexNow receipts per host.
  */
+import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
 import type { SeoIssue } from './model.js';
 
-export type SeoFindingGroup =
-  | 'links'
-  | 'rendering'
-  | 'structuredData'
-  | 'duplicates';
+export type { SeoFindingGroup } from '../checkRegistry.js';
 export const FINDING_GROUP_TITLES: Readonly<Record<SeoFindingGroup, string>> = {
   links: 'Links and canonicals',
   rendering: 'Rendering',
   structuredData: 'Structured data',
   duplicates: 'Duplicates',
-};
-
-/** Which summary group a crawl finding belongs to. Unlisted codes stay in the Audit list only. */
-const GROUP_BY_CODE: Readonly<Record<string, SeoFindingGroup>> = {
-  http_error: 'links',
-  broken_internal_link: 'links',
-  broken_canonical: 'links',
-  redirect_chain: 'links',
-  redirect_loop: 'links',
-  orphan_page: 'links',
-  canonical_elsewhere: 'links',
-  hreflang_no_return: 'links',
-  sitemap_mismatch: 'links',
-  csr_shell: 'rendering',
-  noindex: 'rendering',
-  invalid_json_ld: 'structuredData',
-  no_static_json_ld: 'structuredData',
-  retired_schema: 'structuredData',
-  near_duplicate: 'duplicates',
-  duplicate_title: 'duplicates',
-  duplicate_meta_description: 'duplicates',
 };
 
 export type SeoFindingSummary = Readonly<{
@@ -48,7 +24,7 @@ export function findingSummary(
   return (Object.keys(FINDING_GROUP_TITLES) as SeoFindingGroup[]).map(
     (group) => ({
       group,
-      issues: issues.filter((issue) => GROUP_BY_CODE[issue.code] === group),
+      issues: issues.filter((issue) => seoCrawlGroup(issue.code) === group),
     }),
   );
 }

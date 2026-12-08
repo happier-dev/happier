@@ -1,4 +1,5 @@
 import type { Page } from './crawler.js';
+import { SEO_CHECKS, type SeoCheckCode } from './checkRegistry.js';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
@@ -14,6 +15,11 @@ export const seoFinding = defineProtocolObject({
     message: text, urls: defineProtocolArray(text),
 }, { policy: 'closed' });
 export type Finding = ReturnType<typeof seoFinding.parse>;
+
+export function seoFindingFor(code: SeoCheckCode, message: string, urls: string[]): Finding {
+    const { kind, severity } = SEO_CHECKS[code];
+    return { code, kind, severity, message, urls };
+}
 const metric = defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]);
 export const keywordMetric = defineProtocolObject({ volume: metric, difficulty: metric }, { policy: 'closed' });
 export type KeywordMetric = ReturnType<typeof keywordMetric.parse>;
@@ -39,8 +45,8 @@ export function checkCrawlGraph(input: {
 }) {
     const { pages, links, complete, sitemapComplete, root } = input;
     const findings: Finding[] = [];
-    function report(code: string, message: string, urls: string[], severity: Finding['severity'] = 'Warning') {
-        findings.push({ kind: 'review', code, message, urls, severity });
+    function report(code: SeoCheckCode, message: string, urls: string[]) {
+        findings.push(seoFindingFor(code, message, urls));
     }
     const byUrl = new Map(pages.map(page => [page.url, page]));
     const targetsWithInbound = new Set<string>();
@@ -126,7 +132,7 @@ export function checkCrawlGraph(input: {
                 url = relations.get(url);
             }
             if (url && path.has(url)) {
-                report(kind + '_loop', 'The observed ' + kind + ' targets form a loop.', [...path.keys()].slice(path.get(url)));
+                report(`${kind}_loop`, 'The observed ' + kind + ' targets form a loop.', [...path.keys()].slice(path.get(url)));
             }
             for (const visited of path.keys()) settled.add(visited);
         }
