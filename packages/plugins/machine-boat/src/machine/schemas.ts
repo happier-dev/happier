@@ -53,6 +53,7 @@ const setupMessages: Readonly<Record<string, string>> = {
   native_api_key_action_forbidden: 'This Boat API key is missing a required permission. Create a key with the permissions in the connect checklist.',
   native_api_key_sandbox_forbidden: 'This Boat API key cannot access this sandbox or its environment. Update the key scope or choose an authorized sandbox.',
   native_api_key_expired: 'This Boat API key has expired. Connect a new key.',
+  native_billing_required: 'This Boat organization needs an active Boat plan before it can create sandboxes. Start a plan in the Boat dashboard and try again.',
   native_trial_auto_stop_required: 'Boat trial accounts require a native auto-stop timer of at most two hours. Reconnect or retry with a supported Boat configuration.',
 };
 export function boatSetupMessage(code: string): string | undefined {
@@ -75,6 +76,7 @@ export function projectBoatMachineRefusalCode(error: BoatNativeError): string {
 
 const admissionRefusalCodes: readonly string[] = [
   'native_request_failed', 'native_authorization_failed', 'native_rate_limited', 'native_not_found',
+  'native_billing_required',
   'native_idempotency_mismatch', 'native_daily_limit_reached', 'native_limit_reached',
   'native_member_limit_reached', 'native_machine_class_plan_required',
   'native_trial_machine_class_not_allowed', 'native_trial_auto_stop_required',

@@ -4,7 +4,7 @@ import { MachineProvisionerCheckResultV1Schema, MachineProvisionerDestroyResultV
   MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { PLUGIN, PLUGIN_MANIFEST, ROLE_SCHEMAS } from './manifest.js';
 import { connectedAccountRuntime } from './account.js';
-import { BoatLaunchV1Schema } from './machine/schemas.js';
+import { BoatLaunchV1Schema, boatSetupMessage } from './machine/schemas.js';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 
 // Boat OpenAPI 3.1, fetched 2026-11-05: https://docs.boat.dev/openapi/boat-v1.yaml.
@@ -205,6 +205,7 @@ describe('Boat documented contract gaps', () => {
   });
 
   it.each([
+    ['billing_required', 'native_billing_required', 402],
     ['daily_limit_reached', 'native_daily_limit_reached', 429],
     ['idempotency_key_reused', 'native_idempotency_mismatch', 409],
     ['api_key_action_forbidden', 'credential_unavailable', 403],
@@ -221,6 +222,9 @@ describe('Boat documented contract gaps', () => {
       expect(result).toEqual({ kind: 'rejected', code, nativeCause: { httpStatusClass: '4xx' } });
       expect(requests.filter(request => request.method === 'POST')).toHaveLength(1);
       expect(JSON.stringify(result)).not.toContain('private vendor');
+      if (code === 'native_billing_required') {
+        expect(boatSetupMessage(code)).toMatch(/plan/i);
+      }
     } finally { await host.dispose(); }
   });
 

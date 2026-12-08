@@ -6,17 +6,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createDaytonaNativeClient } from './nativeClient.js';
 
-function vendor() {
+function vendor(options: { toolboxProxyUrl?: string } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'daytona-guest-'));
-  const calls: { path: string; method: string; body?: unknown }[] = [];
+  const calls: { origin: string; path: string; method: string; body?: unknown }[] = [];
   let present = false, state = 'started', loseCreate = false, failure = false, pendingDelete = false, execFailure = false;
+  let toolboxProxyUrl = options.toolboxProxyUrl ?? 'https://proxy.app.daytona.io/toolbox';
   const dto = () => ({ id: 'sandbox-owned', name: 'happier-managed', state,
-    organizationId: 'org-one', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
+    organizationId: 'org-one', toolboxProxyUrl,
     labels: { 'happier-managed-id': 'managed' }, autoStopInterval: 0, autoPauseInterval: 0, autoDeleteInterval: -1 });
   const request: typeof fetch = async (input, init) => {
     const url = new URL(String(input)), method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ path: url.pathname, method, body });
+    calls.push({ origin: url.origin, path: url.pathname, method, body });
     if (init?.signal?.aborted) throw init.signal.reason;
     if (failure) return Response.json({ message: 'private-vendor-secret' }, { status: 503 });
     if (url.pathname === '/api/api-keys/current') return Response.json({ name: 'test', organizationId: 'org-one', permissions: ['write:sandboxes', 'delete:sandboxes'] });
@@ -64,7 +65,7 @@ describe('Daytona HTTP leaf qualification', () => {
       if (renewal.kind !== 'renewed') throw new Error('Missing native renewal');
       expect(renewal.nativeExpiry).toBeGreaterThanOrEqual(renewedAt + 3_600_000);
       expect(renewal.renewAt).toBeLessThanOrEqual(renewedAt + 900_000 + 10_000);
-      expect(v.calls).toContainEqual({ path: '/api/sandbox/sandbox-owned/last-activity', method: 'POST', body: undefined });
+      expect(v.calls).toContainEqual({ origin: 'https://app.daytona.io', path: '/api/sandbox/sandbox-owned/last-activity', method: 'POST', body: undefined });
     } finally { v.cleanup(); }
   });
   it('preserves a typed HTTP refusal during a native read', async () => {
@@ -176,6 +177,80 @@ describe('Daytona HTTP leaf qualification', () => {
       v.setState('destroyed');
       expect(await client.cleanup(result.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
       expect(v.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+    } finally { v.cleanup(); }
+  });
+  it('accepts Daytona DESTROYED_<name>_<timestamp> rename during destroying and destroyed states while rejecting unrelated names', async () => {
+    const v = vendor({ toolboxProxyUrl: 'https://proxy.app-eu.daytona.io/toolbox' });
+    let phase: 'started' | 'destroying' | 'destroyed' | 'tampered' = 'started';
+    const baseDto = v.dto;
+    const request: typeof fetch = async (input, init) => {
+      const url = new URL(String(input)), method = init?.method ?? 'GET';
+      if (method === 'DELETE') {
+        phase = 'destroying';
+        return Response.json({ ...baseDto(), name: 'DESTROYED_happier-managed_1796653302299', state: 'destroying' });
+      }
+      if (url.pathname === '/api/sandbox/sandbox-owned' && method === 'GET') {
+        if (phase === 'destroying') return Response.json({ ...baseDto(), name: 'DESTROYED_happier-managed_1796653302299', state: 'destroying' });
+        if (phase === 'destroyed') return Response.json({ ...baseDto(), name: 'DESTROYED_happier-managed_1796653302299', state: 'destroyed' });
+        if (phase === 'tampered') return Response.json({ ...baseDto(), name: 'DESTROYED_other-sandbox_1796653302299', state: 'destroyed' });
+      }
+      return v.request(input, init);
+    };
+    try {
+      const client = createDaytonaNativeClient(request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Expected bound');
+      const resource = acquired.resource.value;
+      const deleted = await client.destroy({ resource });
+      expect(deleted.kind).toBe('accepted');
+      if (deleted.kind !== 'accepted') throw new Error('Expected accepted delete');
+      expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'unknown' });
+      expect(await client.cleanup(deleted.nativeOperationRef.value)).toMatchObject({ kind: 'unknown' });
+      phase = 'destroyed';
+      expect(await client.cleanup(deleted.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
+      expect(await client.inspect(resource)).toMatchObject({ availability: 'absent' });
+      phase = 'tampered';
+      expect(await client.inspect(resource)).toMatchObject({ availability: 'unavailable', reason: 'daytona_identity_mismatch' });
+    } finally { v.cleanup(); }
+  });
+  it('binds, inspects, executes, and destroys an EU sandbox through its regional toolboxProxyUrl', async () => {
+    const euProxy = 'https://proxy.app-eu.daytona.io/toolbox';
+    const v = vendor({ toolboxProxyUrl: euProxy });
+    try {
+      const client = createDaytonaNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      expect(acquired.kind).toBe('bound');
+      if (acquired.kind !== 'bound') throw new Error('Expected EU sandbox to bind');
+      const resource = acquired.resource.value;
+      expect(resource.toolboxProxyUrl).toBe(euProxy);
+      expect(await client.inspect(resource)).toMatchObject({ availability: 'present', power: 'running', storage: 'retained' });
+      const output = await client.exec({ resource, argv: ['sh', '-c', 'printf eu-ok'] });
+      expect(output).toMatchObject({
+        termination: { observed: { kind: 'exit', exitCode: 0 } },
+        stdoutBase64: Buffer.from('eu-ok').toString('base64'),
+      });
+      expect(v.calls.find(call => call.path.endsWith('/process/execute'))?.origin).toBe('https://proxy.app-eu.daytona.io');
+      expect(await client.destroy({ resource })).toEqual({ kind: 'confirmed' });
+    } finally { v.cleanup(); }
+  });
+  it.each([
+    'https://evil.example/toolbox',
+    'https://proxy.app.daytona.io.evil.example/toolbox',
+    'http://proxy.app-eu.daytona.io/toolbox',
+    'https://proxy.app-eu.daytona.io/other',
+    'https://proxy.app-eu.daytona.io:8443/toolbox',
+    'https://proxy.app-eu.daytona.io/toolbox?foo=bar',
+  ])('rejects untrusted toolboxProxyUrl %s during acquire, inspect, and exec', async untrustedUrl => {
+    const v = vendor({ toolboxProxyUrl: untrustedUrl });
+    try {
+      const client = createDaytonaNativeClient(v.request);
+      const acquired = await client.acquire(launch, 'managed');
+      expect(acquired.kind).toBe('pending');
+      const forged = { sandboxId: 'sandbox-owned', name: 'happier-managed', managedId: 'managed', organizationId: 'org-one', toolboxProxyUrl: untrustedUrl };
+      expect(await client.inspect(forged)).toMatchObject({ availability: 'unavailable', reason: 'daytona_toolbox_unavailable' });
+      const beforeExec = v.calls.length;
+      await expect(client.exec({ resource: forged, argv: ['true'] })).rejects.toMatchObject({ code: 'daytona_toolbox_unavailable' });
+      expect(v.calls.slice(beforeExec)).toHaveLength(0);
     } finally { v.cleanup(); }
   });
 });

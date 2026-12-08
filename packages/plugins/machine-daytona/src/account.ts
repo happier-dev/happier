@@ -3,7 +3,26 @@ import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 
 export const ACCOUNT_ID = 'daytona-account';
 export const ACCOUNT_PURPOSE = 'cloud-api';
-export const ORIGINS = ['https://app.daytona.io', 'https://proxy.app.daytona.io'] as const;
+export const TOOLBOX_PROXY_ORIGINS = [
+  'https://proxy.app.daytona.io',
+  'https://proxy.app-eu.daytona.io',
+] as const;
+export const ORIGINS = ['https://app.daytona.io', ...TOOLBOX_PROXY_ORIGINS] as const;
+
+export function isAllowedDaytonaToolboxProxyUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:'
+      && (TOOLBOX_PROXY_ORIGINS as readonly string[]).includes(parsed.origin)
+      && parsed.pathname === '/toolbox'
+      && parsed.search === ''
+      && parsed.hash === ''
+      && parsed.username === ''
+      && parsed.password === '';
+  } catch {
+    return false;
+  }
+}
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 

@@ -34,7 +34,11 @@ describe('Daytona Account token authentication', () => {
     expect(b.calls[0]).toMatchObject({ credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'cloud-api', origin: 'https://app.daytona.io', method: 'GET', headerNames: ['authorization'] } });
     expect(new Headers(b.calls[0]?.headers).has('authorization')).toBe(false);
     expect(await connectedAccountRuntime.materialize({ kind: 'httpHeaders', origin: 'https://proxy.app.daytona.io', headerNames: ['authorization'] }, b.context as unknown as ConnectedAccountReadContext)).toEqual({ kind: 'httpHeaders', headers: { authorization: 'Bearer private-token' } });
+    expect(await connectedAccountRuntime.materialize({ kind: 'httpHeaders', origin: 'https://proxy.app-eu.daytona.io', headerNames: ['authorization'] }, b.context as unknown as ConnectedAccountReadContext)).toEqual({ kind: 'httpHeaders', headers: { authorization: 'Bearer private-token' } });
+    await nativeFetch(b.context)('https://proxy.app-eu.daytona.io/toolbox/sb-1/process/execute');
+    expect(b.calls[1]).toMatchObject({ credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'cloud-api', origin: 'https://proxy.app-eu.daytona.io', method: 'GET', headerNames: ['authorization'] } });
     await expect(connectedAccountRuntime.materialize({ kind: 'httpHeaders', origin: 'https://unrelated.example', headerNames: ['authorization'] }, b.context as unknown as ConnectedAccountReadContext)).rejects.toThrow();
+    await expect(connectedAccountRuntime.materialize({ kind: 'httpHeaders', origin: 'https://proxy.app-eu.daytona.io.evil.example', headerNames: ['authorization'] }, b.context as unknown as ConnectedAccountReadContext)).rejects.toThrow();
   });
   it('redacts credential-store failures as the existing typed credential refusal', async () => {
     const b = boundary();

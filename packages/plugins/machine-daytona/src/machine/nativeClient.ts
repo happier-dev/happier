@@ -1,5 +1,6 @@
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isAllowedDaytonaToolboxProxyUrl } from '../account.js';
 import { BILLING, CONTRIBUTION, DaytonaLaunchSchema, DaytonaOperationSchema, DaytonaResourceSchema, ROLE_SCHEMAS, reference, type DaytonaLaunch, type DaytonaOperation, type DaytonaResource } from './schemas.js';
 
 // Daytona v0.226 stable docs, OpenAPI 1.0 / Toolbox v0.0.0-dev, checked 2026-11-01.
@@ -40,18 +41,25 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
     const parsed = dtoSchema.safeParse(value);
     if (!parsed.success) throw new NativeError('daytona_invalid_response');
     const native = parsed.data;
-    if (native.name !== expected.name || native.labels['happier-managed-id'] !== expected.managedId
+    const nameMatches = native.name === expected.name
+      || (expected.sandboxId !== undefined
+        && (native.state === 'destroying' || native.state === 'destroyed')
+        && /^DESTROYED_(.+)_\d+$/.exec(native.name)?.[1] === expected.name);
+    if (!nameMatches || native.labels['happier-managed-id'] !== expected.managedId
       || expected.sandboxId !== undefined && native.id !== expected.sandboxId
       || expected.organizationId !== undefined && native.organizationId !== expected.organizationId) throw new NativeError('daytona_identity_mismatch');
-    // This leaf targets the public Cloud API; token export stays at its two documented origins.
-    if (native.toolboxProxyUrl !== 'https://proxy.app.daytona.io/toolbox') throw new NativeError('daytona_toolbox_unavailable');
+    // This leaf targets the public Cloud API; token export stays at its documented regional origins.
+    if (!isAllowedDaytonaToolboxProxyUrl(native.toolboxProxyUrl)) throw new NativeError('daytona_toolbox_unavailable');
     return native;
   }
   function resource(native: Native, managedId: string): DaytonaResource {
     return { sandboxId: native.id, name: native.name, organizationId: native.organizationId, managedId, toolboxProxyUrl: native.toolboxProxyUrl };
   }
   const path = (id: string) => DAYTONA_API + '/sandbox/' + encodeURIComponent(id);
-  const toolbox = (value: DaytonaResource, endpoint: string) => value.toolboxProxyUrl + '/' + encodeURIComponent(value.sandboxId) + endpoint;
+  const toolbox = (value: DaytonaResource, endpoint: string) => {
+    if (!isAllowedDaytonaToolboxProxyUrl(value.toolboxProxyUrl)) throw new NativeError('daytona_toolbox_unavailable');
+    return value.toolboxProxyUrl + '/' + encodeURIComponent(value.sandboxId) + endpoint;
+  };
   async function read(value: DaytonaResource) { return identity(await http(path(value.sandboxId)), value); }
   async function check(): Promise<MachineProvisionerCheckResultV1> {
     try {

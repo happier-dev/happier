@@ -7,6 +7,17 @@ import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/
 it('admits the complete HTTP bootstrap recipe on a browser host', () => {
   expect(readMachineProvisionerHostAvailability({ host: 'browser', provisioner: entry.MACHINE_PROVISIONER }))
     .toEqual({ available: true, executionTarget: 'account', requiresController: false });
+  const networkGrant = entry.manifest.hostAccess?.required.find(grant => grant.id === 'native-api');
+  expect(networkGrant).toMatchObject({
+    capability: 'network',
+    scope: {
+      targets: [
+        { kind: 'fixedOrigin', origin: 'https://app.daytona.io' },
+        { kind: 'fixedOrigin', origin: 'https://proxy.app.daytona.io' },
+        { kind: 'fixedOrigin', origin: 'https://proxy.app-eu.daytona.io' },
+      ],
+    },
+  });
 });
 
 it.each(['network', 'credential'] as const)('keeps Check unavailable and static Options usable on %s failure', async failure => {
