@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, type DaemonDatabaseRow, type DaemonDatabaseService,
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
-import { configureProjectCapture, createCaptureActionProducers, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
+import { configureProjectCapture, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
@@ -116,7 +116,9 @@ describe('capture Action producer bindings', () => {
                 shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
                 { id: 'request', worktree: 'selected', kind: 'span', source: 'otlp', at: 2, traceId: 'trace', spanId: 'root', spanKind: 2, durationMs: 30, endpointMethod: 'GET', endpointRoute: '/items', outcome: 'error' },
                 { id: 'child', worktree: 'selected', kind: 'span', source: 'otlp', at: 3, traceId: 'trace', spanId: 'child', parentSpanId: 'root', spanKind: 3, durationMs: 20 },
-                { id: 'log', worktree: 'selected', kind: 'log', source: 'otlp', at: 4, traceId: 'trace', spanId: 'child' },
+                { id: 'log', worktree: 'selected', kind: 'log', source: 'otlp', at: 4, traceId: 'trace', spanId: 'child',
+                    detail: { log: { body: 'selected log' } } },
+                { id: 'other-query', worktree: 'other', kind: 'query', source: 'wire', at: 4, detail: { sql: 'other' } },
             ]);
             // This declaration test exercises the reader callback; source admission has its own host boundary.
             const plugin = definePlugin({ id: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, version: '0.0.0', displayName: 'Capture control',
@@ -126,11 +128,17 @@ describe('capture Action producer bindings', () => {
             try {
                 const status = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
                 expect(status).toEqual({ ok: true, source, coverage: { lostObservations: 0, reason: null } });
+                fixture.statements.length = 0;
                 const list = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 1 } });
                 expect(database.DatabaseCaptureQueriesListResultV1Schema.parse(list)).toMatchObject({ ok: true, items: [{ id: 'query', shape: 'select ?' }] });
                 expect(JSON.stringify(list)).not.toContain('parameters');
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1), { source, page: { limit: 1 } }))
+                    .resolves.toMatchObject({ ok: true, items: [{ id: 'log', bodyPrefix: 'selected log', bodyPrefixTruncated: false }] });
+                expect(fixture.statements.some(statement => statement.startsWith('SELECT body FROM captureDetails'))).toBe(false);
                 expect(await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'query' }))
                     .toEqual({ ok: true, source, detail: { sql: 'select ?', parameters: ['masked'] } });
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'other-query' }))
+                    .resolves.toEqual({ ok: true, source, detail: null });
                 const trace = await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), { source, traceId: 'trace', page: { limit: 2 } });
                 expect(database.DatabaseCaptureTraceGetResultV1Schema.parse(trace)).toMatchObject({ ok: true,
                     slowChildSpans: [{ id: 'child', parentSpanId: 'root', durationMs: 20 }],
@@ -165,40 +173,23 @@ describe('capture Action producer bindings', () => {
                 } });
                 expect(selected).not.toHaveProperty('nextCursor');
                 await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 0 } })).rejects.toThrow();
+                runtime.recordCoverage('selected', 'unsupported_frame');
+                runtime.recordCoverage('other', 'store_busy');
+                const statusAction = databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1);
+                await expect(host.invokeAction(statusAction, { source })).resolves.toMatchObject({
+                    coverage: { lostObservations: 1, reason: 'unsupported_frame' },
+                });
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_CLEAR_ACTION_ID_V1), { source }))
+                    .resolves.toEqual({ ok: true });
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1), { source, page: { limit: 1 } }))
+                    .resolves.toMatchObject({ ok: true, items: [] });
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1), { source, id: 'query' }))
+                    .resolves.toEqual({ ok: true, source, detail: null });
+                await expect(host.invokeAction(statusAction, { source })).resolves.toMatchObject({ coverage: { lostObservations: 0 } });
+                await expect(runtime.store.list({ worktree: 'other', kind: 'query', limit: 1 }))
+                    .resolves.toMatchObject([{ id: 'other-query' }]);
+                expect(runtime.ingest.coverage('other').lostObservations).toBe(1);
             } finally { await host.dispose(); }
-        } finally { fixture.close(); }
-    });
-
-    it('reads selected summaries before demanded detail and clears through the shared writer without clearing other partitions', async () => {
-        const fixture = createCaptureSqliteFixture();
-        try {
-            for (const migration of captureMigrations) await migration.up(fixture.db);
-            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
-            const producers = createCaptureActionProducers({ runtime });
-            await runtime.store.write([
-                { id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 3, shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
-                { id: 'request', worktree: 'selected', kind: 'span', source: 'otlp', at: 2, traceId: 'trace', spanId: 'request', spanKind: 2 },
-                { id: 'log', worktree: 'selected', kind: 'log', source: 'otlp', at: 1, detail: { log: { body: 'selected log' } } },
-                { id: 'other', worktree: 'other', kind: 'query', source: 'wire', at: 4, detail: { sql: 'other' } },
-            ]);
-            fixture.statements.length = 0;
-            expect((await producers.queriesList({ worktree: 'selected', limit: 2 })).map(row => row.id)).toEqual(['query']);
-            expect((await producers.tracesList({ worktree: 'selected', limit: 2 })).map(row => row.id)).toEqual(['request']);
-            expect(await producers.logsList({ worktree: 'selected', limit: 2 })).toEqual([expect.objectContaining({ id: 'log', bodyPrefix: 'selected log', bodyPrefixTruncated: false })]);
-            expect((await producers.traceGet({ worktree: 'selected', traceId: 'trace', pageSize: 2 })).summaries.map(row => row.id)).toEqual(['request']);
-            // J2 #3 projects redacted log prefixes in the list query, never per-row detail reads.
-            expect(fixture.statements.some(statement => statement.startsWith('SELECT body FROM captureDetails'))).toBe(false);
-            expect(await producers.queryGet({ worktree: 'selected', id: 'query' })).toEqual({ sql: 'select ?', parameters: ['masked'] });
-            expect(await producers.queryGet({ worktree: 'other', id: 'query' })).toBeNull();
-            runtime.recordCoverage('selected', 'unsupported_frame');
-            runtime.recordCoverage('other', 'store_busy');
-            expect(await producers.status({ worktree: 'selected' })).toEqual({ coverage: { lostObservations: 1, reason: 'unsupported_frame' } });
-            await producers.clear({ worktree: 'selected' });
-            expect(await producers.queriesList({ worktree: 'selected', limit: 2 })).toEqual([]);
-            expect(await producers.queryGet({ worktree: 'selected', id: 'query' })).toBeNull();
-            expect((await producers.queriesList({ worktree: 'other', limit: 2 })).map(row => row.id)).toEqual(['other']);
-            expect((await producers.status({ worktree: 'selected' })).coverage.lostObservations).toBe(0);
-            expect((await producers.status({ worktree: 'other' })).coverage.lostObservations).toBe(1);
         } finally { fixture.close(); }
     });
 

@@ -14,35 +14,6 @@ import type { createCaptureBackgroundOwner } from './background.js';
 import { readCaptureCostWindow } from './costs.js';
 import { projectCaptureEndpointFinding, projectCaptureFindings } from './analysis/findings.js';
 
-/** Internal producer bindings. Public Action schemas and target admission remain
- * with the Database catalogue/access owners; operands here have already been admitted. */
-export function createCaptureActionProducers(options: Readonly<{
-    runtime: CaptureRuntime;
-}>) {
-    const { runtime } = options;
-    const reader = createCaptureReader(runtime.store);
-    return {
-        status(input: Pick<CaptureListInput, 'worktree'>) {
-            return { coverage: runtime.ingest.coverage(input.worktree) };
-        },
-        queriesList(input: Omit<CaptureListInput, 'kind' | 'spanKind'>) {
-            return runtime.store.list({ ...input, kind: 'query' });
-        },
-        queryGet(input: Readonly<{ worktree: string; id: string }>) {
-            return reader.detail(input.worktree, input.id);
-        },
-        tracesList: reader.requests,
-        traceGet: reader.trace,
-        logsList(input: Omit<CaptureListInput, 'kind' | 'spanKind'>) {
-            return runtime.store.list({ ...input, kind: 'log' });
-        },
-        endpointsList: reader.endpoints,
-        async clear(input: Pick<CaptureListInput, 'worktree'>) {
-            await runtime.clear(input.worktree);
-        },
-    };
-}
-
 export async function configureProjectCapture(
     { project, enabled }: Readonly<{ project: CaptureProjectScope; enabled: boolean }>,
     accountStorage: PluginAccountStorageScope | undefined,
@@ -224,7 +195,7 @@ export type CaptureSourceAdmission = (input: CaptureSourceInput, context: Plugin
 /** Actions and a demanded Resource share the exact same selected-source DTO projection. */
 export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSource) {
     const machineId = selected.source.kind === 'worktree' ? selected.source.machineId : selected.collectorMachineId;
-    const readSummaryPage = async (input: import('./store/capture.js').CaptureListInput) => {
+    const readSummaryPage = async (input: CaptureListInput) => {
         const { items, nextCursor } = await selected.runtime.store.listPage(input);
         return { ok: true as const, source: selected.source, items: [...items], ...(nextCursor && { nextCursor }) };
     };
