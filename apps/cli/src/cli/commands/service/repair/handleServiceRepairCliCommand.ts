@@ -279,6 +279,10 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     plan,
     selectedReleaseChannelLabel: currentCliReleaseChannel,
   });
+  const invocationContext = parsed.asJson ? undefined : {
+    activeServerId: configuration.activeServerId,
+    happierHomeDir: configuration.happyHomeDir,
+  };
   const pluginRecoveryCommand = `${report.currentCli.invoker} daemon start --plugin-recovery`;
   if (parsed.pluginRecovery) {
     if (parsed.asJson) {
@@ -304,7 +308,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
 
     if (onMigration) printMigrationBanner({ report });
     console.log([
-      ...renderDoctorRepairReport(report, { includeInteractiveFooter: parsed.reportOnly }),
+      ...renderDoctorRepairReport(report, { includeInteractiveFooter: parsed.reportOnly, invocationContext }),
       '',
       'Plugin recovery',
       'This one-shot recovery does not modify the installed background service.',
@@ -371,13 +375,13 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
       // contexts (`curl | bash`). Include the CTA footer so users who can't
       // answer prompts know there's a follow-up command to run.
       if (onMigration) printMigrationBanner({ report });
-      console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true }).join('\n'));
+      console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true, invocationContext }).join('\n'));
       printPlannedServiceRemovals(plan);
       return;
     }
 
     if (onMigration) printMigrationBanner({ report });
-    console.log(renderDoctorRepairReport(report).join('\n'));
+    console.log(renderDoctorRepairReport(report, { invocationContext }).join('\n'));
     printPlannedServiceRemovals(plan);
     if (report.findings.length === 0 || !isInteractiveTerminal()) {
       return;
