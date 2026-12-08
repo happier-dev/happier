@@ -107,6 +107,14 @@ export function resolveGithubCliForChild(processEnv: NodeJS.ProcessEnv): Readonl
   };
 }
 
+export function readGithubCliHostname(url: string): string | null {
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
 async function readGhState(): Promise<GhState> {
   try {
     const raw = await readFile(ghStatePath(), 'utf8');

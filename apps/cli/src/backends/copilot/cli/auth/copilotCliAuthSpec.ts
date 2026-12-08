@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { getAgentAuthProbeConfig } from '@happier-dev/agents';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 
-import { resolveGithubCliForChild } from '@/capabilities/deps/gh';
+import { readGithubCliHostname, resolveGithubCliForChild } from '@/capabilities/deps/gh';
 import { createCatalogCliAuthSpec } from '@/capabilities/cliAuth/createCatalogCliAuthSpec';
 import { resolveCommonApiKeyStatus, runCliCommandBestEffort } from '@/capabilities/cliAuth/shared';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -29,7 +29,9 @@ async function readGhAuthTokenStatus(): Promise<Readonly<{
   const githubCli = resolveGithubCliForChild(process.env);
   if (!githubCli.binPath) return { ok: false, exitCode: null };
 
-  const hostname = process.env.COPILOT_GH_HOST?.trim() || process.env.GH_HOST?.trim() || 'github.com';
+  const host = process.env.COPILOT_GH_HOST?.trim() || process.env.GH_HOST?.trim() || 'github.com';
+  const hostname = readGithubCliHostname(host.includes('://') ? host : `https://${host}`);
+  if (!hostname) return { ok: false, exitCode: null };
   const result = await runCliCommandBestEffort({
     resolvedPath: githubCli.binPath,
     args: ['auth', 'token', '--hostname', hostname],

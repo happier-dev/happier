@@ -230,23 +230,23 @@ describe('copilotCliAuthSpec', () => {
         const copilotPath = await writeExecutableShim({
           dir: join(dir, 'copilot-bin'),
           fileName: 'copilot',
-          contents: '#!/bin/sh\nexec gh auth token --hostname "$COPILOT_GH_HOST"\n',
+          contents: `#!/bin/sh\nexec gh auth token --hostname ${host}\n`,
         });
 
         await expect(detectWithoutGh(dir, {
           PATH: systemBin,
           HAPPIER_COPILOT_PATH: copilotPath,
-          COPILOT_GH_HOST: host,
+          COPILOT_GH_HOST: `https://${host}`,
           GH_HOST: 'other.example.test',
         })).resolves.toMatchObject({ state: 'logged_in', method: 'oauth_cli', source: 'command' });
 
         const { buildCopilotAcpBackendOptions } = await import('@/backends/copilot/acp/backend');
         const launch = buildCopilotAcpBackendOptions({ cwd: dir });
-        const output = execFileSync(launch.command, launch.args, {
+        if (!launch.command) throw new Error('Expected the Copilot subprocess command');
+        const output = execFileSync(launch.command, launch.args ?? [], {
           env: { ...process.env, ...launch.env },
-          encoding: 'utf8',
         });
-        expect(output.trim()).toBe(`${source}-token`);
+        expect(output.toString('utf8').trim()).toBe(`${source}-token`);
       });
     },
   );
