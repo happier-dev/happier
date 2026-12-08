@@ -54,7 +54,8 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       hostedHomesMax: 0,
     });
 
-    const pro = HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find((plan) => plan.id === 'pro');
+    expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.alwaysOnPlanId).toBe('pro');
+    const pro = HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find((plan) => plan.id === HAPPIER_CLOUD_PLANS_CATALOG_V1.alwaysOnPlanId);
     expect(pro?.limits).toMatchObject({
       sessionRetentionDays: 365,
       registeredPersistentMachinesMax: 50,
@@ -93,6 +94,7 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.voice.dictationRateMultiplier).toBe(0.5);
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns).toEqual({
       extraManagedServer: { amountMinor: 400, interval: 'month', currency: 'usd', unitsPerPack: 1 },
+      extraServerMonitors: { amountMinor: 500, interval: 'month', currency: 'usd', unitsPerPack: 25 },
       voicePack: { minutes: 200, amountMinor: 1200, currency: 'usd' },
       backupVault: [
         { storageGb: 100, amountMinor: 500, interval: 'month', currency: 'usd' },
