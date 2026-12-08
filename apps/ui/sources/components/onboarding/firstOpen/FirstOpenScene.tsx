@@ -5,11 +5,12 @@ import type { GlyphRect } from '@happier-dev/brand/glyph-scene';
 import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
 import { GlyphSurface, type GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/GlyphSurface';
+import { loadingMarkInk } from '@/components/atmosphere/moments/planetMomentTimeline';
 import type { GlyphSurfaceWarmup } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { playBuild, skipStepMotion, useOpeningBuildGlyphs } from '@/components/ui/motion/stepMotion/StepMotionStage';
 
-import { createOpeningPlanet, createOpeningTimeline, openingClimbSeconds, openingSceneSeconds } from './openingTimeline';
+import { createOpeningPlanet, createOpeningTimeline, openingClimbSeconds, openingSceneSeconds, type OpeningContinuation } from './openingTimeline';
 
 const heldFrame = { kind: 'elapsed', durationS: 0, paused: true } as const;
 
@@ -25,20 +26,24 @@ export function FirstOpenScene(props: Readonly<{
     warmup?: GlyphSurfaceWarmup;
     placement?: FirstOpenPlacement;
     destinationPose?: WelcomePlanetState;
+    /** A slow boot's launch curtain mark, which the opening carries on (`takeLaunchCurtainMark`). */
+    continueFrom?: OpeningContinuation;
     onReady: (status: GlyphSurfaceReadiness) => void;
 }>) {
     const viewport = useWindowDimensions();
     const { width, height } = props.placement?.overlayFrame ?? viewport;
     const { theme } = useUnistyles();
     const appearance = theme.dark ? 'dark' : 'light';
+    const ink = loadingMarkInk(theme);
+    const { continueFrom } = props;
     const opening = useMemo(() => createOpeningTimeline({
-        width, height, theme: appearance,
+        width, height, theme: appearance, ink, continueFrom,
         windowRect: props.placement?.windowRect,
         cursor: props.placement?.cursor ? { x: props.placement.cursor[0], y: props.placement.cursor[1] } : undefined,
         // In-app, the Welcome draws the planet beneath its own text (`createOpeningPlanet`).
         planet: props.placement !== undefined,
         destinationPose: props.destinationPose,
-    }), [width, height, appearance, props.placement, props.destinationPose]);
+    }), [width, height, appearance, ink, continueFrom, props.placement, props.destinationPose]);
     const build = useOpeningBuildGlyphs();
     const { epoch, holding } = props;
     const buildStartS = build && epoch !== null ? (build.animation.epoch - epoch) / 1000 : 0;

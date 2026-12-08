@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Animated, AppState, Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
-import { useLaunchCurtainHold } from '@/boot/launchCurtain';
+import { takeLaunchCurtainMark, useLaunchCurtainHold } from '@/boot/launchCurtain';
 import type { GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import type { WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import { useStepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -11,10 +11,11 @@ import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { FirstOpenContentLayout, FirstOpenOwnsWelcomePaint, FirstOpenWelcomeEpoch, FirstOpenWelcomeModelContext } from './FirstOpenWelcomeModelContext';
 import { resolveInAppFirstFrame } from './inAppFirstFrame';
+import type { OpeningContinuation } from './openingTimeline';
 import type { FirstOpenAdmission } from './useFirstOpenBoot';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
-type Phase = 'preparing' | 'still' | 'settled' | { epoch: number; destinationPose: WelcomePlanetState };
+type Phase = 'preparing' | 'still' | 'settled' | { epoch: number; destinationPose: WelcomePlanetState; continueFrom?: OpeningContinuation };
 type OverlayHost =
     | { kind: 'overlay'; epoch: number }
     | { kind: 'settled'; outcome: 'completed' | 'fallback' | 'interrupted' };
@@ -137,7 +138,11 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             && resolveInAppFirstFrame(decision, readiness.current, stage?.isBuildReady() ?? false) === 'play') {
             const epoch = performance.now();
             activePlay.current = true;
-            setPhase({ epoch, destinationPose });
+            // The opening takes the launch curtain's mark: on a slow boot it carries that very mark on, and the curtain
+            // leaves at once instead of fading over it.
+            const curtain = takeLaunchCurtainMark();
+            const continueFrom = curtain ? { sinceS: Math.max(0, (epoch - curtain.decodeStartMs) / 1_000), origin: curtain.origin } : undefined;
+            setPhase({ epoch, destinationPose, continueFrom });
             void scene.buildFirstOpenDestination(epoch, { interactive: true }).then(outcome => {
                 if (!activePlay.current) return;
                 if (outcome !== 'settled') fadeToRest();
@@ -203,6 +208,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             {Scene && decision === 'in-app' && (phase === 'preparing' || typeof phase === 'object')
                 ? <Scene epoch={typeof phase === 'object' ? phase.epoch : null}
                     destinationPose={typeof phase === 'object' ? phase.destinationPose : undefined}
+                    continueFrom={typeof phase === 'object' ? phase.continueFrom : undefined}
                     onReady={updateReady} warmup={opening.warmup} />
                 : null}
         </View>

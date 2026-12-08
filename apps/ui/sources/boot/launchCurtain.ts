@@ -70,6 +70,8 @@ export function finishLaunchCurtain(): void {
   pendingRelease = null;
   if (typeof document !== 'undefined')
     document.documentElement.classList.remove(POSTER_CLASS);
+  mark = null;
+  handedOff = false;
   if (current() !== 'gone') publish('gone');
 }
 
@@ -123,6 +125,34 @@ export function isLaunchUsable(): boolean {
 /** Whether the first destination is usable (see `whenLaunchUsable`). */
 export function useLaunchUsable(): boolean {
   return React.useSyncExternalStore(subscribe, isLaunchUsable, isLaunchUsable);
+}
+
+/**
+ * The curtain's live Loading mark while it is on screen: when it started decoding in (on the performance clock) and
+ * where it stands in the window. The first-open opening carries this very mark on instead of decoding a second one.
+ */
+export type LaunchCurtainMark = Readonly<{ decodeStartMs: number; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
+let mark: LaunchCurtainMark | null = null;
+let handedOff = false;
+
+/** The live mark has drawn its first frame (or stopped drawing: `null`). */
+export function publishLaunchCurtainMark(next: LaunchCurtainMark | null): void {
+  mark = next;
+}
+
+/**
+ * The first-open opening takes the curtain's mark: the curtain leaves without its fade (the opening draws the same mark
+ * in the same place beneath it), and the mark it showed, if any, is returned for the opening to carry on.
+ */
+export function takeLaunchCurtainMark(): LaunchCurtainMark | null {
+  if (current() === 'gone') return null;
+  handedOff = true;
+  return mark;
+}
+
+/** Whether the opening took the curtain's mark, so the curtain leaves at once. */
+export function isLaunchCurtainHandedOff(): boolean {
+  return handedOff;
 }
 
 export function useLaunchCurtainState(): LaunchCurtainState {

@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Image, Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Image, Platform, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
-import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, loadingMarkRadius, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
 import type { GlyphMotion, GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { loadingMarkColour, loadingMarkInk } from '@/components/atmosphere/moments/planetMomentTimeline';
@@ -12,7 +12,9 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { t } from '@/text';
 
 import { hideAppSplash } from '@/boot/hideAppSplash';
-import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
+import {
+  finishLaunchCurtain, isLaunchCurtainHandedOff, publishLaunchCurtainMark, useLaunchCurtainHold, useLaunchCurtainState,
+} from '@/boot/launchCurtain';
 
 /** Above the app's own surfaces, below the step stage's frozen and painted layers. */
 const CURTAIN_Z = 999;
@@ -76,7 +78,8 @@ function CurtainLayer({ leaving }: Readonly<{ leaving: boolean }>) {
   React.useLayoutEffect(() => {
     if (!leaving) return;
     const node = layer.current as unknown as HTMLElement | null;
-    if (!node?.animate) {
+    // The first-open opening took the curtain's mark and draws it in the same place beneath: nothing to fade.
+    if (!node?.animate || isLaunchCurtainHandedOff()) {
       finishLaunchCurtain();
       return;
     }
@@ -126,7 +129,8 @@ const liveLoadingMotion: GlyphMotion = { kind: 'sequence', continues: () => true
  * The live Loading mark. Its renderer starts loading as it mounts: on the web curtain that is its grace, so the
  * decode-in fetches nothing of its own. Phones draw it over the splash's Still frame, from that frame's moment, so the
  * swap keeps the frame whenever it happens. The web curtain (`appearIn`) draws nothing through the grace after it
- * mounts, then decodes the mark in on its first frame after it.
+ * mounts, then decodes the mark in on its first frame after it. It draws across the whole window, centred, on the
+ * window's own glyph grid, so the first-open opening can carry the very same mark on (`publishLaunchCurtainMark`).
  */
 function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
   theme: 'light' | 'dark'; ink: LoadingMarkInk | undefined; leaving: boolean; appearIn: boolean;
@@ -150,6 +154,11 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
   }, []);
   const leavingRef = React.useRef(leaving);
   leavingRef.current = leaving;
+  const viewport = useWindowDimensions();
+  // The web curtain's mark stands at the window's centre on the window's grid; a phone's in its own box.
+  const box = appearIn ? { width: viewport.width, height: viewport.height } : { width: loadingMarkSize, height: loadingMarkSize };
+  const originRef = React.useRef<{ cx: number; cy: number; R: number } | undefined>(undefined);
+  originRef.current = appearIn ? { cx: box.width / 2, cy: box.height / 2, R: loadingMarkRadius } : undefined;
   const scene = React.useMemo<GlyphSurfaceProps['scene']>(() => {
     const load = createLoadingMarkScene();
     const leaveS = motionTokens.atmosphere.leaveFadeMs / 1_000;
@@ -158,11 +167,16 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
     return (seconds, readiness) => {
       if (leavingRef.current) leftAt ??= seconds;
       const tone = ink && { ink, colour: leftAt === null ? 0 : loadingMarkColour(seconds - leftAt, leaveS) };
+      const origin = originRef.current;
       // A prepared surface without live rendering shows the Still frame.
-      if (readiness === 'still') return load(0, undefined, 1, undefined, tone);
-      startedAt ??= seconds;
+      if (readiness === 'still') return load(0, origin, 1, undefined, tone);
+      if (startedAt === null) {
+        startedAt = seconds;
+        // The renderer's clock is the performance clock in seconds (the `sequence` motion's default).
+        if (appearIn && origin) publishLaunchCurtainMark({ decodeStartMs: startedAt * 1_000, origin });
+      }
       // Appearing in, the decode starts on the renderer's own clock at its first frame after the grace.
-      return appearIn ? load(seconds, undefined, 1, startedAt, tone) : load(seconds - startedAt, undefined, 1, undefined, tone);
+      return appearIn ? load(seconds, origin, 1, startedAt, tone) : load(seconds - startedAt, undefined, 1, undefined, tone);
     };
   }, [appearIn, ink]);
   const motion = graceElapsed ? liveLoadingMotion : waitingForGrace;
@@ -174,8 +188,8 @@ function LiveMark({ theme, ink, leaving, appearIn }: Readonly<{
   return <>
     {!ready && !appearIn && <StillMark theme={theme} />}
     {/* Over a Still frame the live mark shows once it has painted; appearing in, nothing is under it to keep. */}
-    {Surface && <View pointerEvents="none" style={[styles.live, { opacity: ready || appearIn ? 1 : 0 }]}>
-      <Surface testID="launch-curtain-live" theme={theme} width={loadingMarkSize} height={loadingMarkSize}
+    {Surface && <View pointerEvents="none" style={[appearIn ? styles.window : styles.live, { opacity: ready || appearIn ? 1 : 0 }]}>
+      <Surface testID="launch-curtain-live" theme={theme} width={box.width} height={box.height}
         scene={scene} motion={motion} onReady={onReady} />
     </View>}
   </>;
@@ -198,4 +212,5 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.background.canvas,
   },
   live: { width: loadingMarkSize, height: loadingMarkSize },
+  window: { ...StyleSheet.absoluteFillObject },
 }));
