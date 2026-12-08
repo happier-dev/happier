@@ -3,7 +3,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { PluginSettingsAdministrationActionOutputV1Schema, PluginSettingsAdministrationFailureDetailsV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { formatPluginSettingsAdministrationRevision, projectSafeScopedPluginSettingsValues, type ScopedPluginSettingsAdapter, type ScopedPluginSettingsRevision,
+import { formatPluginSettingsAdministrationRevision, projectDaemonSecretFailureSnapshot, projectSafeScopedPluginSettingsValues, type ScopedPluginSettingsAdapter, type ScopedPluginSettingsRevision,
     type ScopedPluginSettingsTarget, type ScopedPluginSettingsWriteInput, type ScopedPluginSettingsWriteResult,
     type ScopedPluginDaemonSecretWriteInput, type ScopedPluginDaemonSecretWriteResult } from './scopedPluginSettingsAdapter';
 
@@ -88,15 +88,13 @@ export function createScopedPluginSettingsActionAdapter(params: Readonly<{
     const daemonSecretFailure = (errorCode: string, details: unknown, input: ScopedPluginDaemonSecretWriteInput,
         lifetime: ActiveServerAccountScopeLifetime): ScopedPluginDaemonSecretWriteResult => {
         if (isActionApprovalDeclinedErrorCode(errorCode)) return { status: 'declined' };
-        if (!errorCode.endsWith('_outcome_unknown')) return { status: 'unavailable', reason: 'transport' };
-        const unresolved = { status: 'outcomeUnknown' as const };
-        if (!lifetime.isCurrent() || input.signal?.aborted) return unresolved;
+        const status = errorCode === 'plugin_secret_revision_conflict' ? 'conflict'
+            : errorCode === 'plugin_secret_outcome_unknown' ? 'outcomeUnknown' : undefined;
+        if (!status) return { status: 'unavailable', reason: 'transport' };
+        if (!lifetime.isCurrent() || input.signal?.aborted) return { status };
         const parsed = PluginSettingsAdministrationFailureDetailsV1Schema.safeParse(details);
-        if (!parsed.success || parsed.data.kind !== 'secret_snapshot' || parsed.data.custody !== 'daemon'
-            || parsed.data.localId !== input.secretId || !isSamePortableTarget(parsed.data.target, input.target)
-            || parsed.data.canonicalOrigin !== input.canonicalOrigin) return unresolved;
-        return { status: 'outcomeUnknown', snapshot: { target: input.target, pluginId: input.pluginId, secretId: input.secretId,
-            state: parsed.data.state, revision: parsed.data.revision } };
+        const snapshot = projectDaemonSecretFailureSnapshot(input, parsed.data);
+        return { status, ...(snapshot === undefined ? {} : { snapshot }) };
     };
     return Object.freeze({
         ...params.adapter,

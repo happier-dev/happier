@@ -1,5 +1,6 @@
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
 import { PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/protocol/collections/filter/pluginListFilterFieldV1';
@@ -950,6 +951,7 @@ export async function machinePluginSecretSet(
             ? { supported: true, result: parsed.data }
             : { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
     } catch (error) {
+        if (isPluginError(error) && error.code === 'plugin_secret_revision_conflict') throw error;
         if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
             return { supported: false, reason: 'not-supported' };
         }
@@ -989,6 +991,7 @@ export async function machinePluginSecretDelete(
             ? { supported: true, result: parsed.data }
             : { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
     } catch (error) {
+        if (isPluginError(error) && error.code === 'plugin_secret_revision_conflict') throw error;
         if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
             return { supported: false, reason: 'not-supported' };
         }

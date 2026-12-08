@@ -502,7 +502,7 @@ function assertExpectedSecretRevision(
         throw stableSecretError(
             'plugin_secret_revision_conflict',
             'Plugin secret revision does not match the expected revision',
-            { currentRevision: revision },
+            { currentRevision: revision, state: secret === null ? 'missing' : 'configured' },
         );
     }
     return revision;

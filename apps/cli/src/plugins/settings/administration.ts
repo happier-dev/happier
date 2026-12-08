@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
+import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema, readDaemonPluginSecretConflictDetailsV1, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { selectPluginAccountReleaseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
@@ -100,8 +100,10 @@ function failure(
   kind: PluginSettingsAdministrationActionIdV1,
   code: string,
   message: string,
+  details?: unknown,
 ): PluginSettingsAdministrationActionOutputV1 {
-  return PluginSettingsAdministrationActionOutputV1Schema.parse({ ok: false, kind, errorCode: code, error: message });
+  return PluginSettingsAdministrationActionOutputV1Schema.parse({ ok: false, kind, errorCode: code, error: message,
+    ...(details === undefined ? {} : { details }) });
 }
 
 function signalFor(signal?: AbortSignal): AbortSignal {
@@ -248,6 +250,7 @@ async function callDaemonRpc(params: Readonly<{
     if (!params.write) assertCurrent(params.signal);
     return response;
   } catch (error) {
+    if (params.write && isPluginError(error) && error.code === 'plugin_secret_revision_conflict') throw error;
     if (params.write && readMachineRpcRequestDisposition(error) === 'outcomeUnknown') {
       administrationError(
         params.outcomeUnknownCode ?? 'plugin_settings_outcome_unknown',
@@ -407,7 +410,7 @@ async function daemonMutation(params: Readonly<{
   ) {
     administrationError('plugin_settings_daemon_unsupported', 'The selected daemon returned an invalid Settings mutation response.');
   }
-  return snapshot;
+  return response.data;
 }
 
 async function daemonSecretStatus(params: Readonly<{
@@ -853,7 +856,7 @@ async function executeSettingsAction(params: Readonly<{
     const mutation = params.actionId === 'plugins.settings.set'
       ? { kind: 'set' as const, value: params.input.value! }
       : { kind: 'delete' as const };
-    const next = await daemonMutation({
+    const receipt = await daemonMutation({
       account: params.account,
       target: scoped.target,
       pluginId: params.input.pluginId,
@@ -863,11 +866,17 @@ async function executeSettingsAction(params: Readonly<{
       ...(params.input.expectedRevision === undefined ? {} : { expectedRevision: params.input.expectedRevision }),
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    if (receipt.status === 'conflict') {
+      const { revision, scope, values } = receipt.snapshot;
+      return failure(params.actionId, 'plugin_settings_revision_conflict',
+        'Plugin Settings changed before this mutation could be applied.',
+        { kind: 'settings_snapshot', scope, target: scoped.target, revision, values });
+    }
     return result(params.actionId, Object.freeze({
       scope: scoped.scope,
       target: scoped.target,
       localId,
-      revision: next.revision,
+      revision: receipt.snapshot.revision,
     }), 'live');
   }
 
@@ -1085,9 +1094,14 @@ export const executePluginSettingsAdministrationAction: ExecutePluginSettingsAdm
     }));
   } catch (error) {
     const code = readSafePluginErrorCode(error);
-    if (params.signal?.aborted && code !== 'plugin_settings_outcome_unknown' && code !== 'plugin_secret_outcome_unknown') throw error;
+    const daemonSecret = params.actionId === 'plugins.settings.secret.delete' && input.secretDaemonTarget;
+    const conflict = daemonSecret && isPluginError(error) ? readDaemonPluginSecretConflictDetailsV1(code ?? undefined, error.details) : undefined;
+    const details = conflict && daemonSecret && conflict.localId === input.localId
+      && conflict.target.serverIdentityId === daemonSecret.serverIdentityId && conflict.target.machineId === daemonSecret.machineId
+      && conflict.canonicalOrigin === input.canonicalOrigin ? conflict : undefined;
+    if (params.signal?.aborted && details === undefined && code !== 'plugin_settings_outcome_unknown' && code !== 'plugin_secret_outcome_unknown') throw error;
     const normalized = await normalizeFailure(error);
-    return failure(params.actionId, normalized.code, normalized.message);
+    return failure(params.actionId, normalized.code, normalized.message, details);
   }
 }, {
   admitInput: async (params: PluginSettingsAdministrationActionParams): Promise<ActionExecuteFailure | null> => {

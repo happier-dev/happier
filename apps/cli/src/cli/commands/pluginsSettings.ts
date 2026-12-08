@@ -305,6 +305,7 @@ async function printOutcome(args: readonly string[], outcome: PluginSettingsAdmi
       error: {
         code: outcome.errorCode ?? 'plugin_settings_unavailable',
         message: outcome.error ?? 'Plugin Settings administration is unavailable.',
+        ...(outcome.details === undefined ? {} : { details: outcome.details }),
       },
     }, { exitCode: 1 });
     return;
@@ -474,6 +475,11 @@ export async function handlePluginsSettingsCommand(
         result.errorCode,
         result.errorMessage ?? 'Plugin Settings administration is unavailable.',
       );
+      if (result.details !== undefined) {
+        const { PluginSettingsAdministrationActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/settingsAdministration');
+        const receipt = PluginSettingsAdministrationActionOutputV1Schema.safeParse({ ...outcome, details: result.details });
+        if (receipt.success) outcome = receipt.data;
+      }
     } else {
       const approvalPayload = unwrapCliActionSuccessPayload(result.data);
       if (await tryHandleApprovalRequestCreated({

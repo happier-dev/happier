@@ -321,6 +321,14 @@ export const PluginSettingsAdministrationFailureDetailsV1Schema = lazyZodSchema(
 ]));
 export type PluginSettingsAdministrationFailureDetailsV1 = z.infer<typeof PluginSettingsAdministrationFailureDetailsV1Schema>;
 
+/** Only this owner's closed, content-free receipt survives a secret RPC rejection. */
+export function readDaemonPluginSecretConflictDetailsV1(code: string | undefined, details: unknown) {
+  if (code !== 'plugin_secret_revision_conflict') return undefined;
+  const parsed = PluginSettingsAdministrationFailureDetailsV1Schema.safeParse(details);
+  return parsed.success && parsed.data.kind === 'secret_snapshot' && parsed.data.custody === 'daemon'
+    ? parsed.data : undefined;
+}
+
 /**
  * The public administration result vocabulary is action-specific and closed.
  * Secret actions can carry only custody, current target, status, and revision;

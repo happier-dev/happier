@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginActionSchemasReadResponseSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createPluginActionInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
 import {
@@ -3612,14 +3612,22 @@ describe('daemon contribution registry projection rpc handler', () => {
                 revision: expect.any(String),
             });
             expect(JSON.stringify(safeConfiguredSecret)).not.toContain('token-raw-secret');
-            await expect(secretSetHandler?.({
+            const staleSecretTarget = {
                 serverIdentityId: 'srv_settings_fixture',
                 machineId: 'machine-1',
                 pluginId: 'acme.hooks',
                 secretId: 'api-token',
-                value: 'token-must-not-replay',
                 expectedRevision: 'stale-secret-revision',
-            })).rejects.toMatchObject({ code: 'plugin_secret_revision_conflict' });
+            };
+            const conflict = {
+                name: 'PluginError', code: 'plugin_secret_revision_conflict',
+                details: { kind: 'secret_snapshot', custody: 'daemon', localId: staleSecretTarget.secretId,
+                    target: { kind: 'daemon', serverIdentityId: staleSecretTarget.serverIdentityId, machineId: staleSecretTarget.machineId },
+                    state: 'configured', revision: DaemonPluginSecretStatusResponseSchema.parse(safeConfiguredSecret).revision },
+            };
+            await expect(secretSetHandler?.({ ...staleSecretTarget, value: 'token-must-not-replay' }))
+                .resolves.toMatchObject(conflict);
+            await expect(secretDeleteHandler?.(staleSecretTarget)).resolves.toMatchObject(conflict);
             const safeConfiguredSecretAfterConflict = await secretStatusHandler?.({
                 serverIdentityId: 'srv_settings_fixture',
                 machineId: 'machine-1',

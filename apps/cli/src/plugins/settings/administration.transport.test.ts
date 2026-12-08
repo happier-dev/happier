@@ -328,6 +328,34 @@ describe('Plugin Settings administration daemon transport', () => {
       .resolves.toMatchObject({ ok: true, data: { revision: 'default-revision' } });
   });
 
+  it('settles a stale daemon secret delete with the selected origin and owning revision', async () => {
+    const happyHomeDir = await installDeclaredDaemonSecret();
+    const canonicalOrigin = 'https://selected.example';
+    const receipt = { protocolVersion: 1, pluginId: 'acme.settings', secretId: 'daemon-token',
+      state: 'configured', revision: 'selected-revision' };
+    const details = { kind: 'secret_snapshot', localId: receipt.secretId, custody: 'daemon', target,
+      state: receipt.state, revision: receipt.revision, canonicalOrigin };
+    daemonReply.mockImplementation(async ({ method, request }: { method: string; request: unknown }) => {
+      if (method === RPC_METHODS.DAEMON_PLUGIN_SECRET_STATUS) return receipt;
+      expect(method).toBe(RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE);
+      expect(request).toMatchObject({ canonicalOrigin, expectedRevision: 'stale-revision' });
+      return { name: 'PluginError', code: 'plugin_secret_revision_conflict', message: 'Plugin secret revision conflict.', details };
+    });
+    const cli = createCliPluginAdministrationActionDeps({ credentials: localAccount.credentials, serverHttpBaseUrl: daemonAccount.serverUrl, happyHomeDir }, {
+      approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
+      readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: target.serverIdentityId,
+      actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+    const input = { pluginId: receipt.pluginId, localId: receipt.secretId, secretDaemonTarget: target, canonicalOrigin };
+    const rejected = await executor.execute('plugins.settings.secret.delete', { ...input, expectedRevision: 'stale-revision' }, context);
+    expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: false, errorCode: 'plugin_secret_revision_conflict', details });
+    expect(daemonReply.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE]);
+    await expect(executor.execute('plugins.settings.secret.status', input, context))
+      .resolves.toMatchObject({ ok: true, result: { data: { revision: receipt.revision, state: receipt.state } } });
+  });
+
   it.each(['status', 'delete'] as const)('refuses native origin routing for Account secret %s before reaching its store', async (operation) => {
     const happyHomeDir = await installDeclaredPlugin({ secrets: [{ id: 'account-token', custody: 'account' }] });
     await expect(executePluginSettingsAdministrationAction({
@@ -525,6 +553,37 @@ describe('Plugin Settings administration declaration defaults', () => {
     })).resolves.toMatchObject({ ok: true, kind: 'plugins.settings.set', data: { revision: '8', application: { kind: 'live' } } });
     expect(controller.signal.aborted).toBe(true);
     expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET)).toHaveLength(1);
+  });
+
+  it.each(['plugins.settings.set', 'plugins.settings.reset'] as const)('settles a stale %s with the daemon revision and unchanged value', async actionId => {
+    const incumbent = { ...snapshot, revision: '8', values: { retries: 5, nullable: null } };
+    daemonReply.mockImplementation(async ({ method, request }: { method: string; request: unknown }) => {
+      switch (method) {
+        case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE: return projection;
+        case RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET: return incumbent;
+        case RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET:
+          expect(request).toMatchObject({ fieldId: 'retries', expectedRevision: '7',
+            mutation: actionId === 'plugins.settings.set' ? { kind: 'set', value: 9 } : { kind: 'delete' } });
+          return { status: 'conflict', snapshot: incumbent };
+        default: throw new Error(`Unexpected daemon method ${method}`);
+      }
+    });
+    const cli = createCliPluginAdministrationActionDeps({ credentials: localAccount.credentials, serverHttpBaseUrl: daemonAccount.serverUrl }, {
+      approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
+      readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: target.serverIdentityId,
+      actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+    const input = { ...listRequest.input, localId: 'retries' };
+    const rejected = await executor.execute(actionId, { ...input, expectedRevision: '7',
+      ...(actionId === 'plugins.settings.set' ? { value: 9 } : {}) }, context);
+    expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: false, errorCode: 'plugin_settings_revision_conflict',
+      details: { kind: 'settings_snapshot', scope: { kind: 'daemon' }, target, revision: incumbent.revision, values: incumbent.values } });
+    expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET)).toHaveLength(1);
+    expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET)).toHaveLength(0);
+    await expect(executor.execute('plugins.settings.get', input, context))
+      .resolves.toMatchObject({ ok: true, result: { data: { revision: incumbent.revision, value: 5 } } });
   });
 
   it.each([

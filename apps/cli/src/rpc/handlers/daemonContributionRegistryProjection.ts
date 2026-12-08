@@ -12,6 +12,7 @@ import { createTargetedContributionsService, projectAdmittedTargetedContribution
 import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseDescribeInputV1Schema, DatabaseInsightSourceDescriptorV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readDaemonPluginSecretConflictDetailsV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { readFile } from 'node:fs/promises';
 import { DaemonPluginUiCaptureSourceReadRequestSchema, DaemonPluginUiCaptureSourceReadResponseSchema } from '@happier-dev/protocol/daemon/pluginCaptureSources';
 import type { MachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
@@ -43,7 +44,7 @@ import { workflowsProjectionFamily } from '@/plugins/projection/registry/workflo
 import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { skillsProjectionFamily } from '@/plugins/projection/registry/skills';
 import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
-import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { embedProtocolJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -1325,6 +1326,28 @@ async function readDaemonPluginSecretStatus(params: Readonly<{
         state: status.state,
         revision: status.revision,
     });
+}
+
+async function mutateDaemonPluginSecret(params: Parameters<typeof readDaemonPluginSecretStatus>[0] & Readonly<{
+    serverIdentityId: string;
+    machineId: string;
+    mutate(): Promise<unknown>;
+}>) {
+    try {
+        await params.mutate();
+    } catch (error) {
+        if (!isPluginError(error) || !error.details || typeof error.details !== 'object') throw error;
+        const details = readDaemonPluginSecretConflictDetailsV1(error.code, {
+            kind: 'secret_snapshot', custody: 'daemon', localId: params.secretId,
+            target: { kind: 'daemon', serverIdentityId: params.serverIdentityId, machineId: params.machineId },
+            state: Reflect.get(error.details, 'state'), revision: Reflect.get(error.details, 'currentRevision'),
+            ...(params.canonicalOrigin === undefined ? {} : { canonicalOrigin: params.canonicalOrigin }),
+        });
+        if (!details) throw error;
+        // The socket codec restores this acknowledged refusal as a PluginError.
+        return { name: 'PluginError' as const, code: error.code, message: error.message, details };
+    }
+    return await readDaemonPluginSecretStatus(params);
 }
 
 async function readPluginSettingsSnapshot(params: Readonly<{
@@ -2714,29 +2737,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             opts,
             request.pluginId,
             context?.signal,
-            async ({ port, signal }) => {
-                await port.set({
-                    secretId: request.secretId,
-                    value: request.value,
-                    ...(request.canonicalOrigin === undefined
-                        ? {}
-                        : { canonicalOrigin: request.canonicalOrigin }),
-                    ...(request.expectedRevision === undefined
-                        ? {}
-                        : { expectedRevision: request.expectedRevision }),
-                    signal,
-                });
-                const status = await readDaemonPluginSecretStatus({
-                    pluginId: request.pluginId,
-                    secretId: request.secretId,
-                    ...(request.canonicalOrigin === undefined
-                        ? {}
-                        : { canonicalOrigin: request.canonicalOrigin }),
-                    port,
-                    signal,
-                });
-                return DaemonPluginSecretSetResponseSchema.parse(status);
-            },
+            ({ port, signal }) => mutateDaemonPluginSecret({
+                ...request, port, signal, mutate: () => port.set({ ...request, signal }),
+            }),
         );
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE, async (
@@ -2749,28 +2752,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             opts,
             request.pluginId,
             context?.signal,
-            async ({ port, signal }) => {
-                await port.delete({
-                    secretId: request.secretId,
-                    ...(request.expectedRevision === undefined
-                        ? {}
-                        : { expectedRevision: request.expectedRevision }),
-                    ...(request.canonicalOrigin === undefined
-                        ? {}
-                        : { canonicalOrigin: request.canonicalOrigin }),
-                    signal,
-                });
-                const status = await readDaemonPluginSecretStatus({
-                    pluginId: request.pluginId,
-                    secretId: request.secretId,
-                    ...(request.canonicalOrigin === undefined
-                        ? {}
-                        : { canonicalOrigin: request.canonicalOrigin }),
-                    port,
-                    signal,
-                });
-                return DaemonPluginSecretDeleteResponseSchema.parse(status);
-            },
+            ({ port, signal }) => mutateDaemonPluginSecret({
+                ...request, port, signal, mutate: () => port.delete({ ...request, signal }),
+            }),
         );
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_STORED_IMAGE_READ, async (raw: unknown, context) => {

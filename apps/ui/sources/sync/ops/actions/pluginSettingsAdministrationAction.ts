@@ -107,12 +107,14 @@ async function executeScopedPluginSettingsAdministrationActionCore(
                     ...('canonicalOrigin' in input && input.canonicalOrigin ? { canonicalOrigin: input.canonicalOrigin } : {}) });
             const result = await daemonSecret.write({ ...daemonInput, expectedRevision: before.snapshot.revision, mutation: { kind: 'delete' } });
             if (result.status !== 'ready') {
+                const code = result.status === 'conflict' ? 'plugin_secret_revision_conflict'
+                    : result.status === 'outcomeUnknown' ? 'plugin_secret_outcome_unknown' : 'plugin_secret_custody_unavailable';
                 let details: PluginSettingsAdministrationFailureDetailsV1 | undefined;
-                if (result.status === 'outcomeUnknown' && result.snapshot) {
+                if ((result.status === 'conflict' || result.status === 'outcomeUnknown') && result.snapshot) {
                     try { assertCurrent(); details = { kind: 'secret_snapshot', ...data, state: result.snapshot.state,
                         revision: result.snapshot.revision, ...('canonicalOrigin' in input && input.canonicalOrigin ? { canonicalOrigin: input.canonicalOrigin } : {}) }; } catch {}
                 }
-                return fail(result.status === 'outcomeUnknown' ? 'plugin_secret_outcome_unknown' : 'plugin_secret_custody_unavailable', details);
+                return fail(code, details);
             }
             return complete({ ...data, state: result.snapshot.state, revision: result.snapshot.revision, application: { kind: 'live' } });
         }

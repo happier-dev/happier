@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
+import { restorePluginErrorFromWire } from '@happier-dev/protocol/plugins/errors';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
@@ -466,16 +467,27 @@ describe('UI plugin Settings Action owner', () => {
         expect(values).toEqual({ endpoint: 'new-fallback', endpoints: { srv_b: 'new-b' } });
     });
 
-    it('deletes only the submitted daemon origin even when another origin has the same revision', async () => {
+    it('settles a daemon secret conflict at the submitted origin and leaves both origins unchanged', async () => {
         const target = { kind: 'daemon' as const, serverIdentityId: 'srv_a', serverId: 'home-a', machineId: 'machine-a' };
         const origins = new Map([['https://a.example', 'configured'], ['https://b.example', 'configured']]);
+        const daemonTarget = { kind: 'daemon' as const, serverIdentityId: target.serverIdentityId, machineId: target.machineId };
+        const conflictDetails = { kind: 'secret_snapshot', custody: 'daemon', localId: 'token', target: daemonTarget,
+            canonicalOrigin: 'https://a.example', state: 'configured', revision: 'newer' } as const;
+        let currentRevision = 'same';
+        let conflictOnNextDelete = true;
         const adapter = createScopedPluginSettingsAdapter({
             accountRead: async () => { throw new Error('wrong custody'); }, accountWrite: async () => { throw new Error('wrong custody'); },
             daemonGet: async () => { throw new Error('no Settings record'); }, daemonSet: async () => { throw new Error('no Settings record'); },
             daemonSecretStatus: async (_machine, input) => ({ supported: true, result: { protocolVersion: 1, pluginId: input.pluginId,
-                secretId: input.secretId, state: origins.get(input.canonicalOrigin ?? '') === 'configured' ? 'configured' : 'missing', revision: 'same' } }),
+                secretId: input.secretId, state: origins.get(input.canonicalOrigin ?? '') === 'configured' ? 'configured' : 'missing', revision: currentRevision } }),
             daemonSecretSet: async () => { throw new Error('Raw replacement is outside the Action port'); },
             daemonSecretDelete: async (_machine, input) => {
+                if (conflictOnNextDelete) {
+                    conflictOnNextDelete = false;
+                    currentRevision = 'newer';
+                }
+                if (input.expectedRevision !== currentRevision) throw restorePluginErrorFromWire({ name: 'PluginError',
+                    code: 'plugin_secret_revision_conflict', message: 'Revision conflict', details: conflictDetails });
                 origins.set(input.canonicalOrigin ?? '', 'missing');
                 return { supported: true, result: { protocolVersion: 1, pluginId: input.pluginId, secretId: input.secretId,
                     state: 'missing', revision: 'deleted' } };
@@ -486,11 +498,24 @@ describe('UI plugin Settings Action owner', () => {
         const { projectPluginSettingsContributionV2 } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { mapV2EditableSettingsGroup } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
         const groups = [mapV2EditableSettingsGroup(projectPluginSettingsContributionV2({ pluginId: 'acme.settings', definition }))];
-        const input = { pluginId: 'acme.settings', localId: 'token', secretDaemonTarget: { kind: 'daemon', serverIdentityId: 'srv_a', machineId: 'machine-a' },
+        const input = { pluginId: 'acme.settings', localId: 'token', secretDaemonTarget: daemonTarget,
             canonicalOrigin: 'https://a.example', expectedRevision: 'same' };
-        expect(await executeScopedPluginSettingsAdministrationAction({ actionId: 'plugins.settings.secret.delete', input,
-            context: { surface: 'ui', authority: 'present_user', bypassApprovals: true },
-            target, groups, adapter, secretAdapter: adapter, assertCurrent() {} }))
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ pluginSettingsAdministrationAction:
+            settingsStoragePort({ target, groups, adapter, secretAdapter: adapter, assertCurrent() {} }) }));
+        const context = { surface: 'ui', authority: 'present_user', bypassApprovals: true } as const;
+        expect(await executor.execute('plugins.settings.secret.delete', input, context))
+            .toMatchObject({ ok: false, errorCode: 'plugin_secret_revision_conflict', details: conflictDetails });
+        expect([...origins.values()]).toEqual(['configured', 'configured']);
+
+        const actionAdapter = createScopedPluginSettingsActionAdapter({ adapter,
+            accountLifetime: { scope: { serverId: 'home-a', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            execute: (id, value, actionContext) => executor.execute(id, value, { ...actionContext, ...context }) });
+        expect(await actionAdapter.daemonSecret!.write({ pluginId: input.pluginId, target, secretId: input.localId,
+            canonicalOrigin: input.canonicalOrigin, expectedRevision: 'same', mutation: { kind: 'delete' } }))
+            .toMatchObject({ status: 'conflict', snapshot: { target, secretId: input.localId, state: 'configured', revision: 'newer' } });
+        expect([...origins.values()]).toEqual(['configured', 'configured']);
+
+        expect(await executor.execute('plugins.settings.secret.delete', { ...input, expectedRevision: 'newer' }, context))
             .toMatchObject({ ok: true });
         expect(origins.get('https://a.example')).toBe('missing');
         expect(origins.get('https://b.example')).toBe('configured');

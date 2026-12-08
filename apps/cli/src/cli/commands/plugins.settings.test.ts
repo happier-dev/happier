@@ -209,10 +209,13 @@ describe('plugin Settings administration CLI', () => {
   });
 
   it('preserves canonical Action failure codes in the Settings JSON envelope', async () => {
+    const details = { kind: 'settings_snapshot', scope: { kind: 'account' }, target: { kind: 'account' },
+      revision: '8', values: { theme: 'dark' } };
     const execute = vi.fn(async () => ({
       ok: false,
       errorCode: 'plugin_settings_revision_conflict',
       error: 'Plugin Settings changed before the update.',
+      details,
     }));
     const output = captureConsoleText();
     try {
@@ -226,6 +229,7 @@ describe('plugin Settings administration CLI', () => {
         error: {
           code: 'plugin_settings_revision_conflict',
           message: 'Plugin Settings changed before the update.',
+          details,
         },
       });
     } finally {

@@ -1,4 +1,6 @@
 import { isBoundedPluginPerActiveServerValueV1 } from '@happier-dev/protocol/plugins/contributions/settings';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { readDaemonPluginSecretConflictDetailsV1, type PluginSettingsAdministrationFailureDetailsV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 export {
     readPluginSettingBoundValueV1 as readScopedPluginSettingValue,
     resolvePluginSettingBoundSetV1 as resolveScopedPluginSettingMutation,
@@ -82,7 +84,7 @@ export type ScopedPluginDaemonSecretReadResult =
 export type ScopedPluginDaemonSecretWriteResult =
     | ScopedPluginDaemonSecretReadResult
     | Readonly<{ status: 'declined' }>
-    | Readonly<{ status: 'outcomeUnknown'; snapshot?: ScopedPluginDaemonSecretSnapshot }>;
+    | Readonly<{ status: 'conflict' | 'outcomeUnknown'; snapshot?: ScopedPluginDaemonSecretSnapshot }>;
 
 export type ScopedPluginDaemonSecretAdapter = Readonly<{
     read(input: ScopedPluginDaemonSecretReadInput): Promise<ScopedPluginDaemonSecretReadResult>;
@@ -833,6 +835,16 @@ function daemonSecretMutationResultToScopedResult(params: Readonly<{
     });
 }
 
+export function projectDaemonSecretFailureSnapshot(
+    input: ScopedPluginDaemonSecretReadInput,
+    details: PluginSettingsAdministrationFailureDetailsV1 | undefined,
+): ScopedPluginDaemonSecretSnapshot | undefined {
+    if (details?.kind !== 'secret_snapshot' || details.custody !== 'daemon'
+        || details.localId !== input.secretId || details.target.serverIdentityId !== input.target.serverIdentityId
+        || details.target.machineId !== input.target.machineId || details.canonicalOrigin !== input.canonicalOrigin) return undefined;
+    return { target: input.target, pluginId: input.pluginId, secretId: input.secretId, state: details.state, revision: details.revision };
+}
+
 async function readDaemonScopedPluginSecret(params: Readonly<{
     dependencies: Required<Pick<
         ScopedPluginSettingsAdapterDependencies,
@@ -887,7 +899,12 @@ function createScopedPluginDaemonSecretAdapter(
                 return readback.status === 'ready'
                     ? { status: 'outcomeUnknown', snapshot: readback.snapshot }
                     : settled;
-            } catch {
+            } catch (error) {
+                if (isPluginError(error) && error.code === 'plugin_secret_revision_conflict') {
+                    const details = readDaemonPluginSecretConflictDetailsV1(error.code, 'details' in error.data ? error.data.details : undefined);
+                    const snapshot = projectDaemonSecretFailureSnapshot(input, details);
+                    return { status: 'conflict', ...(snapshot === undefined ? {} : { snapshot }) };
+                }
                 return { status: 'unavailable', reason: 'transport' };
             }
         },
