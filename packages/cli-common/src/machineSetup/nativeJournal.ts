@@ -86,7 +86,7 @@ export async function observeEffectiveSystemJournalAccess(run: NativeRun): Promi
     if (units.code !== 0) return 'unavailable';
     const unit = units.stdout.split('\n').map(line => line.trim()).find(line => line.endsWith('.service'));
     if (!unit) return 'unavailable';
-    const entry = await read([`--unit=${unit}`, '--lines=1', '--output=json', '--output-fields=_SYSTEMD_UNIT']);
+    const entry = await read(['--lines=1', '--output=json', '--output-fields=_SYSTEMD_UNIT', `_SYSTEMD_UNIT=${unit}`]);
     if (refused(entry)) return 'denied';
     if (entry.code !== 0) return 'unavailable';
     try {

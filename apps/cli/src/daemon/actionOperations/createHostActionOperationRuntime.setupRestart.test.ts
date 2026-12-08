@@ -63,8 +63,9 @@ describe('Machine Setup user-service restart', () => {
         if (observedJournal === 'denied') return { code: 1, stdout: '', stderr: 'No journal files were opened due to insufficient permissions.' };
         if (observedJournal === 'unavailable') return { code: 0, stdout: '', stderr: '' };
         if (command.args.includes('--field=_SYSTEMD_UNIT')) return { code: 0, stdout: 'existing.service\n', stderr: '' };
-        expect(command.args).toContain('--unit=existing.service');
-        return { code: 0, stdout: '{"_SYSTEMD_UNIT":"existing.service"}', stderr: '' };
+        // The latest message about the service may come from systemd itself.
+        const unit = command.args.includes('_SYSTEMD_UNIT=existing.service') ? 'existing.service' : 'init.scope';
+        return { code: 0, stdout: JSON.stringify({ _SYSTEMD_UNIT: unit }), stderr: '' };
       });
       replacement.store.settleRecoveredSetupRestarts(groupsRefreshed, access);
       const settled = succeeded ? { state: 'succeeded', result } : { state: 'failed',
