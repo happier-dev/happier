@@ -2,7 +2,14 @@ import { expect, it } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HealthChecksService, HealthCheckSetupPreviewInputV1, HealthCheckSetupPreviewResultV1, HealthCheckSourceConfigV1 } from '@happier-dev/plugin-sdk';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/plugin-sdk';
+import { HEALTH_SETUP_OPEN_ACTION_ID } from './healthSetup.js';
 import { plugin } from './manifest.js';
+
+it('publishes health/setup/open across all client-opening surfaces (ui, voice, agent, mcp, cli, plugin)', () => {
+    const opener = plugin.manifest.contributes.actions?.find(row => row.id === HEALTH_SETUP_OPEN_ACTION_ID);
+    expect(opener?.surfaces).toEqual(expect.arrayContaining(['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin']));
+    expect(opener?.surfaces).toHaveLength(6);
+});
 
 it('publishes the saved health check operand for the setup Action catalog', () => {
     const action = plugin.manifest.contributes.actions?.find(row => row.id === 'health/setup');
