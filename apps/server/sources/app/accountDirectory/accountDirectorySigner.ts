@@ -3,6 +3,7 @@ import * as privacyKit from "privacy-kit";
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS, ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1, createHomeLoginAssertionSigningBytesV1, HomeLoginAssertionV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 import {
     createEd25519PublicKeyId,
     createEd25519SigningKeyPairFromSeed,
@@ -28,7 +29,8 @@ type CachedSigningKeyEntry = Readonly<{
 const cachedSigningKeysBySecret = new Map<string, CachedSigningKeyEntry>();
 
 function resolveCachedAccountDirectorySigningKeyEntry(env: NodeJS.ProcessEnv = process.env): CachedSigningKeyEntry {
-    const masterSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
+    // Linked Homes pin this issuer's public key and use it for subsequent logins.
+    const masterSecret = readLegacyServerMasterSecret(env);
     if (!masterSecret) throw new Error("HANDY_MASTER_SECRET is required");
     const cached = cachedSigningKeysBySecret.get(masterSecret);
     if (cached !== undefined) {

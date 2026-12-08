@@ -104,6 +104,21 @@ describe('startServer Personal Home boot admission', () => {
         expect(startApi).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['auth', undefined, JSON.stringify({ active: { id: 'storage', secret: 'storage-key' } })],
+        ['storage', JSON.stringify({ active: { id: 'signing', secret: 'signing-key' } }), undefined],
+    ])('refuses Cloud startup before opening the database if the %s keyring is missing',
+        async (_missing, authKeyring, storageKeyring) => {
+            await expect(harness.start('full', {
+                HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev',
+                HAPPIER_SERVER_AUTH_KEYRING: authKeyring,
+                HAPPIER_SERVER_STORAGE_KEYRING: storageKeyring,
+            })).rejects.toMatchObject({ code: 'CLOUD_SERVER_KEYRINGS_REQUIRED' });
+            expect(startServerDbMocks.initDbSqlite).not.toHaveBeenCalled();
+            const { startApi } = await import('@/app/api/api');
+            expect(startApi).not.toHaveBeenCalled();
+        });
+
     it('blocks an interrupted restore before secret creation, migration, database open, or API listen', async () => {
         const dataDir = await createDataDir();
         await writePreparedRestoreJournal(dataDir);

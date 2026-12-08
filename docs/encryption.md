@@ -7904,10 +7904,22 @@ from their secret manager before enabling new writes; when unset, the server con
 to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
 separately for new signed tokens. Its active key ID signs new tokens and listed previous
 keys verify them during rotation. Light Homes retain both independent keyrings in
-server-state backups. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens until
-both have been migrated. The server opens sealed values
+server-state backups. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens and
+for two stable derivations that remain in use after the keyring cutover:
+
+- Account Directory issuer keys remain stable because linked Homes pin the
+  issuer's public key and use it to verify subsequent logins.
+- Native password prelogin decoys remain stable across signing-key changes so
+  that a change in routing or salt cannot reveal which addresses are enrolled.
+
+The server opens sealed values
 for authorized application use and returns canonical
 plain envelopes, never the internal `sealed_v1`/`server_sealed` wrapper.
+
+Happier Cloud requires both keyrings in the deployment configuration before
+the server starts. Use distinct secrets for auth signing and storage sealing,
+including retained keys. Self-hosted Homes can continue to use legacy
+master-secret protection and get a startup warning when either keyring is absent.
 
 In 0.3 development, Direct Team recipient material for plain Accounts uses the
 same credential sealing setting and storage owner as Saved Secrets. The at-rest

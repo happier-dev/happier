@@ -178,6 +178,24 @@ export async function ensureHandyMasterSecret(env: LightEnv, opts?: { dataDir?: 
     env.HANDY_MASTER_SECRET = existing;
 }
 
+const storageKeyringFileName = 'server-storage-keyring.json';
+
+async function readLightServerKeyringFile(secretPath: string): Promise<string | undefined> {
+    try {
+        const existing = (await readFile(secretPath, 'utf8')).trim();
+        if (!existing) throw new Error(`Stored keyring is empty: ${secretPath}`);
+        return existing;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+}
+
+export async function loadExistingStorageSealingKeyring(env: LightEnv): Promise<void> {
+    if (env.HAPPIER_SERVER_STORAGE_KEYRING !== undefined) return;
+    const stored = await readLightServerKeyringFile(join(resolveLightDataDir(env), storageKeyringFileName));
+    if (stored !== undefined) env.HAPPIER_SERVER_STORAGE_KEYRING = stored;
+}
+
 async function ensureLightServerKeyring(
     env: LightEnv,
     name: 'HAPPIER_SERVER_STORAGE_KEYRING' | 'HAPPIER_SERVER_AUTH_KEYRING',
@@ -188,13 +206,10 @@ async function ensureLightServerKeyring(
     const dataDir = opts?.dataDir ?? resolveLightDataDir(env, { homedir: opts?.homedir });
     await mkdir(dataDir, { recursive: true });
     const secretPath = join(dataDir, fileName);
-    try {
-        const existing = (await readFile(secretPath, 'utf8')).trim();
-        if (!existing) throw new Error(`Stored ${fileName} is empty`);
+    const existing = await readLightServerKeyringFile(secretPath);
+    if (existing !== undefined) {
         env[name] = existing;
         return;
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const generated = JSON.stringify({ active: {
         id: randomBytes(12).toString('hex'), secret: randomBytes(32).toString('base64url'),
@@ -212,7 +227,7 @@ async function ensureLightServerKeyring(
 
 /** A light Home retains independent storage and signing keys beside its local database. */
 export async function ensureStorageSealingKeyring(env: LightEnv, opts?: { dataDir?: string; homedir?: string }): Promise<void> {
-    await ensureLightServerKeyring(env, 'HAPPIER_SERVER_STORAGE_KEYRING', 'server-storage-keyring.json', opts);
+    await ensureLightServerKeyring(env, 'HAPPIER_SERVER_STORAGE_KEYRING', storageKeyringFileName, opts);
 }
 
 export async function ensureAuthSigningKeyring(env: LightEnv, opts?: { dataDir?: string; homedir?: string }): Promise<void> {

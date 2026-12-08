@@ -12,6 +12,7 @@ import { auth } from "@/app/auth/auth";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
+import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 import { performDummyPasswordWork, verifyPasswordMaterial } from "./passwordMaterialVerifier";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
 
@@ -196,7 +197,8 @@ export async function preloginNativePassword(params: Readonly<{
     if (candidate?.parsed.mode === "e2ee") {
         return { v: 1, kind: "e2ee_password_unlock", kdf: candidate.parsed.credential.envelope.kdf };
     }
-    const masterSecret = params.env.HANDY_MASTER_SECRET?.trim();
+    // Rotating the decoys alone would distinguish them from enrolled credentials.
+    const masterSecret = readLegacyServerMasterSecret(params.env);
     if (!masterSecret) throw new Error("HANDY_MASTER_SECRET is required");
     const normalized = normalizeVerifiedEmail(params.email)?.normalizedEmail ?? params.email.trim().toLowerCase();
     const decoy = createHmac("sha256", masterSecret)

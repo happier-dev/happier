@@ -99,10 +99,11 @@ describe("Account Directory Home login assertion signer", () => {
         expect(decodeBase64(metadata.publicKeyBase64Url, "base64url")).toEqual(first.publicKey);
     });
 
-    it("preserves the established signing bytes across master-secret changes and rejects an empty secret", () => {
-        const env = { HANDY_MASTER_SECRET: "  existing-master-secret  " };
+    it("preserves the pinned issuer key across auth keyring changes and rejects an empty legacy secret", () => {
+        const env = { HANDY_MASTER_SECRET: "  existing-master-secret  ", HAPPIER_SERVER_AUTH_KEYRING: "" };
         for (const masterSecret of ["existing-master-secret", "rotated-master-secret", "existing-master-secret"]) {
             env.HANDY_MASTER_SECRET = `  ${masterSecret}  `;
+            env.HAPPIER_SERVER_AUTH_KEYRING = JSON.stringify({ active: { id: "current", secret: `auth-${masterSecret}` } });
             const seed = createHmac("sha512", `${ACCOUNT_DIRECTORY_SIGNING_DOMAIN} Master Seed`)
                 .update(masterSecret, "utf8").digest().subarray(0, 32);
             const established = tweetnacl.sign.keyPair.fromSeed(seed);

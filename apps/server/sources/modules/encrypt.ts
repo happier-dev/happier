@@ -1,5 +1,5 @@
 import { KeyTree, crypto } from 'privacy-kit';
-import { parseServerKeyring, type ServerKeyring } from './serverKeyring';
+import { readServerKeyrings, type ServerKeyring } from './serverKeyring';
 
 type SealingKeys = ServerKeyring;
 
@@ -37,13 +37,8 @@ export function hasActiveServerSealingKey(): boolean {
     return activeKey !== null;
 }
 
-export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!, sealingKeys?: SealingKeys) {
-    const raw = sealingKeys ?? (process.env.HAPPIER_SERVER_STORAGE_KEYRING
-        ? JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown : undefined);
-    const configured = raw === undefined ? null : parseServerKeyring(raw);
-    if (configured && [configured.active, ...configured.previous].some(key => key.secret === masterSecret)) {
-        throw new Error('Storage sealing key must differ from the signing secret');
-    }
+export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!, sealingKeys?: SealingKeys, env = process.env) {
+    const { storage: configured } = readServerKeyrings(env, masterSecret, sealingKeys);
     const nextLegacyTree = new KeyTree(await crypto.deriveSecureKey({ key: masterSecret, usage: 'happy-server-tokens' }));
     const nextActive = configured ? {
         id: configured.active.id,

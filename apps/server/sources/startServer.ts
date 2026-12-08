@@ -7,6 +7,9 @@ import { auth } from '@/app/auth/auth';
 import { activityCache } from '@/app/presence/sessionCache';
 import { preparePresenceTimeouts } from '@/app/presence/timeout';
 import { initEncrypt } from '@/modules/encrypt';
+import { readServerKeyrings } from '@/modules/serverKeyring';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { loadFiles, initFilesLocalFromEnv, initFilesS3FromEnv } from '@/storage/blob/files';
 import {
     applySqliteRuntimePragmas,
@@ -197,9 +200,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         );
     }
 
-    // Light defaults locate the database and the local files directory before the database opens, so
-    // this decision reads the deployment's files backend; the backend itself is resolved after the
-    // Home settings startup overlay below.
+    // Validate Cloud configuration before Light installs local fallback keys.
+    const cloud = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(deploymentEnv) ?? '');
+    if (cloud && (!deploymentEnv.HAPPIER_SERVER_AUTH_KEYRING || !deploymentEnv.HAPPIER_SERVER_STORAGE_KEYRING)) {
+        throw Object.assign(new Error('Happier Cloud requires both the auth signing and storage sealing keyrings'), {
+            code: 'CLOUD_SERVER_KEYRINGS_REQUIRED',
+        });
+    }
     const shouldApplyLocalDefaults = shouldApplyLightDefaultEnv(process.env, flavor);
     if (shouldApplyLocalDefaults) {
         applyLightDefaultEnv(process.env);
@@ -209,6 +216,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         await ensureAuthSigningKeyring(process.env);
     }
 
+    const { signing, storage } = readServerKeyrings(process.env);
+    if (!signing || !storage) {
+        log({ module: 'server-keyring', level: 'warn' }, 'Server keyrings are incomplete. Legacy master-secret protection is in use.');
+    }
+    // Light defaults also locate the database and local files before the Home settings overlay.
     // Parse the one Collection deployment policy before opening external
     // resources. Feature projection, activation, and mutation all consume
     // this same reader; startup must not defer a malformed policy until a

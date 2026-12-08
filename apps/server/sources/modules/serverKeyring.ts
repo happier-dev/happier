@@ -27,6 +27,35 @@ export function readLegacyServerMasterSecret(env: NodeJS.ProcessEnv): string | u
     return env.HANDY_MASTER_SECRET?.trim() || undefined;
 }
 
+export function readServerKeyring(raw: string | undefined): ServerKeyring | undefined {
+    return raw ? parseServerKeyring(JSON.parse(raw) as unknown) : undefined;
+}
+
+function assertIndependentServerKeyrings(
+    signing: ServerKeyring | undefined, sealing: ServerKeyring | undefined, legacySecret: string,
+): void {
+    const storageSecrets = new Set([legacySecret]);
+    for (const key of sealing ? [sealing.active, ...sealing.previous] : []) {
+        if (key.secret === legacySecret) throw new Error('Storage sealing key must differ from the signing secret');
+        storageSecrets.add(key.secret);
+    }
+    if (signing && [signing.active, ...signing.previous].some(key => storageSecrets.has(key.secret))) {
+        throw new Error('Auth signing key must differ from storage sealing keys');
+    }
+}
+
+export function readServerKeyrings(
+    env: NodeJS.ProcessEnv,
+    legacySecret = readLegacyServerMasterSecret(env) ?? '',
+    storageOverride?: ServerKeyring,
+): Readonly<{ signing: ServerKeyring | undefined; storage: ServerKeyring | undefined }> {
+    const signing = readServerKeyring(env.HAPPIER_SERVER_AUTH_KEYRING);
+    const storage = storageOverride === undefined
+        ? readServerKeyring(env.HAPPIER_SERVER_STORAGE_KEYRING) : parseServerKeyring(storageOverride);
+    assertIndependentServerKeyrings(signing, storage, legacySecret);
+    return { signing, storage };
+}
+
 /** Reuse the derived keys while a process's configured signing keyring is unchanged. */
 export function createServerAuthPurposeKeyReader(purpose: string) {
     let cached: Readonly<{ raw: string; keys: { active: Buffer; previous: readonly Buffer[] } }> | undefined;

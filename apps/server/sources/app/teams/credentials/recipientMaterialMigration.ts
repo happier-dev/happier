@@ -1,5 +1,5 @@
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { loadExistingHandyMasterSecret } from "@/flavors/light/env";
+import { loadExistingHandyMasterSecret, loadExistingStorageSealingKeyring } from "@/flavors/light/env";
 import { hasFinishedPrismaMigration } from "@/migrations/readPrismaMigrationLedger";
 import {
     runBackfilledMigrationDeployment,
@@ -19,14 +19,17 @@ type MigrationTarget = Readonly<{ provider: DbProvider; databaseUrl?: string; en
 
 async function initializeMigrationEncryption({ provider, env }: MigrationTarget): Promise<void> {
     const keyEnv = { ...env };
-    if (!keyEnv.HANDY_MASTER_SECRET?.trim() && (provider === "sqlite" || provider === "pglite")) {
-        await loadExistingHandyMasterSecret(keyEnv);
+    if (provider === "sqlite" || provider === "pglite") {
+        await Promise.all([
+            keyEnv.HANDY_MASTER_SECRET?.trim() ? undefined : loadExistingHandyMasterSecret(keyEnv),
+            loadExistingStorageSealingKeyring(keyEnv),
+        ]);
     }
     const masterSecret = keyEnv.HANDY_MASTER_SECRET;
     if (!masterSecret?.trim()) {
         throw new Error("Sealing Direct Team recipient material requires the Home's existing HANDY_MASTER_SECRET");
     }
-    await initEncrypt(masterSecret);
+    await initEncrypt(masterSecret, undefined, keyEnv);
 }
 
 async function sealLegacyTeamCredentialRecipientMaterial(target: MigrationTarget): Promise<void> {

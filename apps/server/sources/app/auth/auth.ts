@@ -2,7 +2,7 @@ import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readS
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
-import { parseServerKeyring } from '@/modules/serverKeyring';
+import { createServerAuthPurposeKeyReader, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -106,6 +106,23 @@ interface AuthTokens {
 interface OAuthStateTokens {
     oauthStateVerifier: TokenVerifierLike;
     oauthStateGenerator: TokenGeneratorLike;
+}
+
+const OAUTH_STATE_TOKEN_SERVICE = "happier-oauth-state";
+const readOAuthStateSigningKeys = createServerAuthPurposeKeyReader(OAUTH_STATE_TOKEN_SERVICE);
+const EXTERNAL_ACTION_TOKEN_SERVICE = "happier-external-action-execution-authorization-v1";
+const readExternalActionSigningKeys = createServerAuthPurposeKeyReader(EXTERNAL_ACTION_TOKEN_SERVICE);
+
+function verifyWithRetainedTokenKeys(verifiers: readonly TokenVerifierLike[]): TokenVerifierLike {
+    return {
+        async verify(token, options) {
+            for (const verifier of verifiers) {
+                const verified = await verifier.verify(token, options);
+                if (verified) return verified;
+            }
+            return null;
+        },
+    };
 }
 
 type OAuthStatePurpose = "account_encryption_first_key" | "account_password_enrollment" | "account_directory"
@@ -593,16 +610,7 @@ class AuthModule {
     }
 
     private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
-        const signingKeys = process.env.HAPPIER_SERVER_AUTH_KEYRING
-            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_AUTH_KEYRING) as unknown)
-            : null;
-        const storageKeys = process.env.HAPPIER_SERVER_STORAGE_KEYRING
-            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown)
-            : null;
-        const storageSecrets = new Set([masterSecret, ...(storageKeys ? [storageKeys.active, ...storageKeys.previous].map(key => key.secret) : [])]);
-        if (signingKeys && [signingKeys.active, ...signingKeys.previous].some(key => storageSecrets.has(key.secret))) {
-            throw new Error('Auth signing key must differ from storage sealing keys');
-        }
+        const { signing: signingKeys } = readServerKeyrings(process.env, masterSecret);
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
             seed: signingKeys?.active.secret ?? masterSecret,
@@ -685,13 +693,21 @@ class AuthModule {
     private async createPersistentExternalActionExecutionAuthorizationTokens(
         masterSecret: string,
     ): Promise<AuthTokens> {
-        const service = "happier-external-action-execution-authorization-v1";
-        const generator = await privacyKit.createPersistentTokenGenerator({ service, seed: masterSecret });
-        const verifier = await privacyKit.createPersistentTokenVerifier({
-            service,
-            publicKey: Uint8Array.from(generator.publicKey),
+        const keys = readExternalActionSigningKeys();
+        const createGenerator = (seed: string) => privacyKit.createPersistentTokenGenerator({
+            service: EXTERNAL_ACTION_TOKEN_SERVICE, seed,
         });
-        return { generator, verifier };
+        const generator = await createGenerator(keys?.active.toString('base64url') ?? masterSecret);
+        const createVerifier = (signer: TokenGeneratorLike) => privacyKit.createPersistentTokenVerifier({
+            service: EXTERNAL_ACTION_TOKEN_SERVICE,
+            publicKey: Uint8Array.from(signer.publicKey),
+        });
+        const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
+        const verifiers = await Promise.all([
+            createVerifier(generator),
+            ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
+        ]);
+        return { generator, verifier: verifyWithRetainedTokenKeys(verifiers) };
     }
 
     private async getOauthStateTokens(): Promise<OAuthStateTokens> {
@@ -705,15 +721,24 @@ class AuthModule {
         const oauthStateTtlMs = this.resolveOauthStateTtlMsFromEnv(process.env);
         this.oauthStateTokensInitPromise = (async () => {
             try {
-                const oauthStateGenerator = await privacyKit.createEphemeralTokenGenerator({
-                    service: "happier-oauth-state",
-                    seed: masterSecret,
+                const keys = readOAuthStateSigningKeys();
+                const activeSeed = keys?.active.toString('base64url') ?? masterSecret;
+                const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
+                const createGenerator = (seed: string) => privacyKit.createEphemeralTokenGenerator({
+                    service: OAUTH_STATE_TOKEN_SERVICE,
+                    seed,
                     ttl: oauthStateTtlMs,
                 });
-                const oauthStateVerifier = await privacyKit.createEphemeralTokenVerifier({
-                    service: "happier-oauth-state",
-                    publicKey: Uint8Array.from(oauthStateGenerator.publicKey),
+                const oauthStateGenerator = await createGenerator(activeSeed);
+                const createVerifier = (generator: TokenGeneratorLike) => privacyKit.createEphemeralTokenVerifier({
+                    service: OAUTH_STATE_TOKEN_SERVICE,
+                    publicKey: Uint8Array.from(generator.publicKey),
                 });
+                const verifiers = await Promise.all([
+                    createVerifier(oauthStateGenerator),
+                    ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
+                ]);
+                const oauthStateVerifier = verifyWithRetainedTokenKeys(verifiers);
                 return { oauthStateGenerator, oauthStateVerifier };
             } catch (error) {
                 const errorName =
