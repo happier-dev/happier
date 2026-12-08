@@ -75,12 +75,23 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
     }
 }
 
+/** The Home and the Account that issued a Session grant; bound into its X-Wing context. */
+export type MachineSecretGrantIssuerV1 = Readonly<{ homeId: string; accountId: string }>;
+
 /**
  * The X-Wing `machine-secret-grant` context: the exact canonical subject, so a
- * sealed grant opens only under the subject it was sealed for.
+ * sealed grant opens only under the subject it was sealed for. Session grants
+ * also bind the Home and issuing Account, so one installation shared by several
+ * Homes or Accounts cannot open a grant issued under another.
  */
-export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1): Uint8Array {
-    return new TextEncoder().encode(`happier:machine-secret-grant:v1\0${machineSecretGrantSubjectKey(subject)}`);
+export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1): Uint8Array;
+export function machineSecretGrantXWingContextV1(subject: MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1): Uint8Array;
+export function machineSecretGrantXWingContextV1(
+    subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1,
+    issuer?: MachineSecretGrantIssuerV1,
+): Uint8Array {
+    const scope = issuer ? `${JSON.stringify([issuer.homeId, issuer.accountId])}\0` : '';
+    return new TextEncoder().encode(`happier:machine-secret-grant:v1\0${scope}${machineSecretGrantSubjectKey(subject)}`);
 }
 
 /** The one `machine-secret-grant` X-Wing box: every grant family and recipient seals and opens here. */

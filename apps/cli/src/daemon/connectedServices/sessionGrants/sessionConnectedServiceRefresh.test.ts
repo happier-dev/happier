@@ -6,6 +6,8 @@ import { sealMachineSessionSecretGrantV1, type SessionRefreshImportV1 } from '@h
 
 import { importSessionConnectedServiceRefreshes, refreshSessionConnectedServiceGrant } from './sessionConnectedServiceRefresh';
 
+const issuer = { homeId: 'srv_refreshHome', accountId: 'account-issuer' };
+
 async function recipientKeys() {
     const seed = new Uint8Array(randomBytes(32));
     const recipient = await createXWingDraft11Recipient(seed);
@@ -41,14 +43,14 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         let accountCopy = { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: { access_token: 'access-1', refresh_token: 'refresh-1' } };
         // Home boundary: the Session grant row and its pending Account refresh.
         let row: { grant: MachineSessionSecretGrantV1; accountRefreshEnvelope: string | null } = {
-            grant: await sealMachineSessionSecretGrantV1({ subject, installationXWingPublicKey: installation.publicKey,
+            grant: await sealMachineSessionSecretGrantV1({ issuer, subject, installationXWingPublicKey: installation.publicKey,
                 randomBytes: length => new Uint8Array(randomBytes(length)),
                 content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: accountCopy.credentialRevision,
                     payload: { v: 1, values: accountCopy.values } } }),
             accountRefreshEnvelope: null,
         };
 
-        const refreshed = await refreshSessionConnectedServiceGrant({
+        const refreshed = await refreshSessionConnectedServiceGrant({ issuer,
             grant: row.grant, sessionId: 'session-a',
             installation: { machineId: 'machine', installationId: 'installation',
                 xWingSeed: installation.seed, xWingPublicKey: installation.publicKey },
@@ -63,7 +65,7 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         expect(row.accountRefreshEnvelope).not.toContain('refresh-2');
 
         const settled: SessionRefreshImportV1[] = [];
-        await importSessionConnectedServiceRefreshes({
+        await importSessionConnectedServiceRefreshes({ issuer,
             accountXWingSeed: account.seed,
             listImports: async () => row.accountRefreshEnvelope ? [{ subject, accountRefreshEnvelope: row.accountRefreshEnvelope }] : [],
             writeAccountCredential: async ({ expectedCredentialRevision, payload }) => {
@@ -81,14 +83,14 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         const installation = await recipientKeys();
         const account = await recipientKeys();
         const provider = createRotatingProvider();
-        const grant = await sealMachineSessionSecretGrantV1({ randomBytes: length => new Uint8Array(randomBytes(length)),
+        const grant = await sealMachineSessionSecretGrantV1({ issuer, randomBytes: length => new Uint8Array(randomBytes(length)),
             subject: { v: 1, kind: 'session', machineId: 'machine', installationId: 'installation', sessionId: 'session-a',
                 credential: { kind: 'connectedService', service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'acct-1' } },
             installationXWingPublicKey: installation.publicKey,
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 payload: { v: 1, values: { access_token: 'access-1', refresh_token: 'refresh-1' } } } });
         let wrote = false;
-        expect(await refreshSessionConnectedServiceGrant({ grant, sessionId: 'session-b',
+        expect(await refreshSessionConnectedServiceGrant({ issuer, grant, sessionId: 'session-b',
             installation: { machineId: 'machine', installationId: 'installation', xWingSeed: installation.seed, xWingPublicKey: installation.publicKey },
             accountXWingPublicKey: account.publicKey, refreshProvider: values => provider.refresh(values),
             writeBack: async () => { wrote = true; } })).toBeNull();

@@ -44,6 +44,9 @@ export async function compareAndSwapMachineContentInTx(params: Readonly<{
                 ? { contentPublicKeyFingerprint: params.next.contentPublicKeyFingerprint }
                 : {}),
             updatedAt: new Date(),
+            // A new Machine data key leaves the copy sealed to the installation stale;
+            // clearing it lets the trusted owner deliver the new key.
+            ...(params.next.dataEncryptionKey !== params.expected.dataEncryptionKey ? { installationDataEncryptionKey: null } : {}),
         }),
     });
     return updated.count === 1;

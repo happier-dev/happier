@@ -12,6 +12,7 @@ import {
     machineSecretGrantXWingContextV1,
     openMachineSecretGrantBoxV1,
     sealMachineSecretGrantBoxV1,
+    type MachineSecretGrantIssuerV1,
     type MachineSessionSecretGrantSubjectV1,
     type MachineSessionSecretGrantV1,
 } from './machineSecretGrantV1.js';
@@ -57,6 +58,7 @@ function decodeEnvelope(plaintext: Uint8Array, subject: MachineSessionSecretGran
 
 /** Seals one selected credential to the admitted installation for exactly one Session. */
 export async function sealMachineSessionSecretGrantV1(input: Readonly<{
+    issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     installationXWingPublicKey: Uint8Array;
     content: MachineSessionSecretGrantContentV1;
@@ -65,7 +67,7 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     const plaintext = encodeEnvelope(input.subject, input.content);
     try {
         const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
-            context: machineSecretGrantXWingContextV1(input.subject), randomBytes: input.randomBytes });
+            context: machineSecretGrantXWingContextV1(input.subject, input.issuer), randomBytes: input.randomBytes });
         return MachineSessionSecretGrantV1Schema.parse({ ...input.subject, sealedContent });
     } finally {
         plaintext.fill(0);
@@ -74,6 +76,8 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
 
 /** The exact consumer read: the installation opens a grant only for the Session it is running. */
 export async function openMachineSessionSecretGrantV1(input: Readonly<{
+    /** This Machine's own Home and Account, never the Home's claim. */
+    issuer: MachineSecretGrantIssuerV1;
     grant: MachineSessionSecretGrantV1;
     machineId: string;
     installationId: string;
@@ -85,7 +89,7 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
         || parsed.data.sessionId !== input.sessionId) return null;
     const { sealedContent, ...subject } = parsed.data;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.installationXWingSeed,
-        context: machineSecretGrantXWingContextV1(subject) });
+        context: machineSecretGrantXWingContextV1(subject, input.issuer) });
     if (!plaintext) return null;
     try {
         return decodeEnvelope(plaintext, subject);
@@ -94,8 +98,9 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     }
 }
 
-function accountRefreshContext(subject: MachineSessionSecretGrantSubjectV1): Uint8Array {
-    return new TextEncoder().encode(`happier:machine-secret-grant:account-refresh:v1\0${machineSecretGrantSubjectKey(subject)}`);
+function accountRefreshContext(subject: MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1): Uint8Array {
+    return new TextEncoder().encode(`happier:machine-secret-grant:account-refresh:v1\0${
+        JSON.stringify([issuer.homeId, issuer.accountId])}\0${machineSecretGrantSubjectKey(subject)}`);
 }
 
 function requireConnectedService(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): ConnectedServiceContent {
@@ -114,6 +119,7 @@ function requireConnectedService(subject: MachineSessionSecretGrantSubjectV1, co
  * of the Account copy. Its own next use comes from its re-sealed Session grant.
  */
 export async function sealMachineSessionRefreshForAccountV1(input: Readonly<{
+    issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     accountXWingPublicKey: Uint8Array;
     content: MachineSessionSecretGrantContentV1;
@@ -122,7 +128,7 @@ export async function sealMachineSessionRefreshForAccountV1(input: Readonly<{
     const plaintext = encodeEnvelope(input.subject, requireConnectedService(input.subject, input.content));
     try {
         return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.accountXWingPublicKey,
-            context: accountRefreshContext(input.subject), randomBytes: input.randomBytes });
+            context: accountRefreshContext(input.subject, input.issuer), randomBytes: input.randomBytes });
     } finally {
         plaintext.fill(0);
     }
@@ -130,13 +136,14 @@ export async function sealMachineSessionRefreshForAccountV1(input: Readonly<{
 
 /** Trusted-device import read: only an Account X-Wing seed opens it, only under its exact subject. */
 export async function openMachineSessionRefreshForAccountV1(input: Readonly<{
+    issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     envelope: string;
     accountXWingSeed: Uint8Array;
 }>): Promise<ConnectedServiceContent | null> {
     if (input.subject.credential.kind !== 'connectedService') return null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: input.envelope, recipientXWingSeed: input.accountXWingSeed,
-        context: accountRefreshContext(input.subject) });
+        context: accountRefreshContext(input.subject, input.issuer) });
     if (!plaintext) return null;
     try {
         const content = decodeEnvelope(plaintext, input.subject);

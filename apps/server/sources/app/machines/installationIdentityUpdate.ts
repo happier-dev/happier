@@ -145,14 +145,21 @@ export async function updateMachineInstallationIdentityInTx(
 ) {
     const changesKey = changesMachineInstallationKey(data);
     const { installationBinding, ...keys } = data;
+    // Data keys sealed to the previous installation recipient can no longer open
+    // on this Machine; clearing them lets the trusted owner re-deliver.
+    const changesRecipient = data.installationXWingPublicKey !== undefined;
     const updated = await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
         data: {
             ...keys,
             ...(installationBinding === undefined ? {} : { installationBinding: installationBinding ?? getActivePrismaRuntime().DbNull }),
             ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
+            ...(changesRecipient ? { installationDataEncryptionKey: null } : {}),
         },
     }).then(decodeMachineStoredContent);
+    if (changesRecipient) {
+        await tx.accessKey.updateMany({ where: { machineId: machine.id, machineEnvelope: { not: null } }, data: { machineEnvelope: null } });
+    }
     if (data.installationId && data.installationId !== machine.installationId) {
         const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);
         const managed = await tx.managedMachine.findMany({ where });

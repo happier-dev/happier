@@ -67,6 +67,7 @@ import {
 import { registerMachineContentRootUpgradeRoutes } from "./registerMachineContentRootUpgradeRoutes";
 import { registerMachineReplacementRoutes } from "./registerMachineReplacementRoutes";
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
+import { registerMachineInstallationDataKeyRoutes } from "./registerMachineInstallationDataKeyRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineRepairSetupReceiptRoute } from './registerMachineRepairSetupReceiptRoute';
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
@@ -296,6 +297,7 @@ function describeUnknownError(error: unknown): { code?: string; message: string 
 
 export function machinesRoutes(app: Fastify) {
     registerMachineAdmissionRoutes(app);
+    registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineRepairSetupReceiptRoute(app);
     registerMachineMaintenanceRoutes(app);

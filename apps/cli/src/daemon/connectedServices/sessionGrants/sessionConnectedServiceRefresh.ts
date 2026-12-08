@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import type { MachineSecretGrantIssuerV1, MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
     openMachineSessionRefreshForAccountV1,
     openMachineSessionSecretGrantV1,
@@ -19,6 +19,8 @@ const random = (length: number) => new Uint8Array(randomBytes(length));
  * credential sealed write-only to the Account. It never writes Account storage.
  */
 export async function refreshSessionConnectedServiceGrant(input: Readonly<{
+    /** This Machine's own Home and Account. */
+    issuer: MachineSecretGrantIssuerV1;
     grant: MachineSessionSecretGrantV1;
     sessionId: string;
     installation: Readonly<{ machineId: string; installationId: string; xWingSeed: Uint8Array; xWingPublicKey: Uint8Array }>;
@@ -28,7 +30,7 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
     /** Home boundary: the Session grant route's `refresh` operation. */
     writeBack(update: Readonly<{ grant: MachineSessionSecretGrantV1; accountRefreshEnvelope: string }>): Promise<void>;
 }>): Promise<ConnectedServiceContent | null> {
-    const current = await openMachineSessionSecretGrantV1({ grant: input.grant, sessionId: input.sessionId,
+    const current = await openMachineSessionSecretGrantV1({ issuer: input.issuer, grant: input.grant, sessionId: input.sessionId,
         machineId: input.installation.machineId, installationId: input.installation.installationId,
         installationXWingSeed: input.installation.xWingSeed });
     if (current?.kind !== 'connectedService') return null;
@@ -39,9 +41,9 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
     const refreshed: ConnectedServiceContent = { ...current, payload: { v: 1, values: { ...current.payload.values, ...values } } };
     const { sealedContent: _previous, ...subject } = input.grant;
     const [grant, accountRefreshEnvelope] = await Promise.all([
-        sealMachineSessionSecretGrantV1({ subject, installationXWingPublicKey: input.installation.xWingPublicKey,
+        sealMachineSessionSecretGrantV1({ issuer: input.issuer, subject, installationXWingPublicKey: input.installation.xWingPublicKey,
             content: refreshed, randomBytes: random }),
-        sealMachineSessionRefreshForAccountV1({ subject, accountXWingPublicKey: input.accountXWingPublicKey,
+        sealMachineSessionRefreshForAccountV1({ issuer: input.issuer, subject, accountXWingPublicKey: input.accountXWingPublicKey,
             content: refreshed, randomBytes: random }),
     ]);
     await input.writeBack({ grant, accountRefreshEnvelope });
@@ -54,6 +56,8 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
  * credential owner and then settled compare-and-clear at Home.
  */
 export async function importSessionConnectedServiceRefreshes(input: Readonly<{
+    /** The importing device's own Home and Account. */
+    issuer: MachineSecretGrantIssuerV1;
     accountXWingSeed: Uint8Array;
     listImports(): Promise<readonly SessionRefreshImportV1[]>;
     writeAccountCredential(write: Readonly<{
@@ -69,7 +73,7 @@ export async function importSessionConnectedServiceRefreshes(input: Readonly<{
     for (const pending of await input.listImports()) {
         const { credential } = pending.subject;
         const content = credential.kind === 'connectedService' ? await openMachineSessionRefreshForAccountV1({
-            subject: pending.subject, envelope: pending.accountRefreshEnvelope, accountXWingSeed: input.accountXWingSeed }) : null;
+            issuer: input.issuer, subject: pending.subject, envelope: pending.accountRefreshEnvelope, accountXWingSeed: input.accountXWingSeed }) : null;
         // Not sealed to this Account's current key: left pending and counted for the caller to report.
         if (!content || credential.kind !== 'connectedService') { unreadable += 1; continue; }
         await input.writeAccountCredential({ ref: { service: credential.service, accountId: credential.accountId },

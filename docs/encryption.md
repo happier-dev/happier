@@ -4265,6 +4265,41 @@ own receiving key cannot pass a sealer's check.
 Restricted Machines require this binding. Signing becomes reachable only once the
 Account has enrolled its post-quantum keys.
 
+### Installation-sealed data keys (unreleased 0.3)
+
+A Restricted Machine holds no Account content material. It receives the data keys it
+needs sealed to its own installation X-Wing key, and opens nothing else.
+
+- **Format.** `machines/identity/machineInstallationDataKeyV1.ts` owns the envelope. It is
+  the existing OTHER suite (tag 2) with purpose `session` or `machine`. Its context is
+  `J({domain:"happier:machine-installation-data-key:v1", purpose, homeId, accountId,
+  machineId, installationId, sessionId?})`, the exact tuple the Account signed in the
+  installation binding, plus the Session for Session keys. The sealer re-verifies the
+  binding against the Account ML-DSA-65 key from its own trusted scope and seals only to
+  the signed `installationXWingPk`. The opener uses the daemon's own Home, Account,
+  Machine and installation, so an envelope sealed for any other tuple returns null.
+- **Session keys.** `AccessKey.machineEnvelope` holds one envelope per Account, Machine
+  and Session. It is written at creation or by `PUT
+  /v1/access-keys/:sessionId/:machineId/machine-envelope`, and is read on `GET
+  /v1/access-keys/:sessionId/:machineId`.
+- **Machine data key.** `Machine.installationDataEncryptionKey` holds the Machine data
+  key beside the Account seal in `dataEncryptionKey`. Only the custodian Account reads or
+  writes it, through `GET` and `PUT /v1/machines/:id/installation-data-key`.
+- **Admission.** Both writers accept only an OTHER envelope for a Machine that
+  `readMachineInstallationRecipientInTx` (the Machine arm of the recipient owner) admits:
+  current, not revoked or replaced, with a stored binding that names exactly its stored
+  installation keys. Each envelope is set once per installation, so a credential cannot
+  replace a working envelope with one that does not open. While the post-quantum writer
+  switch is off, the arm refuses every write.
+- **Staleness.** When the installation identity owner writes a new installation
+  recipient, the same transaction clears that Machine's envelopes. A trusted device then
+  delivers them again.
+
+Session secret grants (`machineSessionSecretGrantV1`) also bind the Home and the issuing
+Account into their X-Wing context, and so do their Account refresh envelopes. One
+installation key is shared by every Home and Account on a CLI install, so a grant
+issued under one of them cannot open under another.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

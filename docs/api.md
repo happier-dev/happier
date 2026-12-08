@@ -2860,6 +2860,7 @@ deployment and the complete endpoint journey remain unverified.
 - `POST /v1/machines` (create or load by id)
 - `GET /v1/machines`
 - `GET /v1/machines/:id`
+- `GET /v1/machines/:id/installation-data-key`, `PUT /v1/machines/:id/installation-data-key` (unreleased 0.3; the Machine data key sealed to its own installation, custodian Account only; see [installation-sealed data keys](encryption.md#installation-sealed-data-keys-unreleased-03))
 
 In 0.3 development, ordinary inventory and selection include only persistent
 Machines. Session-bound temporary Machines retain exact authenticated reads and
@@ -3502,6 +3503,7 @@ completed composed live validation.
 - `GET /v1/access-keys/:sessionId/:machineId`
 - `POST /v1/access-keys/:sessionId/:machineId`
 - `PUT /v1/access-keys/:sessionId/:machineId`
+- `PUT /v1/access-keys/:sessionId/:machineId/machine-envelope` (unreleased 0.3; sets the Session key sealed to the Machine's installation once per installation. `GET` returns it as `machineEnvelope`, and `POST` accepts it at creation.)
 
 ### Key-value store
 - `GET /v1/kv/:key`

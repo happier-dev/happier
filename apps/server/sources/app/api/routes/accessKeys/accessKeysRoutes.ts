@@ -2,11 +2,14 @@ import { Fastify } from "../../types";
 import { z } from "zod/mini";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { SessionMachineAccessKeyParamsSchema, SessionMachineAccessKeyCreateBodySchema } from '@/app/accessKeys/sessionMachineAccessKeyRequest';
+import { SessionMachineAccessKeyParamsSchema, SessionMachineAccessKeyCreateBodySchema, SessionMachineEnvelopeBodySchema } from '@/app/accessKeys/sessionMachineAccessKeyRequest';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
     createSessionMachineAccessKeyInTx,
     readSessionMachineAccessKeyInTx,
     readSessionMachineBindingStateInTx,
+    setSessionMachineEnvelopeInTx,
     updateSessionMachineAccessKeyDataInTx,
 } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 
@@ -21,6 +24,7 @@ export function accessKeysRoutes(app: Fastify) {
                     accessKey: z.nullable(z.object({
                         data: z.string(),
                         dataVersion: z.number(),
+                        machineEnvelope: z.nullable(z.string()),
                         createdAt: z.number(),
                         updatedAt: z.number()
                     }))
@@ -56,6 +60,7 @@ export function accessKeysRoutes(app: Fastify) {
                 accessKey: {
                     data: accessKey.data,
                     dataVersion: accessKey.dataVersion,
+                    machineEnvelope: accessKey.machineEnvelope ? encodeBase64(accessKey.machineEnvelope) : null,
                     createdAt: accessKey.createdAt.getTime(),
                     updatedAt: accessKey.updatedAt.getTime()
                 }
@@ -86,8 +91,11 @@ export function accessKeysRoutes(app: Fastify) {
                 404: z.object({
                     error: z.literal('Session or machine not found')
                 }),
+                400: z.object({
+                    error: z.literal('invalid-machine-envelope')
+                }),
                 409: z.object({
-                    error: z.literal('Access key already exists')
+                    error: z.enum(['Access key already exists', 'machine-recipient-unavailable'])
                 }),
                 500: z.object({
                     error: z.literal('Failed to create access key')
@@ -98,16 +106,20 @@ export function accessKeysRoutes(app: Fastify) {
         const userId = request.userId;
         const { sessionId, machineId } = request.params;
         const { data } = request.body;
+        const machineEnvelope = request.body.machineEnvelope === undefined
+            ? undefined : decodeEncryptedDataKeyEnvelopeV1Base64(request.body.machineEnvelope);
+        if (machineEnvelope === null) return reply.code(400).send({ error: 'invalid-machine-envelope' });
 
         try {
             const created = await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
-                accountId: userId, machineId, sessionId, data,
+                accountId: userId, machineId, sessionId, data, ...(machineEnvelope ? { machineEnvelope } : {}),
             }));
 
             if (!created.ok) {
-                return created.reason === "binding-not-found"
-                    ? reply.code(404).send({ error: 'Session or machine not found' })
-                    : reply.code(409).send({ error: 'Access key already exists' });
+                if (created.reason === "binding-not-found") return reply.code(404).send({ error: 'Session or machine not found' });
+                return reply.code(409).send({
+                    error: created.reason === "machine-recipient-unavailable" ? 'machine-recipient-unavailable' : 'Access key already exists',
+                });
             }
 
             if (created.created) {
@@ -127,6 +139,31 @@ export function accessKeysRoutes(app: Fastify) {
             log({ module: 'api', level: 'error', error }, 'Failed to create access key');
             return reply.code(500).send({ error: 'Failed to create access key' });
         }
+    });
+
+    // Deliver the Session key to the Machine's own installation (set once per installation)
+    app.put('/v1/access-keys/:sessionId/:machineId/machine-envelope', {
+        preHandler: app.authenticate,
+        schema: {
+            params: SessionMachineAccessKeyParamsSchema,
+            body: SessionMachineEnvelopeBodySchema,
+            response: {
+                200: z.object({ success: z.literal(true) }),
+                400: z.object({ error: z.literal('invalid-machine-envelope') }),
+                404: z.object({ error: z.literal('Access key not found') }),
+                409: z.object({ error: z.enum(['machine-envelope-already-set', 'machine-recipient-unavailable']) }),
+            },
+        },
+    }, async (request, reply) => {
+        const { sessionId, machineId } = request.params;
+        const machineEnvelope = decodeEncryptedDataKeyEnvelopeV1Base64(request.body.machineEnvelope);
+        if (!machineEnvelope) return reply.code(400).send({ error: 'invalid-machine-envelope' });
+        const set = await inTx(tx => setSessionMachineEnvelopeInTx(tx, {
+            accountId: request.userId, machineId, sessionId, machineEnvelope,
+        }));
+        if (set.ok) return reply.send({ success: true });
+        if (set.reason === 'not-found') return reply.code(404).send({ error: 'Access key not found' });
+        return reply.code(409).send({ error: set.reason === 'already-set' ? 'machine-envelope-already-set' : 'machine-recipient-unavailable' });
     });
 
     // Update Access Key API

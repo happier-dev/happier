@@ -7,6 +7,8 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isPrismaErrorCode } from "@/storage/db";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 async function acquireBindingMutationAccountsInTx(tx: Tx, binding: SessionMachineAccessKeyBinding): Promise<void> {
     const machine = await tx.machine.findUnique({ where: { id: binding.machineId }, select: { accountId: true } });
@@ -36,6 +38,8 @@ export type SessionMachineAccessKeyBinding = Readonly<{
 export type SessionMachineAccessKeyRow = Readonly<{
     data: string;
     dataVersion: number;
+    /** The Session data key sealed to this Machine's installation (`machineInstallationDataKeyV1`). */
+    machineEnvelope: Uint8Array | null;
     createdAt: Date;
     updatedAt: Date;
 }>;
@@ -44,7 +48,11 @@ export type SessionMachineBindingState = "available" | "missing" | "access_remov
 
 export type CreateSessionMachineAccessKeyResult =
     | Readonly<{ ok: true; created: boolean; accessKey: SessionMachineAccessKeyRow }>
-    | Readonly<{ ok: false; reason: "binding-not-found" | "already-exists" }>;
+    | Readonly<{ ok: false; reason: "binding-not-found" | "already-exists" | "machine-recipient-unavailable" }>;
+
+export type SetSessionMachineEnvelopeResult =
+    | Readonly<{ ok: true }>
+    | Readonly<{ ok: false; reason: "not-found" | "already-set" | "machine-recipient-unavailable" }>;
 
 export type UpdateSessionMachineAccessKeyResult =
     | Readonly<{ ok: true; version: number }>
@@ -145,18 +153,31 @@ export function projectSessionMachineAccessWithdrawal(
     return undefined;
 }
 
+const accessKeyRowSelect = {
+    data: true,
+    dataVersion: true,
+    machineEnvelope: true,
+    createdAt: true,
+    updatedAt: true,
+} as const;
+
+/**
+ * An installation envelope is admitted only as an X-Wing OTHER envelope for a
+ * Machine the recipient owner currently admits. Home cannot open it; the
+ * opening Machine checks the exact binding through the envelope context.
+ */
+async function admitMachineEnvelopeInTx(tx: Tx, machineId: string, machineEnvelope: Uint8Array): Promise<boolean> {
+    if (readEncryptedDataKeyEnvelopeV1Tag(machineEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) return false;
+    return (await readMachineInstallationRecipientInTx(tx, { machineId })).status === "available";
+}
+
 export async function readSessionMachineAccessKeyInTx(
     tx: Tx,
     binding: SessionMachineAccessKeyBinding,
 ): Promise<SessionMachineAccessKeyRow | null> {
     return tx.accessKey.findUnique({
         where: { accountId_machineId_sessionId: { ...binding } },
-        select: {
-            data: true,
-            dataVersion: true,
-            createdAt: true,
-            updatedAt: true,
-        },
+        select: accessKeyRowSelect,
     });
 }
 
@@ -206,6 +227,7 @@ export async function createSessionMachineAccessKeyInTx(
         data: string;
         /** Already-admitted finite work retains its captured Machine grant. */
         admittedMachineInstallationId?: string;
+        machineEnvelope?: Uint8Array;
     }>,
 ): Promise<CreateSessionMachineAccessKeyResult> {
     const binding: SessionMachineAccessKeyBinding = {
@@ -233,16 +255,15 @@ export async function createSessionMachineAccessKeyInTx(
     if (await readSessionMachineAccessKeyInTx(tx, binding)) {
         return { ok: false, reason: "already-exists" };
     }
+    if (params.machineEnvelope && !await admitMachineEnvelopeInTx(tx, binding.machineId, params.machineEnvelope)) {
+        return { ok: false, reason: "machine-recipient-unavailable" };
+    }
 
     try {
         const accessKey = await tx.accessKey.create({
-            data: { ...binding, data: params.data, dataVersion: 1 },
-            select: {
-                data: true,
-                dataVersion: true,
-                createdAt: true,
-                updatedAt: true,
-            },
+            data: { ...binding, data: params.data, dataVersion: 1,
+                ...(params.machineEnvelope ? { machineEnvelope: new Uint8Array(params.machineEnvelope) } : {}) },
+            select: accessKeyRowSelect,
         });
         return { ok: true, created: true, accessKey };
     } catch (error) {
@@ -308,4 +329,32 @@ export async function updateSessionMachineAccessKeyDataInTx(
     }
 
     return { ok: true, version: params.expectedVersion + 1 };
+}
+
+/**
+ * Re-delivers a Session key to a Machine installation: handoff, resume on
+ * another Machine, or after the installation was replaced (which clears the
+ * envelope). Set once per installation, so a credential cannot replace a
+ * working envelope with one that does not open.
+ */
+export async function setSessionMachineEnvelopeInTx(
+    tx: Tx,
+    params: SessionMachineAccessKeyBinding & Readonly<{ machineEnvelope: Uint8Array }>,
+): Promise<SetSessionMachineEnvelopeResult> {
+    const binding: SessionMachineAccessKeyBinding = {
+        accountId: params.accountId,
+        machineId: params.machineId,
+        sessionId: params.sessionId,
+    };
+    await acquireBindingMutationAccountsInTx(tx, binding);
+    if (await readSessionMachineBindingStateInTx(tx, binding) !== "available") return { ok: false, reason: "not-found" };
+    if (!await admitMachineEnvelopeInTx(tx, binding.machineId, params.machineEnvelope)) {
+        return { ok: false, reason: "machine-recipient-unavailable" };
+    }
+    const { count } = await tx.accessKey.updateMany({
+        where: { ...binding, machineEnvelope: null },
+        data: { machineEnvelope: new Uint8Array(params.machineEnvelope) },
+    });
+    if (count === 1) return { ok: true };
+    return await readSessionMachineAccessKeyInTx(tx, binding) ? { ok: false, reason: "already-set" } : { ok: false, reason: "not-found" };
 }

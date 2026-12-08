@@ -8,4 +8,10 @@ export const SessionMachineAccessKeyParamsSchema = z.object({
 
 export const SessionMachineAccessKeyCreateBodySchema = z.object({
     data: z.string(),
+    /** Base64 `machineInstallationDataKeyV1` Session envelope (OTHER), 0.3 only. */
+    machineEnvelope: z.optional(z.string()),
+});
+
+export const SessionMachineEnvelopeBodySchema = z.strictObject({
+    machineEnvelope: z.string(),
 });
