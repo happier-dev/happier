@@ -47,10 +47,9 @@ import {
 } from '@/plugins/authoring/sourceModule';
 import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
 import { isPluginDevelopmentDependencyInputPath } from '@/plugins/authoring/developmentDependencyInputs';
-import {
-  isPluginAuthorRootMaterialized,
+import type {
   runPluginUiArtifactBuild,
-  type PluginUiArtifactBuildResult,
+  PluginUiArtifactBuildResult,
 } from '@/plugins/authoring/toolchain';
 import { prefixPluginDiagnosticSourceLocation } from '@/plugins/validation/diagnostics/sourceLocation';
 import { preparePluginStorageDataRemoval } from '@/plugins/runtime/context/storage';
@@ -91,7 +90,9 @@ async function buildOwnedPluginDevelopmentUiArtifacts(params: Readonly<{
   manifest?: Parameters<typeof runPluginUiArtifactBuild>[0]['manifest'];
   runPluginUiArtifactBuild?: RunPluginUiArtifactBuildBoundary;
 }>): Promise<Parameters<typeof projectPluginInstallationReview>[0]['uiArtifacts']> {
-  const build = await (params.runPluginUiArtifactBuild ?? runPluginUiArtifactBuild)({
+  const runUiArtifactBuild = params.runPluginUiArtifactBuild
+    ?? (await import('@/plugins/authoring/toolchain')).runPluginUiArtifactBuild;
+  const build = await runUiArtifactBuild({
     projectRoot: params.projectRoot,
     development: true,
     ...(params.manifest ? { manifest: params.manifest } : {}),
@@ -238,7 +239,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         || (request.kind === 'development' && typeof request.sdkRegistryOrigin === 'string');
       const prepareDependencies = (entry?.kind ?? 'packageRoot') === 'packageRoot'
         && (refreshDependencies || (!isSourceOnlyDevelopmentBatch({ expectedPluginId, changedPaths })
-          && !await isPluginAuthorRootMaterialized(sourceRootPath)));
+          && !await (await import('@/plugins/authoring/toolchain')).isPluginAuthorRootMaterialized(sourceRootPath)));
       const preparedRoot = await preparePluginDevelopmentRoot({
         sourceRootPath,
         prepareDependencies,

@@ -7,7 +7,7 @@ import type {
 
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/resolve';
+import { projectConnectedAccountPurposeDeclarationsToHostAccess } from '@/plugins/runtime/hostAccess/projectConnectedAccountPurpose';
 import {
   haveMatchingPluginHostAccessScopes,
   pluginAccessSelectionMatchesRequest,

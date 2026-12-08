@@ -1,5 +1,5 @@
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { resolveBackendExecutionSurfaces, type BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistry';
+import type { BackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistry';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import type { TrackedSession } from '../types';
@@ -32,6 +32,7 @@ export async function resolveTrackedSessionTerminalPresentation(
   const descriptor = readRuntimeDescriptorV1FromMetadata(metadata ?? {}) ?? options?.runtimeDescriptorV1;
   const directory = options?.directory ?? metadata?.path;
   if (!target || !descriptor || !directory) return null;
+  const { resolveBackendExecutionSurfaces } = await import('@/agent/runtime/registry/engineRegistry');
   const surfaces = await resolveBackendExecutionSurfaces(target, {
     agentTarget: options?.agentTarget,
     startupRuntimeDescriptorV1: descriptor,

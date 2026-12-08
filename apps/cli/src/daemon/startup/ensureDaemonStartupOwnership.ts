@@ -1,7 +1,7 @@
 import type { DaemonState } from '@/api/types';
 import { logger } from '@/ui/logger';
 import { forceStopKnownDaemonPid, stopDaemon } from '@/daemon/controlClient';
-import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
+import { isDaemonStartupSourceServiceManaged } from '@/daemon/ownership/daemonOwnershipMetadata';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnershipConflictError';
 import {
@@ -52,10 +52,15 @@ export async function ensureDaemonStartupOwnership(
     return exitAfterFlushingOwnershipDiagnostic(resolveDaemonOwnershipConflictExitCode(startupSource), exitProcess);
   }
 
-  const startupServiceConflict = await evaluateDaemonStartupServiceConflict({
-    startupSource,
-    runtime: resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env }),
-  });
+  const startupServiceConflict = isDaemonStartupSourceServiceManaged(startupSource) || startupSource === 'self-restart'
+    ? ({ kind: 'none' } as const)
+    : await (async () => {
+      const { resolveDaemonServiceCliRuntimeFromEnv } = await import('@/daemon/service/cli');
+      return await evaluateDaemonStartupServiceConflict({
+        startupSource,
+        runtime: resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env }),
+      });
+    })();
   if (startupServiceConflict.kind === 'installed-background-service-conflict') {
     const message = renderDaemonInstalledServiceConflict({
       action: 'daemon-start-sync',

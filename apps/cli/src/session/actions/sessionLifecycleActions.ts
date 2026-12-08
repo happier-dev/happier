@@ -2,8 +2,6 @@ import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHos
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 
-import { createContinueWithReplayLifecycleActionHandler } from './lifecycle/createContinueWithReplayLifecycleActionHandler';
-import { createForkSessionLifecycleActionHandler } from './lifecycle/createForkSessionLifecycleActionHandler';
 import { createSpawnNewSessionLifecycleActionHandler } from './lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createMachineSessionStopLifecycleActionExecutor } from './lifecycle/createStopSessionLifecycleActionExecutor';
 import type {
@@ -36,18 +34,40 @@ export function createMachineSessionLifecycleActionExecutor(params: Readonly<{
     const resolveExecutionSurfaces = params.deps?.resolveExecutionSurfaces
         ?? sessionHostBridge.resolveExecutionSurfaces.bind(sessionHostBridge);
 
+    let continueWithReplayHandlerPromise: Promise<SessionLifecycleActionHandler> | null = null;
+    const loadContinueWithReplayHandler = (): Promise<SessionLifecycleActionHandler> => {
+        continueWithReplayHandlerPromise ??= import('./lifecycle/createContinueWithReplayLifecycleActionHandler')
+            .then(({ createContinueWithReplayLifecycleActionHandler }) => createContinueWithReplayLifecycleActionHandler({
+                sessionHostBridge,
+                spawnSession: params.handlers.spawnSession,
+                stopSession: params.handlers.stopSession,
+                deps: params.deps,
+            }))
+            .catch((error) => {
+                continueWithReplayHandlerPromise = null;
+                throw error;
+            });
+        return continueWithReplayHandlerPromise;
+    };
+
+    let forkHandlerPromise: Promise<SessionLifecycleActionHandler> | null = null;
+    const loadForkHandler = (): Promise<SessionLifecycleActionHandler> => {
+        forkHandlerPromise ??= import('./lifecycle/createForkSessionLifecycleActionHandler')
+            .then(({ createForkSessionLifecycleActionHandler }) => createForkSessionLifecycleActionHandler({
+                sessionHostBridge,
+                resolveExecutionSurfaces,
+                handlers: params.handlers,
+                deps: params.deps,
+            }))
+            .catch((error) => {
+                forkHandlerPromise = null;
+                throw error;
+            });
+        return forkHandlerPromise;
+    };
+
     return createSessionLifecycleRpcActionExecutor({
-        'session.continue_with_replay': createContinueWithReplayLifecycleActionHandler({
-            sessionHostBridge,
-            spawnSession: params.handlers.spawnSession,
-            stopSession: params.handlers.stopSession,
-            deps: params.deps,
-        }),
-        'session.fork': createForkSessionLifecycleActionHandler({
-            sessionHostBridge,
-            resolveExecutionSurfaces,
-            handlers: params.handlers,
-            deps: params.deps,
-        }),
+        'session.continue_with_replay': async (raw, context) => await (await loadContinueWithReplayHandler())(raw, context),
+        'session.fork': async (raw, context) => await (await loadForkHandler())(raw, context),
     });
 }

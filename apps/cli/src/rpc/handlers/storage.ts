@@ -26,9 +26,8 @@ import {
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { MachineStorageDockerPruneInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
-import { runHostActionOperation, type HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ActionId } from '@happier-dev/protocol/actions';
-import { requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
@@ -269,6 +268,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                 // This dispatch accepts the daemon operation. Closing a sheet or transport
                 // cannot cancel an accepted cleanup; its owner keeps local safety and custody checks.
                 if (removalActionId && options.observeActionExecution && context) {
+                    const [{ runHostActionOperation }, { requireProjectCheckoutRemovalOperation }] = await Promise.all([
+                        import('@/daemon/actionOperations/createHostActionOperationRuntime'),
+                        import('@/workspaces/projectSetup/projectCheckoutRemoval'),
+                    ]);
                     const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: removalActionId,
                         serverId: access.target.serverId });
                     const outcome = await runHostActionOperation(options.observeActionExecution, {
@@ -346,6 +349,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                 serverId: access.target.serverId });
             if (!options.observeActionExecution) return { kind: 'unsupported' as const, reason: 'native_runtime_unavailable' as const,
                 removed: [], kept: [] };
+            const { runHostActionOperation } = await import('@/daemon/actionOperations/createHostActionOperationRuntime');
             const outcome = await runHostActionOperation(options.observeActionExecution, {
                 actionId: 'machines.storage.docker.prune', input: request, context: actionContext,
                 execute: async current => ({ ok: true, result: await service.dockerPrune(request, { actor, context: current }) }),

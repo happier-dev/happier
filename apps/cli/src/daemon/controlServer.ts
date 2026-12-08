@@ -16,18 +16,17 @@ import { SessionActivityChangedResponseSchema, projectSessionFollowOccurrenceDia
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
 import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { logger } from '@/ui/logger';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { keepsOriginalWorkspaceSyncApprovalOnRequester, resolveOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -114,7 +113,6 @@ import {
   projectSpawnSessionControlErrorResponse,
 } from '@/session/shared/spawnSessionContract';
 import { mergeSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
-import { continueSessionWithReplay } from '@/session/replay/continueWithReplay';
 import { createRandomSpawnNonce } from '@/session/shared/spawnNonce';
 import { parseSessionContinueWithReplayRpcParamsCompatIngress } from '@/session/replay/continueWithReplayCompatIngress';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -276,7 +274,6 @@ import {
   executeAppliedDaemonPluginActionWithController,
   registerDaemonPluginChangeRoutes,
 } from '@/plugins/daemon/controlRoutes';
-import { readCurrentDaemonPluginCatalogSnapshot } from '@/plugins/daemon/currentCatalog';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type {
   TargetActionCurrentIntentRequest,
@@ -1437,6 +1434,7 @@ export function createDaemonControlApp({
           return settle(result);
         });
       } catch (error) {
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
         const { sideEffectClass } = getActionSpec(parsed.data.actionId);
         const errorCode = classifyActionTransportFailure(error, {
           mutation: sideEffectClass !== 'none' && sideEffectClass !== 'read',
@@ -1658,10 +1656,13 @@ export function createDaemonControlApp({
       },
       ...(pluginActionCurrentIntent ? { requestCurrentIntent: pluginActionCurrentIntent } : {}),
       recoverFailedAccountCensus: pluginReloadController.recoverFailedAccountCensus,
-      readCatalogSnapshot: async (request) => await readCurrentDaemonPluginCatalogSnapshot({
-        reloadController: pluginReloadController,
-        selection: request?.selection,
-      }),
+      readCatalogSnapshot: async (request) => {
+        const { readCurrentDaemonPluginCatalogSnapshot } = await import('@/plugins/daemon/currentCatalog');
+        return await readCurrentDaemonPluginCatalogSnapshot({
+          reloadController: pluginReloadController,
+          selection: request?.selection,
+        });
+      },
       ...(readPluginCatalogProjection ? { readCatalogProjection: readPluginCatalogProjection } : {}),
     });
   }
@@ -2090,6 +2091,9 @@ export function createDaemonControlApp({
     reply.raw.once('close', end);
     try {
       return await handleSessionAgentTerminal(request.body, lifetime.signal);
+    } catch (error) {
+      if (!isRpcError(error)) throw error;
+      return { ok: false as const, code: error.rpcErrorCode, message: error.message };
     } finally {
       request.raw.removeListener('aborted', end);
       reply.raw.removeListener('close', end);
@@ -4432,6 +4436,7 @@ export function createDaemonControlApp({
 
     let result: SpawnSessionResult;
     try {
+      const { continueSessionWithReplay } = await import('@/session/replay/continueWithReplay');
       result = await continueSessionWithReplay(
         {
           directory: requestBody.directory,

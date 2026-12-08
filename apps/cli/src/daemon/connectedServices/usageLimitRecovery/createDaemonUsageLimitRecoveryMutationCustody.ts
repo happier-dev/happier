@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import {
-  createDaemonSessionClientDurableMutationOutbox,
-  type DaemonSessionClientDurableMutationOutbox,
+import type {
+  DaemonSessionClientDurableMutationOutbox,
 } from '@/api/session/client/transport/mutations/createDaemonSessionClientDurableMutationOutbox';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -79,15 +78,36 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
   let bindingTail: Promise<void> = Promise.resolve();
   let closed = false;
   let closePromise: Promise<void> | null = null;
+  let outboxFactoryPromise: Promise<
+    typeof import('@/api/session/client/transport/mutations/createDaemonSessionClientDurableMutationOutbox').createDaemonSessionClientDurableMutationOutbox
+  > | null = null;
 
-  const resolveSessionCustody = (
+  const loadOutboxFactory = () => {
+    outboxFactoryPromise ??= import('@/api/session/client/transport/mutations/createDaemonSessionClientDurableMutationOutbox')
+      .then((mod) => mod.createDaemonSessionClientDurableMutationOutbox)
+      .catch((error) => {
+        outboxFactoryPromise = null;
+        throw error;
+      });
+    return outboxFactoryPromise;
+  };
+
+  const resolveSessionCustody = async (
     sessionId: string,
     rawSession: RawSessionRecord,
-  ): SessionCustody => {
+  ): Promise<SessionCustody> => {
     const existing = sessions.get(sessionId);
     if (existing) {
       existing.rawSession = rawSession;
       return existing;
+    }
+
+    const createDaemonSessionClientDurableMutationOutbox = await loadOutboxFactory();
+    if (closed) throw new Error('daemon_session_mutation_custody_closed');
+    const raced = sessions.get(sessionId);
+    if (raced) {
+      raced.rawSession = rawSession;
+      return raced;
     }
 
     const custody = {} as SessionCustody;
@@ -220,7 +240,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         payload,
       });
       retainedSessionIds.delete(sessionId);
-      const custody = resolveSessionCustody(sessionId, resolved.rawSession);
+      const custody = await resolveSessionCustody(sessionId, resolved.rawSession);
       if (usageLimitRecovery) {
         // The existing field journal owns replay and arrival-time merging. Only the
         // presentation value enters custody, never the daemon's recovery intent.
@@ -242,7 +262,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         throw new Error('daemon_usage_limit_recovery_session_mismatch');
       }
       retainedSessionIds.delete(sessionId);
-      await resolveSessionCustody(sessionId, rawSession).outbox.enqueueUsageLimitRecovery(mutation);
+      await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueUsageLimitRecovery(mutation);
     },
     async stageWorkState({ mutation, rawSession, signal }) {
       if (closed) throw new Error('daemon_session_mutation_custody_closed');
@@ -251,7 +271,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         throw new Error('daemon_work_state_session_mismatch');
       }
       retainedSessionIds.delete(sessionId);
-      await resolveSessionCustody(sessionId, rawSession).outbox.enqueueWorkState(mutation, { signal });
+      await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal });
     },
     stageTranscriptMessage,
     async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery }) {
@@ -293,7 +313,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           }
           if (closed) break;
           if (!resolved.ok || resolved.sessionId !== sessionId) continue;
-          resolveSessionCustody(sessionId, resolved.rawSession);
+          await resolveSessionCustody(sessionId, resolved.rawSession);
           retainedSessionIds.delete(sessionId);
           boundSessionIds.push(sessionId);
         }

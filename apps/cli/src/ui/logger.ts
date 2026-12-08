@@ -258,6 +258,10 @@ export class Logger {
   private readonly pluginLogOccurrenceId = randomUUID()
   private readonly pluginLogWaiters = new Set<(unavailable?: boolean) => void>()
   private pluginLogWatcher: FSWatcher | null = null
+  private hasPrunedAfterWrite = false
+  private hasPendingFileWritesSincePrune = false
+  private pruneInFlight: Promise<void> | null = null
+  private pruneTrailing = false
 
   public readonly logFilePath: string
 
@@ -274,7 +278,7 @@ export class Logger {
       tailWindowBytes: LOG_FILE_TAIL_WINDOW_BYTES,
       onWriteError: (error) => this.handleFileWriteError(error),
     })
-    if (this.pruneLogs) void pruneCurrentProcessLogsBestEffort(this.logFilePath).catch(() => {})
+    if (this.pruneLogs) this.schedulePruneLogsBestEffort()
 
     // Remote logging enabled only when explicitly set with server URL
     if (this.allowDangerousRemoteLogging
@@ -355,7 +359,7 @@ export class Logger {
       if (Array.isArray(obj)) {
         if (visited.has(obj)) return '[Circular]'
         visited.add(obj)
-        const truncatedArray = obj.map(item => truncateStrings(item)).slice(0, maxArrayLength)
+        const truncatedArray = obj.slice(0, maxArrayLength).map(item => truncateStrings(item))
         if (obj.length > maxArrayLength) {
           truncatedArray.push(`... [truncated array for logs up to ${maxArrayLength} items]` as unknown)
         }
@@ -442,6 +446,7 @@ export class Logger {
   fatal(error: unknown): void {
     try {
       const detail = formatFatalErrorForLog(error)
+      this.hasPendingFileWritesSincePrune = true
       this.fileAppender.append(
         `[${this.localTimezoneTimestamp()}] [FATAL] Unhandled CLI error ${detail}\n`,
         { silent: !this.debugEnabled },
@@ -465,14 +470,36 @@ export class Logger {
     return this.logFilePath
   }
 
+  private schedulePruneLogsBestEffort(): void {
+    if (this.pruneInFlight) {
+      this.pruneTrailing = true
+      return
+    }
+    const run = pruneCurrentProcessLogsBestEffort(this.logFilePath)
+      .catch(() => {})
+      .finally(() => {
+        if (this.pruneInFlight === run) this.pruneInFlight = null
+        if (this.pruneTrailing) {
+          this.pruneTrailing = false
+          this.schedulePruneLogsBestEffort()
+        }
+      })
+    this.pruneInFlight = run
+  }
+
   flushSync(): void {
     this.fileAppender.flushSync()
-    if (this.pruneLogs) void pruneCurrentProcessLogsBestEffort(this.logFilePath).catch(() => {})
+    if (this.pruneLogs && (this.hasPendingFileWritesSincePrune || !this.hasPrunedAfterWrite)) {
+      this.hasPendingFileWritesSincePrune = false
+      this.hasPrunedAfterWrite = true
+      this.schedulePruneLogsBestEffort()
+    }
   }
 
   appendPluginInvocationLogRecord(record: Readonly<Record<string, unknown>>): void {
     try {
       const line = `${JSON.stringify(record)}\n`
+      this.hasPendingFileWritesSincePrune = true
       this.fileAppender.append(this.redactFileOutput
         ? redactBugReportSensitiveText(line)
         : line, { silent: true })
@@ -682,6 +709,7 @@ export class Logger {
   }
 
   private logToFile(prefix: string, message: string, args: readonly unknown[], allowRemote = true): void {
+    this.hasPendingFileWritesSincePrune = true
     const unredactedLogLine = `${prefix} ${message} ${args.map(arg => {
       if (typeof arg === 'string') return arg
       try {

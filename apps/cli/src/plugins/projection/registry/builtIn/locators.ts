@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 
 import { formatPluginManifestIngestionDiagnostics, readPluginManifestReferencedPluginIdsV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
@@ -9,7 +9,7 @@ export { readCurrentBundledPluginPublicationFailures, readAdmittedBundledPluginP
 
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
-import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/firstPartySourceRuntime';
 import { readGeneratedPluginUiArtifactsManifestSync, readGeneratedPluginCompiledAccountResourceIdsSync } from '@/plugins/install/ui/generatedArtifacts';
 import { projectPluginManifestCompatibilityDiagnostic } from '../../../manifest/diagnostics';
 import type { BundledPluginPublicationFailure } from '@/plugins/validation/diagnostics/types';
@@ -41,14 +41,49 @@ function managedProviderKey(pluginId: string, providerId: string): string {
     return `${pluginId}\u0000${providerId}`;
 }
 
+let cachedUnavailableManagedProviderKeys: Readonly<{
+    path: string;
+    dev: number;
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    keys: ReadonlySet<string>;
+}> | null = null;
+
 function readUnavailableManagedProviderKeys(): ReadonlySet<string> {
-    const packageJson = JSON.parse(readFileSync(resolveCliRuntimeAssetPath('package.json'), 'utf8')) as Readonly<{
+    const packageJsonPath = resolveCliRuntimeAssetPath('package.json');
+    const info = statSync(packageJsonPath);
+    if (
+        cachedUnavailableManagedProviderKeys
+        && cachedUnavailableManagedProviderKeys.path === packageJsonPath
+        && cachedUnavailableManagedProviderKeys.dev === info.dev
+        && cachedUnavailableManagedProviderKeys.ino === info.ino
+        && cachedUnavailableManagedProviderKeys.size === info.size
+        && cachedUnavailableManagedProviderKeys.mtimeMs === info.mtimeMs
+        && cachedUnavailableManagedProviderKeys.ctimeMs === info.ctimeMs
+    ) {
+        return cachedUnavailableManagedProviderKeys.keys;
+    }
+    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as Readonly<{
         happier?: Readonly<{ managedRuntimePublication?: unknown }>;
     }>;
     const metadata = packageJson.happier?.managedRuntimePublication;
     // An unmaterialized source checkout has no pack claim and retains its normal
     // developer runtime. Every tarball produced by packTarball carries metadata.
-    if (metadata === undefined) return new Set();
+    if (metadata === undefined) {
+        const empty: ReadonlySet<string> = new Set();
+        cachedUnavailableManagedProviderKeys = {
+            path: packageJsonPath,
+            dev: info.dev,
+            ino: info.ino,
+            size: info.size,
+            mtimeMs: info.mtimeMs,
+            ctimeMs: info.ctimeMs,
+            keys: empty,
+        };
+        return empty;
+    }
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
         throw new Error('Invalid CLI managed runtime publication metadata');
     }
@@ -84,7 +119,17 @@ function readUnavailableManagedProviderKeys(): ReadonlySet<string> {
     if (record.mode === 'source-only' && keys.size === 0) {
         throw new Error('Source-only CLI managed runtime publication must identify unavailable provider facets');
     }
-    return record.mode === 'source-only' ? keys : new Set();
+    const resolvedKeys: ReadonlySet<string> = record.mode === 'source-only' ? keys : new Set();
+    cachedUnavailableManagedProviderKeys = {
+        path: packageJsonPath,
+        dev: info.dev,
+        ino: info.ino,
+        size: info.size,
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        keys: resolvedKeys,
+    };
+    return resolvedKeys;
 }
 
 export function projectManagedRuntimePublicationManifest(
@@ -368,6 +413,9 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
         params?.pluginEnablementById,
     );
     admittedBundledPlugins = { enabledPluginIdsKey, result };
+    // Full admission supersedes all prior narrow subset admissions (`if (admitted) return fromAdmitted(admitted)`),
+    // so release them immediately instead of pinning duplicate manifests and graphs in daemon RAM.
+    admittedBundledSelections = null;
     return result;
 }
 

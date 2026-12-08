@@ -13,7 +13,8 @@ type StatCachedArtifact = Readonly<{
     size: number;
     mtimeMs: number;
     ctimeMs: number;
-    artifact: SessionHolderArtifact;
+    sha256: string;
+    bytesRef: WeakRef<Buffer>;
 }>;
 
 const statArtifactCache = new Map<string, StatCachedArtifact>();
@@ -29,19 +30,28 @@ async function artifact(path: string): Promise<SessionHolderArtifact> {
         && cached.mtimeMs === info.mtimeMs
         && cached.ctimeMs === info.ctimeMs
     ) {
-        return cached.artifact;
+        const cachedBytes = cached.bytesRef.deref();
+        if (cachedBytes !== undefined) {
+            return { bytes: cachedBytes, sha256: cached.sha256 };
+        }
     }
     const bytes = await readFile(path);
-    const next: SessionHolderArtifact = { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (statArtifactCache.size >= 16) {
+        for (const [key, entry] of statArtifactCache) {
+            if (entry.bytesRef.deref() === undefined) statArtifactCache.delete(key);
+        }
+    }
     statArtifactCache.set(path, {
         dev: info.dev,
         ino: info.ino,
         size: info.size,
         mtimeMs: info.mtimeMs,
         ctimeMs: info.ctimeMs,
-        artifact: next,
+        sha256,
+        bytesRef: new WeakRef(bytes),
     });
-    return next;
+    return { bytes, sha256 };
 }
 
 /**

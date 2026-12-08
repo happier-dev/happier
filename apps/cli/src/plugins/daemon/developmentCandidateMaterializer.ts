@@ -2,10 +2,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { runPluginAuthorPhase } from '@/plugins/authoring/phaseLog';
 
-import {
-  normalizePluginSdkRegistryOrigin,
+import type {
   runManagedPluginPnpm,
-  type ManagedPluginPnpmRunResult,
+  ManagedPluginPnpmRunResult,
 } from '@/plugins/authoring/toolchain';
 
 export type PreparedPluginDevelopmentRoot = Readonly<{
@@ -54,14 +53,15 @@ export async function preparePluginDevelopmentRoot(
     params.signal?.throwIfAborted();
     await runPluginAuthorPhase({ phase: 'dependency prep', projectRoot: sourceRootPath }, async () => {
       const hasAuthorLockfile = await hasAuthorProvidedPnpmLockfile(sourceRootPath);
-      const managedPnpm = await (dependencies.runManagedPluginPnpm ?? runManagedPluginPnpm)({
+      const toolchain = await import('@/plugins/authoring/toolchain');
+      const managedPnpm = await (dependencies.runManagedPluginPnpm ?? toolchain.runManagedPluginPnpm)({
         projectRoot: sourceRootPath,
         args: [
           'install',
           '--ignore-scripts',
           ...(hasAuthorLockfile ? ['--frozen-lockfile'] : ['--lockfile=false']),
         ],
-        sdkRegistryOrigin: normalizePluginSdkRegistryOrigin(params.sdkRegistryOrigin),
+        sdkRegistryOrigin: toolchain.normalizePluginSdkRegistryOrigin(params.sdkRegistryOrigin),
         ...(params.waitForWorkspaceBuildAdmission === false ? { waitForWorkspaceBuildAdmission: false } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
