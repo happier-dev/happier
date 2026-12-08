@@ -2802,6 +2802,15 @@ html.light .ed--design {
   .ed--design .dz-pg__toks {
     display: none;
   }
+  /* The four inspectors share one cell and the hidden ones keep their space, so choosing a layer never resizes the
+     window (the headline's has a third property). */
+  .ed--design .dz-pg__insp {
+    grid-column: 2;
+  }
+  .ed--design .dz-pg__insp[hidden] {
+    display: grid;
+    visibility: hidden;
+  }
 }
 
 /* 1.3 · switching viewports: the open frames share one height (each grows by its width-to-height ratio --a), so

@@ -577,6 +577,9 @@
   .rv-foot { margin-top: 12px; }
   .ed--reviews .rv-stage { padding: 8px 6px 10px; }
   .rv-b .rv-b__side, [data-rd] .rp-f__sum, .rv-k .rv-q, .ed--reviews :is(#walkthrough, #walkthrough-tour) .rv-note { display: none; }
+  /* #walkthrough fits one screen at 390: the stop list reads as the contents without its label, and the header tightens. */
+  .rv-k .rv-k__toc > p:first-child { display: none; }
+  .rv-k .rv-win__bar { padding-block: 8px; }
 }
 
 /* ── Incoming pull requests (#incoming-pr): the captured head reads as an id; the privacy line closes the card quietly. ── */
