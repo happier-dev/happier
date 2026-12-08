@@ -79,7 +79,7 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
             requestLoad(serverId, 'useServerFeaturesSnapshot.subscribeActiveServer');
         });
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled) return;
             const active = getActiveServerSnapshot();
             const serverId = normalizeId(active.serverId);
@@ -87,6 +87,9 @@ export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: 
                 serverId ? { serverId } : undefined,
             );
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
+            if (invalidated && !cached) {
+                fireAndForget(loadForServerId(serverId || undefined, requestGeneration), { tag: 'useServerFeaturesSnapshot.credentialsInvalidated' });
+            }
         });
 
         const initialActive = getActiveServerSnapshot();
@@ -135,10 +138,13 @@ export function useServerFeaturesSnapshotForServerId(
         // Created only when this reader waits: a known fresh answer (every mount after the first) starts nothing.
         let observer: AbortController | null = null;
         let requestToken = 0;
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled || !serverId) return;
             const cached = getCachedServerFeaturesSnapshot({ serverId });
             setSnapshot(cached ?? LOADING_SERVER_FEATURES_SNAPSHOT);
+            if (invalidated && !cached) {
+                fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.credentialsInvalidated' });
+            }
         });
 
         const load = async (serverId: string) => {
@@ -261,7 +267,7 @@ export function useServerFeaturesMainSelectionSnapshot(
         // Created only when this reader waits (a missing or transient snapshot), never for known answers.
         let observer: AbortController | null = null;
         let requestToken = 0;
-        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot(() => {
+        const unsubscribeSnapshot = subscribeServerFeaturesSnapshot((invalidated) => {
             if (cancelled) return;
             const snapshotsByServerId: Record<string, ServerFeaturesSnapshot> = {};
             for (const serverId of serverIds) {
@@ -270,6 +276,9 @@ export function useServerFeaturesMainSelectionSnapshot(
             }
             const ready = Object.keys(snapshotsByServerId).length === serverIds.length;
             publishState({ status: ready ? 'ready' : 'loading', serverIds, snapshotsByServerId });
+            if (invalidated && !ready) {
+                fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.credentialsInvalidated' });
+            }
         });
 
         const cleanup = () => {

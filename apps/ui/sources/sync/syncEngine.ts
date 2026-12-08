@@ -2997,7 +2997,6 @@ class Sync {
         fireAndForget(
             refreshAuthenticatedServerFeaturesSnapshot({
                 credentials,
-                force: true,
                 serverId: appliedServerTarget.serverId,
                 scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
             }),
@@ -3249,7 +3248,7 @@ class Sync {
         assertSyncServerTargetCurrent(appliedServerTarget);
         const { serverId, serverUrl, runtimeOrigin, homeCarrier } = appliedServerTarget;
         const features = refreshAuthenticatedServerFeaturesSnapshot({
-            credentials, force: true, serverId,
+            credentials, serverId,
             scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
         });
         fireAndForget(features, { tag: 'Sync.refreshAuthenticatedServerFeatures.restore' });

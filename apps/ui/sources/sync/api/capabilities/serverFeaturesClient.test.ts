@@ -16,12 +16,14 @@ let serverBProfileOverrides: Record<string, unknown>;
 const frozenServerFeaturesTime = new Date('2026-02-13T00:00:00.000Z');
 const frozenServerFeaturesTimeAfterErrorTtl = new Date('2026-02-13T00:00:06.000Z');
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     getActiveServerSnapshot: () => activeServerSnapshot,
     getActiveServerHomeCarrier: () => null,
 }));
 
-vi.mock('@/sync/domains/server/serverProfiles', () => ({
+vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>(),
     areServerProfileIdentifiersEquivalent: (left: unknown, right: unknown) => {
         const normalize = (value: unknown) => {
             const id = String(value ?? '').trim();
@@ -516,7 +518,7 @@ describe('serverFeaturesClient', () => {
         });
     });
 
-    it('keeps the default active feature projection public and unauthenticated', async () => {
+    it('keeps signed-out active feature discovery public and unauthenticated', async () => {
         featuresFetchMock.mockResolvedValueOnce(createResponse(200, {
             capabilities: {
                 serverIdentity: { serverIdentityId: 'srv_active_identity' },
@@ -1004,6 +1006,8 @@ describe('serverFeaturesClient', () => {
         abortError.name = 'AbortError';
 
         let callIndex = 0;
+        let firstCallStartedResolve!: () => void;
+        const firstCallStarted = new Promise<void>((resolve) => { firstCallStartedResolve = resolve; });
         let secondCallStartedResolve: (() => void) | null = null;
         const secondCallStarted = new Promise<void>((resolve) => {
             secondCallStartedResolve = resolve;
@@ -1014,6 +1018,7 @@ describe('serverFeaturesClient', () => {
             const signal = init?.signal;
             if (!signal) return Promise.reject(new Error('missing signal'));
 
+            if (callIndex === 1) firstCallStartedResolve();
             if (callIndex === 2) {
                 secondCallStartedResolve?.();
                 secondCallStartedResolve = null;
@@ -1039,6 +1044,7 @@ describe('serverFeaturesClient', () => {
         const pending = getServerFeaturesSnapshot({ timeoutMs: 2000, force: true });
 
         // First abort occurs while switching from server-a -> server-b.
+        await firstCallStarted;
         activeServerSnapshot = {
             serverId: 'server-b',
             serverUrl: 'https://other.example.test',
@@ -1109,7 +1115,7 @@ describe('serverFeaturesClient', () => {
         expect(String(calls[0]?.[0] ?? '')).toContain('https://other.example.test');
     });
 
-    it('refreshes a nonfocused ingress-less Home through its authenticated server-scoped carrier after a public privacy-reduced observation', async () => {
+    it('shares one authenticated feature observation for a signed-in nonfocused ingress-less Home', async () => {
         const publicDescriptor = {
             v: 1 as const,
             homeServerIdentityId: 'srv_iroh_home',
@@ -1203,37 +1209,30 @@ describe('serverFeaturesClient', () => {
         } = await import('./serverFeaturesClient');
         resetServerFeaturesClientForTests();
 
-        const publicResult = await getServerFeaturesSnapshot({
+        const defaultResult = await getServerFeaturesSnapshot({
             force: true,
             timeoutMs: 2_000,
             serverId: 'server-b',
         });
         const authenticatedResult = await refreshAuthenticatedServerFeaturesSnapshot({
             credentials: { token: 'home-token' },
-            force: true,
             timeoutMs: 2_000,
             serverId: 'server-b',
         });
 
-        expect(publicResult).toMatchObject({ status: 'ready', serverIdentityId: 'srv_iroh_home' });
+        expect(defaultResult).toMatchObject({ status: 'ready', serverIdentityId: 'srv_iroh_home' });
+        expect(authenticatedResult).toBe(defaultResult);
         expect(authenticatedResult).toMatchObject({ status: 'ready', serverIdentityId: 'srv_iroh_home' });
         expect(homeCarrierRequest.mock.calls.map(([url]) => url)).toEqual([
-            'http://localhost:3010/v1/features',
             'http://localhost:3010/v1/features/authenticated',
         ]);
         expect(reconcileServerProfileHomeConnectionDescriptorMock).toHaveBeenNthCalledWith(1, {
             serverUrl: 'https://other.example.test',
             observedServerIdentityId: 'srv_iroh_home',
-            descriptor: publicDescriptor,
-            observation: 'public',
-        });
-        expect(reconcileServerProfileHomeConnectionDescriptorMock).toHaveBeenNthCalledWith(2, {
-            serverUrl: 'https://other.example.test',
-            observedServerIdentityId: 'srv_iroh_home',
             descriptor: authenticatedDescriptor,
             observation: 'exact',
         });
-        expect(release).toHaveBeenCalledTimes(2);
+        expect(release).toHaveBeenCalledTimes(1);
     });
 
     it('discovers features for a nonfocused ingress-less Home through its server-scoped browser Iroh carrier', async () => {
@@ -1307,7 +1306,7 @@ describe('serverFeaturesClient', () => {
 
         expect(result).toMatchObject({ status: 'ready', serverIdentityId: 'srv_iroh_home' });
         expect(homeCarrierRequest).toHaveBeenCalledWith(
-            'http://localhost:3010/v1/features',
+            'http://localhost:3010/v1/features/authenticated',
             expect.objectContaining({ method: 'GET' }),
         );
         expect(release).toHaveBeenCalledTimes(1);

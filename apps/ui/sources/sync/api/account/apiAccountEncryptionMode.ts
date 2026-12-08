@@ -206,12 +206,15 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             published = true;
             notify('transport-withdrawal');
         },
-        connected: () => { if (options.isCurrent()) { observation.connected(); notify('transport-withdrawal'); } },
+        connected: () => { if (options.isCurrent()) { observation.connected({ refresh: false }); notify('transport-withdrawal'); } },
         disconnected: () => { observation.disconnected(); notify('transport-withdrawal'); },
         update: (raw: unknown) => {
+            const hadWitness = observation.peek() !== null;
             if (options.isCurrent() && observation.update(raw)) {
                 recordAccountEncryptionCurrentnessObservation({ event: 'observation_changed', ...observation.getDiagnosticState() });
-                notify();
+                // A transport's first snapshot revalidates finite work through
+                // its existing withdrawal boundary. Later changes retire it.
+                notify(hadWitness ? undefined : 'transport-withdrawal');
             }
         },
         /** `retainAdmitted`: an intentional visibility pause keeps the admitted mode for the next transport to revalidate. */

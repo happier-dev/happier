@@ -1,3 +1,4 @@
+import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
 import { recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -1090,6 +1091,11 @@ export function startSocket(app: Fastify): () => Promise<void> {
             };
         }
         eventRouter.addConnection(userId, connection);
+        // Register for committed changes before reading the initial snapshot.
+        // The observation's Account sequence discards an older in-flight snapshot.
+        if (connection.connectionType === 'user-scoped' && clientPurpose === 'sync' && !ephemeralRunnerAdmission) {
+            void publishAccountEncryptionCurrentnessToSocket(userId, socket);
+        }
         trackWebSocketConnection({
             socketId: socket.id,
             userId,

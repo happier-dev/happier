@@ -836,11 +836,6 @@ export async function registerPushTokenIfAvailable(params: {
                         credentials: serverCredentials,
                         serverId: profileScopeId,
                         scopedTransport: transport,
-                        // Enrollment advertises a shipped native consumer to this
-                        // exact Home. A cached pre-enrollment feature snapshot may
-                        // not decide that write after the token registration has
-                        // just committed, so re-read the canonical feature owner.
-                        force: true,
                     }).catch(() => null);
                     const remoteAlertsEnabled = featureSnapshot?.status === 'ready'
                         && readServerEnabledBit(featureSnapshot.features, 'sessions.following') === true;

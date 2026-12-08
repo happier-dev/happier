@@ -1814,10 +1814,10 @@ class ApiSocket {
                     verify: async (verifySignal) => {
                         // The server holds packets until credential currentness,
                         // protected rooms and handlers are installed. This ACK
-                        // fences the candidate's own Account currentness read.
+                        // fences admission of the candidate's Account snapshot.
+                        observation.connected();
                         await verify(candidate.socket);
                         if (verifySignal.aborted) return;
-                        observation.connected();
                         await withTimeout(
                             observation.binding.readWitness(verifySignal),
                             SERVER_PEER_LIVENESS_WINDOW_MS,

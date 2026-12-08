@@ -5,7 +5,7 @@ import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch } from '@/sync/http/client';
@@ -61,13 +61,9 @@ const cache = new AsyncTtlCache<ServerFeaturesSnapshot>({
     successTtlMs: TTL_READY_MS,
     errorTtlMs: TTL_ERROR_NETWORK_MS,
 });
-// Full descriptors are an authenticated projection, not a replacement for
-// public capability discovery. Keep their cache and in-flight work separate so
-// pre-auth consumers never inherit a credential requirement.
-const authenticatedCache = new AsyncTtlCache<ServerFeaturesSnapshot>({
-    successTtlMs: TTL_READY_MS,
-    errorTtlMs: TTL_ERROR_NETWORK_MS,
-});
+// Authentication extends the same Home view. This metadata distinguishes a public
+// answer that still needs upgrading; full descriptors never enter public storage.
+const authenticatedSnapshotKeys = new Set<string>();
 // Explicit endpoint probes are diagnostic inputs for their caller, not active
 // Home state. Keep their cache and in-flight map separate so a probe cannot
 // notify active feature subscribers or collide with an id-scoped entry.
@@ -75,9 +71,9 @@ const endpointCache = new AsyncTtlCache<ServerFeaturesSnapshot>({
     successTtlMs: TTL_READY_MS,
     errorTtlMs: TTL_ERROR_NETWORK_MS,
 });
-const snapshotListeners = new Set<() => void>();
+const snapshotListeners = new Set<(invalidated: boolean) => void>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const transientRetryAtByProjectionKey = new Map<string, number>();
+const transientRetryAtByHome = new Map<string, number>();
 const PUBLIC_SNAPSHOT_STORAGE_PREFIX = 'server-features-snapshot-v1:';
 const StoredPublicSnapshotSchema = z.object({
     serverUrl: z.string(),
@@ -95,7 +91,7 @@ function publicSnapshotServerUrl(cacheKey: string): string | null {
 /** Public discovery only. The existing cache keeps last-known facts while refreshing; reload
  * restores that same entry and its original freshness, never an authenticated descriptor. */
 function restorePublicSnapshot(cacheKey: string): void {
-    if (cache.get(cacheKey)) return;
+    if (cache.get(cacheKey) || authenticatedSnapshotKeys.has(cacheKey)) return;
     try {
         const raw = getPersistenceStorage().getString(`${PUBLIC_SNAPSHOT_STORAGE_PREFIX}${cacheKey}`);
         if (!raw) return;
@@ -113,7 +109,7 @@ function persistPublicSnapshot(cacheKey: string): void {
     try {
         const entry = cache.get(cacheKey);
         const key = `${PUBLIC_SNAPSHOT_STORAGE_PREFIX}${cacheKey}`;
-        if (entry?.kind !== 'success' || entry.value.status !== 'ready') {
+        if (authenticatedSnapshotKeys.has(cacheKey) || entry?.kind !== 'success' || entry.value.status !== 'ready') {
             getPersistenceStorage().delete(key);
             return;
         }
@@ -127,9 +123,9 @@ function persistPublicSnapshot(cacheKey: string): void {
     }
 }
 
-function notifyServerFeaturesSnapshotChanged(): void {
+function notifyServerFeaturesSnapshotChanged(invalidated = false): void {
     for (const listener of snapshotListeners) {
-        listener();
+        listener(invalidated);
     }
 }
 
@@ -177,7 +173,7 @@ function writeServerFeaturesSnapshot(
 ): ServerFeaturesSnapshot {
     const previous = cache.get(cacheKey);
     const retained = retainServerFeaturesSnapshot(previous?.kind === 'success' ? previous.value : undefined, snapshot);
-    transientRetryAtByProjectionKey.delete(`public\u0000${cacheKey}`);
+    transientRetryAtByHome.delete(cacheKey);
     reconcileServerRequirements(serverUrl, retained);
     cache.setSuccess(cacheKey, retained, { ttlMs });
     armSnapshotRetry(cacheKey);
@@ -194,26 +190,18 @@ function retainServerFeaturesSnapshot(
     return previous && stableJsonStringify(previous) === stableJsonStringify(snapshot) ? previous : snapshot;
 }
 
-function getActiveProjectionCache(projection: ActiveFeatureProjection): AsyncTtlCache<ServerFeaturesSnapshot> {
-    return projection === 'authenticated' ? authenticatedCache : cache;
-}
-
 /**
- * Keys of reads currently in flight, per projection. The first read of a Home
+ * Keys of reads currently in flight. The first read of a Home
  * learns its identity, which renames the same Home (URL-derived id -> identity
  * id) and notifies id-keyed consumers before that read publishes. A request
  * under the renamed id is the same Home's read, so it joins the in-flight one
  * instead of reading again. A different Home never matches.
  */
-const pendingReadKeysByProjection: Record<ActiveFeatureProjection, Set<string>> = {
-    public: new Set(),
-    authenticated: new Set(),
-};
+const pendingReadKeys = new Set<string>();
 
-function resolveSameHomeReadKey(projection: ActiveFeatureProjection, cacheKey: string): string {
-    const pending = pendingReadKeysByProjection[projection];
-    if (pending.has(cacheKey)) return cacheKey;
-    for (const key of pending) {
+function resolveSameHomeReadKey(cacheKey: string): string {
+    if (pendingReadKeys.has(cacheKey)) return cacheKey;
+    for (const key of pendingReadKeys) {
         if (areServerProfileIdentifiersEquivalent(key, cacheKey)) return key;
     }
     return cacheKey;
@@ -226,33 +214,24 @@ function writeActiveProjectionSnapshot(
     ttlMs: number,
     serverUrl: string | null,
 ): ServerFeaturesSnapshot {
-    const projectionCache = getActiveProjectionCache(projection);
-    const retryKey = `${projection}\u0000${cacheKey}`;
-    if (isServerFeaturesProbeRetryable(snapshot)) {
-        const previous = projectionCache.get(cacheKey);
+    const sameProjection = projection !== 'authenticated' || authenticatedSnapshotKeys.has(cacheKey);
+    if (sameProjection && isServerFeaturesProbeRetryable(snapshot)) {
+        const previous = cache.get(cacheKey);
         if (previous?.kind === 'success' && previous.value.status === 'ready') {
-            projectionCache.setSuccess(cacheKey, previous.value, { ttlMs });
-            transientRetryAtByProjectionKey.set(retryKey, Date.now() + ttlMs);
-            if (projection === 'public') {
-                armSnapshotRetry(cacheKey);
-                notifyServerFeaturesSnapshotChanged();
-            }
+            cache.setSuccess(cacheKey, previous.value, { ttlMs });
+            transientRetryAtByHome.set(cacheKey, Date.now() + ttlMs);
+            armSnapshotRetry(cacheKey);
+            notifyServerFeaturesSnapshotChanged();
             return previous.value;
         }
     }
-    transientRetryAtByProjectionKey.delete(retryKey);
-    if (projection === 'public') {
-        // An offline health verdict settles this observation without replacing
-        // the last feature declaration received from the Home.
-        const offline = snapshot.status === 'error' && snapshot.reason === 'home_unreachable';
-        const retained = writeServerFeaturesSnapshot(cacheKey, snapshot, ttlMs, offline ? null : serverUrl);
-        if (!offline) persistPublicSnapshot(cacheKey);
-        return retained;
-    }
-    const previous = authenticatedCache.get(cacheKey);
-    const retained = retainServerFeaturesSnapshot(previous?.kind === 'success' ? previous.value : undefined, snapshot);
-    reconcileServerRequirements(serverUrl, retained);
-    authenticatedCache.setSuccess(cacheKey, retained, { ttlMs });
+    if (projection === 'authenticated') authenticatedSnapshotKeys.add(cacheKey);
+    transientRetryAtByHome.delete(cacheKey);
+    // An offline health verdict settles this observation without replacing
+    // the last feature declaration received from the Home.
+    const offline = snapshot.status === 'error' && snapshot.reason === 'home_unreachable';
+    const retained = writeServerFeaturesSnapshot(cacheKey, snapshot, ttlMs, offline ? null : serverUrl);
+    if (!offline) persistPublicSnapshot(cacheKey);
     return retained;
 }
 
@@ -267,7 +246,7 @@ function writeEndpointServerFeaturesSnapshot(
 }
 
 export function subscribeServerFeaturesSnapshot(
-    listener: () => void,
+    listener: (invalidated: boolean) => void,
 ): () => void {
     const first = snapshotListeners.size === 0;
     snapshotListeners.add(listener);
@@ -323,9 +302,9 @@ function getCacheKey(serverId?: string): string {
 function readKnownFreshSnapshot(projection: ActiveFeatureProjection, cacheKey: string, force: boolean): ServerFeaturesSnapshot | null {
     if (force) return null;
     if (projection === 'public') restorePublicSnapshot(cacheKey);
-    const projectionCache = getActiveProjectionCache(projection);
-    const entry = projectionCache.get(cacheKey);
-    return entry?.kind === 'success' && projectionCache.isFresh(entry) ? entry.value : null;
+    if (projection === 'authenticated' && !authenticatedSnapshotKeys.has(cacheKey)) return null;
+    const entry = cache.get(cacheKey);
+    return entry?.kind === 'success' && cache.isFresh(entry) ? entry.value : null;
 }
 
 function readKnownServerFeaturesSnapshotForProjection(
@@ -467,8 +446,8 @@ async function getServerFeaturesSnapshotWithRetry(
     onStart: () => void,
 ): Promise<ServerFeaturesSnapshot> {
     const force = params?.force ?? false;
-    const projection = params?.projection ?? 'public';
-    const projectionCache = getActiveProjectionCache(projection);
+    let projection = params?.projection ?? 'public';
+    let credentials = params?.credentials;
     let cacheKey = getCacheKey(params?.serverId);
     const requestedServerId = String(params?.serverId ?? '').trim();
     let activeSnapshot = getActiveServerSnapshot();
@@ -502,17 +481,36 @@ async function getServerFeaturesSnapshotWithRetry(
     const known = readKnownFreshSnapshot(projection, cacheKey, force);
     if (known) return known;
 
-    const readKey = resolveSameHomeReadKey(projection, cacheKey);
-    const pendingReadKeys = pendingReadKeysByProjection[projection];
-    return await projectionCache.runDedupe(readKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
+    const readKey = resolveSameHomeReadKey(cacheKey);
+    if (projection === 'authenticated' && !authenticatedSnapshotKeys.has(readKey) && !pendingReadKeys.has(readKey)) {
+        // A public answer cannot decide authenticated gates, including when the
+        // upgrade fails. Retire that read before its replacement can publish.
+        cache.delete(readKey);
+        authenticatedSnapshotKeys.add(readKey);
+    }
+    const snapshot = await cache.runDedupe(readKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
         onStart();
         pendingReadKeys.add(readKey);
         try {
+            if (params?.projection === undefined) {
+                const serverUrl = isExplicitServerRequest ? explicitServerUrl : activeSnapshot.serverUrl;
+                credentials = serverUrl
+                    ? await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: cacheKey }) ?? undefined
+                    : undefined;
+                projection = credentials ? 'authenticated' : 'public';
+            }
             return await readServerFeaturesSnapshot({ signal, isCurrent });
         } finally {
             pendingReadKeys.delete(readKey);
         }
     }, { signal: params?.signal });
+    // An authenticated caller can join discovery while its credentials resolve.
+    // Only a completed public answer still needs an authenticated upgrade.
+    if (params?.projection === 'authenticated' && !params.signal?.aborted
+        && !authenticatedSnapshotKeys.has(getCacheKey(params.serverId))) {
+        return await getServerFeaturesSnapshotWithRetry(params, onStart);
+    }
+    return snapshot;
 
     async function readServerFeaturesSnapshot({ signal, isCurrent }: Readonly<{ signal: AbortSignal; isCurrent: () => boolean }>): Promise<ServerFeaturesSnapshot> {
         const publishSnapshot = (value: ServerFeaturesSnapshot, key = cacheKey): ServerFeaturesSnapshot => {
@@ -521,9 +519,10 @@ async function getServerFeaturesSnapshotWithRetry(
                     isExplicitServerRequest ? explicitServerUrl : activeSnapshot.serverUrl)
                 : value;
         };
-        const cachedEntry2 = projectionCache.get(cacheKey);
+        const cachedEntry2 = cache.get(cacheKey);
         const cached2 = cachedEntry2?.kind === 'success' ? cachedEntry2.value : null;
-        if (!force && cached2 && cachedEntry2 && projectionCache.isFresh(cachedEntry2)) return cached2;
+        if (!force && cached2 && cachedEntry2 && cache.isFresh(cachedEntry2)
+            && (projection !== 'authenticated' || authenticatedSnapshotKeys.has(cacheKey))) return cached2;
 
         if (isExplicitServerRequest && !explicitServerUrl) {
             const value: ServerFeaturesSnapshot = { status: 'error', reason: 'network' };
@@ -546,7 +545,7 @@ async function getServerFeaturesSnapshotWithRetry(
                             ? await resolveExplicitServerFeatureTransport({
                                 serverId: explicitServerId,
                                 profile: explicitServerProfile,
-                                credentials: params?.credentials,
+                                credentials: credentials,
                             })
                             : null);
                         if (transport) {
@@ -563,8 +562,8 @@ async function getServerFeaturesSnapshotWithRetry(
                                 serverId: explicitServerId,
                                 ...(projection === 'public'
                                     ? { credentials: null }
-                                    : params?.credentials
-                                        ? { credentials: params.credentials }
+                                    : credentials
+                                        ? { credentials: credentials }
                                         : {}),
                             });
                             response = await request(
@@ -605,8 +604,8 @@ async function getServerFeaturesSnapshotWithRetry(
                                 init: {
                                     method: 'GET',
                                     signal,
-                                    ...(projection === 'authenticated' && params?.credentials?.token
-                                        ? { headers: { Authorization: `Bearer ${params.credentials.token}` } }
+                                    ...(projection === 'authenticated' && credentials?.token
+                                        ? { headers: { Authorization: `Bearer ${credentials.token}` } }
                                         : {}),
                                 },
                             });
@@ -645,7 +644,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                     ? { homeCarrier: params.scopedTransport.homeCarrier }
                                     : (readActiveHomeCarrier() ?? {})),
                                 serverId: activeSnapshot.serverId,
-                                credentials: params?.credentials,
+                                credentials: credentials,
                             })(
                                 '/v1/features/authenticated',
                                 {
@@ -675,7 +674,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                     ? { homeCarrier: params.scopedTransport.homeCarrier }
                                     : (readActiveHomeCarrier() ?? {})),
                                 serverId: activeSnapshot.serverId,
-                                credentials: params?.credentials,
+                                credentials: credentials,
                             })(
                                 '/v1/features',
                                 {
@@ -933,7 +932,7 @@ export async function getServerFeaturesSnapshot(params?: {
     onWait?: () => void;
 }): Promise<ServerFeaturesSnapshot> {
     return await waitForServerFeaturesSnapshot(
-        (signal, onStart) => getServerFeaturesSnapshotWithRetry({ ...params, signal, projection: 'public' }, onStart),
+        (signal, onStart) => getServerFeaturesSnapshotWithRetry({ ...params, signal }, onStart),
         {
             waitBudgetMs: params?.timeoutMs,
             signal: params?.signal,
@@ -945,8 +944,8 @@ export async function getServerFeaturesSnapshot(params?: {
 
 /**
  * Refresh the focused Home's full descriptor after authentication has already
- * succeeded. Older Homes fall back to the public projection; pre-auth feature
- * consumers continue to use `getServerFeaturesSnapshot`.
+ * succeeded. It upgrades the canonical cached view used by every consumer.
+ * Older Homes fall back to the public projection.
  */
 export async function refreshAuthenticatedServerFeaturesSnapshot(params: {
     credentials: AuthCredentials;
@@ -979,7 +978,8 @@ export function getServerFeaturesSnapshotRetryDelayMs(params: {
     serverId?: string;
     snapshot: ServerFeaturesSnapshot;
 }): number | null {
-    const transientRetryAt = transientRetryAtByProjectionKey.get(`public\u0000${getCacheKey(params.serverId)}`);
+    const cacheKey = getCacheKey(params.serverId);
+    const transientRetryAt = transientRetryAtByHome.get(cacheKey);
     if (transientRetryAt !== undefined) {
         return Math.max(0, transientRetryAt - Date.now());
     }
@@ -1014,10 +1014,8 @@ export function primeServerFeaturesSnapshot(params: {
  */
 export function expireServerFeaturesSnapshotForReconnect(params: { serverId: string }): void {
     const cacheKey = getCacheKey(params.serverId);
-    for (const projectionCache of [cache, authenticatedCache]) {
-        const entry = projectionCache.get(cacheKey);
-        if (entry?.kind === 'success') projectionCache.setSuccess(cacheKey, entry.value, { nowMs: entry.updatedAt, ttlMs: 0 });
-    }
+    const entry = cache.get(cacheKey);
+    if (entry?.kind === 'success') cache.setSuccess(cacheKey, entry.value, { nowMs: entry.updatedAt, ttlMs: 0 });
     if (snapshotListeners.size === 0) return;
     fireAndForget(getServerFeaturesSnapshot({ serverId: params.serverId }), { tag: 'serverFeaturesClient.reconnect' });
 }
@@ -1033,13 +1031,28 @@ export async function retryServerFeaturesSnapshot(params: { serverId: string; si
 }
 
 export function deleteServerFeaturesSnapshot(params?: { serverId?: string }): void {
-    const cacheKey = getCacheKey(params?.serverId);
+    deleteCachedServerFeaturesSnapshot(getCacheKey(params?.serverId));
+    notifyServerFeaturesSnapshotChanged(true);
+}
+
+function deleteCachedServerFeaturesSnapshot(cacheKey: string): void {
     clearSnapshotRetry(cacheKey);
     cache.delete(cacheKey);
+    pendingReadKeys.delete(cacheKey);
+    authenticatedSnapshotKeys.delete(cacheKey);
     persistPublicSnapshot(cacheKey);
-    transientRetryAtByProjectionKey.delete(`public\u0000${cacheKey}`);
-    notifyServerFeaturesSnapshotChanged();
+    transientRetryAtByHome.delete(cacheKey);
 }
+
+// Home credential changes retire the one view, including its private descriptor.
+// Mounted readers consume its replacement through the existing notification path.
+subscribeHomeCredentialMutations(event => {
+    const keys = new Set([...cache.keys(), ...pendingReadKeys, ...authenticatedSnapshotKeys]);
+    const affected = [...keys].filter(key => areServerProfileIdentifiersEquivalent(key, event.serverId)
+        || publicSnapshotServerUrl(key) === normalizeBaseUrl(event.serverUrl));
+    for (const key of affected) deleteCachedServerFeaturesSnapshot(key);
+    if (affected.length > 0) notifyServerFeaturesSnapshotChanged(true);
+});
 
 export type ProbeServerFeaturesAtUrlOptions = Readonly<{
     /**
@@ -1197,11 +1210,10 @@ export async function probeServerFeaturesAtUrl(
 export function resetServerFeaturesClientForTests(): void {
     for (const key of retryTimers.keys()) clearSnapshotRetry(key);
     cache.clear();
-    authenticatedCache.clear();
+    authenticatedSnapshotKeys.clear();
     endpointCache.clear();
-    transientRetryAtByProjectionKey.clear();
-    pendingReadKeysByProjection.public.clear();
-    pendingReadKeysByProjection.authenticated.clear();
+    transientRetryAtByHome.clear();
+    pendingReadKeys.clear();
     for (const key of getPersistenceStorage().getAllKeys()) {
         if (key.startsWith(PUBLIC_SNAPSHOT_STORAGE_PREFIX)) getPersistenceStorage().delete(key);
     }

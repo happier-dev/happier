@@ -3552,6 +3552,15 @@ writers keep consuming those owners and add no check of their own. Custody comes
 the credential the caller holds; a CLI caller that holds only a bearer reads the
 stored credential for that bearer.
 
+In unreleased 0.3, the unrestricted Account Sync socket receives an initial
+`update-account.encryptionCurrentness` snapshot after registering for committed
+Account updates. The observation borrows a snapshot already received before demand
+instead of repeating the bootstrap HTTP read. If demand arrives first, including
+on a Home without this producer, the existing HTTP reader settles it immediately.
+Existing sequence handling ignores an older snapshot if a committed push arrives
+first; socket withdrawal settles pending readers. There is no push-only wait.
+Matching server and app sources load together under the 0.3 direct cut.
+
 In 0.3 development, app email sign-in applies this decision before sending a
 password when prelogin reports `plain_password`. Prelogin carries no Account
 identity, so active keys for the target Home block the POST. Account Service

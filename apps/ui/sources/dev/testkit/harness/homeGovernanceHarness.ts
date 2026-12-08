@@ -36,6 +36,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { waitForNetworkResponseForTests } from '../mocks/runtimeFetch';
 import { loadSyncSingletonForTests } from './syncSingletonLoader';
+import { setSocketInitialCurrentnessBoundary } from './serverAccountConnectionHarness';
 import { testResetsForTests } from '@/dev/vitestTestResets';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema,
@@ -364,6 +365,10 @@ const installed = vi.hoisted(() => ({ current: null as HomeGovernanceHarness | n
 function bindHomeGovernanceHttpBoundary(harness: HomeGovernanceHarness): void {
     installed.current = harness;
     setRuntimeFetch((input, init) => requireHarness().request(input, init));
+    setSocketInitialCurrentnessBoundary((serverUrl, token) => {
+        const home = harness.findByServerUrl(serverUrl);
+        return home?.token === token ? home.answers.get('/v1/account/encryption/currentness')?.body : undefined;
+    });
 }
 
 // The global test cleanup clears runtimeFetch after every case. Reclaim the

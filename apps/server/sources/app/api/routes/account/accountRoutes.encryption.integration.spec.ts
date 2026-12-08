@@ -25,6 +25,7 @@ import { inTx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { AccountEncryptionCurrentnessResponseSchema } from "@happier-dev/protocol/account/encryptionMode";
+import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
 import { admitAccountContentKey } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
@@ -760,6 +761,28 @@ describe("accountRoutes (encryption mode integration)", () => {
             },
             select: { cursor: true },
         })).resolves.toEqual({ cursor: account.seq + 1 });
+    });
+
+    it("sends the subscribed socket the same key-free currentness as HTTP", async () => {
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
+            select: { id: true },
+        });
+        const delivered: unknown[] = [];
+        await publishAccountEncryptionCurrentnessToSocket(account.id, {
+            connected: true,
+            emit: (_event, payload) => { delivered.push(payload); },
+        });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const current = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
+                headers: { 'x-test-user-id': account.id } });
+            expect(current.statusCode).toBe(200);
+            expect(delivered).toHaveLength(1);
+            const update = UpdateContainerSchema.parse(delivered[0]);
+            expect(update.body).toMatchObject({ t: 'update-account', id: account.id,
+                encryptionCurrentness: current.json() });
+            expect(update.body).not.toHaveProperty('contentPublicKey');
+        });
     });
 
     it("pushes committed encryption currentness to the exact Account user and machine channels", async () => {

@@ -5,7 +5,7 @@ import { fetchAccountEncryptionCurrentness } from './apiAccountEncryptionMode';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import type { Socket } from 'socket.io-client';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -43,6 +43,40 @@ vi.mock('react-native-unistyles', async () => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 beforeAll(loadSyncSingletonForTests);
+it.each([{ initialSnapshot: true, httpReads: 1 }, { initialSnapshot: false, httpReads: 2 }])(
+  'settles boot with $httpReads currentness HTTP reads (initial snapshot: $initialSnapshot)', async ({ initialSnapshot, httpReads }) => {
+    const accountId = 'boot-currentness';
+    const serverUrl = 'https://boot-currentness.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Boot currentness', serverUrl, accountId, credentials, currentAccount: true });
+    let reads = 0;
+    setRuntimeFetch(async (url, init) => {
+        if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') reads++;
+        return home.request(url, init);
+    });
+    const bootstrap = await fetchAccountEncryptionIdentity(credentials, { usage: 'identity' });
+    expect(bootstrap.mode).toBe('plain');
+    let socket: Socket | undefined;
+    installDisconnectedServerSocketBoundary(current => {
+        socket = current;
+        configureConnectedServerSocketBoundary(current, initialSnapshot ? {} : { initialCurrentness: false });
+    });
+    apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
+        generation: getActiveServerSnapshot().generation,
+        request: createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, credentials }), isCurrent: () => true }, null);
+    await waitForHomeGovernance(() => expect(socket?.connected).toBe(true));
+    if (initialSnapshot) await waitForHomeGovernance(() =>
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.peek()?.mode).toBe('plain'));
+    const binding = apiSocket.getAccountEncryptionObservationBinding(credentials)!;
+    for (let i = 0; i < 5; i++) expect((await binding.read()).mode).toBe('plain');
+    const next = { ...createPlainAccountEncryptionCurrentnessFixture(), mode: 'e2ee', version: 2,
+        updatedAt: 2, contentKeyFingerprint: 'changed-key' };
+    for (const listener of socket!.listenersAny()) listener('update', { id: 'mode-change', seq: 2, createdAt: 2,
+        body: { t: 'update-account', id: accountId, encryptionCurrentness: next } });
+    expect((await binding.read()).mode).toBe('e2ee');
+    expect(reads).toBe(httpReads);
+});
+
 afterEach(async () => {
     vi.useRealTimers();
     apiSocket.disconnect();
@@ -62,6 +96,7 @@ it.each(['active', 'historical'] as const)('settles a Plain socket update with %
         accountEncryptionMode: 'e2ee', currentAccount: true });
     let currentness: AccountEncryptionCurrentnessResponse = { ...createPlainAccountEncryptionCurrentnessFixture(),
         mode: 'e2ee', recipientEnvelopeReadiness: { status: 'available' } };
+    setSocketInitialCurrentnessBoundary(() => currentness);
     let reads = 0;
     setRuntimeFetch(async (url, init) => {
         if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') {
@@ -161,6 +196,7 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
     const serverId = await home.addHome({ name: 'Settled Account', serverUrl, accountId, credentials,
         accountEncryptionMode: 'plain', currentAccount: true });
     let currentness = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
     let reads = 0;
     const origins: (string | null)[] = [];
     vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', serverUrl);
@@ -223,8 +259,8 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
             context.credentials, { request: context.request, usage: 'identity' })));
         expect(await resolveAccountPetReadAdmission(context.credentials, { request: context.request }))
             .toMatchObject({ status: 'ready' });
-        expect(reads).toBe(1);
-        expect.soft(origins).toEqual([expect.stringMatching(/^1;ui;account-encryption;read-identity;/u)]);
+        expect(reads).toBe(0);
+        expect.soft(origins).toEqual([]);
         expect(modeReads).toBe(0);
         vi.useFakeTimers();
         const beforeIdle = reads;
@@ -242,24 +278,24 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         expect(after.every(identity => identity.mode === 'e2ee')).toBe(true);
         expect(await resolveAccountPetReadAdmission(context.credentials, { request: context.request }))
             .toEqual({ status: 'unavailable', reason: 'custom_pet_sync_unavailable' });
-        expect(reads).toBe(2);
+        expect(reads).toBe(1);
         // Exact Account/Settings cursor witnesses remain independent fresh reads.
         await fetchAccountEncryptionCurrentness(context.credentials, { request: context.request });
-        expect(reads).toBe(3);
-        expect.soft(origins[2]).toEqual(expect.stringMatching(/^1;ui;account-encryption;fresh-authority;/u));
+        expect(reads).toBe(2);
+        expect.soft(origins[1]).toEqual(expect.stringMatching(/^1;ui;account-encryption;fresh-authority;/u));
         const cancelled = new AbortController();
         cancelled.abort();
         await expect(fetchAccountEncryptionMode(context.credentials, {
             request: context.request, usage: 'identity', signal: cancelled.signal,
         })).rejects.toMatchObject({ name: 'AbortError' });
-        expect(reads).toBe(3);
+        expect(reads).toBe(2);
         denied = true;
         invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self', hint: { encryptionMode: 'plain' } }], { serverId });
         await expect(readIdentity()).rejects.toMatchObject({ status: 403, code: 'forbidden' });
-        expect(reads).toBe(4);
+        expect(reads).toBe(3);
         vi.useFakeTimers();
         await vi.advanceTimersByTimeAsync(180_000);
-        expect(reads).toBe(4);
+        expect(reads).toBe(3);
         expect(modeReads).toBe(0);
         vi.useRealTimers();
         // A complete committed push replaces unavailable authority directly.
@@ -267,7 +303,7 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
             body: { t: 'update-account', id: accountId, encryptionCurrentness: { ...currentness, version: 3 } } };
         for (const listener of accountSocket.listenersAny()) listener('update', update);
         await expect(readIdentity()).resolves.toMatchObject({ mode: 'e2ee' });
-        expect(reads).toBe(4);
+        expect(reads).toBe(3);
     } finally { vi.useRealTimers(); operation.dispose(); context.dispose(); }
 });
 
@@ -278,6 +314,7 @@ it.each(['matching', 'different', 'disconnected'] as const)('admits captured Act
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
     const serverId = await home.addHome({ name: 'Captured carrier', serverUrl, accountId, credentials,
         accountEncryptionMode: 'plain', currentAccount: true });
+    setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
     const authorityReads: URL[] = [];
     setRuntimeFetch(async (rawUrl, init) => {
         const url = new URL(String(rawUrl));
@@ -300,7 +337,7 @@ it.each(['matching', 'different', 'disconnected'] as const)('admits captured Act
     await waitForHomeGovernance(() => expect(socket?.connected).toBe(carrier !== 'disconnected'));
     if (carrier !== 'disconnected') {
         await expect(fetchAccountEncryptionMode(credentials)).resolves.toMatchObject({ mode: 'plain' });
-        expect(authorityReads.map(url => url.pathname)).toEqual(['/v1/account/encryption/currentness']);
+        expect(authorityReads).toEqual([]);
     }
     authorityReads.length = 0;
     const preparedRequest = apiSocket.createRequestForPreparedTarget({ endpoint: serverUrl, runtimeOrigin, serverId,
@@ -378,6 +415,7 @@ it.each(['unchanged', 'intentional-disconnect', 'explicit-reconnect', 'reconfigu
     const serverId = await home.addHome({ name: 'Finite Session', serverUrl, accountId, credentials,
         accountEncryptionMode: 'plain', currentAccount: true });
     let currentness: AccountEncryptionCurrentnessResponse = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
     let denied = false;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -426,6 +464,8 @@ it.each(['unchanged', 'intentional-disconnect', 'explicit-reconnect', 'reconfigu
         denied = outcome === 'fresh-denied';
         socket!.connect();
         if (outcome === 'update' || outcome === 'malformed-update') {
+            // These cases publish a later change after the reconnect snapshot has settled.
+            await waitForHomeGovernance(() => expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.peek()).not.toBeNull());
             const update = { id: 'encryption-change', seq: 2, createdAt: 2,
                 body: { t: 'update-account', id: accountId, encryptionCurrentness: outcome === 'update'
                     ? { ...currentness, updatedAt: 2, version: 2 } : { mode: 'plain' } } };
@@ -551,7 +591,7 @@ it.each(['healthy', 'socket-reconnect', 'explicit-reconnect', 'reconfigure'] as 
     const previous = apiSocket.getAccountEncryptionObservationBinding(credentials);
     expect(previous).not.toBeNull();
     await previous!.read();
-    expect(statuses).toEqual([200]);
+    expect(statuses).toEqual([]);
     if (transition === 'socket-reconnect') {
         socket!.disconnect();
         socket!.connect();
@@ -579,7 +619,7 @@ it.each(['healthy', 'socket-reconnect', 'explicit-reconnect', 'reconfigure'] as 
         await context.resolveAccountMode();
         await Promise.all(Array.from({ length: 20 }, () => fetchAccountEncryptionIdentity(
             context.credentials, { request: context.request, usage: 'identity' })));
-        expect(statuses).toEqual(transition === 'healthy' ? [200] : [200, 200]);
+        expect(statuses).toEqual([]);
         const beforeWitness = statuses.length;
         const snapshots = await Promise.all(Array.from({ length: 2 }, () =>
             runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope,
@@ -761,11 +801,11 @@ it('shares the socket witness with a Home Action opening across transport acquis
         await expect(opening).resolves.toMatchObject({ mode: 'plain' });
         await expect(fetchAccountEncryptionIdentity(credentials, { request: context.request, usage: 'identity' }))
             .resolves.toMatchObject({ mode: 'plain' });
-        expect(reads).toBe(1);
+        expect(reads).toBe(0);
 
         invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self', hint: { encryptionMode: 'plain' } }], { serverId });
         await expect(context.readBorrowedAccountEncryptionCurrentness()).resolves.toMatchObject({ mode: 'plain' });
-        expect(reads).toBe(2);
+        expect(reads).toBe(1);
     } finally { context.dispose(); }
 });
 
@@ -817,7 +857,7 @@ it('opens demanded Workflow names with the held Account witness and refuses a re
         changeDuringQuery = true;
         await expect(read()).rejects.toMatchObject({ code: 'automation_stored_content_unavailable' });
         expect(reads - beforeChange).toBe(1);
-        expect(beforeChange).toBe(1);
+        expect(beforeChange).toBe(0);
     } finally { context.dispose(); }
 });
 
@@ -1076,13 +1116,14 @@ it('refuses a read catalog as account-mode-mismatch when a mode change is pushed
     } finally { held.resolve(); await Promise.allSettled([reading]); context.dispose(); }
 });
 
-it('makes one fresh observation per reconnect that every consumer then uses', async () => {
+it('shares the subscribed snapshot per reconnect with every consumer', async () => {
     const accountId = 'reconnect-one-observation';
     const serverUrl = 'https://reconnect-one-observation.test';
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
     const serverId = await home.addHome({ name: 'Reconnect observation', serverUrl, accountId, credentials,
         accountEncryptionMode: 'plain', currentAccount: true });
     let currentness: AccountEncryptionCurrentnessResponse = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
     let currentnessReads = 0;
     let modeReads = 0;
     setRuntimeFetch(async (url, init) => {
@@ -1128,9 +1169,9 @@ it('makes one fresh observation per reconnect that every consumer then uses', as
             await fetchAccountEncryptionIdentity(heldThroughReconnect.credentials, { request: heldThroughReconnect.request, usage: 'identity' });
             await consume();
         } finally { heldThroughReconnect.dispose(); }
-        // The socket's own connect read is the one fresh observation; every consumer borrows it.
+        // The server's subscribed snapshot is the fresh observation; every consumer borrows it.
         expect({ currentness: currentnessReads - beforeCurrentness, mode: modeReads - beforeMode })
-            .toEqual({ currentness: 1, mode: 0 });
+            .toEqual({ currentness: 0, mode: 0 });
 
         // A mode change pushed after the reconnect is still honored: the next reader re-admits once.
         currentness = { ...currentness, version: 2, updatedAt: 2 };
@@ -1141,7 +1182,7 @@ it('makes one fresh observation per reconnect that every consumer then uses', as
     } finally { longLived.dispose(); }
 });
 
-it('lets finite operations share the reconnect observation while its read is still pending', async () => {
+it('lets finite operations share demanded HTTP before a reconnect snapshot and recover from an unavailable observation', async () => {
     const { fetchOperationAccountEncryptionIdentity } = await import('./apiAccountEncryptionMode');
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const accountId = 'reconnect-operation-share';
@@ -1151,12 +1192,17 @@ it('lets finite operations share the reconnect observation while its read is sti
         accountEncryptionMode: 'plain', currentAccount: true });
     let reads = 0;
     let failReads = false;
+    const held = createDeferred<void>();
+    const issued = createDeferred<void>();
     let gate: Promise<void> = Promise.resolve();
+    const currentness = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
     setRuntimeFetch(async (url, init) => {
         if (new URL(String(url)).pathname !== '/v1/account/encryption/currentness') return home.request(url, init);
         reads++;
+        issued.resolve();
         await gate;
-        return failReads ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        return failReads ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(currentness);
     });
     let socket: Socket | undefined;
     installDisconnectedServerSocketBoundary(current => { socket = current; configureConnectedServerSocketBoundary(current); });
@@ -1168,27 +1214,43 @@ it('lets finite operations share the reconnect observation while its read is sti
     try {
         await context.resolveAccountMode();
         socket!.disconnect();
-        const held = createDeferred<void>();
+        // A connected server may not publish a snapshot; demand must settle over HTTP.
+        configureConnectedServerSocketBoundary(socket!, { initialCurrentness: false });
         gate = held.promise;
         const before = reads;
         socket!.connect();
-        await waitForHomeGovernance(() => expect(reads - before).toBe(1));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(reads - before).toBe(0);
+        let settled = false;
         const operations = Promise.all(Array.from({ length: 5 }, () =>
-            fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })));
+            fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })))
+            .then(results => { settled = true; return results; });
+        await issued.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(settled).toBe(false);
+        expect(reads - before).toBe(1);
         held.resolve();
         await expect(operations).resolves.toHaveLength(5);
         expect(reads - before).toBe(1);
+        const update = { id: 'reconnect-currentness', seq: 2, createdAt: 2,
+            body: { t: 'update-account', id: accountId, encryptionCurrentness: currentness } };
+        for (const listener of socket!.listenersAny()) listener('update', update);
+        await expect(fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request }))
+            .resolves.toMatchObject({ mode: 'plain' });
+        expect(reads - before).toBe(1);
 
-        // A failed observation read never strands an operation: it re-admits over its own request.
-        gate = Promise.resolve();
+        // An unavailable snapshot never strands an operation: it re-admits over its own request.
         socket!.disconnect();
+        configureConnectedServerSocketBoundary(socket!);
+        gate = Promise.resolve();
+        setSocketInitialCurrentnessBoundary(() => null);
         failReads = true;
         socket!.connect();
         await waitForHomeGovernance(() => expect(socket?.connected).toBe(true));
         await expect(fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })).rejects.toBeDefined();
         failReads = false;
         await expect(fetchOperationAccountEncryptionIdentity(context.credentials, { request: context.request })).resolves.toMatchObject({ mode: 'plain' });
-    } finally { context.dispose(); }
+    } finally { held.resolve(); context.dispose(); }
 });
 
 it('reads the exact Home Machine target without requesting its turn history', async () => {
@@ -1363,7 +1425,7 @@ it('keeps a Home observation captured before a socket reconnect borrowing the re
     await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity' });
     const settled = reads;
     // The network drops and reachability recovery re-establishes the Home transport (a new socket
-    // and observation for the same Home and credential); that transport re-reads its fact once.
+    // and observation for the same Home and credential); the server pushes its current fact.
     const previous = apiSocket.getAccountEncryptionObservationBinding(credentials);
     apiSocket.disconnect();
     apiSocket.connect();
@@ -1371,7 +1433,7 @@ it('keeps a Home observation captured before a socket reconnect borrowing the re
     expect(previous?.isCurrent()).toBe(false);
     await waitForHomeGovernance(() => expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.isCurrent()).toBe(true));
     await Promise.all(Array.from({ length: 3 }, () => fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity' })));
-    expect(reads).toBe(settled + 1);
+    expect(reads).toBe(settled);
 });
 
 it('lets a pre-connect LazyActionAccountContext adopt the live connected socket observation without calling resolveAccountMode', async () => {

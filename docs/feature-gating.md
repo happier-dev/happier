@@ -712,6 +712,7 @@ For features intended to be user-opt-in via UI Experimental Features toggles:
 - Resolve feature decisions through `apps/ui/sources/sync/domains/features/featureDecisionRuntime.ts`.
 - Rare direct server-bit reads must use `readServerEnabledBit(snapshot.features, featureId) === true`.
 - Prefer `FeatureDecision.state` over raw booleans.
+- In 0.3 development, `serverFeaturesClient.ts` owns one active snapshot per Home: signed-in reads use `/v1/features/authenticated`, signed-out reads use `/v1/features`. Authentication replaces the public view, and credential changes retire the previous view. Full authenticated descriptors stay in memory; only public discovery snapshots enter device-local persistence.
 - UI design/copy for feature-gated surfaces still follows UI token, text-scaling, and translation rules in `apps/ui/AGENTS.md`.
 
 ### Voice settings access (0.3 development)

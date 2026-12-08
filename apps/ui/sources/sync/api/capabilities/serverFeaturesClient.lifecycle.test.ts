@@ -2,8 +2,9 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 
-import { createDeferred, installTimerCensus, renderHook } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, installTimerCensus, renderHook, waitForTestEvent } from '@/dev/testkit';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { resolveAccountStoredContentCompatibilityHeaders } from '@/sync/http/accountStoredContentCompatibility';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -63,6 +64,105 @@ afterEach(async () => {
     resetServerProfilesRuntimeForTests();
     await resetServerReachabilitySupervisors();
     boundary.fetch.mockReset();
+});
+
+it('uses one authenticated feature read for signed-in boot and replaces the public view through sign-in and sign-out', async () => {
+    const serverUrl = 'https://feature-boot-account.example.test';
+    const home = await upsertAndActivateServer({ serverUrl });
+    const paths: string[] = [];
+    let authenticatedReadFails = false;
+    boundary.fetch.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.startsWith('/v1/features')) paths.push(path);
+        if (path.endsWith('/authenticated') && authenticatedReadFails) return new Response(null, { status: 503 });
+        return Response.json(path.startsWith('/v1/features')
+            ? createRootLayoutFeaturesResponse({ features: { automations: { enabled: path.endsWith('/authenticated') } } })
+            : { ok: true });
+    });
+    const credentials = { token: 'feature-boot-home-token' };
+    try {
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, credentials)).toBe(true);
+        const [boot, descriptor] = await Promise.all([
+            getServerFeaturesSnapshot({ serverId: home.id }),
+            refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials }),
+        ]);
+        expect(paths).toEqual(['/v1/features/authenticated']);
+        expect(boot).toBe(descriptor);
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBe(descriptor);
+        const mounted = await renderHook(() => ({
+            runtime: useServerFeaturesRuntimeSnapshot(),
+            explicit: useServerFeaturesSnapshotForServerId(home.id),
+            selected: useServerFeaturesMainSelectionSnapshot([home.id]).snapshotsByServerId[home.id],
+        }));
+        expect(Object.values(mounted.getCurrent())).toEqual([descriptor, descriptor, descriptor]);
+
+        try {
+            await act(async () => {
+                const settled = waitForTestEvent(subscribeServerFeaturesSnapshot, () => {
+                    expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: false } } } });
+                });
+                await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+                await settled;
+            });
+            for (const snapshot of Object.values(mounted.getCurrent())) {
+                expect(snapshot).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: false } } } });
+            }
+            expect(paths).toEqual(['/v1/features/authenticated', '/v1/features']);
+
+            authenticatedReadFails = true;
+            await act(async () => {
+                const settled = waitForTestEvent(subscribeServerFeaturesSnapshot, () => {
+                    expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toEqual({ status: 'error', reason: 'response_status', httpStatus: 503 });
+                });
+                await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, credentials);
+                await settled;
+            });
+            for (const snapshot of Object.values(mounted.getCurrent())) {
+                expect(snapshot).toEqual({ status: 'error', reason: 'response_status', httpStatus: 503 });
+            }
+            expect(paths).toEqual(['/v1/features/authenticated', '/v1/features', '/v1/features/authenticated']);
+
+            authenticatedReadFails = false;
+            await act(async () => {
+                const signedIn = await retryServerFeaturesSnapshot({ serverId: home.id });
+                expect(signedIn).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: true } } } });
+                expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBe(signedIn);
+            });
+            for (const snapshot of Object.values(mounted.getCurrent())) {
+                expect(snapshot).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: true } } } });
+            }
+            vi.useFakeTimers();
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(paths).toEqual(['/v1/features/authenticated', '/v1/features', '/v1/features/authenticated', '/v1/features/authenticated']);
+        } finally {
+            await mounted.unmount();
+        }
+    } finally {
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+    }
+});
+
+it('does no feature read for a retained Home credential change while another Home is presented', async () => {
+    const active = await upsertAndActivateServer({ serverUrl: 'https://feature-visible-home.example.test' });
+    const retained = await upsertServerProfile({ serverUrl: 'https://feature-retained-home.example.test' });
+    boundary.fetch.mockImplementation(async input => Response.json(new URL(String(input)).pathname.startsWith('/v1/features')
+        ? createRootLayoutFeaturesResponse()
+        : { ok: true }));
+    await getServerFeaturesSnapshot({ serverId: retained.id });
+    await getServerFeaturesSnapshot({ serverId: active.id });
+    const hook = await renderHook(() => useServerFeaturesRuntimeSnapshot());
+    try {
+        boundary.fetch.mockClear();
+        await act(async () => {
+            await TokenStorage.setCredentialsForServerUrl(retained.serverUrl, { serverId: retained.id }, { token: 'retained-home-token' });
+            await flushHookEffects();
+        });
+        expect(boundary.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.startsWith('/v1/features'))).toEqual([]);
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready' });
+    } finally {
+        await hook.unmount();
+        await TokenStorage.removeCredentialsForServerUrl(retained.serverUrl, { serverId: retained.id });
+    }
 });
 
 it.each(['public', 'authenticated fallback'] as const)('uses the admitted address for explicit saved Home %s readiness', async (projection) => {

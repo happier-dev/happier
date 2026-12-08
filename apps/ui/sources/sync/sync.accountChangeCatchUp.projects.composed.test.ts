@@ -1,14 +1,48 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
-import { ACCOUNT_ID, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, jsonResponse, restoreTestAccount, sockets, syncRuntime } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, type SyncAccountChangeWakeSchedulingHarness, accountChangeWake, changesResponse, configureNextTestSocket, jsonResponse, restoreTestAccount, sockets, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowListResponseV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import type { Socket } from 'socket.io-client';
 
 describe('sync AccountChange catch-up projection · Project rows', () => {
+    it('hydrates Projects over HTTP when a connected Home does not publish an initial Account snapshot', async () => {
+        let socket: Socket | undefined;
+        let connectedCurrentnessReads = 0;
+        let listReads = 0;
+        configureNextTestSocket(current => {
+            socket = current;
+            configureConnectedServerSocketBoundary(current, { initialCurrentness: false });
+        });
+        await restoreTestAccount({ connectedSocket: true,
+            credentials: { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }) },
+            physicalRequest: url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') {
+                    if (socket?.connected) connectedCurrentnessReads++;
+                    return Promise.resolve(jsonResponse(createPlainAccountEncryptionCurrentnessFixture()));
+                }
+                if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+                    listReads++;
+                    return Promise.resolve(jsonResponse(createPlainProjectAccountRowListFixture()));
+                }
+                return undefined;
+            },
+        });
+        const { storage } = await import('./domains/state/storage');
+        await waitForHomeGovernance(() => expect(storage.getState().projectAccountRows?.status).toBe('ready'));
+        expect(socket?.connected).toBe(true);
+        expect(connectedCurrentnessReads).toBeGreaterThan(0);
+        expect(listReads).toBe(1);
+        expect(storage.getState().projectAccountRows?.workspaceRefs).toEqual([]);
+    });
+
     it.each([503, 500])('keeps the cursor below failed exact Project reads and recovers the page (%s)', async status => {
         let failExactReads = false;
         let listReads = 0;

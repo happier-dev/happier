@@ -12,6 +12,23 @@ import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { afterAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { log } from '@/utils/logging/log';
 import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
+import { db } from '@/storage/db';
+
+/** Called only after the unrestricted Account Sync socket has joined its live feed. */
+export async function publishAccountEncryptionCurrentnessToSocket(accountId: string, socket: Readonly<{
+    connected: boolean;
+    emit: (event: 'update', payload: ReturnType<typeof buildUpdateAccountUpdate>) => unknown;
+}>): Promise<void> {
+    try {
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: accountEncryptionCurrentnessSelect });
+        if (socket.connected) socket.emit('update', buildUpdateAccountUpdate(accountId, {}, account.seq,
+            randomKeyNaked(12), projectAccountEncryptionCurrentnessFromRow(account)));
+    } catch {
+        // Retire the pending observation. A subsequent demand uses the HTTP owner's
+        // typed readiness/recovery path, rather than hanging on a failed snapshot.
+        if (socket.connected) socket.emit('update', buildUpdateAccountUpdate(accountId, {}, 0, randomKeyNaked(12), null));
+    }
+}
 
 type AccountEncryptionCurrentnessRow = Readonly<{
     publicKey: string | null;

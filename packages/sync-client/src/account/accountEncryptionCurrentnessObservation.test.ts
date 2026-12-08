@@ -12,6 +12,42 @@ const update = (fact: unknown, id = 'account') => ({ id: 'update', seq: 2, creat
 const unavailable = () => new Error('currentness unavailable');
 
 describe('portable Account encryption observation', () => {
+    it('uses the existing HTTP reader when demand precedes any socket snapshot', async () => {
+        const readFresh = vi.fn(async () => plain);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+            accountE2eeCustody: () => 'absent', readFresh, unavailable });
+        let reading: ReturnType<typeof observation.readWitness> | undefined;
+        try {
+            observation.connected({ refresh: false });
+            reading = observation.readWitness();
+            expect(readFresh).toHaveBeenCalledTimes(1);
+            await expect(reading).resolves.toEqual(plain);
+        } finally { observation.dispose(); await reading?.catch(() => {}); }
+    });
+    it('settles a demanded read when its socket disconnects', async () => {
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+            accountE2eeCustody: () => 'absent', readFresh: async () => plain, unavailable });
+        observation.connected({ refresh: false });
+        const waiting = observation.readWitness();
+        observation.disconnected();
+        await expect(waiting).rejects.toThrow('currentness unavailable');
+        observation.dispose();
+    });
+    it('borrows the subscribed handshake witness without HTTP, then consumes a real mode change', async () => {
+        const readFresh = vi.fn(async () => plain);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
+        try {
+            observation.connected({ refresh: false });
+            observation.update(update(plain));
+            const first = observation.readWitness();
+            expect(await first).toEqual(plain);
+            expect(readFresh).toHaveBeenCalledTimes(0);
+            observation.update(update(encrypted));
+            expect((await observation.read()).mode).toBe('e2ee');
+            expect(readFresh).toHaveBeenCalledTimes(0);
+        } finally { observation.dispose(); }
+    });
+
     it('sends a host the held fact, its replacement and synchronous retirement without a second HTTP read', async () => {
         const readFresh = vi.fn(async () => plain);
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
