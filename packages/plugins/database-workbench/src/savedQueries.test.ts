@@ -58,6 +58,19 @@ describe('saved database query sharing Action', () => {
     });
 });
 
+describe('saved database query save Action', () => {
+    it('uses the Save sheet as present-user confirmation and keeps the agent approval setting', () => {
+        const action = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
+            entry => entry.id === SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+        ));
+
+        expect(pluginActionRequiresPresentUserIntent(action, 'ui', undefined, 'present_user')).toBe(false);
+        expect(action.surfaces).toContain('agent');
+        expect(pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
+        expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: false }, 'agent')).toBe(false);
+    });
+});
+
 describe('saved database query read Action', () => {
     const ref = { ownerAccountId: 'owner', rowId: 'quarterly-sales-v1', revision: 1 };
 

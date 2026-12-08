@@ -202,6 +202,7 @@ export const saveSavedDatabaseQueryAction = {
     title: 'Save a draft query revision',
     dangerLevel: 'writesRemote',
     confirmation: { title: 'Save this query revision?' },
+    confirmationWhen: { presentUserUi: false },
     inputSchema: saveQueryInput,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
