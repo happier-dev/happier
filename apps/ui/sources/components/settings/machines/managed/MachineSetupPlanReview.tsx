@@ -338,7 +338,12 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
               key={app.key}
               testID={`${props.testID}.app.${app.key}`}
               title={app.name}
-              subtitle={single ? app.consequence : `${nameOf(app.machineId)} · ${app.consequence}`}
+              subtitle={[
+                single ? null : nameOf(app.machineId),
+                app.consequence,
+                ...app.addresses,
+                app.firstRunSetup ? t('capabilities.store.appPage.firstRunTitle') : null,
+              ].filter(Boolean).join(' · ')}
               subtitleLines={0}
               icon={
                 <Icon
@@ -605,6 +610,10 @@ function reviewApps(
               : app.kind === 'unknown'
                 ? [t('machinePresets.setup.review.unknown'), t('machinePresets.setup.review.appUnknown', { machine })]
                 : [t('machinePresets.setup.review.unknown'), t('machinePresets.setup.review.notReported', { machines: machine })];
+    const appReview = facts?.appReviews?.find(
+      (entry) => entry.sourceIndex === app.sourceIndex && entry.itemIndex === app.itemIndex,
+    )?.review;
+    const addresses = appReview?.domains.map((domain) => domain.hostname).filter(Boolean) ?? [];
     return [
       {
         key: `${target.machineId}.${app.sourceIndex}.${app.itemIndex}`,
@@ -612,6 +621,8 @@ function reviewApps(
         name: item.definition.name,
         state,
         consequence,
+        addresses,
+        firstRunSetup: appReview?.firstRunSetup === true,
       },
     ];
   });

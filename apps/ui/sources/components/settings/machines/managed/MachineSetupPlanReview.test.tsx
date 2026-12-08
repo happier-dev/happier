@@ -160,6 +160,76 @@ describe('MachineSetupPlanReview', () => {
     expect(row(screen, 'review.target.vps')?.detail).toBe(t('machinePresets.setup.review.changes', { count: withNative ? 2 : 1 }));
     await screen.unmount();
   });
+
+  it('carries Plan appReviews into facts and discloses selected address and first-run admin setup on the matched app row', async () => {
+    const { t } = await import('@/text');
+    const { prepareMachineSetupSourcesApplyInput } = await import('./machineSetupReview');
+    const appItem = {
+      kind: 'app' as const,
+      definition: {
+        name: 'Uptime Kuma',
+        project: { kind: 'create' as const },
+        bindings: [],
+        definition: {
+          from: 'catalogApp' as const,
+          templateRef: { sourceId: 'builtin.templates', itemId: 'uptime-kuma', version: '1.23.16', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
+        },
+      },
+    };
+    const sources = [{ kind: 'direct' as const, setup: { items: [appItem] } }];
+    const appReviews = [{
+      sourceIndex: 0,
+      itemIndex: 0,
+      actionId: 'deployments.templates.instantiate' as const,
+      review: {
+        templateRef: appItem.definition.definition.templateRef,
+        profiles: [],
+        services: ['uptime-kuma'],
+        bindings: [],
+        generatedSecrets: [],
+        domains: [{ key: 'web', service: 'uptime-kuma', containerPort: 3001, protocol: 'https' as const, required: true, hostname: 'status.example.com' }],
+        firstRunSetup: true as const,
+      },
+    }];
+    const executeAction = vi.fn().mockResolvedValue({
+      ok: true,
+      result: {
+        desiredRevision: 1,
+        sources,
+        exclusions: [],
+        support: [],
+        recipePlans: [],
+        appReviews,
+        review: {
+          target: { homeId: 'home', machineId: 'vps' },
+          administratorRequired: false,
+          downtime: 'none',
+          apps: [{ sourceIndex: 0, itemIndex: 0, kind: 'new' }],
+        },
+      },
+    });
+    const prepared = await prepareMachineSetupSourcesApplyInput({
+      executeAction: executeAction as never,
+      context: { surface: 'ui' },
+      homeId: 'home',
+      machineId: 'vps',
+      combined: false,
+      targets: [{ homeId: 'home', machineId: 'vps', desiredRevision: 1, sources }],
+      isCurrent: () => true,
+    });
+    expect(prepared).toMatchObject({ ok: true });
+    if (!prepared.ok) return;
+    expect(prepared.facts[0]).toHaveProperty('appReviews', appReviews);
+    const screen = await renderScreen(<MachineSetupPlanReview testID="review" prepared={prepared} nameOf={id => names[id] ?? id} />);
+    try {
+      const appRow = row(screen, 'review.app.vps.0.0');
+      expect(appRow?.title).toBe('Uptime Kuma');
+      expect(appRow?.subtitle).toContain('status.example.com');
+      expect(appRow?.subtitle).toContain(t('capabilities.store.appPage.firstRunTitle'));
+    } finally {
+      await screen.unmount();
+    }
+  });
   it('shows the Plan administrator prerequisite and disables Apply in its shared review footer', async () => {
     const { MachineSetupReviewFooter } = await import('./MachineSetupPlanReview');
     const { MachineSetupPlanReviewV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');

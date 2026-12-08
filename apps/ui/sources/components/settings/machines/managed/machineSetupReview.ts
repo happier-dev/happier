@@ -28,6 +28,7 @@ export type MachineSetupReviewTarget = Readonly<{
  */
 export type MachineSetupTargetReviewFacts = Readonly<{
     homeId: string; machineId: string; support: MachineSetupPlanResultV1['support']; review?: MachineSetupPlanResultV1['review'];
+    appReviews?: MachineSetupPlanResultV1['appReviews'];
     sourceFacts?: MachineSetupPlanResultV1['sourceFacts']; removalOffers?: MachineSetupPlanResultV1['removalOffers'];
     recipeTitles?: MachineSetupPlanResultV1['recipeTitles'];
 }>;
@@ -191,6 +192,7 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             ...(expected.preset ? { preset: expected.preset } : {}) });
         facts.push({ homeId: expected.homeId, machineId: expected.machineId, support: effects.data.support,
             ...(effects.data.review === undefined ? {} : { review: effects.data.review }),
+            ...(effects.data.appReviews === undefined ? {} : { appReviews: effects.data.appReviews }),
             ...(effects.data.sourceFacts === undefined ? {} : { sourceFacts: effects.data.sourceFacts }),
             ...(effects.data.recipeTitles === undefined ? {} : { recipeTitles: effects.data.recipeTitles }),
             ...(effects.data.removalOffers === undefined ? {} : { removalOffers: effects.data.removalOffers }) });
