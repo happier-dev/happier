@@ -1,10 +1,9 @@
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { defineMachineProvisionerSchemas, buildMachineProvisionerCloudInit, buildMachineProvisionerPinnedSshBootstrap,
     MachineProvisionerCheckResultV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
     MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema,
     MachineProvisionerResizeResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { resolveMachineProvisionerSshBootstrap } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 
 // A cloud HTTP boundary fixture. Host admission, private custody, cloud-init,
 // native SSH, installation and ordinary pairing all use production owners.
@@ -43,11 +42,11 @@ export const PLUGIN = definePlugin({ id: 'acme.cloud-ssh', version: '1.0.0',
             } },
         bootstrap: { ...defaults, title: 'Bootstrap', dangerLevel: 'writesLocal', confirmation: { title: 'Bootstrap the reviewed guest?' }, inputSchema: schemas.bootstrapInput,
             resultSchema: MachineProvisionerBootstrapCarrierV1Schema, async run(input) {
-                if (!input.guestHostPublicKey) return resolveMachineProvisionerSshBootstrap({
-                    connection: { address: '203.0.113.42', user: 'happier-bootstrap' }, credentialRef: input.credentialRef,
-                });
-                return buildMachineProvisionerPinnedSshBootstrap({ connection: { address: '203.0.113.42', user: 'happier-bootstrap' },
-                    credentialRef: input.credentialRef!, guestHostPublicKey: input.guestHostPublicKey! });
+                const connection = { address: '203.0.113.42', user: 'happier-bootstrap' };
+                const { credentialRef, guestHostPublicKey } = input;
+                if (!credentialRef) throw new PluginError({ code: 'credential_unavailable' });
+                if (!guestHostPublicKey) return { kind: 'ssh' as const, ...connection, credentialRef };
+                return buildMachineProvisionerPinnedSshBootstrap({ connection, credentialRef, guestHostPublicKey });
             } },
         inspect: { ...defaults, title: 'Inspect', dangerLevel: 'safe', inputSchema: schemas.resourceInput,
             resultSchema: MachineProvisionerObservationV1Schema, async run() { return { observedAt: Date.now(), availability: 'present' as const, power: 'running' as const }; } },

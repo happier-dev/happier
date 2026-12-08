@@ -1,6 +1,10 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { applyMachineSetupEffectPlans, checkMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
+import { MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import signedRelease from './managedMachineOrigination.signedRelease.fixture.json';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -66,13 +70,10 @@ vi.mock('expo-crypto', async original => ({ ...await original<typeof import('exp
 installApprovalCommonModuleMocks();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const [{ PLUGIN_MANIFEST }, { prepareAuthenticationInventory }, { createDefaultActionExecutor },
-    { reconcileProjectedPluginUiClientExecutables }] = await Promise.all([
-    import('@/dev/testkit/fixtures/managedAccountSsh'),
-    import('@/dev/testkit/fixtures/connectedAccountAuthentication'),
-    import('@/sync/ops/actions/defaultActionExecutor'),
-    import('@/components/plugins/reactNative/clientExecutableActivation'),
-]);
+const { PLUGIN_MANIFEST } = await import('@/dev/testkit/fixtures/managedAccountSsh');
+const { prepareAuthenticationInventory } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
+const { reconcileProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableActivation');
+const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 await prepareAuthenticationInventory(packaged, { manifest: PLUGIN_MANIFEST,
     target: { artifactId: 'account-runtime', exportName: 'activateAccount' },
     projectPath: 'apps/ui', entryPath: 'apps/ui/sources/dev/testkit/fixtures/managedAccountSsh.ts',
@@ -88,8 +89,9 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
+it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
     const retainedGuest = scenario === 'retained' || scenario === 'registered';
+    const dedicated = scenario === 'dedicated-server';
     native.trustPrompts = 0;
     native.hostKeyListeners.clear();
     native.stdoutListeners.clear();
@@ -140,6 +142,7 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
     const homeFeatures = FeaturesResponseSchema.parse(await (await homes.request(`${serverUrl}/v1/features`)).json());
     homeFeatures.features.encryption.plaintextStorage.enabled = true;
     homeFeatures.features.e2ee.keylessAccounts.enabled = true;
+    homeFeatures.capabilities.guestCli = { source: 'public-release', line: '0.2', channel: 'stable' };
     homes.answer(serverId, '/v1/features', { body: homeFeatures });
     homes.answer(serverId, '/v1/features/authenticated', { body: homeFeatures });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
@@ -167,6 +170,15 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
     let bootstrapKey = '';
     let retainedLoginKey = '';
     const verifications: unknown[] = [];
+    let acquireDigest: string | undefined;
+    const guestPolicies: string[] = [];
+    let adminPolicy: unknown;
+    let isolationEnabled = false;
+    const bootstrapEffects: string[] = [];
+    const guestSetup: MachineSetupBackend = {
+        observe: async step => ({ stepId: step.id, status: 'satisfied', facts: {} }),
+        apply: async () => { throw new Error('Already provisioned fixture should only verify bootstrap effects'); },
+    };
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
     const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
     const guest = { ...createPlainMachineRowFixture({ id: 'joined', accountId }),
@@ -175,8 +187,18 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
         custodian: { accountId, displayName: 'Test Account' }, access: guest.access,
         canManage: true, grants: [], ownDirectGrant: true, ownAccessSources: [],
     });
+    const requestRelease = ({ pathname }: URL) => {
+        const tag_name = `cli-v${signedRelease.version}`;
+        if (pathname.endsWith(`/releases/tags/${tag_name}`)) return Response.json({ tag_name, assets: [
+            `checksums-happier-v${signedRelease.version}.txt`,
+            `checksums-happier-v${signedRelease.version}.txt.minisig`,
+            `happier-v${signedRelease.version}-linux-x64.tar.gz`,
+        ].map(name => ({ name, browser_download_url: `${signedRelease.source}${name}` })) });
+        expect(pathname).toMatch(/\/releases$/u);
+        return Response.json([{ tag_name }]);
+    };
     connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials,
-        additionalRequestOrigins: ['https://cloud-ssh.test'],
+        additionalRequestOrigins: ['https://cloud-ssh.test', 'https://api.github.com'],
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string) => {
@@ -187,17 +209,58 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
         request: async (url, init) => {
             const address = new URL(String(url));
             if (address.origin === 'https://cloud-ssh.test') return native.fetch(url, init);
+            if (address.origin === 'https://api.github.com') return requestRelease(address);
             const path = address.pathname;
             if (path === '/v1/machines/managed/actions/get') return Response.json(managed);
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'joined' ? guest : null);
             if (path === '/v1/machines/joined') return Response.json({ machine: guest });
             if (path === '/v1/machines/joined/access') return Response.json(guestAccess);
+            const policyAction = /^\/v1\/actions\/(machines\.(?:setup\.adminAccess\.set|agentIsolation\.(?:preview|set)))(\/execution-authorization)?$/u.exec(path);
+            if (policyAction) {
+                const [, actionId, mint] = policyAction;
+                expect(dedicated).toBe(true);
+                if (mint) {
+                    const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(await new Response(init?.body).json());
+                    expect(acquireDigest).toBeDefined();
+                    expect(body.managedContinuation).toEqual({ managedId: 'managed-1',
+                        creationRequestId: 'native-managed-create', expectedIntentRevision: 0 });
+                    expect(body.envelope).toMatchObject({ v: 1, requestId: 'native-managed-create', target: { kind: 'machine', machineId: 'joined' } });
+                    return Response.json({ v: 1, token: 'guest-creation-proof', binding: {
+                        serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                        actionId, requestId: body.envelope.requestId, target: body.envelope.target,
+                        machineId: 'joined', installationId: guest.installationId, custodianAccountId: accountId,
+                        accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+                        managedContinuation: { ...body.managedContinuation, acquireRequestEnvelopeDigest: acquireDigest },
+                    } });
+                }
+                const body = await new Response(init?.body).json();
+                const envelope = body.envelope;
+                const policy = envelope.input;
+                expect(envelope.requestId).toBe('native-managed-create');
+                expect(policy).toMatchObject({ serverId: homeId, machineId: 'joined' });
+                guestPolicies.push(actionId!);
+                let result;
+                if (actionId === 'machines.setup.adminAccess.set') {
+                    expect(policy.expectedAdminAccess).toEqual({ version: 1, mode: 'none' });
+                    adminPolicy = policy.adminAccess;
+                    result = { status: 'applied', policy: adminPolicy, metadataVersion: 1 };
+                } else if (actionId === 'machines.agentIsolation.preview') {
+                    result = { kind: 'ready', metadataVersion: 1, policy: { enabled: false }, status: { kind: 'disabled' },
+                        plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'creation-setup' } };
+                } else {
+                    expect(policy).toMatchObject({ expectedPlanDigest: 'creation-setup', enabled: true, memberProvisioning: 'linuxUsersV1' });
+                    isolationEnabled = true;
+                    result = { kind: 'accepted', operationId: 'agent-isolation', metadataVersion: 2, status: { kind: 'disabled' } };
+                }
+                return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } });
+            }
             if (path === '/v1/account/saved-secrets/resources/materials') {
                 return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [...secretMaterials.values()] }));
             }
             if (path.endsWith('/controller/admit')) {
                 admissions++;
                 const body = await new Response(init?.body).json();
+                acquireDigest = body.requestEnvelopeDigest;
                 managed = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: accountId,
                     enrollmentAccountId: accountId, enrollmentIdentity: body.input.enrollmentIdentity,
                     launch: body.input.selection.launch, retention: body.input.selection.retention,
@@ -305,13 +368,29 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
                 expect(request.auth.privateKeyPem).toContain('PRIVATE KEY');
             }
             const command = request.command;
-            const cliCommand = command.replaceAll("'", '');
+            const cliCommand = command.replace(/['"]/gu, '');
             let stdout = '';
             // Integrity assets arrive through guest SSH downloads; preserve the
             // captured signed bytes at that native-process boundary.
-            if (command.endsWith(`download '${signedRelease.source}checksums-happier-v${signedRelease.version}.txt.minisig' -`)) stdout = signedRelease.signatureText;
-            else if (command.endsWith(`download '${signedRelease.source}checksums-happier-v${signedRelease.version}.txt' -`)) stdout = signedRelease.checksumsText;
+            if (command.includes(`${signedRelease.source}checksums-happier-v${signedRelease.version}.txt.minisig`)) stdout = signedRelease.signatureText;
+            else if (command.includes(`${signedRelease.source}checksums-happier-v${signedRelease.version}.txt`)) stdout = signedRelease.checksumsText;
+            else if (command.includes('managed_guest_cli_absent')) stdout = 'managed_guest_cli_absent\n';
+            else if (command.includes('echo linger_not_applicable')) stdout = 'linger_enabled\n';
             else if (command.includes('uname -s') && command.includes('uname -m') && !command.includes('platform')) stdout = 'Linux\nx86_64\n/home/guest\n';
+            else if (dedicated && cliCommand === 'uname -s') stdout = 'Linux\n';
+            else if (dedicated && command.includes('/etc/os-release')) stdout = 'ubuntu\n';
+            else if (dedicated && cliCommand === 'id -u happier') stdout = '1001\n';
+            else if (dedicated && command.includes('effect-internal') && request.input) {
+                const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(request.input!));
+                bootstrapEffects.push(frame.mode);
+                if (frame.mode === 'check' && 'steps' in frame) {
+                    const plan = await checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend: guestSetup });
+                    stdout = JSON.stringify({ type: 'result', result: { status: 'checked', plan } });
+                } else if (frame.mode === 'apply' && 'plans' in frame) {
+                    const result = await applyMachineSetupEffectPlans({ plans: frame.plans, backend: guestSetup });
+                    stdout = JSON.stringify({ type: 'result', result });
+                } else throw new Error('Unexpected guest Machine Setup frame');
+            }
             else if (command.includes('uname -s')) stdout = JSON.stringify({ platform: 'linux', arch: 'x86_64' });
             else if (command.includes('current_target=') && command.includes('version_path')) stdout = 'current=\nprevious=\n';
             else if (cliCommand.includes('server list --json')) {
@@ -331,11 +410,18 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
             else {
                 // Native recipe labels use ordinary shell argv; the shared CLI
                 // executor quotes each literal argument of the same OS command.
-                if (cliCommand.includes('service install')) serviceInstalled = true;
+                if (cliCommand.includes('service install')) {
+                    serviceInstalled = true;
+                    if (dedicated) running = true;
+                }
                 if (cliCommand.includes('service start') || cliCommand.includes('daemon start')) running = true;
-                const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
+                const authenticated = approvals > 0 || scenario === 'registered';
+                const credentialState = authenticated ? 'valid' : 'missing';
+                const machineRegistrationState = authenticated ? 'server-confirmed' : 'no-local-id';
+                const machineId = authenticated ? 'joined' : undefined;
+                const status = { authenticated, credentialState, machineRegistrationState, machineId,
                     services: [], service: { installed: serviceInstalled }, daemon: { running, healthy: running },
-                    auth: { needsAuth: false, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined' },
+                    auth: { needsAuth: !authenticated, credentialState, machineRegistrationState, machineId },
                     server: { activeServerId: 'guest-home' } };
                 stdout = JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status });
             }
@@ -346,17 +432,15 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
             credentials: [] };
         const retention = { kind: 'until-delete' as const };
         const input = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
-            enrollmentIdentity: { kind: 'existingUser', role: 'personal' }, reviewedFacts: { launch, provisioner, retention,
+            enrollmentIdentity: dedicated
+                ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' }
+                : { kind: 'existingUser', role: 'personal' }, reviewedFacts: { launch, provisioner, retention,
                 retentionCapabilities: provisioner.retention, billing: provisioner.billing, optionStatus: 'current', prerequisites: [], wakeOnAcceptedMessage: false } });
         // Captured public release metadata and native-process bytes keep signature verification and
         // guest installation real; no internal recipe or Action port is replaced.
         vi.stubGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
             const address = new URL(String(url));
-            if (address.origin === 'https://api.github.com') return Response.json({ assets: [
-                `checksums-happier-v${signedRelease.version}.txt`,
-                `checksums-happier-v${signedRelease.version}.txt.minisig`,
-                `happier-v${signedRelease.version}-linux-x64.tar.gz`,
-            ].map(name => ({ name, browser_download_url: `${signedRelease.source}${name}` })) });
+            if (address.origin === 'https://api.github.com') return requestRelease(address);
             return homes.request(url, init);
         });
         const executor = createDefaultActionExecutor();
@@ -400,16 +484,28 @@ it.each(['pinned', 'substituted', 'browser', 'retained', 'registered'] as const)
         } else if (scenario === 'substituted') {
             expect(allocations).toBe(1);
             expect(verifications.length).toBeGreaterThan(0);
-            expect(result).toMatchObject({ ok: false, errorCode: 'native_ssh_host_key_mismatch' });
+            expect(result).toMatchObject({ ok: true, result: { managedId: 'managed-1' } });
+            expect(managed?.observation).toMatchObject({ availability: 'unavailable', reason: 'bootstrap.native_ssh_host_key_mismatch' });
             expect({ approvals, running, machineRpcs }).toEqual({ approvals: 0, running: false, machineRpcs: 0 });
             expect(managed?.enrolledMachineId).toBeUndefined();
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { managedId: 'managed-1' } });
             const fresh = retainedGuest ? 0 : 1;
-            expect({ admissions, allocations, credentialCreations, approvals, machineRpcs, running }).toEqual({
+            expect({ admissions, allocations, credentialCreations, approvals, machineRpcs, running }, JSON.stringify({
+                observation: managed?.observation, bootstrapEffects, guestPolicies,
+            })).toEqual({
                 admissions: fresh, allocations: fresh, credentialCreations: fresh, approvals: scenario === 'registered' ? 0 : 1,
                 machineRpcs: 0, running: true });
             expect(managed?.enrolledMachineId).toBe('joined');
+            if (dedicated) {
+                expect(managed?.controller).toBeUndefined();
+                expect(bootstrapEffects).toEqual(['check', 'apply']);
+                expect(guestPolicies).toEqual(['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set']);
+                expect(adminPolicy).toEqual({ version: 1, mode: 'preauthorized' });
+                expect(isolationEnabled).toBe(true);
+            } else {
+                expect(guestPolicies).toEqual([]);
+            }
             expect(verifications.length).toBeGreaterThan(0);
             if (retainedGuest) expect(native.trustPrompts).toBeGreaterThan(0);
             else expect(native.trustPrompts).toBe(0);
