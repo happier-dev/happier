@@ -238,7 +238,7 @@ async function observeOpenHandles(args) {
 
 const handleIdentity = ({ pid, descriptor, device, inode }) => `${pid}:${descriptor}:${device}:${inode}`;
 
-async function hasOpenHandles(path) {
+export async function hasOpenHandles(path) {
   if (process.platform !== 'linux') throw new Error('system-wide handle observation requires Linux');
   const selected = await observeOpenHandles(['+D', path]);
   if (!selected.length) return false;

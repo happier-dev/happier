@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, utimes, lstat, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, utimes, lstat, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -49,7 +49,7 @@ test('workspace output retention protects recent descendants, held entries and d
 
 test('typecheck sweeps expire rebuildable payloads while retaining verdict and attribution records', async t => {
   const root = await fixture(t);
-  const state = join(root, 'commit-typecheck-worker', 'repo', 'lane-gate');
+  const state = join(root, 'commit-typecheck-worker', 'repo', 'lane-changed-tests');
   const stale = await entry(state, 'declarations/packages__old');
   const oldRows = await entry(state, 'results/old-tree');
   const recent = await entry(state, 'results/new-tree', true);
@@ -86,4 +86,28 @@ test('typecheck retention retires an old registered worktree through Git and kee
   assert.equal(await present(worktree), false);
   assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /lane-old/u);
   assert.equal(await present(join(repo, '.git')), true);
+});
+
+
+test('typecheck retention reclaims abandoned git workers while protecting recent and open runners', async t => {
+  const root = await fixture(t);
+  const workers = join(root, 'commit-typecheck-worker');
+  const stale = await entry(workers, 'git-worker.abandoned');
+  const recent = await entry(workers, 'git-worker.recent', true);
+  const held = await entry(workers, 'git-worker.held');
+  const unrelated = await entry(workers, 'unregistered-scratch');
+  const descriptor = await open(join(held, 'payload'));
+  try {
+    const dry = await reclaimCommitTypecheckCaches({ cacheRoot: root });
+    assert.ok(dry.candidates.includes(stale));
+    assert.equal(await present(stale), true);
+    await withWorkspaceBundleLock(async () => {
+      assert.deepEqual((await reclaimCommitTypecheckCaches({ cacheRoot: root, apply: true })).removed, []);
+      assert.equal(await present(stale), true);
+    }, { lockPath: `${stale}.lock` });
+    const result = await reclaimCommitTypecheckCaches({ cacheRoot: root, apply: true });
+    assert.deepEqual(result.removed, [stale]);
+    for (const path of [recent, held, unrelated]) assert.equal(await present(path), true);
+  } finally { await descriptor.close(); }
+  assert.deepEqual((await reclaimCommitTypecheckCaches({ cacheRoot: root, apply: true })).removed, [held]);
 });

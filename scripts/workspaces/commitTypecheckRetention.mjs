@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdir, lstat, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { hasOpenHandles } from './laneWorktree.mjs';
 import { isDirectoryTreeOlderThan } from '../../apps/stack/scripts/utils/fs/directory_retention.mjs';
 import { withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
 
@@ -16,7 +17,28 @@ export async function reclaimCommitTypecheckCaches({ cacheRoot, apply = false, n
   const result = { candidates: [], removed: [] };
   for (const kind of ['commit-typecheck', 'commit-typecheck-worker']) {
     for (const slug of await directories(join(cacheRoot, kind))) {
-      const states = [slug, ...(await directories(slug)).filter(path => /\/(?:lane-[a-z]+|local-replay)$/u.test(path.replaceAll('\\', '/')))];
+      if (kind === 'commit-typecheck-worker' && /^git-worker\.[A-Za-z0-9]+$/u.test(basename(slug))) {
+        // Interrupted transport teardown can leave its unique tool checkout.
+        // Reuse the compiler-cache retention boundary and system-wide handle
+        // owner; an old runner can still be serving an admitted long check.
+        if (await isDirectoryTreeOlderThan(slug, now - RETENTION_MS)) {
+          result.candidates.push(slug);
+          if (apply) {
+            try {
+              await withWorkspaceBundleLock(async ({ assertOwned }) => {
+                if (!await isDirectoryTreeOlderThan(slug, now - RETENTION_MS) || await hasOpenHandles(slug)) return;
+                assertOwned();
+                await rm(slug, { recursive: true, force: true });
+                result.removed.push(slug);
+              }, { lockPath: `${slug}.lock`, wait: false, env: {} });
+            } catch (error) {
+              if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
+            }
+          }
+        }
+        continue;
+      }
+      const states = [slug, ...(await directories(slug)).filter(path => /\/(?:lane-[a-z0-9-]+|local-replay)$/u.test(path.replaceAll('\\', '/')))];
       for (const state of states) {
         const cutoff = now - RETENTION_MS;
         const candidates = [];
