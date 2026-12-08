@@ -67,13 +67,41 @@ function fetchWorkflowRuns(repository, workflow, sourceBranch, sourceSha, source
   return parsed.workflow_runs;
 }
 
+/** @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected */
+function verifyCanonicalPushCiRun(expected) {
+  const run = fetchWorkflowRun(expected.repository, expected.runId);
+  const refusal = `CI run ${expected.runId} is not a successful canonical push CI for the requested source`;
+  try { selectExactSuccessfulCiRun([run], expected); }
+  catch (cause) { throw new Error(refusal, { cause }); }
+  if (String(run.id) !== expected.runId || run.path !== '.github/workflows/tests.yml' || run.event !== 'push') {
+    throw new Error(refusal);
+  }
+  return run;
+}
+
+/** @param {{ repository: string; sourceSha: string; runId: string; sourceProfile: string; requiredGates?: string[] }} expected */
+async function readCanonicalSourceSuiteEvidence(expected) {
+  const root = await mkdtemp(join(tmpdir(), 'happier-source-suites-'));
+  try {
+    const download = spawnSync('gh', ['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
+    if (download.error || download.status !== 0) throw new Error('Source suite summary unavailable');
+    return projectSourceSuiteReuse(JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8')), {
+      runId: expected.runId, sourceSha: expected.sourceSha, profile: expected.sourceProfile, requiredGates: expected.requiredGates,
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+/** @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile: string }} expected */
+export async function verifyCanonicalSourceSuiteEvidence(expected) {
+  verifyCanonicalPushCiRun(expected);
+  return readCanonicalSourceSuiteEvidence(expected);
+}
+
 /** A metadata child may consume source evidence only from a non-metadata gate.
  * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string}} expected
  */
 export async function verifyCanonicalGateBaseline(expected) {
-  const run = fetchWorkflowRun(expected.repository, expected.runId);
-  selectExactSuccessfulCiRun([run], expected);
-  if (String(run.id) !== expected.runId || run.path !== '.github/workflows/tests.yml' || run.event !== 'push') throw new Error('Invalid canonical gate baseline run');
+  const run = verifyCanonicalPushCiRun(expected);
   const root = await mkdtemp(join(tmpdir(), 'happier-gate-baseline-'));
   try {
     const download = spawnSync('gh', ['run', 'download', expected.runId, '--repo', expected.repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
@@ -126,8 +154,10 @@ export async function main(argv = process.argv.slice(2)) {
   let run;
   if (requestedRunId) {
     if (!/^[1-9][0-9]*$/u.test(requestedRunId)) throw new Error('--run-id must be a positive integer');
-    run = fetchWorkflowRun(repository, requestedRunId);
-    if (run.path !== '.github/workflows/' + workflow || run.head_sha !== sourceSha || !isAdmittedCiBranch(run.head_branch, expected) || run.event !== 'push' || run.head_repository?.full_name !== repository || run.status !== 'completed' || run.conclusion !== 'success') {
+    run = workflow === 'tests.yml'
+      ? verifyCanonicalPushCiRun({ ...expected, runId: requestedRunId })
+      : fetchWorkflowRun(repository, requestedRunId);
+    if (workflow !== 'tests.yml' && (run.path !== '.github/workflows/' + workflow || run.head_sha !== sourceSha || !isAdmittedCiBranch(run.head_branch, expected) || run.event !== 'push' || run.head_repository?.full_name !== repository || run.status !== 'completed' || run.conclusion !== 'success')) {
       throw new Error('CI run ' + requestedRunId + ' is not a successful canonical push CI for the requested source');
     }
   } else {
@@ -145,18 +175,15 @@ export async function main(argv = process.argv.slice(2)) {
   }
   let sourceSuiteReuse = {};
   if (sourceProfile) {
-    const root = await mkdtemp(join(tmpdir(), 'happier-source-suites-'));
     try {
-      const download = spawnSync('gh', ['run', 'download', String(run.id), '--repo', repository, '--name', 'ci-lane-summary', '--dir', root], { encoding: 'utf8' });
-      if (download.error || download.status !== 0) throw new Error('Source suite summary unavailable');
-      sourceSuiteReuse = projectSourceSuiteReuse(JSON.parse(await readFile(join(root, 'ci-summary.json'), 'utf8')), { runId: String(run.id), sourceSha, profile: sourceProfile, requiredGates });
+      sourceSuiteReuse = await readCanonicalSourceSuiteEvidence({ repository, runId: String(run.id), sourceSha, sourceProfile, requiredGates });
     } catch (error) {
       if (sourceProfile === 'hotfix') {
         throw new Error(`Hotfix source evidence unavailable: ${error instanceof Error ? error.message : String(error)}`);
       }
       // Older CI remains valid ordinary evidence; absent suite proof runs the suite.
       sourceSuiteReuse = projectSourceSuiteReuse(null, { runId: String(run.id), sourceSha, profile: sourceProfile, requiredGates });
-    } finally { await rm(root, { recursive: true, force: true }); }
+    }
   }
   const output = { runId: Number(run.id), runUrl: String(run.html_url ?? ''), sourceSha, sourceBranch };
   const githubOutput = String(values['github-output'] ?? '').trim();

@@ -7,7 +7,75 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { resolveReleaseMetadataCi } from './classify-source-ci-paths.mjs';
+import { resolveReleaseMetadataCi, resolveControlOnlySourceContracts } from './classify-source-ci-paths.mjs';
+
+test('control-only children reuse exact parent contract attestations and reject changed source or mismatched proof', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-control-ci-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => childProcess.execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.test');
+  await writeFile(join(root, 'runtime.mjs'), 'original source');
+  git('add', '.'); git('commit', '-qm', 'baseline');
+  const baseSha = git('rev-parse', 'HEAD');
+  await mkdir(join(root, '.github/workflows'), { recursive: true });
+  await writeFile(join(root, '.github/workflows/release-channel.yml'), 'fixed control');
+  git('add', '.'); git('commit', '-qm', 'control');
+  const sourceSha = git('rev-parse', 'HEAD');
+  let run = { id: 42, path: '.github/workflows/tests.yml', head_sha: baseSha, head_branch: 'v0.3', event: 'push', status: 'completed', conclusion: 'success', head_repository: { full_name: 'happier-dev/happier' } };
+  const summary = { schemaVersion: 1, runId: '42', sourceSha: baseSha, failures: [], lanes: [
+    { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: baseSha, source_profile: 'integrated', source_policy: 'preview' } },
+  ] };
+  let response = summary;
+  let downloads = 0;
+  const realSpawn = childProcess.spawnSync;
+  // Only GitHub transport is mocked; ancestry, path classification and evidence admission stay real.
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command !== 'gh') return realSpawn(command, args, options);
+    if (args[0] === 'api') return { status: 0, stdout: JSON.stringify(args[1].includes('workflows') ? { workflow_runs: [run] } : run) };
+    downloads += 1;
+    writeFileSync(join(args[args.indexOf('--dir') + 1], 'ci-summary.json'), JSON.stringify(response));
+    return { status: 0, stdout: '' };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const input = { repoRoot: root, repository: 'happier-dev/happier', sourceBranch: 'v0.3', sourceSha, sourceProfile: 'integrated' };
+  assert.deepEqual(await resolveControlOnlySourceContracts(input), { source_contracts_preview: 'success', source_contracts_production: '', baseSha, baseRunId: '42' });
+  assert.equal(downloads, 1, 'one admitted parent proof downloads one CI summary');
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'gh'), '#!/usr/bin/env node\n' + `const fs = require('node:fs'); const args = process.argv.slice(2);\nif (args[0] === 'api') console.log(JSON.stringify(args[1].includes('workflows') ? { workflow_runs: [${JSON.stringify(run)}] } : ${JSON.stringify(run)}));\nelse fs.writeFileSync(args[args.indexOf('--dir') + 1] + '/ci-summary.json', ${JSON.stringify(JSON.stringify(summary))});\n`);
+  await chmod(join(bin, 'gh'), 0o755);
+  const output = join(root, 'github-output');
+  childProcess.execFileSync(process.execPath, [fileURLToPath(new URL('./classify-source-ci-paths.mjs', import.meta.url)),
+    '--source-contract-reuse', '--repository-root', root, '--github-output', output], {
+    cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
+      GITHUB_REPOSITORY: input.repository, SOURCE_BRANCH: input.sourceBranch, SOURCE_SHA: sourceSha, SOURCE_PROFILE: input.sourceProfile },
+  });
+  assert.match(await readFile(output, 'utf8'), /^source_contracts_preview=success$/m, 'trusted control CLI reads candidate ancestry from the explicit source checkout');
+  for (const invalid of [
+    { ...summary, sourceSha },
+    { ...summary, lanes: [{ ...summary.lanes[0], result: 'skipped' }] },
+    { ...summary, lanes: [{ ...summary.lanes[0], outputs: { ...summary.lanes[0].outputs, source_policy: 'production' } }] },
+  ]) {
+    response = invalid;
+    assert.equal((await resolveControlOnlySourceContracts(input)).source_contracts_preview, '');
+  }
+  response = summary;
+  for (const change of [{ event: 'workflow_dispatch' }, { path: '.github/workflows/other.yml' }, { conclusion: 'failure' }]) {
+    const saved = run;
+    run = { ...run, ...change };
+    assert.equal((await resolveControlOnlySourceContracts(input)).source_contracts_preview, '');
+    run = saved;
+  }
+  assert.equal((await resolveControlOnlySourceContracts({ ...input, sourceProfile: 'stable' })).source_contracts_preview, '');
+  run = { ...run, head_branch: 'other' };
+  assert.equal((await resolveControlOnlySourceContracts(input)).source_contracts_preview, '');
+  run = { ...run, head_branch: 'v0.3' };
+  await writeFile(join(root, 'runtime.mjs'), 'changed executable source');
+  git('add', '.'); git('commit', '-qm', 'runtime');
+  assert.equal((await resolveControlOnlySourceContracts({ ...input, sourceSha: git('rev-parse', 'HEAD') })).source_contracts_preview, '');
+  assert.equal((await resolveControlOnlySourceContracts({ ...input, sourceSha: 'f'.repeat(40) })).source_contracts_preview, '');
+});
 
 test('metadata child reuses only a complete source baseline and keeps runtime/dependency edits on source gates', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-metadata-ci-'));

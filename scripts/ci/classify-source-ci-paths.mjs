@@ -1,8 +1,55 @@
 // @ts-check
 import { spawnSync } from 'node:child_process';
-import { isDeepStrictEqual } from 'node:util';
+import { appendFile } from 'node:fs/promises';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { buildReleaseNotesBundle } from '../pipeline/release/release-notes/project-release-notes.mjs';
-import { verifyCanonicalGateBaseline } from '../pipeline/release/verify-existing-ci.mjs';
+import { verifyCanonicalGateBaseline, verifyCanonicalSourceSuiteEvidence } from '../pipeline/release/verify-existing-ci.mjs';
+
+/** @param {string} repoRoot @param {string} baseSha @param {string} sourceSha */
+function readAncestorChanges(repoRoot, baseSha, sourceSha) {
+  if (!/^[0-9a-f]{40}$/u.test(baseSha) || /^0+$/u.test(baseSha)
+    || !/^[0-9a-f]{40}$/u.test(sourceSha) || baseSha === sourceSha) return null;
+  if (spawnSync('git', ['merge-base', '--is-ancestor', baseSha, sourceSha], { cwd: repoRoot }).status !== 0) return null;
+  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8' });
+  return diff.error || diff.status !== 0 ? null : diff.stdout.split('\0').filter(Boolean);
+}
+
+/** The workflow refreshes release-control tests before consuming this parent proof.
+ * @param {{repoRoot: string; repository: string; sourceBranch: string; sourceSha: string; sourceProfile: string}} input
+ */
+export async function resolveControlOnlySourceContracts(input) {
+  const unavailable = { source_contracts_preview: '', source_contracts_production: '', baseSha: '', baseRunId: '' };
+  if (!/^[0-9a-f]{40}$/u.test(input.sourceSha)) return unavailable;
+  const parent = spawnSync('git', ['rev-parse', `${input.sourceSha}^`], { cwd: input.repoRoot, encoding: 'utf8' });
+  if (parent.status !== 0) return unavailable;
+  const baseSha = parent.stdout.trim();
+  const changes = readAncestorChanges(input.repoRoot, baseSha, input.sourceSha);
+  if (!changes?.length || changes.some(path => path !== '.github/workflows/release-channel.yml'
+    && !/^scripts\/release\/[^/]+\.test\.mjs$/u.test(path))) return unavailable;
+  try {
+    const listing = spawnSync('gh', ['api', `repos/${input.repository}/actions/workflows/tests.yml/runs?head_sha=${baseSha}&event=push&status=success`, '--paginate', '--slurp'], { encoding: 'utf8' });
+    if (listing.error || listing.status !== 0) throw listing.error ?? new Error(listing.stderr);
+    const response = JSON.parse(listing.stdout);
+    const runs = (Array.isArray(response) ? response : [response]).flatMap(page => page.workflow_runs ?? []);
+    for (const run of runs) {
+      try {
+        const proof = await verifyCanonicalSourceSuiteEvidence({
+          repository: input.repository, sourceBranch: input.sourceBranch,
+          sourceSha: baseSha, runId: String(run.id), sourceProfile: input.sourceProfile,
+        });
+        if (proof.source_contracts_preview !== 'success' && proof.source_contracts_production !== 'success') continue;
+        process.stderr.write(`Reusing parent source contracts from CI run ${run.id} at ${baseSha}; refresh control contracts before consuming.\n`);
+        return { source_contracts_preview: proof.source_contracts_preview, source_contracts_production: proof.source_contracts_production, baseSha, baseRunId: String(run.id) };
+      } catch (error) {
+        process.stderr.write(`Control-only source proof unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`Control-only source proof unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+  return unavailable;
+}
 
 /** Only JSON version fields emitted by bump-version.mjs are metadata.
  * Native configuration, dependencies, scripts and generated inputs stay on source gates.
@@ -10,17 +57,14 @@ import { verifyCanonicalGateBaseline } from '../pipeline/release/verify-existing
  */
 export async function resolveReleaseMetadataCi(input) {
   const broad = { metadataOnly: false, baseSha: '', baseRunId: '' };
-  if (!/^[0-9a-f]{40}$/u.test(input.baseSha) || /^0+$/u.test(input.baseSha)
-    || !/^[0-9a-f]{40}$/u.test(input.sourceSha) || input.baseSha === input.sourceSha) return broad;
+  const paths = readAncestorChanges(input.repoRoot, input.baseSha, input.sourceSha);
+  if (!paths?.length) return broad;
   const git = (...args) => {
     const result = spawnSync('git', args, { cwd: input.repoRoot, encoding: 'utf8' });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error('Cannot read release metadata source range');
     return result.stdout;
   };
-  if (spawnSync('git', ['merge-base', '--is-ancestor', input.baseSha, input.sourceSha], { cwd: input.repoRoot }).status !== 0) return broad;
-  const paths = git('diff', '--no-renames', '--name-only', '-z', input.baseSha, input.sourceSha).split('\0').filter(Boolean);
-  if (paths.length === 0) return broad;
   const ui = JSON.parse(git('show', `${input.sourceSha}:apps/ui/package.json`));
   for (const path of paths) {
     if (path === 'apps/ui/CHANGELOG.md') continue;
@@ -54,4 +98,20 @@ export async function resolveReleaseMetadataCi(input) {
     process.stderr.write(`Release metadata CI unavailable; selecting source gates: ${error instanceof Error ? error.message : String(error)}\n`);
     return broad;
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const { values } = parseArgs({ options: {
+    'source-contract-reuse': { type: 'boolean', default: false },
+    'repository-root': { type: 'string', default: process.cwd() },
+    'github-output': { type: 'string', default: '' },
+  }, allowPositionals: false });
+  if (!values['source-contract-reuse']) throw new Error('--source-contract-reuse is required');
+  const result = await resolveControlOnlySourceContracts({
+    repoRoot: values['repository-root'], repository: process.env.GITHUB_REPOSITORY ?? '',
+    sourceBranch: process.env.SOURCE_BRANCH ?? '', sourceSha: process.env.SOURCE_SHA ?? '', sourceProfile: process.env.SOURCE_PROFILE ?? '',
+  });
+  const output = Object.entries(result).map(([key, value]) => `${key}=${value}\n`).join('');
+  if (values['github-output']) await appendFile(values['github-output'], output, 'utf8');
+  else process.stdout.write(output);
 }

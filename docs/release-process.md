@@ -13,6 +13,16 @@ Releases flow from development to stable:
 
 Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
 
+For a child changing only `.github/workflows/release-channel.yml` or flat
+`scripts/release/*.test.mjs` files, shared source validation can reuse its
+immediate parent's successful canonical push-CI contract attestation for the
+matching profile and policy. The trusted control classifier reads candidate
+ancestry as data; the child still runs all release workflow contracts and the
+pnpm dependency-install workflow contract before reporting success. Changed
+runtime source, other workflows, unavailable history or evidence, and mismatched
+attestations retain the full suite. This shortcut neither waives child CI nor
+reuses Binary Smoke.
+
 
 ## Release-only source checks
 

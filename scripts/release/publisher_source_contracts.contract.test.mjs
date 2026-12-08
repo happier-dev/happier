@@ -47,6 +47,31 @@ test('shared source contracts consume matching proof and run each missing select
   }
 });
 
+test('control-only parent proof refreshes workflow contracts and cannot project success after refresh failure', async (t) => {
+  const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { parse } = await import('yaml');
+  const { spawnSync } = await import('node:child_process');
+  const step = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8')).jobs.source_contracts.steps.find(step => step.id === 'contracts');
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-control-contracts-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  // Node/package-manager invocations are the process boundary; execute the real workflow selection.
+  writeFileSync(join(scratch, 'node'), '#!/bin/sh\nprintf "%s:control\\n" "$HAPPIER_EMBEDDED_POLICY_ENV" >> "$CALL_LOG"\nexit "${CONTROL_EXIT:-0}"\n', { mode: 0o755 });
+  writeFileSync(join(scratch, 'pnpm'), '#!/bin/sh\nprintf "%s:full\\n" "$HAPPIER_EMBEDDED_POLICY_ENV" >> "$CALL_LOG"\n', { mode: 0o755 });
+  for (const exit of ['0', '7']) {
+    const log = join(scratch, 'calls'); const output = join(scratch, 'output');
+    writeFileSync(log, ''); writeFileSync(output, '');
+    const result = spawnSync('bash', ['-c', step.run], { cwd: root, encoding: 'utf8', env: { ...process.env,
+      PATH: `${scratch}:${process.env.PATH}`, CALL_LOG: log, GITHUB_OUTPUT: output,
+      BASE_REFS: 'v0.3,main', PREVIEW_RESULT: '', PRODUCTION_RESULT: '',
+      CONTROL_PREVIEW_RESULT: 'success', CONTROL_PRODUCTION_RESULT: '', CONTROL_EXIT: exit } });
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), ['preview:control', 'production:full']);
+    assert.equal(result.status === 0, exit === '0', result.stderr);
+    assert.equal(readFileSync(output, 'utf8').includes('success'), exit === '0');
+  }
+});
+
 test('publisher proof is available only to reusable calls and is projected by channel without cross-policy fallback', async () => {
   const { readFileSync, readdirSync } = await import('node:fs');
   const { join } = await import('node:path');
