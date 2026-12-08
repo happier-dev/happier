@@ -12,6 +12,8 @@ import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonO
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
+import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
+import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
 
 const self = fileURLToPath(import.meta.url);
@@ -91,17 +93,37 @@ export function readCommitTreeWorkspacePackages(repo, tree) {
 }
 
 const BUNDLED_PLUGIN_COMPILER_INPUT = /^packages\/(?:plugin-sdk|protocol)\//u;
+const COMPILER_TEST_OR_DOCS = /(?:^|\/)(?:docs|tests?|__tests__|__fixtures__)(?:\/|$)/u;
+
+function isPluginCompilerInput(path) {
+  return !TEST_FILE_RE.test(path) && !COMPILER_TEST_OR_DOCS.test(path) && /\.(?:[cm]?[jt]sx?|json)$/u.test(path);
+}
 
 export function touchesBundledPluginCompilerInputs(paths) {
-  return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path));
+  return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path) && isPluginCompilerInput(path));
+}
+
+function bundledPluginWorkspaceNames(packages) {
+  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
+  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
+  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
+    .map(([name]) => name);
 }
 
 export function bundledPluginCompilerRoots(repo, tree) {
   const packages = readCommitTreeWorkspacePackages(repo, tree);
-  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
-  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
-  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
-    .map(([, { root }]) => root);
+  return bundledPluginWorkspaceNames(packages).map(name => packages.get(name).root);
+}
+
+export function affectsBundledPluginCompile({ repo, tree, paths }) {
+  if (paths.some(({ path }) => /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|\.npmrc|\.pnpmfile\.cjs|tsconfig[^/]*\.json|apps\/cli\/package\.json)$|^(?:patches|\.github\/feature-policy)\//u.test(path))) return true;
+  const compilerPaths = paths.map(({ path }) => path).filter(isPluginCompilerInput);
+  if (!compilerPaths.length) return false;
+  const packages = readCommitTreeWorkspacePackages(repo, tree);
+  const known = bundledPluginWorkspaceNames(packages);
+  const workspaces = [...workspaceSourcePackageClosure(packages, known)].map(name => packages.get(name).root);
+  return compilerPaths.some(path => BUNDLED_PLUGIN_COMPILER_INPUT.test(path)
+    || workspaces.some(root => path.startsWith(root + '/')));
 }
 
 /** The commit gate loads affected runtime entry points. Reports can include the full harness. */

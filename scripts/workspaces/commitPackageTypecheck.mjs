@@ -49,7 +49,7 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, wit
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
+import { affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
@@ -2201,8 +2201,12 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     const followsHead = git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
     const compilerHead = () => {
       const current = git(['rev-parse', 'HEAD']).trim();
-      return current !== head && nulList(git(['diff', '--name-only', '--no-renames', '-z', head, current])).some(path => BROAD_REPLAY_PATH.test(path))
-        ? current : head;
+      if (current === head) return head;
+      const paths = nulList(git(['diff', '--name-only', '--no-renames', '-z', head, current]));
+      const moved = bundledPluginSources
+        ? affectsBundledPluginCompile({ repo, tree, paths: paths.map(path => ({ path })) })
+        : paths.some(path => BROAD_REPLAY_PATH.test(path));
+      return moved ? current : head;
     };
     const run = followsHead
       ? await followRollingRef(repo, compilerHead, head,

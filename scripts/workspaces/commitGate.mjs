@@ -17,7 +17,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLoc
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
-import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, routesExactCommitWorkToNl3, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
+import { affectsBundledPluginCompile, checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, routesExactCommitWorkToNl3, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -563,9 +563,10 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
     // Keep an exact verdict usable across a disjoint move. A relevant move
     // cancels the existing SSH turn, and the writer rechecks on the new base.
     const intervening = commitChangedPaths({ repo, base: head, tree: next });
-    const overlap = intervening.some(({ path }) => DEPENDENCY_INPUT.test(path) || RESOLUTION_INPUT.test(path)
-      || (COMMIT_SOURCE_PATH.test(path) && touchesBundledPluginCompilerInputs(packetPaths)));
-    return overlap ? next : head;
+    const dependenciesMove = intervening.some(({ path }) => DEPENDENCY_INPUT.test(path) || RESOLUTION_INPUT.test(path));
+    const compilerMoves = touchesBundledPluginCompilerInputs(packetPaths)
+      && affectsBundledPluginCompile({ repo, tree: packet.tree, paths: intervening });
+    return dependenciesMove || compilerMoves ? next : head;
   };
   const packetPaths = packet && commitChangedPaths({ repo, ...packet });
   const result = await workerCommitPreparation({ repo, trees, request, onStdoutLine, toolingTree: headTree,
@@ -651,11 +652,8 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
     // a later removal. Its import verdict was not part of this preparation.
     for (const { path } of commitChangedPaths({ repo, base: packet.base, tree: packet.tree })) selected.add(path);
   }
-  // The bundled install compile may consume any workspace compiler input.
-  // Replay these packets off-lock when a new source or config reaches HEAD.
   if (touchesBundledPluginCompilerInputs(paths)
-    && intervening.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path)
-      || DEPENDENCY_INPUT.test(path) || path.endsWith('.json') || path.startsWith('.github/feature-policy/'))) return;
+    && affectsBundledPluginCompile({ repo, tree: prepared.tree, paths: intervening })) return;
   const sourcePacket = paths.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path));
   const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
   const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));

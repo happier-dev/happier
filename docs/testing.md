@@ -862,6 +862,10 @@ Bundled-manifest freshness checks the candidate and compares inherited drift
 against the exact parent in one scoped generator run. Preparations with the
 same parent tree and generator inputs share the parent verdict. The gate logs
 candidate time, parent-parity time, and parent verdict cache hits.
+Bundled plugin compilation runs for SDK or Protocol compiler inputs. A source
+change checks the bundled plugins that import it, including through other
+workspaces. Shared configuration and ambient declarations retain the full
+plugin set.
 During preparation, a changed lockfile also gets a controller offline install
 check. Missing packages warn the publisher to refresh the controller pnpm store.
 A prepared packet may publish as soon as its expected parent matches the ref

@@ -737,6 +737,23 @@ export function commitImportsOverlap({ paths, intervening, preparedTree, replaye
   });
 }
 
+export function rootsDependingOnSources({ roots, changed, view }) {
+  if (!roots.length || !changed.length) return [];
+  const parents = new Map();
+  visitCommitImports(roots.map(path => ({ path })), view, (file, _specifier, target) => {
+    if (target.kind !== 'file') return false;
+    const readers = parents.get(target.path);
+    if (readers) readers.add(file);
+    else parents.set(target.path, new Set([file]));
+    return false;
+  });
+  const affected = new Set(changed);
+  for (const file of affected) {
+    for (const importer of parents.get(file) ?? []) affected.add(importer);
+  }
+  return roots.filter(file => affected.has(file));
+}
+
 export function observeCommitImportClosure({ paths, view }) {
   visitCommitImports(paths, view);
 }

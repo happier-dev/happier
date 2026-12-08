@@ -39,7 +39,7 @@ import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commit
 import { withDependencyConsumption } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
-import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
+import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { COMMIT_COHERENCE_RESULT, GATE_DECLARATION_COMPARISON_CLASS, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
 import { bundledPluginCompilerRoots, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
@@ -553,6 +553,31 @@ function coherenceScope(git, slice, treeIndex) {
   return 'scoped';
 }
 
+function scopedBundledPluginRoots({ repo, git, base, tree, slice, treeIndex, roots }) {
+  if (!roots.length) return roots;
+  const changed = slice.filter(item => touchesBundledPluginCompilerInputs([item]));
+  if (!changed.length) return roots;
+  const reader = createRevisionViewReader(repo, { trackedOnly: true });
+  const before = reader(base);
+  const after = reader(tree);
+  const changedFiles = changed.map(({ path }) => path);
+  // Config, global declarations and ambient augmentations can reach a
+  // project without a module edge. Keep the full set for those inputs.
+  ts ??= require('typescript');
+  if (changedFiles.some(path => !TYPESCRIPT_SOURCE.test(path)
+    || [before, after].some(view => {
+      const text = view.read(path);
+      return text !== undefined && sourceContext(path, text).global;
+    }))) return roots;
+  const affected = new Set([
+    ...rootsDependingOnSources({ roots, changed: changedFiles, view: after }),
+    ...rootsDependingOnSources({ roots: roots.filter(path => before.blobs.has(path)), changed: changedFiles, view: before }),
+  ]);
+  const owners = git.groupRoots([...affected], treeIndex);
+  const directories = [...owners.groups.keys()];
+  return roots.filter(path => directories.some(root => path.startsWith(root + '/')) || affected.has(path));
+}
+
 function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources }) {
   const started = Date.now();
   const git = repository(repo);
@@ -564,12 +589,12 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
   if (changed.length === 0 && !rootPaths?.length && !bundledPluginSources) return { result, started, projects: [] };
   const treeIndex = git.treeEntries(tree);
   const directories = bundledPluginSources ? new Set(bundledPluginCompilerRoots(repo, tree)) : new Set();
-  const bundledSources = directories.size ? [...treeIndex.keys()].filter(file => {
+  const bundledRoots = directories.size ? [...treeIndex.keys()].filter(file => {
     const owner = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
-    return directories.has(owner) && TYPESCRIPT_SOURCE.test(file);
+    return directories.has(owner) && TYPESCRIPT_SOURCE.test(file) && !TEST_FILE_RE.test(file);
   }) : [];
   const explicitRoots = rootPaths || bundledPluginSources;
-  const present = explicitRoots ? [...new Set([...(rootPaths ?? []), ...bundledSources])]
+  const present = explicitRoots ? [...new Set([...(rootPaths ?? []), ...bundledRoots])]
     .filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
     : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
   const discovery = explicitRoots ? { candidates: [] } : git.importerCandidates(tree, changed);
@@ -582,7 +607,7 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
   const toolingOnly = slice.length && slice.every(({ path }) => path.startsWith('scripts/'))
     && projects.every(project => project.startsWith('scripts/'));
   const scope = toolingOnly ? 'tooling' : coherenceScope(git, slice, treeIndex);
-  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope, bundledPluginSources };
+  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope, bundledPluginSources, bundledRoots };
 }
 
 export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
@@ -607,12 +632,15 @@ function openCompiler(API, repo, scope) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources }, { repo, onlyGroups, rootPaths }) {
+function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
   const { API } = require('@typescript/native/sync');
-  let roots = rootPaths || bundledPluginSources ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
+  const bundledSources = bundledPluginSources
+    ? scopedBundledPluginRoots({ repo, git, base, tree, slice, treeIndex, roots: bundledRoots }) : [];
+  let roots = bundledPluginSources ? [...new Set([...(rootPaths ?? []), ...bundledSources])]
+    : rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
   const { groups, unowned } = git.groupRoots(roots, treeIndex);
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);

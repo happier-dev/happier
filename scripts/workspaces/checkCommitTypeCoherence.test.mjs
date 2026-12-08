@@ -312,6 +312,28 @@ test('Restores-HEAD sees a dependency declaration failure hidden by source-condi
     'repair priority requires zero new diagnostics');
 });
 
+test('bundled plugin compiler invalidation follows installed workspace inputs', async t => {
+  const { repo, write, commitOnly } = await checkout(t);
+  const { affectsBundledPluginCompile } = await import('./commitTreeEntryLoads.mjs');
+  for (const [dir, manifest] of [
+    ['apps/cli', { name: '@happier-dev/cli', bundledDependencies: ['@fixture/bundled'] }],
+    ['packages/plugins/bundled', { name: '@fixture/bundled', dependencies: { '@fixture/producer': 'workspace:*' } }],
+    ['packages/producer', { name: '@fixture/producer' }],
+  ]) {
+    await mkdir(join(repo, dir), { recursive: true });
+    await write(`${dir}/package.json`, JSON.stringify(manifest));
+  }
+  const tree = commitOnly('apps', 'packages');
+  const inputs = [
+    'apps/ui/sources/unrelated.ts',
+    'scripts/unrelated.json',
+    'packages/producer/src/shared.ts',
+    'packages/plugins/bundled/tsconfig.json',
+  ];
+  assert.deepEqual(inputs.map(path => affectsBundledPluginCompile({ repo, tree, paths: [{ path }] })),
+    [false, false, true, true]);
+});
+
 test('bundled plugin source compile gates SDK and Protocol packets and proves an SDK restoration', async t => {
   const { repo, write, commitOnly, git } = await checkout(t);
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
@@ -328,7 +350,10 @@ test('bundled plugin source compile gates SDK and Protocol packets and proves an
       } },
     }));
   };
-  await install('apps/cli', { name: '@happier-dev/cli', bundledDependencies: ['@happier-dev/plugins-machine-fixture'] });
+  await install('apps/cli', { name: '@happier-dev/cli',
+    bundledDependencies: ['@happier-dev/plugins-machine-fixture', '@happier-dev/plugins-unrelated-fixture'] });
+  await install('packages/plugins/unrelated-fixture', { name: '@happier-dev/plugins-unrelated-fixture' });
+  await write('packages/plugins/unrelated-fixture/src/index.ts', 'export const unrelated = 1;');
   await install('packages/plugin-sdk', { name: '@happier-dev/plugin-sdk',
     dependencies: { '@happier-dev/protocol': '0.0.0' },
     exports: { './machines': { 'happier-source': './src/options.ts' } },
@@ -386,8 +411,22 @@ test('bundled plugin source compile gates SDK and Protocol packets and proves an
       git('add', '--', file);
     }
   }
+  const docs = 'packages/protocol/README.md';
+  const unitTest = 'packages/plugin-sdk/src/options.test.ts';
+  await write(docs, '# Protocol fixture\n');
+  await write(unitTest, 'export const testFixture = true;\n');
+  git('add', '--', docs, unitTest);
+  const docsAndTests = run(good, git('write-tree').trim());
   await write(sdk, brokenSdk);
   const broken = commitOnly(sdk);
+  const compiler = spawnSync(process.execPath, [fileURLToPath(checker), `--base=${good}`, '--bundled-plugin-sources',
+    `--tree=${broken}`], { cwd: repo, encoding: 'utf8', env: native.env });
+  assert.equal(compiler.status, 0, compiler.stderr);
+  assert.equal(docsAndTests.verdict, 'pass');
+  assert.deepEqual([
+    docsAndTests.notes.filter(note => note.startsWith('bundled plugin source compile:')).length,
+    JSON.parse(compiler.stdout).roots,
+  ], [0, 1]);
   await write(sdk, healthySdk);
   git('add', '--', sdk);
   assert.ok(run(broken, git('write-tree').trim(), true)?.some(row => row.file === manifest && row.code === 2339));
