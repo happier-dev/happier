@@ -226,7 +226,7 @@ export function providerErrorFromRpcFailure(
   const transportCode = failure?.failureCause?.errorCode ?? outcomeCode;
   const recovery = outcomeRecovery ?? (transportCode === outcomeCode ? undefined : readProviderRecoveryCode(transportCode));
   if (recovery) return createProviderErrorV1(recovery, errorContext);
-  const rpcErrorCode = readRpcErrorCode(failure ? { code: transportCode } : caught);
+  const rpcErrorCode = failure ? transportCode : readRpcErrorCode(caught);
   const message = caught instanceof Error ? caught.message : undefined;
 
   if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) {

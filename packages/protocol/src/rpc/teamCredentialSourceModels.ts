@@ -4,10 +4,14 @@ import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
+export const TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 = [
+  'response_invalid', 'projection_unavailable', 'not_granted', 'incompatible',
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
+] as const;
+
 export type TeamCredentialSourceModelProjectionFailureV1 = Readonly<{
   status: 'unavailable';
-  reason: 'response_invalid' | 'projection_unavailable' | 'not_granted' | 'incompatible'
-    | typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+  reason: typeof TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1[number];
   error?: z.infer<typeof ProviderErrorV1Schema>;
 }>;
 

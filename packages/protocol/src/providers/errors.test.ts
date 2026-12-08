@@ -58,6 +58,19 @@ describe('provider stable errors and compatibility envelopes', () => {
     expect(providerErrorFromRpcFailure(new RpcError('private refusal text', RPC_ERROR_CODES.FORBIDDEN), context))
       .toMatchObject(createProviderErrorV1('provider_machine_grant_stale', context));
   });
+  it.each([
+    [RPC_ERROR_CODES.FORBIDDEN, 'provider_machine_grant_stale'],
+    [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'agent_unavailable'],
+    [RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'provider_machine_unavailable'],
+  ] as const)('keeps %s recovery when a Machine RPC failure arrives in an Action result', (errorCode, code) => {
+    const failure = { ok: false, errorCode, error: 'private refusal text', requestId: 'provider-action' };
+    const error = providerErrorFromRpcFailure(failure, { machineId: 'machine-a' });
+    expect(error).toMatchObject({
+      code, requestId: failure.requestId, machineId: 'machine-a', failureCause: { errorCode },
+    });
+    expect(JSON.stringify(error)).not.toContain(failure.error);
+  });
+
   it('offers Retry when Machine transport discovery cannot reach a Provider read', () => {
     const failure = new RpcError('transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
     expect(providerErrorFromRpcFailure(failure, { machineId: 'machine-a' })).toMatchObject(

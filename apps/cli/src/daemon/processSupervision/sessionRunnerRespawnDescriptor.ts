@@ -50,7 +50,7 @@ const SealedRespawnEnvironmentVariablesSchema = lazyZodSchema(() => z.discrimina
   }),
   z.strictObject({
     format: z.literal('device_local_v1'),
-    ciphertext: z.string().check(z.minLength(1), z.maxLength(MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS)),
+    ciphertext: z.string().check(z.minLength(1)),
   }),
 ]));
 

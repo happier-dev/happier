@@ -1,7 +1,8 @@
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
-import type { TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderTeamCredentialBrokerEligibilityResponseV1, TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
+import { TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 } from '@happier-dev/protocol/rpc/teamCredentialSourceModels';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderSourceModelCatalog, ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
@@ -44,11 +45,7 @@ export function isTeamCredentialSourceModelProjectionFailureV1(
 ): caught is Pick<TeamCredentialSourceModelProjectionFailureV1, 'status' | 'reason'> {
   return !(caught instanceof Error) && typeof caught === 'object' && caught !== null
     && 'status' in caught && caught.status === 'unavailable'
-    && 'reason' in caught && (
-      caught.reason === 'response_invalid' || caught.reason === 'projection_unavailable'
-      || caught.reason === 'not_granted' || caught.reason === 'incompatible'
-      || caught.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    );
+    && 'reason' in caught && TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1.some(reason => reason === caught.reason);
 }
 
 /** Content-free exact-source eligibility derived from the same canonical
@@ -64,11 +61,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
   modelId: string;
   sourceRevision?: string;
-}>): Promise<Readonly<
-  | { status: 'eligible' }
-  | { status: 'unavailable'; reason: 'source_unavailable' | 'application_unavailable' | 'model_unavailable' | 'source_changed'
-      | typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired }
->> {
+}>): Promise<Readonly<DaemonProviderTeamCredentialBrokerEligibilityResponseV1>> {
   input.signal?.throwIfAborted();
   const source = await input.readSourceModelCatalogs({
     machineId: input.machineId, source: input.source, application: input.application, refreshPolicy: 'current_only',

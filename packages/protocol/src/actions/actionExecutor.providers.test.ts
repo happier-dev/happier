@@ -15,6 +15,7 @@ import { ProviderConnectionV1Schema } from '../providers/connections/v1.js';
 import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../plugins/cliproxyapi/src/provider/contribution.js';
 import { DaemonProviderConnectionMutationResponseV1Schema } from '../rpc/providers.js';
+import { RPC_ERROR_CODES } from '../rpc/errors.js';
 
 const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 const automationContext = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
@@ -403,6 +404,28 @@ describe('Provider Settings Actions', () => {
     expect(stored).toEqual(raw);
     expect(() => applyProviderDefaultModelSelectionV1({ providerDefaultModelSelectionsByAgentTargetKeyV1: null }, { agentTargetKey: 'agent:codex', selection })).toThrow();
   }, 60_000);
+
+  it('preserves a definite Machine refusal and its cause for a Provider mutation', async () => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+      approvalWaivedSurfaces: { 'providers.connections.start_local': ['ui'] } });
+    const failureCause = {
+      errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, phase: 'rpc.discovery.target', errorClass: 'RpcError', httpStatus: null,
+    };
+    const executor = createActionExecutor({
+      readActionsSettings: () => settings,
+      providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {},
+        rpc: async () => ({ error: 'RPC method not available', errorCode: failureCause.errorCode, effectAttempted: false, failureCause }),
+        setDefault: async () => ({ status: 'applied' }),
+      }),
+    });
+
+    expect(await executor.execute('providers.connections.start_local', {
+      action: 'startLocal', machineId: 'machine', contributionKey: 'example.gateway/gateway',
+    }, { ...context, actionsSettings: settings })).toMatchObject({
+      ok: false, errorCode: 'agent_unavailable', details: { failureCause },
+    });
+  });
 
   it('keeps a dispatched mutation ACK after retirement, but refuses a retired read and malformed mutation ACK', async () => {
     const { createActionExecutor } = await import('./actionExecutor.js');

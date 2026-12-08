@@ -171,7 +171,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
       // Decode it before validating this Action's Provider-domain response.
       const reply = readRecord(result);
       if (typeof reply.error === 'string' && typeof reply.errorCode === 'string') {
-        throw createRpcCallError({ error: reply.error, errorCode: reply.errorCode });
+        throw createRpcCallError({ ...reply, error: reply.error, errorCode: reply.errorCode });
       }
     } catch (caught) {
       // Admission/currentness refusals happen before transport and are not uncertain mutations.
@@ -180,7 +180,12 @@ export function createProviderActionExecuteV1(host: Readonly<{
       const typed = ProviderErrorV1Schema.safeParse(caught);
       const refusal = parseActionExecuteFailure(caught);
       if (refusal && !isActionOutcomeUnknownErrorCodeV1(refusal.errorCode) && refusal.errorCode !== 'invalid_action_output') return refusal;
-      const error = typed.success ? typed.data : mutation && readRpcErrorCode(caught) !== RPC_ERROR_CODES.FORBIDDEN
+      const rpcCode = readRpcErrorCode(caught);
+      const refusedBeforeEffect = readRecord(caught).effectAttempted === false
+        || rpcCode === RPC_ERROR_CODES.FORBIDDEN
+        || rpcCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || rpcCode === RPC_ERROR_CODES.METHOD_NOT_FOUND;
+      const error = typed.success ? typed.data : mutation && !refusedBeforeEffect
         ? createProviderErrorV1('provider_rpc_mutation_outcome_unknown', errorContext)
         : providerErrorFromRpcFailure(caught, errorContext);
       return { ok: false, errorCode: error.code, error: error.code, details: error };

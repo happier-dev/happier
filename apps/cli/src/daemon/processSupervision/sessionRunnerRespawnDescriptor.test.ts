@@ -1376,7 +1376,10 @@ describe('sessionRunnerRespawnDescriptor', () => {
     });
   });
 
-  it('seals respawn-only secrets with device-local custody and restores them without account encryption material', async () => {
+  it.each([
+    ['small', 'token-only-secret'],
+    ['large', 'token-only-secret'.repeat(3_200)],
+  ])('restores a %s sealed launch environment from the persisted marker', async (_size, secret) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-respawn-device-secret-'));
     try {
       const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({
@@ -1388,7 +1391,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
           backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
           environmentVariables: {
             CODEX_HOME: '/tmp/codex-home',
-            OPENAI_API_KEY: 'token-only-secret',
+            OPENAI_API_KEY: secret,
           },
         },
         { deviceLocalSecretStorage },
@@ -1401,11 +1404,13 @@ describe('sessionRunnerRespawnDescriptor', () => {
       expect(descriptor?.sealedEnvironmentVariables?.ciphertext).not.toContain(
         'token-only-secret',
       );
-      expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!, {
+      const persisted = writeSessionRunnerRespawnDescriptorForPersistence(descriptor!);
+      const restored = SessionRunnerRespawnDescriptorV1Schema.parse(JSON.parse(JSON.stringify(persisted)));
+      expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(restored, {
         deviceLocalSecretStorage,
       }).environmentVariables).toEqual({
         CODEX_HOME: '/tmp/codex-home',
-        OPENAI_API_KEY: 'token-only-secret',
+        OPENAI_API_KEY: secret,
       });
     } finally {
       await rm(home, { recursive: true, force: true });
