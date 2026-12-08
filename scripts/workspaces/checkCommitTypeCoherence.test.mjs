@@ -256,6 +256,144 @@ test('compile repair proof includes errors from a project declaration emit', asy
   assert.match(result.stdout, /"code":4094/u);
 });
 
+test('Restores-HEAD sees a dependency declaration failure hidden by source-condition resolution', async t => {
+  const { repo, write, commitOnly, git } = await checkout(t);
+  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+  await write('.gitignore', 'node_modules/\n');
+  commitOnly('.gitignore');
+  const dependency = 'packages/publisher';
+  const source = `${dependency}/src/published.ts`;
+  const sdk = `${dependency}/node_modules/sdk`;
+  await mkdir(join(repo, sdk, 'node_modules/hidden'), { recursive: true });
+  await mkdir(join(repo, dependency, 'src'), { recursive: true });
+  await mkdir(join(repo, 'apps/server'), { recursive: true });
+  await write(`${dependency}/tsconfig.json`, JSON.stringify({
+    compilerOptions: { module: 'esnext', moduleResolution: 'bundler', target: 'es2022',
+      strict: true, declaration: true, rootDir: 'src', outDir: 'dist', types: [] },
+    include: ['src'],
+  }));
+  await write(`${dependency}/package.json`, JSON.stringify({ name: 'publisher', exports: {
+    './published': { 'happier-source': './src/published.ts', types: './dist/published.d.ts' },
+  } }));
+  await write(`${sdk}/package.json`, JSON.stringify({
+    name: 'sdk', exports: { '.': { 'happier-source': './source.ts', types: './index.d.ts' } },
+  }));
+  await write(`${sdk}/source.ts`, 'export type Value = { ok: boolean }; export const make = (): Value => ({ ok: true });');
+  await write(`${sdk}/index.d.ts`, 'export type Value = { ok: boolean }; export declare const make: () => import("hidden").Hidden;');
+  await write(`${sdk}/node_modules/hidden/package.json`, JSON.stringify({ name: 'hidden', types: 'index.d.ts' }));
+  await write(`${sdk}/node_modules/hidden/index.d.ts`, 'export interface Hidden { ok: boolean }');
+  await write('apps/server/tsconfig.json', JSON.stringify({
+    extends: '../../tsconfig.json',
+    compilerOptions: { paths: { 'publisher/*': ['../../packages/publisher/src/*'] } },
+    include: ['*.ts'],
+  }));
+  await write('apps/server/server.ts', 'import { value } from "publisher/published"; export const ok: boolean = value.ok;');
+  const fixed = 'import { make, type Value } from "sdk";\nexport const value: Value = make();\n';
+  await write(source, fixed);
+  commitOnly('packages/publisher/src', 'packages/publisher/package.json', 'packages/publisher/tsconfig.json', 'apps/server');
+  await write(source, 'import { make } from "sdk";\nexport const value = make();\n');
+  const head = commitOnly(source);
+  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
+  const verify = async content => {
+    await write(source, content);
+    git('add', '--', source);
+    const tree = git('write-tree').trim();
+    const testScript = `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};\n`
+      + `console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, head, tree })}) ?? null));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', testScript], {
+      cwd: repo, encoding: 'utf8', env: native.env,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.ok((await verify(fixed))?.some(row => row.file === source && row.code === 2883),
+    'the same TS2883 that prevents a published declaration must earn restoration priority');
+  assert.equal(await verify(fixed + 'export const incompatible: number = value.ok;\n'), null,
+    'repair priority requires zero new diagnostics');
+});
+
+test('bundled plugin source compile gates SDK and Protocol packets and proves an SDK restoration', async t => {
+  const { repo, write, commitOnly, git } = await checkout(t);
+  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+  const manifest = 'packages/plugins/machine-fixture/src/manifest.ts';
+  const sdk = 'packages/plugin-sdk/src/options.ts';
+  const protocol = 'packages/protocol/src/input.ts';
+  const install = async (dir, body) => {
+    await mkdir(join(repo, dir, 'src'), { recursive: true });
+    await write(`${dir}/package.json`, JSON.stringify(body));
+    await write(`${dir}/tsconfig.json`, JSON.stringify({ extends: join(...dir.split('/').map(() => '..'), 'tsconfig.json'),
+      include: ['src'], compilerOptions: { paths: {
+        '@happier-dev/plugin-sdk/machines': [join(repo, sdk)],
+        '@happier-dev/protocol/input': [join(repo, protocol)],
+      } },
+    }));
+  };
+  await install('apps/cli', { name: '@happier-dev/cli', bundledDependencies: ['@happier-dev/plugins-machine-fixture'] });
+  await install('packages/plugin-sdk', { name: '@happier-dev/plugin-sdk',
+    dependencies: { '@happier-dev/protocol': '0.0.0' },
+    exports: { './machines': { 'happier-source': './src/options.ts' } },
+  });
+  await install('packages/protocol', { name: '@happier-dev/protocol',
+    exports: { './input': { 'happier-source': './src/input.ts' } },
+  });
+  await install('packages/plugins/machine-fixture', { name: '@happier-dev/plugins-machine-fixture',
+    dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
+  });
+  // The fixture packages have no generated projections. Give the gate their
+  // empty producer entry points so the real compiler remains the deciding gate.
+  for (const [file, contents] of Object.entries({
+    'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export async function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': 'export {};',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'export {};',
+  })) {
+    await mkdir(join(repo, file, '..'), { recursive: true });
+    await write(file, contents);
+  }
+  const healthyProtocol = 'export interface Input { alternate: boolean; finiteRun: true; }';
+  const healthySdk = 'import type { Input } from "@happier-dev/protocol/input"; export type Options = Input;';
+  const brokenSdk = healthySdk.replace('Options = Input', 'Options = Pick<Input, "alternate">');
+  await write(protocol, healthyProtocol);
+  await write(sdk, healthySdk);
+  await write(manifest, 'import type { Options } from "@happier-dev/plugin-sdk/machines"; export const finite = (options: Options) => options.finiteRun;');
+  const good = commitOnly('apps', 'packages');
+  const cli = new URL('./commitGate.mjs', import.meta.url).href;
+  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
+  const run = (base, tree, proof = false) => {
+    const script = proof
+      ? `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};
+         console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, head: base, tree })}) ?? null));`
+      : `import { runCommitGate } from ${JSON.stringify(cli)};
+         console.log(JSON.stringify(await runCommitGate(${JSON.stringify({ repo, base, tree })})));`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: repo, encoding: 'utf8', env: native.env,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  for (const [file, content] of [[sdk, brokenSdk], [protocol, healthyProtocol.replace('finiteRun: true;', '')]]) {
+    await write(file, content);
+    git('add', '--', file);
+    try {
+      const result = run(good, git('write-tree').trim());
+      assert.equal(result.verdict, 'refused', `${file} must check bundled plugin sources before publication`);
+      assert.match(result.findings.join(' '), /manifest\.ts.*TS2339/u);
+    } finally {
+      await write(file, file === sdk ? healthySdk : healthyProtocol);
+      git('add', '--', file);
+    }
+  }
+  await write(sdk, brokenSdk);
+  const broken = commitOnly(sdk);
+  await write(sdk, healthySdk);
+  git('add', '--', sdk);
+  assert.ok(run(broken, git('write-tree').trim(), true)?.some(row => row.file === manifest && row.code === 2339));
+  assert.equal(run(broken, git('write-tree').trim()).verdict, 'pass');
+});
+
 async function checkout(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-commit-coherence-'));
   t.after(() => rm(repo, { recursive: true, force: true }));

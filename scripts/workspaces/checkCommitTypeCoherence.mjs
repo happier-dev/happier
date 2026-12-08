@@ -29,21 +29,25 @@
 // importers reached only through barrels are not roots, and the rolling package typecheck checks the full program after landing.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable.mjs';
 import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
+import { withDependencyConsumption } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
 import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
-import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
+import { COMMIT_COHERENCE_RESULT, GATE_DECLARATION_COMPARISON_CLASS, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
+import { bundledPluginCompilerRoots, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 
 // The textual producer-closure scan (missing modules/exports, untracked lockfile importers) runs
@@ -397,7 +401,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
 
   // Slice diagnostics, but preserve the owning project's complete configured membership.
   // Adding excluded files as roots would also add all of their ambient declarations.
-  function virtualConfigs(membership, groups, includeDeclarations) {
+  function virtualConfigs(membership, groups) {
     const files = {};
     const configs = new Map();
     for (const [dir, roots] of groups) {
@@ -408,7 +412,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
         noEmit: true,
         incremental: false,
         composite: false,
-        declaration: Boolean(includeDeclarations && (own.options.declaration || own.options.composite || own.options.emitDeclarationOnly)),
+        declaration: false,
         declarationMap: false,
         emitDeclarationOnly: false,
         rootDir: repo,
@@ -433,29 +437,81 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
     return { files, configs };
   }
 
+  function diagnosticRows(diagnostics, cwd = repo) {
+    return diagnostics.filter(diagnostic => diagnostic.category === ERROR_CATEGORY).map(diagnostic => ({
+      file: diagnostic.fileName ? posix.relative(cwd, diagnostic.fileName) : '<global>',
+      line: (diagnostic.startPosition?.line ?? -1) + 1,
+      column: (diagnostic.startPosition?.character ?? -1) + 1,
+      code: diagnostic.code,
+      text: diagnosticMessageText(diagnostic),
+    }));
+  }
+
   function collect(snapshot, configs) {
-    const rows = [];
-    for (const project of snapshot.getProjects()) {
-      const roots = configs.get(project.configFileName);
-      if (!roots) continue;
-      for (const diagnostic of [
-        ...project.program.getSyntacticDiagnostics(roots),
-        ...project.program.getSemanticDiagnostics(roots),
-        ...(project.parsedCommandLine.options.declaration ? project.program.getDeclarationDiagnostics(roots) : []),
-      ]) {
-        if (diagnostic.category !== ERROR_CATEGORY) continue;
-        rows.push({
-          file: diagnostic.fileName
-            ? posix.relative(repo, diagnostic.fileName)
-            : '<global>',
-          line: (diagnostic.startPosition?.line ?? -1) + 1,
-          column: (diagnostic.startPosition?.character ?? -1) + 1,
-          code: diagnostic.code,
-          text: diagnosticMessageText(diagnostic),
-        });
-      }
+    return snapshot.getProjects().flatMap(({ configFileName, program }) => {
+      const roots = configs.get(configFileName);
+      return roots ? diagnosticRows([
+        ...program.getSyntacticDiagnostics(roots),
+        ...program.getSemanticDiagnostics(roots),
+      ]) : [];
+    });
+  }
+
+  function collectDeclarationBuilds(api, membership, layer, projects, revision, entries, dir) {
+    const declaredProjects = membership.getProjects().filter(({ configFileName, parsedCommandLine: { options } }) =>
+      projects.has(configFileName) && (options.declaration || options.composite || options.emitDeclarationOnly));
+    const builds = new Map();
+    if (!declaredProjects.length) return builds;
+    const projectDirs = declaredProjects.map(({ configFileName }) => posix.dirname(posix.relative(repo, configFileName)));
+    // A package dist build can resolve types differently in an isolated tree:
+    // ancestor node_modules in the checkout can make an otherwise unnameable
+    // external type portable. Use one exact captured source tree per side.
+    const outsideProjects = declaredProjects.flatMap(({ program }) =>
+      [...program.getConfigFileNames(), ...program.getSourceFileNames()].map(path => posix.relative(repo, path))
+        .filter(path => entries.has(path) && !projectDirs.some(project => project === '.' || path.startsWith(project + '/'))));
+    mkdirSync(dir, { recursive: true });
+    const capture = projectDirs.includes('.') ? [] : [...new Set([...projectDirs, ...outsideProjects])];
+    const archive = git(['--literal-pathspecs', 'archive', '--format=tar', revision, '--', ...capture]);
+    execFileSync('tar', ['-x', '-C', dir], { input: archive });
+    const dependencyDirs = new Set(['.']);
+    for (const project of projectDirs)
+      for (let parent = project; parent !== '.'; parent = posix.dirname(parent)) dependencyDirs.add(parent);
+    for (const owner of dependencyDirs) {
+      const modules = abs(`${owner}/node_modules`);
+      const captured = join(dir, owner, 'node_modules');
+      if (existsSync(modules) && !lstatSync(captured, { throwIfNoEntry: false }))
+        symlinkSync(modules, captured, process.platform === 'win32' ? 'junction' : 'dir');
     }
-    return rows;
+    const configs = new Map();
+    const files = { ...layer.files };
+    for (const { configFileName } of declaredProjects) {
+      const projectPath = posix.join(dir, posix.relative(repo, configFileName));
+      const config = posix.join(dir, '.declaration-configs', `${configs.size}.json`);
+      configs.set(config, configFileName);
+      files[config] = JSON.stringify(createDistTypeScriptProjectConfig({
+        projectPath, compilerOptions: { noCheck: false },
+      }));
+    }
+    const snapshot = api.createSnapshot({
+      openProjects: [...configs.keys()],
+      fileSystem: { ...layer, files },
+    });
+    try {
+      for (const { configFileName, program } of snapshot.getProjects()) {
+        const declaration = diagnosticRows(program.getDeclarationDiagnostics(), dir);
+        const other = diagnosticRows([
+          ...program.getConfigFileParsingDiagnostics(),
+          ...program.getProgramDiagnostics(),
+          ...program.getGlobalDiagnostics(),
+          ...program.getSyntacticDiagnostics(),
+          ...program.getSemanticDiagnostics(),
+        ], dir);
+        builds.set(configs.get(configFileName), { declaration, other });
+      }
+      return builds;
+    } finally {
+      snapshot.dispose();
+    }
   }
 
   return {
@@ -472,6 +528,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
     typedRouteInputs,
     virtualConfigs,
     collect,
+    collectDeclarationBuilds,
     abs,
   };
 }
@@ -496,7 +553,7 @@ function coherenceScope(git, slice, treeIndex) {
   return 'scoped';
 }
 
-function prepareCoherence({ repo, base, tree, rootPaths }) {
+function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources }) {
   const started = Date.now();
   const git = repository(repo);
   base = git.gitText(['rev-parse', '--verify', base]).trim();
@@ -504,11 +561,18 @@ function prepareCoherence({ repo, base, tree, rootPaths }) {
   const slice = git.sliceOf(base, tree);
   const changed = slice.filter(({ path }) => TYPESCRIPT_SOURCE.test(path));
   const result = { base, tree, changed: changed.length, roots: 0, unowned: [], fresh: [], groups: [], candidates: [] };
-  if (changed.length === 0 && !rootPaths?.length) return { result, started, projects: [] };
+  if (changed.length === 0 && !rootPaths?.length && !bundledPluginSources) return { result, started, projects: [] };
   const treeIndex = git.treeEntries(tree);
-  const present = rootPaths ? rootPaths.filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
+  const directories = bundledPluginSources ? new Set(bundledPluginCompilerRoots(repo, tree)) : new Set();
+  const bundledSources = directories.size ? [...treeIndex.keys()].filter(file => {
+    const owner = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
+    return directories.has(owner) && TYPESCRIPT_SOURCE.test(file);
+  }) : [];
+  const explicitRoots = rootPaths || bundledPluginSources;
+  const present = explicitRoots ? [...new Set([...(rootPaths ?? []), ...bundledSources])]
+    .filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
     : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
-  const discovery = rootPaths ? { candidates: [] } : git.importerCandidates(tree, changed);
+  const discovery = explicitRoots ? { candidates: [] } : git.importerCandidates(tree, changed);
   // The admission identity's project set: the owner programs of the changed files and of every
   // candidate importer, from Git's grep alone (no blob reads or parser before admission). A
   // candidate that verification later drops can only add a program, so the reservation is never
@@ -518,7 +582,7 @@ function prepareCoherence({ repo, base, tree, rootPaths }) {
   const toolingOnly = slice.length && slice.every(({ path }) => path.startsWith('scripts/'))
     && projects.every(project => project.startsWith('scripts/'));
   const scope = toolingOnly ? 'tooling' : coherenceScope(git, slice, treeIndex);
-  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope };
+  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope, bundledPluginSources };
 }
 
 export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
@@ -530,7 +594,8 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
 function openCompiler(API, repo, scope) {
   const marker = 'HAPPIER_COMMIT_TYPE_COHERENCE_TOOLING';
   const previous = process.env[marker];
-  if (scope === 'tooling') process.env[marker] = '1';
+  if (scope === 'declaration') process.env[marker] = scope;
+  else if (scope === 'tooling') process.env[marker] = '1';
   else delete process.env[marker];
   try {
     return new API({ cwd: repo, tsserverPath: process.platform === 'win32'
@@ -542,17 +607,17 @@ function openCompiler(API, repo, scope) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope }, { repo, onlyGroups, rootPaths }) {
+function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources }, { repo, onlyGroups, rootPaths }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
   const { API } = require('@typescript/native/sync');
-  let roots = rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
+  let roots = rootPaths || bundledPluginSources ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
   const { groups, unowned } = git.groupRoots(roots, treeIndex);
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);
   Object.assign(result, { roots: roots.length, unowned });
-  if (scope === 'tooling' && !groups.size) return { ...result, ms: Date.now() - started };
+  if (!groups.size && (scope === 'tooling' || bundledPluginSources)) return { ...result, ms: Date.now() - started };
   const api = openCompiler(API, repo, scope);
   try {
     const layer = git.layerFor(tree, treeIndex);
@@ -574,7 +639,7 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
     }
     roots = [...groups.values()].flat();
     result.roots = roots.length;
-    const head = git.virtualConfigs(membership, groups, rootPaths !== undefined);
+    const head = git.virtualConfigs(membership, groups);
     membership.dispose();
     Object.assign(layer.files, head.files);
     const headSnapshot = api.createSnapshot({
@@ -585,8 +650,9 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
     // second, diagnostic-free view through the same compiler, retaining every declaration,
     // script and augmentation from the complete program as global context. This also keeps
     // ambient declarations reached only through an unrelated root's imports.
+    const captureDependencies = !rootPaths && !bundledPluginSources;
     const dependencyConfigs = {};
-    for (const project of headSnapshot.getProjects()) {
+    for (const project of captureDependencies ? headSnapshot.getProjects() : []) {
       const selected = head.configs.get(project.configFileName);
       if (!selected) continue;
       const context = project.program.getSourceFileNames().filter(path => {
@@ -598,13 +664,13 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
         ...JSON.parse(head.files[project.configFileName]), files: [...new Set([...selected, ...context])],
       });
     }
-    const dependencies = api.createSnapshot({
+    const dependencies = captureDependencies ? api.createSnapshot({
       openProjects: [...head.configs.keys()],
       fileSystem: { ...layer, files: { ...layer.files, ...dependencyConfigs } },
-    });
+    }) : undefined;
     // Retain resolved dependencies and extended configs, rather than all configured module
     // roots, so unrelated same-project commits do not send a finalizer back to admission.
-    result.groups = [...groups].map(([id, selected]) => {
+    result.groups = dependencies ? [...groups].map(([id, selected]) => {
       const config = git.abs(id === '.' ? VIRTUAL_CONFIG : `${id}/${VIRTUAL_CONFIG}`);
       const program = dependencies.getProjects().find(project => project.configFileName === config).program;
       const members = headSnapshot.getProjects().find(project => project.configFileName === config).program
@@ -622,8 +688,8 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
       }
       paths.add(id === '.' ? 'tsconfig.json' : `${id}/tsconfig.json`);
       return { id, roots: selected, paths: [...paths], members, fresh: [] };
-    });
-    dependencies.dispose();
+    }) : [];
+    dependencies?.dispose();
     const headRows = git.collect(headSnapshot, head.configs);
     if (headRows.length === 0 && !rootPaths) return { ...result, ms: Date.now() - started };
 
@@ -681,7 +747,7 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
         openProjects: [...baseGroups.keys()].map(dir => git.abs(dir === '.' ? 'tsconfig.json' : `${dir}/tsconfig.json`)),
         fileSystem: { ...layer, files: { ...layer.files, ...revert.files }, removedPaths: [...layer.removedPaths, ...revert.removedPaths] },
       });
-      const prior = git.virtualConfigs(baseMembership, baseGroups, rootPaths !== undefined);
+      const prior = git.virtualConfigs(baseMembership, baseGroups);
       baseMembership.dispose();
       Object.assign(revert.files, prior.files);
       const baseSnapshot = headSnapshot.update({
@@ -720,11 +786,58 @@ function typeDiagnosticHunks(git, base, tree, path) {
   return diagnosticHunks(git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', base, tree, '--', path]));
 }
 
-async function compileDiagnostics({ repo, base, tree, paths }) {
+async function compileDeclarationRestoration({ repo, base, tree, paths }) {
+  const git = repository(repo);
+  const api = openCompiler(require('@typescript/native/sync').API, repo, 'declaration');
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-coherence-declarations-')).replaceAll('\\', '/');
+  try {
+    return await withDependencyConsumption({ installDir: repo, wait: false }, () => {
+      ts ??= require('typescript');
+      const readBuilds = (revision, side) => {
+        const entries = git.treeEntries(revision);
+        const { groups } = git.groupRoots(paths, entries);
+        const projects = new Set([...groups.keys()].map(dir => git.abs(posix.join(dir, 'tsconfig.json'))));
+        if (!projects.size) return new Map();
+        const layer = git.layerFor(revision, entries);
+        const membership = api.createSnapshot({ openProjects: [...projects], fileSystem: layer });
+        try {
+          return git.collectDeclarationBuilds(api, membership, layer, projects, revision, entries, posix.join(scratch, side));
+        } finally {
+          membership.dispose();
+        }
+      };
+      const before = readBuilds(base, 'base');
+      const after = readBuilds(tree, 'head');
+      const resolved = [];
+      const fresh = [];
+      const diagnosticFiles = new Set([...before.values()].flatMap(({ declaration, other }) =>
+        [...declaration, ...other]).map(row => row.file));
+      const hunksByFile = new Map(git.sliceOf(base, tree).filter(({ path }) => diagnosticFiles.has(path))
+        .map(({ path }) => [path, typeDiagnosticHunks(git.gitText, base, tree, path)]));
+      for (const [project, { declaration, other }] of after) {
+        const previous = before.get(project);
+        fresh.push(...newDiagnostics(previous?.declaration ?? [], declaration, hunksByFile),
+          ...newDiagnostics(previous?.other ?? [], other, hunksByFile));
+        if (previous && !declaration.length && !other.length) resolved.push(...previous.declaration);
+      }
+      return { fresh, resolved, unowned: [] };
+    });
+  } catch (error) {
+    if (error.code === JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) error.exitCode = COMMIT_GATE_EXIT.unavailable;
+    throw error;
+  } finally {
+    api.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function compileDiagnostics({ repo, base, tree, paths, bundledPluginSources = false, declarationRestoration = false }) {
   const checker = fileURLToPath(import.meta.url);
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
-      `--diagnostic-roots=${JSON.stringify(paths)}`], { cwd: repo, env: process.env,
+      ...(paths ? [`--diagnostic-roots=${JSON.stringify(paths)}`] : []),
+      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : []),
+      ...(declarationRestoration ? ['--declaration-restoration'] : [])], { cwd: repo, env: process.env,
       stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -740,6 +853,15 @@ async function compileDiagnostics({ repo, base, tree, paths }) {
   });
 }
 
+/** Compare the installed bundle's TypeScript sources against the exact SDK and Protocol. */
+export async function bundledPluginCompileFindings({ repo, base, tree }) {
+  const { fresh, unowned } = await compileDiagnostics({ repo, base, tree, bundledPluginSources: true });
+  return [
+    ...fresh.map(row => `${row.file}:${row.line}:${row.column} TS${row.code} ${row.text}`),
+    ...unowned.map(path => `${path}: bundled plugin source has no compiler project`),
+  ];
+}
+
 /** Prove the exact packet removes diagnostics from current HEAD without adding any. */
 export async function verifyCommitTypeRestoration({ repo, head, tree }) {
   const changed = commitChangedPaths({ repo, base: head, tree });
@@ -750,25 +872,48 @@ export async function verifyCommitTypeRestoration({ repo, head, tree }) {
   ts ??= require('typescript');
   const paths = [...new Set([...changed.map(({ path }) => path),
     ...git.importersOf(head, modified), ...git.importersOf(tree, changed)])];
-  const repaired = await compileDiagnostics({ repo, base: head, tree, paths });
-  if (repaired.unowned.length || repaired.fresh.length || !repaired.resolved.length) return;
+  const bundledPluginSources = touchesBundledPluginCompilerInputs(changed);
+  const repaired = await compileDiagnostics({ repo, base: head, tree, paths, bundledPluginSources });
+  if (repaired.unowned.length || repaired.fresh.length) return;
   const headView = createRevisionViewReader(repo, { trackedOnly: true })(head);
   const modifiedPaths = new Set(modified.map(({ path }) => path));
   const attributed = new Set();
-  const verified = repaired.resolved.filter(({ file }) => {
-    const source = headView.read(file);
-    if (source === undefined) return false;
-    const related = [file];
-    // Importer discovery over-includes similar paths. Resolve the actual HEAD
-    // import before attributing a repaired caller diagnostic to a changed file.
-    for (const specifier of importSpecifiers(file, source).keys()) {
-      const target = headView.resolveImport(file, specifier);
-      if (target.kind === 'file') related.push(target.path);
+  const relatedToPacket = ({ file }) => {
+    if (headView.read(file) === undefined) return false;
+    const related = new Set([file]);
+    // Bundled plugin sources can reach Protocol through the SDK. Walk only
+    // resolved tracked imports so coincidental names cannot earn priority.
+    const frontier = [file];
+    while (frontier.length) {
+      const current = frontier.pop();
+      const text = headView.read(current);
+      if (text === undefined) continue;
+      for (const specifier of importSpecifiers(current, text).keys()) {
+        const target = headView.resolveImport(current, specifier);
+        if (target.kind !== 'file' || related.has(target.path)) continue;
+        related.add(target.path);
+        if (bundledPluginSources && file.startsWith('packages/plugins/')
+          && TYPESCRIPT_SOURCE.test(target.path)) frontier.push(target.path);
+      }
     }
-    const owners = related.filter(path => modifiedPaths.has(path));
+    const owners = [...related].filter(path => modifiedPaths.has(path));
     for (const path of owners) attributed.add(path);
     return owners.length > 0;
+  };
+  const verified = repaired.resolved.filter(relatedToPacket);
+  if (attributed.size === modifiedPaths.size) return verified;
+  // Source coherence is available on either worker. The published package
+  // declarations used by the installer are held by the controller's install.
+  const entries = git.treeEntries(tree);
+  const projects = git.groupRoots([...modifiedPaths], entries).groups;
+  const mayEmit = [...projects.keys()].some(dir => {
+    const { extends: inherited, compilerOptions } = parseJsonc(git.gitText(['cat-file', 'blob', entries.get(posix.join(dir, 'tsconfig.json')).oid]));
+    return inherited || compilerOptions?.declaration || compilerOptions?.composite || compilerOptions?.emitDeclarationOnly;
   });
+  if (!mayEmit) return;
+  const declared = await compileDiagnostics({ repo, base: head, tree, paths: [...modifiedPaths], declarationRestoration: true });
+  if (declared.fresh.length) return;
+  verified.push(...declared.resolved.filter(relatedToPacket));
   if (attributed.size === modifiedPaths.size) return verified;
 }
 
@@ -810,8 +955,12 @@ async function main(argv) {
   const targets = [];
   const messageFile = option('message-file');
   const diagnosticRoots = option('diagnostic-roots');
-  if (diagnosticRoots && (!option('base') || !option('tree') || messageFile || argv.some(arg => !arg.startsWith('--'))))
-    throw new Error('--diagnostic-roots requires one explicit --base and --tree comparison');
+  const bundledPluginSources = argv.includes('--bundled-plugin-sources');
+  const declarationRestoration = argv.includes('--declaration-restoration');
+  if (declarationRestoration && (!diagnosticRoots || bundledPluginSources))
+    throw new Error('Declaration restoration requires explicit diagnostic roots');
+  if ((diagnosticRoots || bundledPluginSources) && (!option('base') || !option('tree') || messageFile || argv.some(arg => !arg.startsWith('--'))))
+    throw new Error('Diagnostic comparisons require one explicit --base and --tree pair');
   if (messageFile && (!option('tree') || !option('base') || argv.some(arg => !arg.startsWith('--'))))
     throw new Error('--message-file requires one explicit --base and --tree packet');
   if (option('tree'))
@@ -881,19 +1030,20 @@ async function main(argv) {
   const compilerAdmitted = argv.includes('--compiler-admitted');
   const remoteResult = argv.includes('--worker-coherence-result');
   for (const target of targets) {
-    const request = prepareCoherence({ repo, ...target, rootPaths });
+    const request = prepareCoherence({ repo, ...target, rootPaths, bundledPluginSources });
     let result;
     const needsAdmission = request.scope && (request.scope !== 'tooling' || request.projects.length);
     if (needsAdmission && process.platform !== 'win32' && !compilerAdmitted) {
       const admissionProjects = request.scope === 'scoped'
         ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...request.projects] : request.projects;
-      const admissionClass = request.scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+      const admissionClass = declarationRestoration ? GATE_DECLARATION_COMPARISON_CLASS
+        : request.scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
       const admission = [`--class=${admissionClass}`, `--projects=${admissionProjects.join('\n')}`];
       const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
       const measuredScope = controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
-      if (controller && request.scope !== 'tooling' && !measuredScope) {
+      if (!declarationRestoration && controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo) });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, projects: request.projects });
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects });
       } else {
         // Release discovery's heap while the local broker queues, then keep
         // the compiler child in the same reservation.
@@ -902,6 +1052,10 @@ async function main(argv) {
           ...process.execArgv, checker, '--compiler-admitted', ...argv], process.env);
       }
     }
+    if (declarationRestoration) {
+      console.log(JSON.stringify(await compileDeclarationRestoration({ repo, ...target, paths: rootPaths })));
+      return 0;
+    }
     result ??= compileCoherence(request, { repo, rootPaths });
     if (remoteResult) {
       if (!onWorker || !compilerAdmitted) throw new Error('Remote coherence verdict requires worker admission');
@@ -909,7 +1063,7 @@ async function main(argv) {
       console.log(COMMIT_COHERENCE_RESULT + JSON.stringify({ fresh, resolved, unowned, roots, base, tree, changed, ms }));
       return 0;
     }
-    if (diagnosticRoots) {
+    if (diagnosticRoots || bundledPluginSources) {
       const { fresh, resolved = [], unowned, roots } = result;
       console.log(JSON.stringify({ fresh, resolved, unowned, roots }));
       return 0;

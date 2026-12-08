@@ -17,7 +17,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLoc
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
-import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, readBundledManifestDrift, regenerateCommitOutputs, sameBundledManifestDrift } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, readBundledManifestDrift, regenerateCommitOutputs, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -119,6 +119,14 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
         await judge('publication overlap inputs', () => observeCommitImportClosure({ paths, view: readView(tree) }));
       }
       if (!importReads.unstable) reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads) });
+    }
+    if (touchesBundledPluginCompilerInputs(paths)) {
+      const check = 'bundled plugin source compile';
+      const findings = await judge(check, async () => {
+        const { bundledPluginCompileFindings } = await import('./checkCommitTypeCoherence.mjs');
+        return await bundledPluginCompileFindings({ repo, base, tree });
+      });
+      if (findings.length) return refused(check, findings);
     }
     if (freshness === undefined) {
       checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes });
@@ -453,7 +461,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
       continue;
     }
     if (proof.unavailable) {
-      console.error(`commit gate: Restores-HEAD proof waiting for a worker (${proof.unavailable}); keeping earned arrival`);
+      console.error(`commit gate: Restores-HEAD compiler proof waiting (${proof.unavailable}); keeping earned arrival`);
       await delay(CAPACITY_RETRY_MS);
       continue;
     }
@@ -515,6 +523,11 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
     // a later removal. Its import verdict was not part of this preparation.
     for (const { path } of commitChangedPaths({ repo, base: packet.base, tree: packet.tree })) selected.add(path);
   }
+  // The bundled install compile may consume any workspace compiler input.
+  // Replay these packets off-lock when a new source or config reaches HEAD.
+  if (touchesBundledPluginCompilerInputs(paths)
+    && intervening.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path)
+      || DEPENDENCY_INPUT.test(path) || path.endsWith('.json') || path.startsWith('.github/feature-policy/'))) return;
   const sourcePacket = paths.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path));
   const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
   const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));
@@ -859,7 +872,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     if (result.priorityRetry.diskLow) {
       await holdCapacityTicket(result.priorityRetry.diskLow);
     } else {
-      console.error(`commit gate: Restores-HEAD proof waiting for a worker (${result.priorityRetry.unavailable}); keeping earned arrival`);
+      console.error(`commit gate: Restores-HEAD compiler proof waiting (${result.priorityRetry.unavailable}); keeping earned arrival`);
       await delay(CAPACITY_RETRY_MS);
     }
   }
@@ -887,7 +900,8 @@ const frozenWriterOwners = [
   'commitGateDiskFloor.mjs', 'commitGateStatus.mjs', 'commitSourceSyntax.mjs', 'commitPluginManifests.mjs',
   'commitLockfile.mjs', 'commitProducerClosure.mjs', 'commitPrismaRuntimeImports.mjs',
   'commitExtensionBoundaries.mjs', 'commitImportCycles.mjs', 'commitTreeEntryLoads.mjs',
-  'checkCommitTypeCoherence.mjs', 'commitTypeCoherenceDiagnostics.mjs',
+  'checkCommitTypeCoherence.mjs', 'commitPackageTypecheck.mjs', 'commitTypeCoherenceDiagnostics.mjs',
+  'distTypeScriptProjectConfig.mjs', 'runCommitTypeCoherenceApi.mjs',
   '../../apps/stack/scripts/utils/proc/admission_client.mjs',
   '../../apps/stack/scripts/utils/proc/admission_memory.mjs',
   '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs',

@@ -892,9 +892,16 @@ that still breaks HEAD. The packet must close the outstanding imports using only
 their missing producers or edits to the affected import declarations. An exact
 compile repair uses a reachable cause SHA and compares current HEAD with the
 exact candidate. Each modified TypeScript file must remove a diagnostic from
-itself or a direct HEAD importer. The proof also checks the candidate's direct
-importers and any added TypeScript regression tests for new diagnostics, using
-each project's configured file membership.
+itself or a direct HEAD importer. A bundled plugin diagnostic can also trace
+through tracked SDK imports to the affected producer. The proof also checks the
+candidate's direct importers and any added TypeScript regression tests for new diagnostics, using
+each project's configured file membership. For a declaration build, it also
+checks the authored project with its normal package resolution. A declaration
+failure counts when the candidate clears that project's build diagnostics and
+adds no diagnostics across the comparison. Packets touching Plugin SDK or
+Protocol also compile the bundled plugin source projects against the exact
+parent and candidate before publication. Newly introduced errors refuse the
+packet.
 A manifest or generated-output repair must clear an active finding introduced by
 the named ancestor without adding a finding to either freshness check. The gate
 checks the exact HEAD and candidate before taking a priority ticket. If HEAD

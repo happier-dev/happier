@@ -90,6 +90,20 @@ export function readCommitTreeWorkspacePackages(repo, tree) {
   return treeWorkspacePackages(gitAt(repo), tree);
 }
 
+const BUNDLED_PLUGIN_COMPILER_INPUT = /^packages\/(?:plugin-sdk|protocol)\//u;
+
+export function touchesBundledPluginCompilerInputs(paths) {
+  return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path));
+}
+
+export function bundledPluginCompilerRoots(repo, tree) {
+  const packages = readCommitTreeWorkspacePackages(repo, tree);
+  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
+  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
+  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
+    .map(([, { root }]) => root);
+}
+
 /** The commit gate loads affected runtime entry points. Reports can include the full harness. */
 export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'report', fullCommitScope = false }) {
   const git = gitAt(repo);

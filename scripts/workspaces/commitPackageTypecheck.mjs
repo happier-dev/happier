@@ -909,7 +909,7 @@ export const commitPackageTypecheckRefuses = result => !result.skipped && (resul
 const GATE_LANE = 'gate';
 export const COMMIT_GATE_TYPECHECK_ENTRY = 'scripts/workspaces/commitGateTypecheck.mjs';
 const GATE_PACKAGE_CHECK_CLASS = 'gate-package-typecheck';
-const GATE_DECLARATION_COMPARISON_CLASS = 'gate-declaration-comparison';
+export const GATE_DECLARATION_COMPARISON_CLASS = 'gate-declaration-comparison';
 
 /**
  * The commit gate's blocking typecheck (gate.sh and commitFromPrivateIndex.mjs call this one function): the delta of
@@ -2112,7 +2112,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS,
     toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
   const git = gitAt(repo);
-  return async ({ base, tree, rootPaths, projects = [], toolingTree, signal }) => {
+  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal }) => {
     const baseTree = git(['rev-parse', '--verify', base + '^{tree}']).trim();
     mkdirSync(state, { recursive: true });
     const readVerdict = run => {
@@ -2131,7 +2131,8 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     const run = await dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal,
       unavailable: (code, worker) => ({ failure: { code }, worker }),
       args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`,
-        ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`])],
+        ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
+        ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
       retry: attempt => {
         if (readVerdict(attempt)) return false;
         log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
@@ -2503,6 +2504,7 @@ async function workerCoherence(argv, entry) {
   const base = option('base');
   const tree = option('tree');
   const roots = option('diagnostic-roots');
+  const bundledPluginSources = argv.includes('--bundled-plugin-sources');
   const projects = option('projects') ?? '';
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${COHERENCE_LANE}`
     || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -2546,7 +2548,8 @@ async function workerCoherence(argv, entry) {
       '--machine=worker', '--no-wait', `--projects=${projects}`, `--repo-dir=${worktree}`,
       `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
       '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
-      `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`])],
+      `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),
+      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
     { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
