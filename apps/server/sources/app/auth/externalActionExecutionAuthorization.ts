@@ -6502,22 +6502,46 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
         : relationshipWrite ? relationshipSource?.verified
         : !sourceExecution && await verifyWorkspaceSyncHandoffSourceAuthorization(authorization, routing.source, machines);
     if (!verified || !relationshipWrite && (project ? verified.binding.machineId : verified.binding.handoffAdmission?.targetMachineId) !== routing.target.targetMachineId) return null;
+    type AdmittedMachine = Extract<Awaited<ReturnType<typeof resolveMachineAdmission>>, { kind: 'admitted' }>;
+    let resolvedSourceAccess: AdmittedMachine | undefined;
+    let resolvedTargetAccess: AdmittedMachine | undefined;
     if (signedHandoffRelease) {
         const binding = verified.binding;
+        const sameMachine = routing.source.sourceMachineId === routing.target.targetMachineId;
         const [credentialCurrent, sourceAccess, targetAccess] = await Promise.all([
-            'authentication' in binding
-                ? auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })
-                : auth.verifyCurrentApiTokenPrincipal(binding, undefined, db)
-                    .then(principal => Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant))),
+            binding.workflowActionOrigin
+                ? Promise.resolve(true)
+                : 'authentication' in binding
+                    ? auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })
+                    : auth.verifyCurrentApiTokenPrincipal(binding, undefined, db)
+                        .then(principal => Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant))),
             resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,
                 machineId: routing.source.sourceMachineId, requiredRole: 'use' }, machines),
-            resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,
-                machineId: routing.target.targetMachineId, requiredRole: 'use' }, machines),
+            sameMachine
+                ? Promise.resolve(null)
+                : resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,
+                    machineId: routing.target.targetMachineId, requiredRole: 'use' }, machines),
         ]);
-        if (!credentialCurrent || sourceAccess.kind !== 'admitted' || targetAccess.kind !== 'admitted') return null;
+        const effectiveTargetAccess = sameMachine ? sourceAccess : targetAccess!;
+        if (!credentialCurrent || sourceAccess.kind !== 'admitted' || effectiveTargetAccess.kind !== 'admitted') return null;
+        resolvedSourceAccess = sourceAccess;
+        resolvedTargetAccess = effectiveTargetAccess;
     }
     if (!matchesWorkspaceSyncWriterTargetOperands(verified.binding, routing, sourceExecution)) return null;
-    const writer = await resolveMachineAdmissionWithPrefetch({ actorAccountId: routing.source.sourceContext.machineAdmission.custodianAccountId,
+    const writerActorAccountId = routing.source.sourceContext.machineAdmission.custodianAccountId;
+    const matchesWriter = (candidate: AdmittedMachine | SocketRpcMachineAdmissionContextV1 | undefined): AdmittedMachine | null => (
+        candidate && candidate.actorAccountId === writerActorAccountId
+        && candidate.machineId === routing.sourceWriter.machineId
+        && candidate.role === 'manage'
+            ? ('kind' in candidate ? candidate : { kind: 'admitted' as const, ...candidate })
+            : null
+    );
+    const reusedWriter = matchesWriter(resolvedSourceAccess)
+        ?? matchesWriter(resolvedTargetAccess)
+        ?? (relationshipWrite && routing.sourceWriter.machineId === routing.source.sourceMachineId
+            ? matchesWriter(verified.sourceMachineAdmission) : null)
+        ?? (project ? matchesWriter(projectSource?.receivingMachineAdmission) : null);
+    const writer = reusedWriter ?? await resolveMachineAdmissionWithPrefetch({ actorAccountId: writerActorAccountId,
         machineId: routing.sourceWriter.machineId, requiredRole: 'manage' }, machines);
     if (writer.kind !== 'admitted' || writer.installationId !== routing.sourceWriter.installationId) return null;
     if (routing.sourceWriter.machineId !== routing.source.sourceMachineId) {

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -9,7 +10,11 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createWindowsServiceLauncherPeFixture } from '../../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import { resolveDaemonWindowsServiceLauncherInstallSpec } from './windowsServiceLauncher';
 
-import { discoverInstalledDaemonServiceEntries, resolveInstalledDaemonServiceDefinitionPath } from './discoverInstalledDaemonServiceEntries';
+import {
+  discoverInstalledDaemonServiceEntries,
+  readInstalledDaemonServiceInstallOptions,
+  resolveInstalledDaemonServiceDefinitionPath,
+} from './discoverInstalledDaemonServiceEntries';
 import { planDaemonServiceInstall } from './plan';
 import { resolveDaemonServiceInstallConflictPlan } from './daemonInstallConflict';
 import { buildBackgroundServiceRepairPlan } from '@/diagnostics/backgroundServiceRepair/buildBackgroundServiceRepairPlan';
@@ -25,6 +30,11 @@ vi.mock('node:child_process', () => ({
 }));
 
 // Filesystem read denial is an OS boundary; the shared parser and discovery remain real.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
@@ -1088,5 +1098,35 @@ describe('discoverInstalledDaemonServiceEntries', () => {
     });
   });
 
+  it('reads an installed daemon service unit file once in readInstalledDaemonServiceInstallOptions', async () => {
+    await withTempDir('happier-service-install-options-', async (homeDir) => {
+      const path = join(homeDir, 'happier-daemon.default.service');
+      writeFileSync(
+        path,
+        renderSystemdServiceUnit({
+          description: 'Happier Daemon',
+          execStart: ['/Users/tester/.happier/cli/current/happier', 'daemon', 'start-sync'],
+          env: {
+            HAPPIER_DAEMON_SERVICE_AUTOSTART: 'at-login',
+            HAPPIER_DAEMON_SERVICE_BUNDLE_ID: 'dev.happier.daemon',
+            HAPPIER_FIRST_PARTY_INSTALL_HOME: '/Users/tester/.happier',
+          },
+          wantedBy: 'default.target',
+        }),
+        'utf-8',
+      );
+      const readSpy = vi.mocked(fs.readFileSync);
+      readSpy.mockClear();
 
+      const options = readInstalledDaemonServiceInstallOptions({ platform: 'linux', path });
+
+      expect(options).toEqual({
+        bundleId: 'dev.happier.daemon',
+        autostart: 'at-login',
+        firstPartyInstallHome: '/Users/tester/.happier',
+      });
+      const unitReads = readSpy.mock.calls.filter(([target]) => String(target) === path);
+      expect(unitReads.length, 'install options read the unit file once').toBe(1);
+    });
+  });
 });

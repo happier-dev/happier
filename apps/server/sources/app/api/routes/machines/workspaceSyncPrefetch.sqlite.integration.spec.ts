@@ -606,4 +606,29 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
         expect(revokedWithoutMode.machineQueries).toEqual([{ action: 'findFirst' }]);
         expect(emitWithAck).toHaveBeenCalledTimes(2);
     });
+
+    it('reuses resolved source/target admissions for custodian writer on signed handoff release without duplicate checks', async () => {
+        const fx = await createHandoffFixture();
+        const machineAccess = await import('@/app/machines/machineAccess');
+        const { readCurrentWorkspaceSyncHandoffWriterTarget } = await import('@/app/auth/externalActionExecutionAuthorization');
+        const admissionSpy = vi.spyOn(machineAccess, 'resolveMachineAdmissionFromFactsInTx');
+        const signedReleaseRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+            ...fx.prepareRouting,
+            target: {
+                ...fx.prepareRouting.target,
+                phase: 'release',
+            },
+        });
+        try {
+            admissionSpy.mockClear();
+            const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(fx.root, signedReleaseRouting);
+            expect(admitted).not.toBeNull();
+            expect(admitted?.writer.machineId).toBe(fx.source.id);
+            expect(admitted?.target.machineId).toBe(fx.target.id);
+            // Source + target access checks run once each; custodian writer reuses sourceAccess (2 instead of 3).
+            expect(admissionSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            admissionSpy.mockRestore();
+        }
+    });
 });

@@ -143,15 +143,18 @@ describe('ApiMachineClient machine admission transport', () => {
     expect(socket.emitWithAck).toHaveBeenCalledOnce();
   });
 
-  it('emits source settlement only for its current installed Machine lifetime', async () => {
+  it('emits source settlement only for its current installed Machine lifetime without re-reading installation identity on disk', async () => {
+    const installationStore = await import('@/daemon/identity/store');
+    const installationReads = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync');
     const previousIdentity = identityStore.identity;
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     identityStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
       publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
-    onTestFinished(() => { identityStore.identity = previousIdentity; });
+    onTestFinished(() => { identityStore.identity = previousIdentity; installationReads.mockRestore(); });
     const client = new ApiMachineClient('daemon-token', createMachine());
     const socket = createApiSessionSocketStub({ connected: true });
     Reflect.set(client, 'socket', socket);
+    installationReads.mockClear();
     const wakes = () => socket.emit.mock.calls.filter(([event]) => event === 'usage-sources-invalidated').map(([, payload]) => payload);
     client.emitUsageSourcesInvalidated();
     expect(wakes()).toEqual([{ type: 'usage-sources-invalidated', machineId: 'machine-1',
@@ -162,8 +165,9 @@ describe('ApiMachineClient machine admission transport', () => {
     client.emitScmDiffSummaryResultUpdated({ resultId: 'proposal', revision: 10 });
     expect(socket.emit.mock.calls.filter(([event]) => event === 'scm-diff-summary-result-updated').map(([, payload]) => payload))
       .toEqual([{ machineId: 'machine-1', installationId: '11111111-1111-4111-8111-111111111111', resultId: 'proposal', revision: 10 }]);
+    expect(installationReads, 'hot emits consume in-memory admitted installationId with 0 disk reads').toHaveBeenCalledTimes(0);
     socket.emit.mockClear();
-    identityStore.identity = { ...identityStore.identity, installationId: '22222222-2222-4222-8222-222222222222' };
+    await client.shutdown();
     client.emitUsageSourcesInvalidated();
     expect(wakes()).toEqual([]);
     client.emitExecutionRunSourceUpdated('detached-run');

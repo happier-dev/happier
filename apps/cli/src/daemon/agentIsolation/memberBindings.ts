@@ -165,14 +165,18 @@ export async function readAgentIsolationMemberBindings(scope: AgentIsolationMemb
   let root: string, names: string[];
   try { root = await privateRoot(scope.activeServerDir, false); names = await readdir(root); }
   catch (error) { return { bindings, coverage: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'complete' : 'unknown' }; }
-  for (const name of names) {
-    if (!/^[a-f0-9]{64}\.json$/u.test(name)) { coverage = 'unknown'; continue; }
+  const results = await Promise.all(names.map(async (name) => {
+    if (!/^[a-f0-9]{64}\.json$/u.test(name)) return null;
     try {
       const value = await readBinding(root, name);
       if (value.homeServerIdentityId !== scope.homeServerIdentityId || value.machineId !== scope.machineId
-        || value.installationId !== scope.installationId) { coverage = 'unknown'; continue; }
-      bindings.push(value);
-    } catch { coverage = 'unknown'; }
+        || value.installationId !== scope.installationId) return null;
+      return value;
+    } catch { return null; }
+  }));
+  for (const value of results) {
+    if (value) bindings.push(value);
+    else coverage = 'unknown';
   }
   return { bindings, coverage };
 }
@@ -183,11 +187,13 @@ export async function readProvisionedRequesterAccounts(scope: AgentIsolationMemb
 ): Promise<Readonly<{ accountIds: readonly string[]; coverage: 'complete' | 'unknown' }>> {
   const inventory = await readAgentIsolationMemberBindings(scope);
   let coverage = inventory.coverage;
-  for (const value of inventory.bindings) {
+  const matched = await Promise.all(inventory.bindings.map(async (value) => {
     try {
       const observed = await observeAgentIsolationMemberNativeIdentity(projectAgentIsolationMemberBinding(value), { expectedUid: value.uid }, backend);
       requireMatch(value, observed);
-    } catch { coverage = 'unknown'; }
-  }
+      return true;
+    } catch { return false; }
+  }));
+  if (matched.some(ok => !ok)) coverage = 'unknown';
   return { accountIds: [...new Set(inventory.bindings.map(value => value.accountId))].sort(), coverage };
 }

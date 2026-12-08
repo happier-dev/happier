@@ -183,12 +183,25 @@ export function readInstalledDaemonServiceInstallOptions(params: Readonly<{
   path: string;
   processEnv?: NodeJS.ProcessEnv;
 }>): Readonly<{ bundleId: string | null; autostart: DaemonServiceAutostartMode | undefined; firstPartyInstallHome?: string }> {
-  const mode = readInstalledDaemonServiceAutostartMode(params);
-  const recorded = readInstalledDaemonServiceEnvValue({ ...params, key: DAEMON_SERVICE_AUTOSTART_ENV_KEY });
+  const definition = readInstalledDaemonServiceDefinition(params);
+  const recorded = definition ? readParsedServiceEnvValue(definition, DAEMON_SERVICE_AUTOSTART_ENV_KEY) : null;
+  const mode: DaemonServiceAutostartMode | null = !definition
+    ? null
+    : definition.kind === 'launchd-plist'
+      ? (definition.runAtLoad || definition.keepAliveOnFailure ? 'at-login' : 'on-demand')
+      : (recorded === 'at-login' || recorded === 'on-demand' ? recorded : null);
   const firstPartyInstallHome = params.processEnv?.[FIRST_PARTY_INSTALL_HOME_ENV_KEY]?.trim()
-    || readInstalledDaemonServiceEnvValue({ ...params, key: FIRST_PARTY_INSTALL_HOME_ENV_KEY });
+    || (definition ? readParsedServiceEnvValue(definition, FIRST_PARTY_INSTALL_HOME_ENV_KEY) : null);
+  let bundleId: string | null = null;
+  if (definition) {
+    try {
+      bundleId = parseDaemonServiceBundleId(readParsedServiceEnvValue(definition, DAEMON_SERVICE_BUNDLE_ID_ENV_KEY));
+    } catch {
+      bundleId = null;
+    }
+  }
   return {
-    bundleId: readInstalledDaemonServiceBundleId(params),
+    bundleId,
     autostart: mode && (recorded || mode === 'on-demand') ? mode : undefined,
     ...(firstPartyInstallHome ? { firstPartyInstallHome } : {}),
   };

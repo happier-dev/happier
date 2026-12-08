@@ -209,9 +209,13 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
   const run = input.system?.run ?? execFileWithDeadline;
   let identity: { uid: number; home: string; groups: readonly number[] };
   try {
-    const { agentUid: uid, agentGid: gid, home } = await readAgentIsolationNativeIdentity(input.signal, run);
-    const primary = String((await run('getent', ['--service=files', 'group', 'happier-agent'], { encoding: 'utf8', signal: input.signal })).stdout).trim().split(':');
-    const group = String((await run('getent', ['--service=files', 'group', 'happier-workspace'], { encoding: 'utf8', signal: input.signal })).stdout).trim().split(':');
+    const [{ agentUid: uid, agentGid: gid, home }, primaryResult, groupResult] = await Promise.all([
+      readAgentIsolationNativeIdentity(input.signal, run),
+      run('getent', ['--service=files', 'group', 'happier-agent'], { encoding: 'utf8', signal: input.signal }),
+      run('getent', ['--service=files', 'group', 'happier-workspace'], { encoding: 'utf8', signal: input.signal }),
+    ]);
+    const primary = String(primaryResult.stdout).trim().split(':');
+    const group = String(groupResult.stdout).trim().split(':');
     const workspaceGid = Number(group[2]);
     if (!Number.isSafeInteger(gid) || gid <= 0
       || primary.length !== 4 || primary[0] !== 'happier-agent' || Number(primary[2]) !== gid
@@ -241,19 +245,21 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     const privateFile = join(dirname(context.socketPath), 'daemon-private');
     await writeFile(privateFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
     phase = 'workspace_not_ready';
-    for (const root of input.roots) {
+    const orderedScratch = await Promise.all(input.roots.map(async (root) => {
       const path = await mkdtemp(join(root, '.happier-isolation-probe-'));
-      scratch.push({ path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) });
+      const entry = { path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) };
+      scratch.push(entry);
       await chmod(path, 0o2770);
       await writeFile(join(path, 'daemon'), 'daemon', { mode: 0o660, flag: 'wx' });
-    }
+      return entry;
+    }));
     phase = 'launch_probe_failed';
     const runtimeHome = join(identity.home, 'runtime', `readiness-${randomUUID()}`);
     const challenge = randomBytes(64);
     const launch = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: input.installedCli,
       executable: '/bin/sh', args: ['-c', nativeProbe, 'happier-isolation-readiness', String(identity.uid), identity.home,
         input.installedCli, privateFile, context.socketPath, runtimeHome, String(input.privateRoots.length),
-        ...input.privateRoots, ...scratch.map(entry => entry.path)], cwd: input.roots[0] ?? '/srv/happier', runtimeHome,
+        ...input.privateRoots, ...orderedScratch.map(entry => entry.path)], cwd: input.roots[0] ?? '/srv/happier', runtimeHome,
       environment: { PATH: '/usr/bin:/bin', LC_ALL: 'C', READINESS_HEADERS: join(runtimeHome, 'files/headers'),
         READINESS_CHALLENGE: join(runtimeHome, 'files/challenge'), READINESS_ALLOWED_GROUPS: identity.groups.join(' '),
         READINESS_EXPECTED_USER: 'happier-agent' },
@@ -267,18 +273,20 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     if (!Buffer.from(result.stdout).equals(challenge)) return probeUnavailable({ check: 'output', exitCode: 0, identity: selected });
     if (!authenticated || !anonymousDenied) return probeUnavailable({ check: !authenticated ? 'mcp_authentication' : 'mcp_anonymous',
       exitCode: 0, identity: selected });
-    for (const entry of scratch) {
+    const verifiedRoots = await Promise.all(orderedScratch.map(async (entry) => {
       // Agent-writable names cannot grant the daemon authority over a symlink
       // or replaced ancestor. Pin our own directory and open only regular files.
-      for (const [name, expected] of [['daemon', 'daemonagent'], ['agent', 'agent']] as const) {
+      const files = await Promise.all(([['daemon', 'daemonagent'], ['agent', 'agent']] as const).map(async ([name, expected]) => {
         const file = await open(`/proc/self/fd/${entry.directory.fd}/${name}`, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
-          if (!(await file.stat()).isFile() || await file.readFile('utf8') !== expected) return probeUnavailable({
-            check: 'workspace', exitCode: 0, identity: selected });
+          if (!(await file.stat()).isFile() || await file.readFile('utf8') !== expected) return false;
           if (name === 'agent') await file.appendFile('daemon');
+          return true;
         } finally { await file.close(); }
-      }
-    }
+      }));
+      return files.every(Boolean);
+    }));
+    if (verifiedRoots.some(ok => !ok)) return probeUnavailable({ check: 'workspace', exitCode: 0, identity: selected });
     input.signal?.throwIfAborted();
     return { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' };
   };

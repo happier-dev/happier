@@ -393,3 +393,27 @@ it.skipIf(process.platform !== 'linux').each([
     } finally { await transport.retire(); }
   });
 });
+
+it.skipIf(process.platform !== 'linux')('probes native user and group identities concurrently during readiness qualification', async () => {
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const result = await observeAgentIsolationNativeReadiness({
+    installedCli: '/opt/happier/cli/current/happier',
+    roots: [],
+    privateRoots: [],
+    system: {
+      run: async (_file, args) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        if (args.includes('passwd')) return { stdout: 'happier-agent:x:1001:1001::/var/lib/happier-agent:/usr/sbin/nologin\n', stderr: '' };
+        if (args.includes('happier-agent')) return { stdout: 'happier-agent:x:1001:\n', stderr: '' };
+        if (args.includes('happier-workspace')) return { stdout: '', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+    },
+  });
+  expect(result).toEqual({ kind: 'unavailable', code: 'agent_user_missing' });
+  expect(peakInFlight, 'passwd + group getent lookups overlap concurrently').toBeGreaterThanOrEqual(2);
+});

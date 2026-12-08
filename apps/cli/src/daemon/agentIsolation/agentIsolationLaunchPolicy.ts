@@ -743,25 +743,22 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
                 const traversable = await canMemberTraverseDirectoryChain(directCwd, member)
                     && (resolvedLaunchCwd === directCwd || await canMemberTraverseDirectoryChain(resolvedLaunchCwd, member));
                 if (traversable) {
-                    const directRoots: Array<string | null> = [];
-                    let resolvedCount = 0;
-                    let fallbackNeeded = false;
-                    for (const root of workspaceRoots) {
+                    const directResults = await Promise.all(workspaceRoots.map(async (root) => {
                         try {
-                            directRoots.push(await realpath(root));
-                            resolvedCount += 1;
+                            return { ok: true as const, path: await realpath(root) };
                         } catch (error) {
                             const code = error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined;
                             const lexicalMatch = isCanonicalAbsolutePathInsideRoot(root, launchCwd)
                                 || isCanonicalAbsolutePathInsideRoot(root, directCwd);
                             if (!lexicalMatch && (code === 'ENOENT' || code === 'ENOTDIR')) {
-                                directRoots.push(null);
-                                continue;
+                                return { ok: true as const, path: null };
                             }
-                            fallbackNeeded = true;
-                            break;
+                            return { ok: false as const };
                         }
-                    }
+                    }));
+                    const fallbackNeeded = directResults.some(entry => !entry.ok);
+                    const directRoots = fallbackNeeded ? [] : directResults.map(entry => (entry.ok ? entry.path : null));
+                    const resolvedCount = directRoots.filter(path => path !== null).length;
                     if (!fallbackNeeded && (workspaceRoots.length === 0 || resolvedCount > 0)) {
                         resolvedDirect = { cwd: directCwd, workspaceRoots: directRoots };
                     }

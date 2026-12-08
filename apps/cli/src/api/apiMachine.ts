@@ -2013,19 +2013,19 @@ export class ApiMachineClient {
                 const credentials = await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
                 const accountId = readAccountIdFromToken(this.token);
                 const installation = readInstallationIdentityIfExistsSync();
-                if (!credentials || credentials.token !== this.token || !accountId || !installation || !authorization.authentication || signal.aborted
-                    || this.projectionSchedulingClosed) return null;
+                if (!credentials || credentials.token !== this.token || !accountId || !installation
+                    || installation.installationId !== this.machineRuntimeInstallationId
+                    || !authorization.authentication || signal.aborted
+                    || this.projectionSchedulingClosed || configuration.activeServerId !== machineRuntimeServerId) return null;
                 // Home admitted this decision request (its approver and Session) before relaying it over
                 // the authenticated Machine socket; the daemon keeps only its own binding facts here.
                 const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
-                    && sameStoredCredentials(credentials, await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null))
-                    && readInstallationIdentityIfExistsSync()?.installationId === installation.installationId;
-                if (!await isCurrent()) return null;
+                    && configuration.activeServerId === machineRuntimeServerId;
                 const transport = await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => resolveSessionTransportContext({
                     reason: 'session-control',
                     credentials, idOrPrefix: authorization.sessionId, signal,
                 }));
-                if (!transport.ok || transport.sessionId !== authorization.sessionId) return null;
+                if (!transport.ok || transport.sessionId !== authorization.sessionId || !await isCurrent()) return null;
                 return { content: resolveSessionRpcContent(transport), isCurrent };
             },
             resolveSessionBrowserContent: async ({ authorization, signal }) => {
@@ -4663,8 +4663,7 @@ export class ApiMachineClient {
     emitUsageSourcesInvalidated(): void {
         const installationId = this.machineRuntimeInstallationId;
         if (!this.socket?.connected || this.projectionSchedulingClosed
-            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId
-            || readInstallationIdentityIfExistsSync()?.installationId !== installationId) return;
+            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId) return;
         const payload: UsageSourcesInvalidationV1 = {
             type: USAGE_SOURCES_INVALIDATION_EVENT_V1,
             machineId: this.machine.id,
@@ -4676,8 +4675,7 @@ export class ApiMachineClient {
     emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {
         const installationId = this.machineRuntimeInstallationId;
         if (!this.socket?.connected || this.projectionSchedulingClosed
-            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId
-            || readInstallationIdentityIfExistsSync()?.installationId !== installationId) return;
+            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId) return;
         const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
             ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) };
         this.socket.emit('execution-run-updated', payload);
@@ -4686,8 +4684,7 @@ export class ApiMachineClient {
     emitScmDiffSummaryResultUpdated(change: ScmDiffSummaryResultPublisherHint): void {
         const installationId = this.machineRuntimeInstallationId;
         if (!this.socket?.connected || this.projectionSchedulingClosed
-            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId
-            || readInstallationIdentityIfExistsSync()?.installationId !== installationId) return;
+            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId) return;
         this.socket.emit(SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, { ...change, machineId: this.machine.id, installationId });
     }
 
@@ -5204,9 +5201,8 @@ export class ApiMachineClient {
         if (!await isServerProfileHomeIdentity(this.machineRuntimeServerId, request.serverId)) {
             return unavailable('projects.open.target_profile');
         }
-        if (this.socket !== socket || !socket.connected
-            || configuration.activeServerId !== this.machineRuntimeServerId
-            || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) {
+        if (this.socket !== socket || !socket.connected || this.projectionSchedulingClosed
+            || configuration.activeServerId !== this.machineRuntimeServerId) {
             return unavailable('projects.open.target_currentness');
         }
         return OpenProjectResultV1Schema.parse(await this.rpcHandlerManager.invokeLocal(RPC_METHODS.PROJECTS_OPEN, request, {
@@ -5364,8 +5360,7 @@ export class ApiMachineClient {
                 ? { effectful: true, ...(input.signal ? { signal: input.signal } : {}) }
                 : { effectful: false, originalHomeId: input.accountServerId, ...(input.signal ? { signal: input.signal } : {}) });
             if (homeId !== input.accountServerId || configuration.activeServerId !== this.machineRuntimeServerId
-                || this.socket !== socket || !socket.connected
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+                || this.socket !== socket || !socket.connected || this.projectionSchedulingClosed) throw unavailable();
         } catch { throw unavailable('notSent', { stage: 'source_currentness', reason: 'source_home_or_installation_changed' }); }
         if (forwardWork && signedBinding && !writerTarget && !seedRouting && (signedBinding.actionId !== input.signedEffectActionId
             || signedBinding.machineId !== admission.machineId || signedBinding.installationId !== installation.installationId
@@ -5387,8 +5382,8 @@ export class ApiMachineClient {
             if (!destination || destination.machineId !== seedRouting.sourceWriterTarget.sourceWriter.machineId
                 || destination.machineId !== input.machineId
                 || destination.installationId !== seedRouting.sourceWriterTarget.sourceWriter.installationId
-                || this.socket !== socket || !socket.connected || configuration.activeServerId !== this.machineRuntimeServerId
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+                || this.socket !== socket || !socket.connected || this.projectionSchedulingClosed
+                || configuration.activeServerId !== this.machineRuntimeServerId) throw unavailable();
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content: createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing: seedRouting }),
                 workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
@@ -5422,8 +5417,8 @@ export class ApiMachineClient {
             const destination = verified?.destinationInstallation;
             if (!destination || destination.machineId !== input.machineId
                 || input.physicalEndpointInstallationId && destination.installationId !== input.physicalEndpointInstallationId
-                || this.socket !== socket || !socket.connected || configuration.activeServerId !== this.machineRuntimeServerId
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+                || this.socket !== socket || !socket.connected || this.projectionSchedulingClosed
+                || configuration.activeServerId !== this.machineRuntimeServerId) throw unavailable();
             const forwardedAuthorization = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN
                 ? await signedAuthorization.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: signedAuthorization,
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
@@ -5477,7 +5472,7 @@ export class ApiMachineClient {
                     && destination.installationId !== (signedAuthorization?.binding.actionId === 'projects.open'
                         ? signedAuthorization.binding.installationId : signedAuthorization?.binding.handoffAdmission?.targetInstallationId)
                 || configuration.activeServerId !== this.machineRuntimeServerId || this.socket !== socket || !socket.connected
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) {
+                || this.projectionSchedulingClosed) {
                 throw unavailable('notSent', { stage: 'destination_binding', reason: 'verified_destination_unavailable' });
             }
             const content = createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing: writerTarget });
@@ -5543,7 +5538,7 @@ export class ApiMachineClient {
                 return (await ApiClient.create(input.credentials)).getMachine(input.machineId, options);
             });
             if (!parent || this.socket !== socket || !socket.connected
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+                || this.projectionSchedulingClosed) throw unavailable();
             const codec = createMachineContentCodec(parent);
             content = codec.mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', cipher: {
                 encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value),

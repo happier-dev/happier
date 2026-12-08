@@ -127,4 +127,34 @@ describe.skipIf(process.platform !== 'linux')('private native member reverse bin
     });
     expect(census).toEqual({ accountIds: [observed.requester.accountId], coverage: 'unknown' });
   });
+
+  it('observes multiple provisioned member bindings concurrently rather than serially', async () => {
+    const member = (accountId: string, uid: number) => ({
+      ...deriveAgentIsolationMemberIdentity({
+        homeServerIdentityId: 'home-binding',
+        requester: { serverId: 'retained-profile', accountId, machineId: 'machine-binding', installationId: 'install-binding' },
+      }),
+      agentUid: uid,
+      agentGid: uid,
+    });
+    const first = member('member-1', 2401);
+    const second = member('member-2', 2402);
+    await writeAgentIsolationMemberBinding(directory, first);
+    await writeAgentIsolationMemberBinding(directory, second);
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const census = await readProvisionedRequesterAccounts({ activeServerDir: directory,
+      homeServerIdentityId: first.homeServerIdentityId, machineId: first.requester.machineId,
+      installationId: first.requester.installationId }, {
+      observe: async (step) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+        return { stepId: step.id, status: 'drifted', facts: { present: false } };
+      },
+    });
+    expect(census.accountIds).toEqual(['member-1', 'member-2']);
+    expect(peakInFlight, 'member observations run concurrently').toBeGreaterThanOrEqual(2);
+  });
 });

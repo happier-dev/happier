@@ -1110,4 +1110,36 @@ describe('ApiMachine own Session Account read custody', () => {
       osStore.credentials = null;
     }
   });
+
+  it('gates hot source-settlement emits on in-memory installation lifetime with zero sync disk reads', async () => {
+    const installationReads = vi.spyOn(await import('@/daemon/identity/store'), 'readInstallationIdentityIfExistsSync');
+    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
+      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+    const machine: Machine = { id: 'alice-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+    const client = new ApiMachineClient('alice-token', machine);
+    const socket = createApiSessionSocketStub({ connected: true });
+    Reflect.set(client, 'socket', socket);
+    try {
+      installationReads.mockClear();
+      client.emitUsageSourcesInvalidated();
+      client.emitExecutionRunSourceUpdated('detached-run');
+      client.emitScmDiffSummaryResultUpdated({ resultId: 'proposal', revision: 10 });
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'usage-sources-invalidated')).toHaveLength(1);
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated')).toHaveLength(1);
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'scm-diff-summary-result-updated')).toHaveLength(1);
+      expect(installationReads, 'hot emits consume in-memory installationId with 0 disk reads').toHaveBeenCalledTimes(0);
+
+      socket.emit.mockClear();
+      await client.shutdown();
+      client.emitUsageSourcesInvalidated();
+      client.emitExecutionRunSourceUpdated('detached-run');
+      client.emitScmDiffSummaryResultUpdated({ resultId: 'proposal', revision: 11 });
+      expect(socket.emit).not.toHaveBeenCalled();
+    } finally {
+      installationReads.mockRestore();
+      osStore.identity = null;
+    }
+  });
 });
