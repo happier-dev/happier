@@ -455,11 +455,11 @@ function revisionCloneStack(stacksRoot, treeDir) {
  * Runs on new-base creation and on Stack release; there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
-export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = false, references = [], liveCommands, retiredBundles = [],
+export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, retiredBundles = [],
   result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
-  const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ stacksRoot });
+  const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ repoDir, stacksRoot });
   liveCommands ??= await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return [];
   const pinned = dir => liveCommands.includes(dir + sep)
@@ -584,7 +584,7 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
 /** Stack stop: retain live users, otherwise remove the tree and its base reference.
  * @returns {Promise<string[] | null>} deleted bases, or null when the tree is retained
  */
-export async function releaseStackSourceRevisionTree({ treesRoot, treeDir, signal, liveCommands }) {
+export async function releaseStackSourceRevisionTree({ treesRoot, repoDir, treeDir, signal, liveCommands }) {
   treeDir = resolve(treeDir);
   liveCommands = liveCommands === undefined ? await readSourceRuntimeProcessCommands() : liveCommands;
   if (liveCommands === null) return null;
@@ -593,7 +593,7 @@ export async function releaseStackSourceRevisionTree({ treesRoot, treeDir, signa
   const marker = await readJson(join(treeDir, TREE_MARKER));
   await rm(treeDir, { recursive: true, force: true });
   if (marker?.baseDir) await rm(referencePath(marker.baseDir, treeDir), { force: true });
-  return await sweepSourceRevisionBases({ treesRoot, signal });
+  return await sweepSourceRevisionBases({ treesRoot, repoDir, signal });
 }
 
 /**
@@ -673,7 +673,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   await writeOwnFile(join(treeDir, TREE_MARKER), JSON.stringify({ baseDir: base.baseDir,
     revision: descriptor.commit?.revision ?? descriptor.revision, supportFingerprint }));
   // A new base, or a Stack that moved to another base, can leave an unreferenced one.
-  await sweepSourceRevisionBases({ treesRoot, signal });
+  await sweepSourceRevisionBases({ treesRoot, repoDir, signal });
   const revision = descriptor.commit?.revision ?? descriptor.revision;
   return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, revision, base: descriptor.revision, installIdentity,
     overlayDigest: descriptor.overlayDigest ?? null, supportFingerprint,
@@ -724,7 +724,7 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
     generationPath: `${resolveDependencyRefreshLockPath(installRoot, env)}.generation` };
   // Earlier preparations this Stack never selected (refused, cancelled or killed
   // reloads) hold a tree and pin its base; release them before writing a new one.
-  await releaseStackSourceTrees({ stackBaseDir, components: components.map(({ component }) => component), signal, preparing: true });
+  await releaseStackSourceTrees({ stackBaseDir, repoDir, components: components.map(({ component }) => component), signal, preparing: true });
   logger.error(`[source-tree] phase=shared-setup elapsedMs=${Math.round(performance.now() - setupStarted)}`);
   const prepared = {};
   // A co-located daemon needs Plugin UI in the base. Prepare it first so the
@@ -848,7 +848,7 @@ await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSc
 
 /** Release finished component trees after Stop or a ready replacement. An
  * in-flight selection keeps its trees until the replacement starts serving. */
-export async function releaseStackSourceTrees({ stackBaseDir, components = ['server', 'daemon'], signal, preparing = false, readyOwnerPid }) {
+export async function releaseStackSourceTrees({ stackBaseDir, repoDir, components = ['server', 'daemon'], signal, preparing = false, readyOwnerPid }) {
   const sourceRoot = join(resolve(stackBaseDir), 'source-runtime');
   if (!preparing) {
     const pending = await readJson(join(sourceRoot, 'start.pending.json'));
@@ -887,7 +887,7 @@ export async function releaseStackSourceTrees({ stackBaseDir, components = ['ser
       // One observation per release sweep, shared with the low-level release owner.
       liveCommands ??= await readSourceRuntimeProcessCommands();
       if (liveCommands === null) return released;
-      const deletedBases = await releaseStackSourceRevisionTree({ treesRoot: sourceRevisionTreesRoot(stackBaseDir), treeDir, signal, liveCommands });
+      const deletedBases = await releaseStackSourceRevisionTree({ treesRoot: sourceRevisionTreesRoot(stackBaseDir), repoDir, treeDir, signal, liveCommands });
       if (deletedBases !== null) released.push(treeDir);
     }
   }

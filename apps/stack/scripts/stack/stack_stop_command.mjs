@@ -1,7 +1,7 @@
 import { assertStackTestLifecycleScope } from '../utils/stack/test_lifecycle_scope.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { printResult } from '../utils/cli/cli.mjs';
-import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
+import { getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { stopStackWithEnv } from '../utils/stack/stop.mjs';
 import { redactFailureDiagnostic } from '../utils/proc/proc.mjs';
 
@@ -21,16 +21,15 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
   const { noDocker, aggressive, sweepOwned, preserveDaemon } = resolveStackStopOptions(passthrough);
   const baseDir = resolveStackEnvPath(stackName).baseDir;
   assertStackTestLifecycleScope(process.env, { baseDir });
-  // A placed reload uses this command to retire the execution host's
-  // incumbent. Only an operator's terminal stop revokes the reload request.
-  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
-    const { releasePendingSourceSelection } = await import('../runtime/shared/pending_source_start.mjs');
-    await releasePendingSourceSelection({ stackBaseDir: baseDir });
-  }
-
-  const out = await withStackEnv({
+  const { out, repoDir } = await withStackEnv({
     stackName,
     fn: async ({ env }) => {
+      const repoDir = getRepoDir(rootDir, env);
+      // Only an operator's terminal stop revokes the reload request.
+      if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+        const { releasePendingSourceSelection } = await import('../runtime/shared/pending_source_start.mjs');
+        await releasePendingSourceSelection({ stackBaseDir: baseDir, repoDir });
+      }
       const result = await stopStackWithEnv({
         rootDir,
         stackName,
@@ -45,7 +44,7 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
       for (const failure of result.errors ?? []) {
         failure.error = redactFailureDiagnostic(failure.error, env);
       }
-      return result;
+      return { out: result, repoDir };
     },
   });
 
@@ -54,7 +53,7 @@ export async function runStackStopCommand({ rootDir, stackName, passthrough, jso
   // deleted (no timer; owner 2026-11-14).
   if (out.finalization?.finalized !== false) {
     const { releaseStackSourceTrees } = await import('../build/source_revision_tree.mjs');
-    await releaseStackSourceTrees({ stackBaseDir: baseDir, components: preserveDaemon ? ['server'] : ['server', 'daemon'] });
+    await releaseStackSourceTrees({ stackBaseDir: baseDir, repoDir, components: preserveDaemon ? ['server'] : ['server', 'daemon'] });
   }
   if (json) {
     printResult({ json, data: { ok: out.finalization?.finalized !== false, stopped: out } });

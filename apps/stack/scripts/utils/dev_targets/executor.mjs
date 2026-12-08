@@ -417,7 +417,7 @@ export async function runDevTargetCommand(
     environment: {
       ...environment,
       [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
-        stacksRoot: resolveStacksStorageRoot(env), env,
+        repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
       })]),
       ...(target.autoHostMemoryFloorKiB > 0 && commandUsesHostMemoryFloor(commandPolicy, commandArgs) ? {
         HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(target.autoHostMemoryFloorKiB),

@@ -133,7 +133,7 @@ export async function completeSourceRestart({ stackBaseDir, requestId, runnerPid
 }
 
 /** A terminal stop revokes the request and settles its rollback pin. */
-export async function releasePendingSourceSelection({ stackBaseDir }) {
+export async function releasePendingSourceSelection({ stackBaseDir, repoDir }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
   const markerPath = join(sourceRoot, 'start.pending.json');
   const observed = await readJsonIfExists(markerPath);
@@ -143,7 +143,7 @@ export async function releasePendingSourceSelection({ stackBaseDir }) {
     if (current && current.requestId !== observed?.requestId) return;
     if (current) await unlink(markerPath);
     // A failed or interrupted reload can leave only its rollback record.
-    await settleSourceSelectionRollback({ stackBaseDir });
+    await settleSourceSelectionRollback({ stackBaseDir, repoDir });
   }, { lockPath: `${markerPath}.lock` });
 }
 

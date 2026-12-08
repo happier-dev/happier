@@ -643,7 +643,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
   return sharedRoots;
 }
 
-async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = false, privateStackNames,
+async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dryRun = false, privateStackNames,
   reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
@@ -652,7 +652,7 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   const runtimeStacks = [];
   const completedRuntimes = [];
   const newestBuilt = new Map();
-  const namedCuts = await readRetainedNamedQaCuts({ stacksRoot });
+  const namedCuts = await readRetainedNamedQaCuts({ repoDir, stacksRoot });
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
   // no new ledger and a later publication can reclaim an abandoned allocation.
@@ -838,7 +838,7 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   }
   const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
   const revisions = { bases: [], bytes: 0 };
-  await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), dryRun, signal,
+  await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), repoDir, dryRun, signal,
     references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
     stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
   const siblings = reclaimShared ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
@@ -905,24 +905,24 @@ async function retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }
 
 /** Explicit private-export maintenance uses exactly the publication owner's
  * nominations and lock. Dry-run never changes output bytes or selections. */
-export async function reclaimPrivateSourceWebExports({ stacksRoot, stackNames, dryRun = true, signal }) {
+export async function reclaimPrivateSourceWebExports({ stacksRoot, repoDir, stackNames, dryRun = true, signal }) {
   if (!Array.isArray(stackNames) || stackNames.some(name => typeof name !== 'string' || !name
       || name === '.' || name === '..' || /[\\/\0]/.test(name))) throw new Error('Private retention requires exact Stack names');
   const bundleRoot = join(stacksRoot, 'source-bundles');
-  return await retainSourceBundles({ stacksRoot, bundleRoot, dryRun, privateStackNames: stackNames, signal });
+  return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot, dryRun, privateStackNames: stackNames, signal });
 }
 
 /** Reuse publication retention without publishing a replacement or nominating
  * any Stack's private outputs. Current selections and live readers stay pinned. */
-export async function reclaimSourceBundles({ stacksRoot, dryRun = true, signal }) {
-  return await retainSourceBundles({ stacksRoot, bundleRoot: join(stacksRoot, 'source-bundles'),
+export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, signal }) {
+  return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot: join(stacksRoot, 'source-bundles'),
     dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, signal });
 }
 
 /** Runtime and finite web products share completion and reclamation custody.
  * The consumer pins/selects the completed product inside this short section;
  * qualification and recursive retirement run after publication release. */
-export async function withSourceBundlePublication({ stackBaseDir, outputDir, record, retainedRuntime, signal,
+export async function withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record, retainedRuntime, signal,
   dependencySourceDir, dependencyEnv }, publish) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   let timing = { acquireMs: 0, holdMs: 0 };
@@ -976,7 +976,7 @@ export async function withSourceBundlePublication({ stackBaseDir, outputDir, rec
     });
     published = true;
     const retainStarted = performance.now();
-    try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), bundleRoot, newest: outputDir, signal }); }
+    try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest: outputDir, signal }); }
     catch (error) {
       console.error(`[source-bundle] published graph retained; reclamation failed (${error.code ?? error.message})`);
     }
@@ -1523,7 +1523,7 @@ async function prepareSharedSourceRuntimeBundle({ repoDir, stackBaseDir, compone
     logSourceRuntimePhase(component, 'probe', probeStarted);
     const publicationStarted = performance.now();
     const record = {...built, sourceInputDigests, inputIdentity, reuseFingerprint:fingerprint};
-    const published = await withSourceBundlePublication({ stackBaseDir, outputDir, record, retainedRuntime: incumbent, signal,
+    const published = await withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record, retainedRuntime: incumbent, signal,
       dependencySourceDir: built.dependencyRootDir ?? repoDir, dependencyEnv: env }, async () => {
       await publishSourceBundleCandidate({ bundleRoot, outputDir, record, candidateKey: sourceRuntimeCaptureCandidateKey(captureFingerprint) });
       return built;

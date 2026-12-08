@@ -56,7 +56,7 @@ export async function importSourceWebPublication({ repoDir, stackBaseDir, revisi
     const { dependencyPublication, ...staticRecord } = record;
     staticRecord.uiDir = reusable.built.uiDir;
     await rm(join(outputDir, 'candidate.json'));
-    await withSourceBundlePublication({ stackBaseDir, outputDir, record: staticRecord, env, signal }, () =>
+    await withSourceBundlePublication({ stackBaseDir, repoDir, outputDir, record: staticRecord, env, signal }, () =>
       publishSourceBundleCandidate({ bundleRoot, outputDir, record: staticRecord,
         candidateKey: sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) }),
         ...(candidate.alias ? { alias: candidate.alias } : {}) }));

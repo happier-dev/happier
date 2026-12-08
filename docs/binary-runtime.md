@@ -2036,9 +2036,12 @@ in the QA Stack's environment and reload with the desired `--rev` and
 
 `apps/stack/scripts/build/source_revision.mjs` owns the revision contract. On
 the controller it resolves `--rev` and the overlay (`--overlay`, else the
-Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain reload uses the green
-revision for QA train Stacks when available, then the latest local producer
-revision, then HEAD. Execution-host mirrors carry no Git metadata
+Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain QA reload or fresh source
+start resolves `refs/happier/verified/v0.3`. Explicit `--rev`, `--overlay`, or a
+controller revision descriptor wins. If the ref is absent, one log line reports
+the fallback to the previous selection: the QA train's green record when eligible,
+then the latest local producer revision, then HEAD. `stack dev` keeps its live
+source-dev capture. Execution-host mirrors carry no Git metadata
 of the controller's (a `.git` there, such as one holding Session checkpoints, is
 unrelated history; the controller marks mirror Stacks and producers with
 `HAPPIER_STACK_SOURCE_MIRROR=1` and `canResolveSourceRevisions` never reads it),
@@ -2122,7 +2125,7 @@ capture; this does not provide automatic rollback or overlapping handover.
 `--allow-older-source` remains accepted; an explicit `--source-after` still
 applies when both flags are present. A producer capture older than the required
 boundary is refused; a timestamp in the future requires retrying after that time.
-General source starts on the controller default to the latest built revision.
+Fresh QA source starts on the controller default to the verified ref described above.
 A source start on an execution host that received no revision description
 (remote starts outside a reload) still captures its mirror and logs
 `capture source=checkout`; that path is not yet revision-bound.
@@ -2220,9 +2223,10 @@ An explicit replacement appends `REPLACED rev=<old> by=<new>` under the same loc
 ancestry alone does not replace a cut.
 Shared source-bundle retention preserves compiled runtimes (`runtime-*`), authored
 source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two live
-named cuts, excluding explicitly replaced cuts, plus the proven green-pointer
-cut until a newer cut is proven, even when no Stack selects them. Proving an older
-cut does not change naming order. Other products follow ordinary retention.
+named cuts, excluding explicitly replaced cuts, plus the current verified-ref
+cut even when no Stack selects it. While the ref is absent, the legacy green
+record remains the fallback. Advancing the ref does not change naming order.
+Other products follow ordinary retention.
 Remote commands carry the controller's retained-cut result through the existing
 command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`

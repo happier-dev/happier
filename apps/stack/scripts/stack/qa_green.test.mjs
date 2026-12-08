@@ -24,8 +24,39 @@ async function gitRepo(t) {
     await git('commit', '--quiet', '-m', name);
     return await git('rev-parse', 'HEAD');
   };
-  return { repoDir, stateDir: fixture.path('qa-green'), commit };
+  return { repoDir, stateDir: fixture.path('qa-green'), commit, git };
 }
+
+// Systemic RULING2026-12-08 15:23: ROLLING-CHECKS' verified ref owns current QA selection.
+test('the verified commit behind HEAD overrides legacy green for readers and --show', async t => {
+  const { repoDir, commit, git } = await gitRepo(t);
+  const verified = await commit('verified');
+  const head = await commit('newer unverified');
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(repoDir, '..', 'stacks') };
+  const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision: head }));
+  await git('update-ref', 'refs/happier/verified/v0.3', verified);
+  const logs = [];
+  assert.equal((await readQaGreen({ repoDir, stateDir, log: message => logs.push(message) })).revision, verified);
+  assert.deepEqual(logs, []);
+  const cli = join(process.cwd(), 'apps/stack/scripts/stack/qa_green.mjs');
+  const result = await promisify(execFile)(process.execPath, [cli, '--show', repoDir], { env });
+  assert.equal(JSON.parse(result.stdout).revision, verified);
+  // Archival readers without a repository retain the historical diagnostic record.
+  assert.equal((await readQaGreen({ stateDir })).revision, head);
+});
+
+test('an absent verified ref retains legacy green and emits one fallback line', async t => {
+  const { repoDir, stateDir, commit } = await gitRepo(t);
+  const revision = await commit('legacy proven');
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision }));
+  const logs = [];
+  assert.equal((await readQaGreen({ repoDir, stateDir, log: message => logs.push(message) })).revision, revision);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /refs\/happier\/verified\/v0\.3/);
+});
 
 for (const replaces of [null, 'A', 'B']) {
   test(`retention keeps the proven cut and latest two live names (replacement=${replaces})`, async t => {
@@ -61,6 +92,30 @@ for (const replaces of [null, 'A', 'B']) {
     assert.deepEqual(await retained(), new Set([c, d]));
   });
 }
+
+test('retention protects the verified cut outside the latest two names and preserves admitted remote retention', async t => {
+  const { repoDir, commit, git } = await gitRepo(t);
+  const stacksRoot = join(repoDir, '..', 'stacks');
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: stacksRoot, HAPPIER_STACK_RETAINED_QA_CUTS: '' };
+  const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+  const verified = await commit('verified but unnamed');
+  const legacy = await commit('conflicting legacy green');
+  const first = await commit('first live name');
+  await nameQaCut({ repoDir, stateDir, ref: first });
+  const second = await commit('second live name');
+  await nameQaCut({ repoDir, stateDir, ref: second });
+  await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision: legacy }));
+  await git('update-ref', 'refs/happier/verified/v0.3', verified);
+  assert.deepEqual(await readRetainedNamedQaCuts({ repoDir, stacksRoot, env }), new Set([first, second, verified]));
+  // Mirror-local Git histories are not the controller's revision authority.
+  assert.deepEqual(await readRetainedNamedQaCuts({ repoDir, stacksRoot,
+    env: { ...env, HAPPIER_STACK_SOURCE_MIRROR: '1' } }), new Set([first, second, legacy]));
+  // The controller's admitted projection remains authoritative, even with no local repo or stacks.
+  assert.deepEqual(await readRetainedNamedQaCuts({ repoDir: join(repoDir, 'missing-repo'), stacksRoot: join(repoDir, 'missing-stacks'),
+    env: { ...env, HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([verified]) } }), new Set([verified]));
+  await git('update-ref', '-d', 'refs/happier/verified/v0.3');
+  assert.deepEqual(await readRetainedNamedQaCuts({ repoDir, stacksRoot, env }), new Set([first, second, legacy]));
+});
 
 test('a READY check of HEAD makes it green; the same HEAD is never checked twice', async t => {
   const { repoDir, stateDir, commit } = await gitRepo(t);
@@ -234,6 +289,34 @@ async function waitForGreen(stateDir, revision) {
   }
   assert.equal((await readQaGreen({ stateDir }))?.revision, revision);
 }
+
+test('rolling consumes the verified ref despite conflicting Board and legacy green without publishing another pointer', async t => {
+  const { repoDir, env, board, incumbent, cut, head, stateDir, seedIncumbent } = await cutBoard(t);
+  await seedIncumbent();
+  await promisify(execFile)('git', ['-C', repoDir, 'update-ref', 'refs/happier/verified/v0.3', cut]);
+  const boardText = '# Board B\n### 2026-11-30 08:42 UTC — Systemic → ALL leads — RULING — Later cut PROVEN\n'
+    + 'green-pointer: ' + head + '\n';
+  await writeFile(board, boardText);
+  const legacy = await readFile(join(stateDir, 'green.json'), 'utf8');
+  const logs = [];
+  assert.equal(await runQaGreenRolling({ repoDir, env, log: message => logs.push(message) }), 0);
+  assert.equal((await readQaGreen({ repoDir, stateDir })).revision, cut);
+  assert.equal(await readFile(join(stateDir, 'green.json'), 'utf8'), legacy);
+  assert.equal((await readQaGreen({ stateDir })).revision, incumbent);
+  assert.equal(await readFile(board, 'utf8'), boardText);
+  assert.equal((await promisify(execFile)('git', ['-C', repoDir, 'rev-parse', 'refs/happier/verified/v0.3'])).stdout.trim(), cut);
+  assert.deepEqual(logs, []);
+});
+
+test('rolling with no verified ref uses the existing Board ruling and logs absence once', async t => {
+  const { repoDir, env, board, cut, stateDir } = await cutBoard(t);
+  await writeFile(board, '# Board B\n### 2026-11-30 08:42 UTC — Systemic → ALL leads — RULING — Cut PROVEN\n'
+    + 'green-pointer: ' + cut + '\n');
+  const logs = [];
+  assert.equal(await runQaGreenRolling({ repoDir, env, log: message => logs.push(message) }), 0);
+  assert.equal((await readQaGreen({ stateDir })).revision, cut);
+  assert.equal(logs.filter(message => message.includes('refs/happier/verified/v0.3')).length, 1);
+});
 
 test('no Systemic proof fails closed for both empty and incumbent pointer state and logs without posting on Board B', async t => {
   const { repoDir, env, board, incumbent, cut, head, stateDir, seedIncumbent } = await cutBoard(t);

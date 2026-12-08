@@ -107,13 +107,13 @@ export async function restoreSourceSelectionRollback({ stackBaseDir }) {
 }
 
 /** The replacement is ready (or the restart settled otherwise): release the pin. */
-export async function settleSourceSelectionRollback({ stackBaseDir }) {
+export async function settleSourceSelectionRollback({ stackBaseDir, repoDir }) {
   await rm(rollbackPath(stackBaseDir), { force: true });
   // Releasing the incumbent is the natural boundary for publication's same
   // retention owner, including reloads that reuse an already built product.
   try {
     const { reclaimSourceBundles } = await import('../../build/build_source_runtime.mjs');
-    await reclaimSourceBundles({ stacksRoot: dirname(stackBaseDir), dryRun: false });
+    await reclaimSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, dryRun: false });
   } catch (error) {
     console.error(`[source-bundle] rollback settled; reclamation failed (${error.code ?? error.message})`);
   }

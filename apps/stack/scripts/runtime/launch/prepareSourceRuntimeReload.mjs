@@ -31,7 +31,7 @@ import { recordSourceSelectionRollback } from '../shared/source_selection_rollba
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
-import { admitQaUiExport } from '../../stack/qa_green.mjs';
+import { admitQaUiExport, readVerifiedQaRevision } from '../../stack/qa_green.mjs';
 
 /** A placed reload worker receives the non-secret server projection; the placed
  * start retained the database connection in this host's Stack env file. Only that
@@ -69,23 +69,25 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
     overlay: overlayValue == null ? undefined : parseSourceOverlayPaths(overlayValue) };
 }
 
-/** `--rev` (default: the latest revision this controller's producer built, else HEAD)
+/** `--rev` (default: the verified QA ref, else the previous producer/HEAD selection)
  * plus `--overlay` / the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`. An overlay layers on HEAD
  * unless `--rev` names another revision. Every host then prepares this exact revision. */
 async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green }) {
   // Without the controller's Git there is no revision to select; the producer logs its checkout capture.
   if (!canResolveSourceRevisions({ repoDir, env })) return null;
   const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
-  const rev = selectReloadSourceRevision({ rev: request.rev, overlay, green,
-    latestBuilt: request.rev || overlay.length || green ? null : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) });
+  const explicitRev = request.rev ?? (request.overlay !== undefined ? 'HEAD' : undefined);
+  const verified = !explicitRev && !overlay.length ? await readVerifiedQaRevision({ repoDir }) : null;
+  const rev = selectReloadSourceRevision({ rev: explicitRev, overlay, verified, green,
+    latestBuilt: explicitRev || overlay.length || verified || green ? null : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) });
   return await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
 }
 
-/** A plain QA reload takes the green commit (stack/qa_green.mjs): the newest commit whose own reload
- * built, loaded its server and daemon and started an Agent. `--rev` names any commit; an overlay is a
+/** A plain QA reload takes the producer-owned verified commit. Until that ref exists,
+ * preserve the previous green/producer selection. `--rev` names any commit; an overlay is a
  * lane's uncommitted edit written against HEAD, so it stays on HEAD. */
-export function selectReloadSourceRevision({ rev, overlay, green, latestBuilt }) {
-  return rev ?? (overlay.length ? 'HEAD' : green?.revision ?? latestBuilt ?? 'HEAD');
+export function selectReloadSourceRevision({ rev, overlay, verified, green, latestBuilt }) {
+  return rev ?? (overlay.length ? 'HEAD' : verified ?? green?.revision ?? latestBuilt ?? 'HEAD');
 }
 
 /** The controller selects the proven cut for managed QA stacks and the QA train. */

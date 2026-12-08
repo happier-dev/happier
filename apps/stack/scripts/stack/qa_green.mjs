@@ -9,9 +9,10 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from '
 import { BOARD_PATH, postBoardEntry, readBoardGreenPointer } from '../../../../scripts/board/postBoardEntry.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 
-// The QA train consumes one revision pointer. Systemic owns cut proof on Board B.
+// ROLLING-CHECKS owns the verified ref. Board proof is retained only as the missing-ref fallback.
 const self = fileURLToPath(import.meta.url);
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const VERIFIED_QA_REF = 'refs/happier/verified/v0.3';
 /** The bed the green check reloads; `stack qa-bed create` makes it once (fake Claude, own database). */
 export const DEFAULT_QA_GREEN_STACK = 'agent-qa-p03-qa-green-bed';
 export const RETAINED_QA_CUTS_ENV = 'HAPPIER_STACK_RETAINED_QA_CUTS';
@@ -36,8 +37,23 @@ export async function resolveQaGreenStateDir({ repoDir, env = process.env }) {
   return join(stackBaseDir, 'qa-green');
 }
 
-/** `{ revision, checkedAt, durationMs }`, or null when no commit has been proven yet. */
-export async function readQaGreen({ stateDir }) {
+/** Read the producer-owned commit without creating or advancing any QA pointer. */
+export async function readVerifiedQaRevision({ repoDir, log = message => console.error(message) }) {
+  const revision = await git(repoDir, ['rev-parse', '--verify', '--quiet', `${VERIFIED_QA_REF}^{commit}`]).catch(error => {
+    if (error.code === 1) return null;
+    throw error;
+  });
+  if (revision) return revision;
+  log(`[qa-green] ${VERIFIED_QA_REF} is absent; selecting as before`);
+  return null;
+}
+
+/** Current QA selection when repoDir is supplied; otherwise the historical diagnostic record. */
+export async function readQaGreen({ repoDir, stateDir, log }) {
+  if (repoDir) {
+    const revision = await readVerifiedQaRevision({ repoDir, log });
+    if (revision) return { revision, proof: VERIFIED_QA_REF };
+  }
   const record = await readJsonIfExists(join(stateDir, 'green.json')).catch(() => null);
   return REVISION.test(record?.revision ?? '') ? record : null;
 }
@@ -69,11 +85,16 @@ export async function isNamedQaCut({ stateDir, revision }) {
   return (await readNamedQaCuts({ stateDir })).includes(revision);
 }
 
-/** Retention consumes the existing per-repository naming record on this host. */
-export async function readRetainedNamedQaCuts({ stacksRoot, env = process.env }) {
+/** Retain the current verified commit alongside the host's recent explicit cut names. */
+export async function readRetainedNamedQaCuts({ repoDir, stacksRoot, env = process.env }) {
   // Remote commands carry the controller's already-read result. Mirrors have
   // no naming authority and must not re-derive it from their own Stack state.
   if (env[RETAINED_QA_CUTS_ENV]) return new Set(JSON.parse(env[RETAINED_QA_CUTS_ENV]));
+  let verified = null;
+  if (repoDir) {
+    const { canResolveSourceRevisions } = await import('../build/source_revision.mjs');
+    if (canResolveSourceRevisions({ repoDir, env })) verified = await readVerifiedQaRevision({ repoDir, log: () => {} });
+  }
   const { readdir } = await import('node:fs/promises');
   const stacks = await readdir(stacksRoot, { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') return [];
@@ -81,11 +102,13 @@ export async function readRetainedNamedQaCuts({ stacksRoot, env = process.env })
   });
   const cuts = await Promise.all(stacks.filter(entry => entry.isDirectory()).map(async entry => {
     const stateDir = join(stacksRoot, entry.name, 'qa-green');
-    const [{ revisions, replacements }, green] = await Promise.all([readQaCutRecords({ stateDir }), readQaGreen({ stateDir })]);
+    const [{ revisions, replacements }, green] = await Promise.all([
+      readQaCutRecords({ stateDir }), verified ? null : readQaGreen({ stateDir }),
+    ]);
     const live = [...revisions].filter(revision => !replacements.has(revision));
     return [...live.slice(-2), ...(green ? [green.revision] : [])];
   }));
-  return new Set(cuts.flat());
+  return new Set([...cuts.flat(), ...(verified ? [verified] : [])]);
 }
 
 /** Systemic's naming command uses the existing cut log and lock, never the proven pointer. */
@@ -230,6 +253,8 @@ async function reportCutFailure({ repoDir, stateDir, board, revision, phase, rul
 }
 
 async function reconcileBoardCut({ repoDir, stateDir, log }) {
+  // The ref is already proven by ROLLING-CHECKS; never mirror it into another writable pointer.
+  if (await readVerifiedQaRevision({ repoDir, log })) return 0;
   const head = await git(repoDir, ['rev-parse', 'HEAD']);
   const board = join(repoDir, BOARD_PATH);
   const content = await readFile(board, 'utf8').catch(error => {
@@ -260,7 +285,7 @@ async function reconcileBoardCut({ repoDir, stateDir, log }) {
 export async function runQaGreenRolling({ repoDir, env = process.env, log = message => console.error(message) }) {
   const stateDir = await resolveQaGreenStateDir({ repoDir, env });
   await mkdir(stateDir, { recursive: true });
-  // A ruling posted during a check queues behind it and reads the Board again.
+  // A queued invocation reads the producer's current ref, or the legacy Board fallback.
   return await withWorkspaceBundleLock(() => reconcileBoardCut({ repoDir, stateDir, log }), {
     lockPath: join(stateDir, 'check.lock'),
   });
@@ -293,7 +318,7 @@ async function runLegacyQaGreenBed({ repoDir, env = process.env, stackName = env
   }
 }
 
-/** The rolling HEAD and Board writers schedule the same reconciler. */
+/** The rolling HEAD and legacy Board writers schedule the same reconciler. */
 export async function kickQaGreenCheck({ repoDir, env = process.env }) {
   const stateDir = await resolveQaGreenStateDir({ repoDir, env });
   await mkdir(stateDir, { recursive: true });
@@ -330,7 +355,7 @@ if (process.argv[1] === self) {
       process.exitCode = await runLegacyQaGreenBed({ repoDir, signal: cancellation.signal });
     }
     else if (command === '--kick') console.log(await kickQaGreenCheck({ repoDir }));
-    else if (command === '--show') console.log(JSON.stringify(await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir }) })));
+    else if (command === '--show') console.log(JSON.stringify(await readQaGreen({ repoDir, stateDir: await resolveQaGreenStateDir({ repoDir }) })));
     else { console.error('usage: qa_green.mjs --name <revision> [--replaces <old-revision>] [repoDir] | --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
   } catch (error) {
     console.error(`[qa-green] ${error?.message ?? error}`);

@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
 import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
@@ -579,6 +580,7 @@ test('a mirror without Git objects builds its base from the revision archive, ne
     archives.push(requested);
     await writeSourceRevisionArchive({ repoDir, revision: requested, outputPath: path });
   };
+  withPatchedProcessEnv(t, { HAPPIER_STACK_SOURCE_MIRROR: '1' });
   const treesRoot = fixture.path('mirror-trees');
   const prepare = stack => prepareStackSourceRevisionTree({ repoDir: mirror, treesRoot, treeDir: fixture.path(`mirror-stacks/${stack}/tree`),
     descriptorPath: revision.descriptorPath, requestBaseArchive });

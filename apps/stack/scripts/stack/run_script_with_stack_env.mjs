@@ -980,9 +980,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         if (scriptPath !== 'run.mjs' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
           || startOutcome.readiness !== 'ready') return;
         try {
-          if (ownsSourceReloadRollback) await settleSourceSelectionRollback({ stackBaseDir: baseDir });
+          const repoDir = getRepoDir(rootDir, env);
+          if (ownsSourceReloadRollback) await settleSourceSelectionRollback({ stackBaseDir: baseDir, repoDir });
           const { releaseStackSourceTrees } = await import('../build/source_revision_tree.mjs');
-          await releaseStackSourceTrees({ stackBaseDir: baseDir, readyOwnerPid });
+          await releaseStackSourceTrees({ stackBaseDir: baseDir, repoDir, readyOwnerPid });
         } catch (error) {
           // The replacement already serves. A cleanup error must not undo it.
           console.error(`[reload] ${stackName}: source tree retirement failed: ${redactFailureDiagnostic(error.message, env)}`);

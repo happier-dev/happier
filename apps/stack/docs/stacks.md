@@ -259,19 +259,19 @@ start's own readiness budget (`HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS`,
 sends its first API request, reports NOT_READY at that check (`render` reports
 `status: "timed_out"`).
 
-**Green pointer.** Systemic records full cut proof in a Board B RULING. The post
-contains one exact `green-pointer: <full 40-character SHA>` line outside Markdown
-fences. Scoped rulings omit the marker. The Board writer and the rolling HEAD
-job kick one publisher, which checks that the commit is on current HEAD's
-history and advances `<repository dev stack>/qa-green/green.json` without rewinding.
-Use `node apps/stack/scripts/stack/qa_green.mjs --show` to read it. Missing proof
-or an unavailable Board retains the incumbent and logs the check locally. Invalid
-marked commits and failed wakes reach Board B through its existing writer.
+**Green pointer.** QA reloads and fresh source starts resolve the producer-owned
+`refs/happier/verified/v0.3` at selection time. The rolling cut flow and
+`node apps/stack/scripts/stack/qa_green.mjs --show` read that same ref; they do not
+mirror it into a second writable pointer. An explicit `--rev`, `--overlay`, or
+controller revision descriptor wins. `--rev=HEAD` selects HEAD, and `stack dev`
+continues capturing its source-dev tree.
 
-Plain reloads without an explicit revision or overlay select the pointer for
-managed QA stacks and QA train stacks (`HAPPIER_STACK_QA_TRAIN=1`). The train's
-READY checks remain scoped to cleared stacks. An explicit `--rev=HEAD` selects
-HEAD. The old fake-Claude bed is an explicit diagnostic (`qa_green.mjs
+Until the ref exists, one log line reports the fallback to the previous selection.
+The legacy Board B `green-pointer: <full SHA>` ruling and
+`<repository dev stack>/qa-green/green.json` remain that fallback for managed QA
+and QA train stacks; other fresh starts use the latest built revision, else HEAD.
+The train's READY checks remain scoped to cleared stacks.
+The old fake-Claude bed is an explicit diagnostic (`qa_green.mjs
 --legacy-bed`) whose state is under `qa-green/legacy-bed`.
 
 A committed-revision reload selects dependencies from the revision it builds.
@@ -290,11 +290,11 @@ commit and only that Stack's declared overlay. Repo-dev's existing producer
 prepares the newest HEAD when HEAD or the installed dependencies change. Reloads
 adopt the completed publication on their execution hosts. An absent publication
 is prepared once by that same producer under its existing locks. A plain reload
-uses the green revision for managed QA and QA train stacks when available, then the latest built
-revision.
+uses the verified ref described above, retaining the previous selection only
+while that ref is absent.
 
 ```bash
-hstack stack start exp1 --runtime=source --restart --verify                 # latest built revision
+hstack stack start exp1 --runtime=source --restart --verify                 # verified QA revision
 hstack stack start exp1 --runtime=source --restart --verify --rev=HEAD      # exactly HEAD (built once if needed)
 hstack stack start exp1 --runtime=source --restart --verify --overlay=apps/cli/src/foo.ts,packages/protocol/src/bar
 ```
@@ -303,7 +303,8 @@ A plain `stack start` of a stopped Stack that names `--rev` or `--overlay`, or
 that has never selected source (its first start), selects that source the same
 way, including the controller's revision description for execution hosts; no
 start path captures the shared checkout. A bare plain start of a Stack with a
-recorded selection keeps recovery semantics and reuses the recorded source.
+recorded selection refuses with `source_start_requires_explicit_selection`;
+name a revision and overlay, request a reload, or explicitly recover the retained runtime.
 
 `--rev` takes any commit. `--overlay` (or `hstack stack env set
 HAPPIER_STACK_SOURCE_OVERLAY=<paths>`) takes repository-relative files or
