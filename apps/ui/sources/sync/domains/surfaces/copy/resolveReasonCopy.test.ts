@@ -681,6 +681,24 @@ const HOSTED_WEB_LOCAL_TERMINAL_CODES = [
 ] as const;
 
 describe('resolveReasonCopy — simulator / stream / plugin-runtime kinds (L0-3)', () => {
+  it.each([
+    ['invalid_input', 'pluginRuntime.invalidParameters'],
+    ['invalid_draft', 'pluginRuntime.invalidParameters'],
+    ['action_ambiguous', 'pluginRuntime.actionUnavailable'],
+    ['secret_input_unsupported', 'pluginRuntime.actionUnavailable'],
+    ['connected_account_ambiguous', 'pluginRuntime.actionUnavailable'],
+    ['submission_in_flight', 'pluginRuntime.actionUnavailable'],
+    ['action_not_found', 'pluginRuntime.actionStale'],
+    ['action_retired', 'pluginRuntime.actionStale'],
+    ['host_retired', 'pluginRuntime.actionStale'],
+    ['host_unavailable', 'pluginRuntime.actionUnavailable'],
+    ['action_not_loaded', 'pluginRuntime.actionNotLoaded'],
+  ] as const)('explains the controller-owned Action reason %s', (reasonCode, messageKey) => {
+    const copy = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode });
+    expect(copy.body).toBe(t(messageKey));
+    expect(copy.diagnosticCode).toBe(reasonCode);
+  });
+
   it.each(SUPPORTED_LANGUAGE_CODES)('explains a rejected Action request instead of startup in %s', async language => {
     await preloadTranslations(language);
     setPreferredLanguageFromSettings(language);

@@ -435,6 +435,17 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_collection_contract_conflict: 'pluginRuntime.collectionConflict',
     plugin_resource_admission_unavailable: 'pluginRuntime.resourceAdmissionUnavailable',
     invalid_parameters: 'pluginRuntime.invalidParameters',
+    invalid_input: 'pluginRuntime.invalidParameters',
+    invalid_draft: 'pluginRuntime.invalidParameters',
+    action_ambiguous: 'pluginRuntime.actionUnavailable',
+    secret_input_unsupported: 'pluginRuntime.actionUnavailable',
+    connected_account_ambiguous: 'pluginRuntime.actionUnavailable',
+    submission_in_flight: 'pluginRuntime.actionUnavailable',
+    action_not_found: 'pluginRuntime.actionStale',
+    action_retired: 'pluginRuntime.actionStale',
+    host_retired: 'pluginRuntime.actionStale',
+    host_unavailable: 'pluginRuntime.actionUnavailable',
+    action_not_loaded: 'pluginRuntime.actionNotLoaded',
     plugin_host_access_disclosure_mismatch: 'pluginRuntime.hostAccessMismatch',
     artifact_bytes_rpc_unavailable: 'pluginRuntime.routeUnavailable',
     artifact_bytes_response_invalid: 'pluginRuntime.responseInvalid',
@@ -580,6 +591,9 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.collectionConflict'
     | 'pluginRuntime.resourceAdmissionUnavailable'
     | 'pluginRuntime.invalidParameters'
+    | 'pluginRuntime.actionStale'
+    | 'pluginRuntime.actionUnavailable'
+    | 'pluginRuntime.actionNotLoaded'
     | 'pluginRuntime.hostAccessMismatch'
     | 'pluginRuntime.routeUnavailable'
     | 'pluginRuntime.responseInvalid'

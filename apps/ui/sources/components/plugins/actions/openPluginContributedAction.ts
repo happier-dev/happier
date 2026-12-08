@@ -70,7 +70,7 @@ async function presentPluginContributedActionOpen(
         )) {
             const failure = opened.kind === 'unavailable' && opened.failure
                 ? opened.failure : projectPluginActionFailure({ code: opened.reason });
-            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : undefined, failure);
+            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : opened.reason, failure);
         }
         return opened;
     } catch {

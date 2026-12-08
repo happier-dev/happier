@@ -198,7 +198,14 @@ describe('openPluginContributedAction', () => {
     it.each([
         ['stale', { kind: 'stale' as const, reason: 'action_retired' as const }, 'pluginRuntime.actionStale'],
         ['unavailable', { kind: 'unavailable' as const, reason: 'host_unavailable' as const }, 'pluginRuntime.actionUnavailable'],
-        ['not loaded', { kind: 'unavailable' as const, reason: 'action_not_loaded' as const }, 'pluginRuntime.actionUnavailable'],
+        ['invalid input', { kind: 'unavailable' as const, reason: 'invalid_input' as const }, 'pluginRuntime.invalidParameters'],
+        ['invalid draft', { kind: 'unavailable' as const, reason: 'invalid_draft' as const }, 'pluginRuntime.invalidParameters'],
+        ['ambiguous action', { kind: 'unavailable' as const, reason: 'action_ambiguous' as const }, 'pluginRuntime.actionUnavailable'],
+        ['unsupported secret input', { kind: 'unavailable' as const, reason: 'secret_input_unsupported' as const }, 'pluginRuntime.actionUnavailable'],
+        ['ambiguous connected account', { kind: 'unavailable' as const, reason: 'connected_account_ambiguous' as const }, 'pluginRuntime.actionUnavailable'],
+        ['submission in flight', { kind: 'unavailable' as const, reason: 'submission_in_flight' as const }, 'pluginRuntime.actionUnavailable'],
+        ['not found', { kind: 'unavailable' as const, reason: 'action_not_found' as const }, 'pluginRuntime.actionStale'],
+        ['not loaded', { kind: 'unavailable' as const, reason: 'action_not_loaded' as const }, 'pluginRuntime.actionNotLoaded'],
     ] as const)('returns and surfaces a controller-owned %s outcome instead of silently dropping a picker selection', async (_kind, expected, copyKey) => {
         const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
         const controller = {
