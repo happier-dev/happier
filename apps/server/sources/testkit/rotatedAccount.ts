@@ -1,0 +1,94 @@
+import { randomBytes } from "node:crypto";
+import tweetnacl from "tweetnacl";
+
+import {
+    computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1,
+} from "@happier-dev/protocol/auth/accountRecoveryRotation";
+import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import type { XWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingBoxV1";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+
+export type RotatedE2eeAccountFixture = Readonly<{
+    accountId: string;
+    /** The retired classical content key pair the Account row still carries. */
+    retiredContent: tweetnacl.BoxKeyPair;
+    rotatedRoot: Uint8Array;
+    /** The current Account X-Wing recipient after the rotation. */
+    currentRecipient: XWingDraft11Recipient;
+}>;
+
+const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+
+/**
+ * An E2EE Account that enrolled its PQ binding and then rotated its recovery key,
+ * persisted exactly as the rotation commit stores it. Requires the PQC writer
+ * switch to be on in the calling test.
+ */
+export async function createRotatedE2eeAccount(options: Readonly<{ seed?: number; existingAccountId?: string }> = {}): Promise<RotatedE2eeAccountFixture> {
+    const seed = options.seed ?? 17;
+    const recoverySecret = new Uint8Array(32).fill(seed);
+    const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+    const retiredContent = tweetnacl.box.keyPair();
+    const keys = {
+        publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+        encryptionMode: "e2ee",
+        contentPublicKey: Buffer.from(retiredContent.publicKey),
+        contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+            accountSigningSecretKey: incumbent.secretKey, contentPublicKey: retiredContent.publicKey,
+        })),
+    };
+    const account = options.existingAccountId
+        ? await db.account.update({ where: { id: options.existingAccountId }, data: keys })
+        : await db.account.create({ data: keys });
+    const homeId = await getOrCreateServerIdentityId();
+    const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, account.id, { operation: "prepare_pq_enrollment" }));
+    if (prepared.status !== "ready") throw new Error("Expected Account enrollment preparation");
+    const root = deriveAccountContentRootV2(recoverySecret);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+    const binding = { v: 1 as const, homeId, accountId: account.id, ed25519Pk: prepared.ed25519Pk,
+        predecessorInstallations: prepared.predecessorInstallations,
+        mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encode(recipient.publicKey) };
+    const enrolled = await inTx(async tx => admitAccountPqEnrollmentInTx(tx, account.id, {
+        operation: "enroll_pq", mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+        incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
+        possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
+    }));
+    if (enrolled.status !== "enrolled") throw new Error("Expected the outgoing Account binding");
+
+    const rotatedSecret = new Uint8Array(32).fill((seed + 12) % 256);
+    const rotatedRoot = deriveAccountContentRootV2(rotatedSecret);
+    const rotatedSigningSeed = deriveAccountSigningSeedV2(rotatedSecret);
+    const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(rotatedSigningSeed);
+    const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(rotatedRoot));
+    const history = sealAccountRecoveryHistoryV1({
+        scope: { homeId, accountId: account.id, locator: incumbent.publicKey }, recoverySecret: rotatedSecret,
+        legacyContentKey: retiredContent.secretKey, legacySecretboxKey: recoverySecret,
+        predecessorContentRoots: [root], randomBytes: tweetnacl.randomBytes,
+    });
+    const rotatedBinding = {
+        v: 2 as const, homeId, accountId: account.id, ed25519Pk: binding.ed25519Pk,
+        mlDsa65Pk: encode(rotatedSigningKey), xWingDraft11Pk: encode(currentRecipient.publicKey),
+        previousBindingDigest: computeAccountPqBindingDigestV1(enrolled.enrollment),
+        historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+        expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+    };
+    await db.account.update({ where: { id: account.id }, data: {
+        pqSigningPublicKey: Buffer.from(rotatedSigningKey), xWingContentPublicKey: Buffer.from(currentRecipient.publicKey),
+        pqRecoveryHistoryCapsule: Buffer.from(history), pqRecoveryRotationProofV1: {
+            binding: rotatedBinding, possessionSignature: encode(await signAccountMlDsa65(
+                createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedSigningSeed, randomBytes,
+            )),
+        },
+    } });
+    return { accountId: account.id, retiredContent, rotatedRoot, currentRecipient };
+}

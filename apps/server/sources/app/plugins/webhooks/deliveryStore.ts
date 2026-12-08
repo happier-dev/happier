@@ -1,5 +1,4 @@
 import type { Prisma } from "@prisma/client";
-import type { ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -9,6 +8,8 @@ import { canManagedControllerAcquirePresetForRequesterV1, ExecutionTargetV1Schem
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { accountSealRecipientFingerprint } from "@/app/encryption/sealToAccountRecipient";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { isPrismaErrorCode } from "@/storage/db";
@@ -195,14 +196,13 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
     }, { /* Webhook endpoint and credential authority precedes admission or movement fencing. */ isolationLevel: "Serializable" });
 }
 
-function accountEncryptionMatches(params: Readonly<{
-    expectedMode: "plain" | "e2ee";
-    expectedContentKeyFingerprint: ContentPublicKeyFingerprint | null;
-    actualMode: "plain" | "e2ee";
-    actualContentKeyFingerprint: ContentPublicKeyFingerprint | null;
-}>): boolean {
-    return params.expectedMode === params.actualMode
-        && params.expectedContentKeyFingerprint === params.actualContentKeyFingerprint;
+/** Under the content fence the stored envelope must still target the exact recipient the Account admits. */
+function storedEnvelopeTargetsRecipient(stored: PluginWebhookStoredEnvelopeReadyV1, recipient: AccountSealRecipient): boolean {
+    if (recipient.kind === "unavailable") return false;
+    if (recipient.kind === "plain") return stored.encryption.mode === "plain" && stored.envelope.t === "plain";
+    return stored.encryption.mode === "e2ee"
+        && stored.envelope.t === (recipient.kind === "legacy" ? "encrypted" : "encrypted-other")
+        && stored.encryption.contentKeyFingerprint === accountSealRecipientFingerprint(recipient);
 }
 
 async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
@@ -417,21 +417,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             }
 
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, endpoint.accountId, "content");
-        if (
-            fence.status !== "ready"
-            || !accountEncryptionMatches({
-                expectedMode: params.stored.encryption.mode,
-                expectedContentKeyFingerprint: params.stored.encryption.contentKeyFingerprint,
-                actualMode: fence.status === "ready"
-                    ? fence.account.currentness.encryptionMode
-                    : params.stored.encryption.mode,
-                actualContentKeyFingerprint: fence.status === "ready"
-                    ? fence.account.currentness.contentPublicKeyFingerprint
-                    : params.stored.encryption.contentKeyFingerprint,
-            })
-            || (params.stored.encryption.mode === "plain" && envelope.t !== "plain")
-            || (params.stored.encryption.mode === "e2ee" && envelope.t !== "encrypted")
-        ) {
+        if (fence.status !== "ready"
+            || !storedEnvelopeTargetsRecipient(params.stored, await readAccountSealRecipientInTx(tx, endpoint.accountId))) {
             return { kind: "accountEncryptionChanged" };
         }
 

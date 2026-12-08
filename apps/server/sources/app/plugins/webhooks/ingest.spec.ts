@@ -234,7 +234,7 @@ describe("plugin webhook durable ingress owner", () => {
             dependencies: deps, reserveResolvedEndpoint, onCommittedWake,
         });
         await expect(ingest({ update_id: 2001, message })).resolves.toMatchObject({ kind: "accepted" });
-        for (const boundary of [deps.readAccount, deps.admitDelivery, reserveResolvedEndpoint, onCommittedWake]) {
+        for (const boundary of [deps.readSealRecipient, deps.admitDelivery, reserveResolvedEndpoint, onCommittedWake]) {
             vi.mocked(boundary).mockClear();
         }
 
@@ -252,7 +252,7 @@ describe("plugin webhook durable ingress owner", () => {
             });
         }
         expect(reserveResolvedEndpoint).not.toHaveBeenCalled();
-        expect(deps.readAccount).not.toHaveBeenCalled();
+        expect(deps.readSealRecipient).not.toHaveBeenCalled();
         expect(deps.admitDelivery).not.toHaveBeenCalled();
         expect(onCommittedWake).not.toHaveBeenCalled();
     });
@@ -334,12 +334,7 @@ describe("plugin webhook durable ingress owner", () => {
                 targetMachineInstallationId: "installation-1",
                 targetPluginVersion: "1.0.0",
             })),
-            readAccount: vi.fn(async () => ({
-                publicKey: null,
-                encryptionMode: "plain",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-            })),
+            readSealRecipient: vi.fn(async () => ({ kind: "plain" as const })),
             admitDelivery: vi.fn(async () => ({ kind: "admitted" as const, deliveryId: "delivery-1" })),
         };
     }
@@ -393,7 +388,7 @@ describe("plugin webhook durable ingress owner", () => {
         })).resolves.toEqual({ kind: "rejected", statusCode: 401, code: "unauthorized" });
         expect(deps.parseInstallationId).not.toHaveBeenCalled();
         expect(deps.resolveEndpoint).not.toHaveBeenCalled();
-        expect(deps.readAccount).not.toHaveBeenCalled();
+        expect(deps.readSealRecipient).not.toHaveBeenCalled();
         expect(deps.admitDelivery).not.toHaveBeenCalled();
         expect(reserveResolvedEndpoint).not.toHaveBeenCalled();
     });
@@ -529,14 +524,14 @@ describe("plugin webhook durable ingress owner", () => {
             dependencies: deps,
         })).resolves.toEqual({ kind: "rejected", statusCode: 503, code: "unavailable" });
 
-        expect(deps.readAccount).not.toHaveBeenCalled();
+        expect(deps.readSealRecipient).not.toHaveBeenCalled();
         expect(deps.admitDelivery).not.toHaveBeenCalled();
     });
 
     it("releases authenticated tenant admission when later Account custody fails", async () => {
         const deps = accountEndpointDependencies();
         const release = vi.fn(async () => {});
-        vi.mocked(deps.readAccount).mockResolvedValue(null);
+        vi.mocked(deps.readSealRecipient).mockResolvedValue({ kind: "unavailable", reason: "encryption_inconsistent" });
 
         await expect(ingestPluginWebhookV1({
             opaqueRouteId: "opaque-1",
@@ -604,12 +599,7 @@ describe("plugin webhook durable ingress owner — Sentry verifier", () => {
                 targetMachineInstallationId: "installation-1",
                 targetPluginVersion: "1.0.0",
             })),
-            readAccount: vi.fn(async () => ({
-                publicKey: null,
-                encryptionMode: "plain",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-            })),
+            readSealRecipient: vi.fn(async () => ({ kind: "plain" as const })),
             admitDelivery: vi.fn(async () => ({ kind: "admitted" as const, deliveryId: "delivery-sentry" })),
         };
     }
@@ -675,7 +665,7 @@ describe("plugin webhook durable ingress owner — Sentry verifier", () => {
             await expect(ingestPluginWebhookV1({ opaqueRouteId: "opaque-sentry", ...ingress, dependencies: deps }))
                 .resolves.toEqual({ kind: "rejected", statusCode: 401, code: "unauthorized" });
             expect(deps.resolveEndpoint).not.toHaveBeenCalled();
-            expect(deps.readAccount).not.toHaveBeenCalled();
+            expect(deps.readSealRecipient).not.toHaveBeenCalled();
             expect(deps.admitDelivery).not.toHaveBeenCalled();
         }
     });

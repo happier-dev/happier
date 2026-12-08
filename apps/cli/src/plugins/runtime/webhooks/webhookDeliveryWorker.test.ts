@@ -3,6 +3,9 @@ import tweetnacl from 'tweetnacl';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import {
   AutomationEventAdmitInputV1Schema,
@@ -92,6 +95,45 @@ describe('plugin webhook claimed delivery worker', () => {
     expect(renew).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('opens content the Home sealed to the current PQ Account key after rotation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const secret = new Uint8Array(32).fill(9);
+    const current = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
+    const sealed = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify(content)), purpose: 'webhook-delivery',
+      context: new Uint8Array(0), recipientPublicKey: current.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
+    const execute = vi.fn(async () => ({ kind: 'settled' as const, disposition: 'accepted' as const }));
+    const fail = vi.fn(async () => ({ kind: 'settled' as const, state: 'dead_letter' as const }));
+    await expect(processClaimedPluginWebhookDeliveryV1({
+      claim: {
+        kind: 'delivery',
+        deliveryId: 'delivery-pq',
+        endpoint: {
+          webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+          revision: 3,
+          webhookContribution: { pluginId: 'acme.github', localId: 'github-events' },
+          handlerActionLocalId: 'handle-webhook',
+          sourceInstanceId: 'source-1',
+        },
+        attempt: 1,
+        replay: 0,
+        receivedAtMs: 1,
+        envelope: { t: 'encrypted-other', c: Buffer.from(sealed).toString('base64') },
+        lease: { leaseId: 'lease-pq', revision: 7, firstClaimAtMs: 1, expiresAtMs: 120_000, maxClaimUntilMs: 600_000 },
+        pluginVersion: '1.0.0',
+        target,
+      },
+      credentials: { token: 'token', encryption: { type: 'legacy', secret } },
+      transport: { renew: vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: 120_000 })),
+        complete: vi.fn(async () => ({ kind: 'settled' as const, state: 'succeeded' as const })), fail },
+      execute,
+    })).resolves.toEqual({ kind: 'settled', state: 'succeeded' });
+    expect(execute).toHaveBeenCalledWith('acme.github/handle-webhook', expect.objectContaining({
+      request: expect.objectContaining({ rawBodyBase64: 'e30=' }),
+    }), expect.anything());
+    expect(fail).not.toHaveBeenCalled();
   });
 
   it.each([

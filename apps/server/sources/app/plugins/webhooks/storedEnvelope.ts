@@ -1,16 +1,10 @@
-import { randomBytes as nodeRandomBytes } from "node:crypto";
-
 import { StoredPluginWebhookDeliveryContentV1Schema, serializePluginWebhookDeliveryContentV1, type PluginWebhookDeliveryContentV1, type StoredPluginWebhookDeliveryContentV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
-import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
-import {
-    deriveAccountEncryptionCurrentnessFromRow,
-    type AccountEncryptionCurrentness,
-    type AccountEncryptionInconsistencyReason,
-} from "@/app/encryption/accountContentKeyAdmission";
+import type { AccountEncryptionCurrentness } from "@/app/encryption/accountContentKeyAdmission";
+import type { AccountRecipientEnvelopeUnavailableReason, AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { accountSealRecipientFingerprint, sealContentForAccountRecipient } from "@/app/encryption/sealToAccountRecipient";
 
 export type PluginWebhookStoredEnvelopeReadyV1 = Readonly<{
     ok: true;
@@ -18,7 +12,8 @@ export type PluginWebhookStoredEnvelopeReadyV1 = Readonly<{
     payloadBytes: number;
     encryption: Readonly<{
         mode: "plain" | "e2ee";
-        contentKeyFingerprint: ContentPublicKeyFingerprint | null;
+        /** The exact key the envelope targets (classical, or the current PQ key); the admission fence rechecks it. */
+        contentKeyFingerprint: string | null;
     }>;
 }>;
 
@@ -27,7 +22,7 @@ export type PluginWebhookStoredEnvelopeResultV1 =
     | Readonly<{
         ok: false;
         code: "accountEncryptionInconsistent";
-        reason: AccountEncryptionInconsistencyReason;
+        reason: AccountRecipientEnvelopeUnavailableReason;
     }>;
 
 export type PluginWebhookStoredEnvelopeAccountValidationResultV1 =
@@ -61,54 +56,30 @@ export function validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1(
     if (!parsed.success) {
         return { ok: false, code: "invalid_stored_envelope" };
     }
-    const expectedEnvelopeType =
-        params.currentness.encryptionMode === "plain"
-            ? "plain"
-            : "encrypted";
-    if (parsed.data.t !== expectedEnvelopeType) {
+    // An e2ee delivery admitted before a recovery rotation stays a classical BOX bundle; later ones are PQ-sealed.
+    if ((params.currentness.encryptionMode === "plain") !== (parsed.data.t === "plain")) {
         return { ok: false, code: "account_encryption_mismatch" };
     }
     return { ok: true, envelope: parsed.data };
 }
 
-export function createPluginWebhookStoredEnvelopeV1(params: {
-    account: Readonly<{
-        publicKey: string | null;
-        encryptionMode: string | null;
-        contentPublicKey: Uint8Array | null;
-        contentPublicKeySig: Uint8Array | null;
-    }>;
+/** Seal one delivery to the recipient the Account's write policy admits (`readAccountSealRecipientInTx`). */
+export async function createPluginWebhookStoredEnvelopeV1(params: Readonly<{
+    recipient: AccountSealRecipient;
     content: PluginWebhookDeliveryContentV1;
-    randomBytes?: (length: number) => Uint8Array;
-}): PluginWebhookStoredEnvelopeResultV1 {
-    const currentness = deriveAccountEncryptionCurrentnessFromRow(params.account);
-    if (currentness.status === "inconsistent") {
-        return {
-            ok: false,
-            code: "accountEncryptionInconsistent",
-            reason: currentness.reason,
-        };
+}>): Promise<PluginWebhookStoredEnvelopeResultV1> {
+    const { recipient, content } = params;
+    if (recipient.kind === "unavailable") {
+        return { ok: false, code: "accountEncryptionInconsistent", reason: recipient.reason };
     }
-
-    const content = params.content;
     let envelope: StoredPluginWebhookDeliveryContentV1;
-    if (currentness.currentness.encryptionMode === "plain") {
+    if (recipient.kind === "plain") {
         envelope = { t: "plain", v: content };
     } else {
-        const contentPublicKey = currentness.currentness.contentPublicKey;
-        if (!contentPublicKey) {
-            return {
-                ok: false,
-                code: "accountEncryptionInconsistent",
-                reason: "missing_content_key_binding",
-            };
-        }
-        const sealed = sealBoxBundle({
-            plaintext: serializePluginWebhookDeliveryContentV1(content),
-            recipientPublicKey: contentPublicKey,
-            randomBytes: params.randomBytes ?? ((length) => Uint8Array.from(nodeRandomBytes(length))),
+        const sealed = await sealContentForAccountRecipient({
+            recipient, purpose: "webhook-delivery", plaintext: serializePluginWebhookDeliveryContentV1(content),
         });
-        envelope = { t: "encrypted", c: encodeBase64(sealed, "base64") };
+        envelope = { t: recipient.kind === "legacy" ? "encrypted" : "encrypted-other", c: encodeBase64(sealed, "base64") };
     }
 
     const validated = StoredPluginWebhookDeliveryContentV1Schema.parse(envelope);
@@ -116,9 +87,8 @@ export function createPluginWebhookStoredEnvelopeV1(params: {
         ok: true,
         envelope: validated,
         payloadBytes: Buffer.byteLength(createCanonicalJsonSigningInput(validated), "utf8"),
-        encryption: {
-            mode: currentness.currentness.encryptionMode,
-            contentKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
-        },
+        encryption: recipient.kind === "plain"
+            ? { mode: "plain", contentKeyFingerprint: null }
+            : { mode: "e2ee", contentKeyFingerprint: accountSealRecipientFingerprint(recipient) },
     };
 }

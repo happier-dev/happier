@@ -8,10 +8,12 @@ import {
     encodePlainMachineStoredContent,
     encodeBase64,
     machineStoredContentMatchesAccountMode,
-    sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -221,6 +223,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     };
     let metadata: string;
     let dataEncryptionKey: Uint8Array<ArrayBuffer> | null;
+    let contentPublicKeyFingerprint = currentness.currentness.contentPublicKeyFingerprint;
     if (mode === 'plain') {
         if (input.encryptedMetadata !== undefined || (input.dataEncryptionKey != null
             && !machineStoredContentMatchesAccountMode({ mode: 'plain', metadata: encodePlainMachineStoredContent(initialMetadata), dataEncryptionKey: input.dataEncryptionKey }))) {
@@ -231,8 +234,14 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     } else if (input.encryptedMetadata !== undefined) {
         metadata = input.encryptedMetadata;
         dataEncryptionKey = input.dataEncryptionKey == null ? null : new Uint8Array(input.dataEncryptionKey);
+        // A supplied LEGACY wrap targets the classical key, which a rotation retires.
+        if (dataEncryptionKey && isLegacyEncryptedDataKeyEnvelopeV1(dataEncryptionKey)
+            && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [job.requesterAccountId])) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
     } else {
-        if (input.dataEncryptionKey != null || !currentness.currentness.contentPublicKey) {
+        const recipient = await readAccountSealRecipientInTx(tx, job.requesterAccountId);
+        if (input.dataEncryptionKey != null || (recipient.kind !== 'legacy' && recipient.kind !== 'other')) {
             throw new ManagedMachineError('admission_unavailable');
         }
         const dataKey = randomBytes(32);
@@ -241,7 +250,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
             metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
-            dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: currentness.currentness.contentPublicKey, randomBytes });
+            dataEncryptionKey = await sealDataKeyForAccountRecipient({ recipient, purpose: 'machine', dataKey });
+            contentPublicKeyFingerprint = accountSealRecipientFingerprint(recipient);
         } finally {
             dataKey.fill(0);
         }
@@ -260,7 +270,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             installationPublicKey: new Uint8Array(input.installationPublicKey),
             metadata,
             dataEncryptionKey,
-            contentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
+            contentPublicKeyFingerprint,
         },
     });
     const updated = await tx.managedMachine.updateMany({

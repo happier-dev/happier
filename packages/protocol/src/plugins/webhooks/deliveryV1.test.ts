@@ -4,6 +4,7 @@ import {
   PLUGIN_WEBHOOK_MAX_CONTENT_JSON_BYTES_V1,
   PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1,
   PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1,
+  PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1,
   PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1,
   PluginWebhookActionInputV1Schema,
   PluginWebhookActionResultV1Schema,
@@ -15,6 +16,7 @@ import {
   serializeStoredPluginWebhookDeliveryContentV1,
 } from './deliveryV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { XWING_DRAFT11_CIPHERTEXT_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 
 const validContent = {
   v: 1,
@@ -186,6 +188,20 @@ describe('PluginWebhookDeliveryContentV1Schema', () => {
       serializeStoredPluginWebhookDeliveryContentV1(maximumEncryptedEnvelopeWithoutCiphertext).byteLength
       + (4 * Math.ceil(PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1 / 3)),
     ).toBeLessThanOrEqual(PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1);
+    expect(
+      serializeStoredPluginWebhookDeliveryContentV1({ c: '', t: 'encrypted-other' }).byteLength
+      + (4 * Math.ceil(PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1 / 3)),
+    ).toBeLessThanOrEqual(PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1);
+    // The X-Wing box adds a tag, the KEM ciphertext and the secretbox tag to the largest content JSON.
+    expect(PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1).toBe(PLUGIN_WEBHOOK_MAX_CONTENT_JSON_BYTES_V1 + 1 + XWING_DRAFT11_CIPHERTEXT_BYTES + 16);
+  });
+
+  it('bounds the PQ-sealed variant at its own envelope size', () => {
+    const atBound = Buffer.alloc(PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1).toString('base64');
+    const overBound = Buffer.alloc(PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1 + 1).toString('base64');
+    expect(StoredPluginWebhookDeliveryContentV1Schema.safeParse({ t: 'encrypted-other', c: atBound }).success).toBe(true);
+    expect(StoredPluginWebhookDeliveryContentV1Schema.safeParse({ t: 'encrypted-other', c: overBound }).success).toBe(false);
+    expect(StoredPluginWebhookDeliveryContentV1Schema.safeParse({ t: 'encrypted', c: atBound }).success).toBe(false);
   });
 });
 

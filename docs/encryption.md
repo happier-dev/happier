@@ -5776,6 +5776,22 @@ Task, Collection and Discussion mode conversion validate the complete recipient
 set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
+Content the Home seals itself follows one owner read,
+`readAccountSealRecipientInTx`: plain, LEGACY to the classical binding before
+the Account write switch (refused if a recovery rotation proof exists without
+the switch), or OTHER to the current signed X-Wing binding once
+`accountScopedWriteV2At` is set. Account notices wrap their key with purpose
+`account-notice`; only a stored `account_notice.v1` kind may carry an
+OTHER owner key, and the Inbox opens it with that purpose. Plugin webhook
+deliveries store `{ t: 'encrypted-other', c }`, an X-Wing box with purpose
+`webhook-delivery` bounded at 36,701,297 bytes; `{ t: 'encrypted' }` stays the
+BOX bundle to the classical key. Admission re-reads the recipient under the
+Account content fence and refuses an envelope whose kind or key fingerprint no
+longer matches. Hosted Machine keys are server-sealed to the same recipient, and
+a supplied LEGACY wrap is refused for a rotated requester. The notice recipient
+is read before the Artifact write: a rotation in between leaves a notice the
+retained history reader can still open.
+
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,
 attach or replace an installation key, or retire a different Machine through

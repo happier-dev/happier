@@ -15,7 +15,11 @@ const mocks = vi.hoisted(() => {
         create: vi.fn(),
         updateMany: vi.fn(),
     };
-    const account = { update: vi.fn(async () => ({ seq: 123 })) };
+    // The persisted Account row the admission fence re-reads to confirm the stored envelope's recipient.
+    const account = { update: vi.fn(async () => ({ seq: 123 })), findUnique: vi.fn(async () => ({
+        publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null,
+        accountScopedWriteV2At: null, pqRecoveryRotationProofV1: null,
+    })) };
     const accountChange = { upsert: vi.fn(async () => ({})) };
     const tx = {
         account, accountChange,
@@ -83,14 +87,9 @@ const content: PluginWebhookDeliveryContentV1 = {
     },
 };
 
-function plainStoredEnvelope() {
-    const stored = createPluginWebhookStoredEnvelopeV1({
-        account: {
-            publicKey: null,
-            encryptionMode: "plain",
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        },
+async function plainStoredEnvelope() {
+    const stored = await createPluginWebhookStoredEnvelopeV1({
+        recipient: { kind: "plain" },
         content,
     });
     if (!stored.ok) throw new Error("Expected a plain stored webhook envelope");
@@ -135,7 +134,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
 
     it("uses the authenticated server origin and freezes only the server-scoped materialization tuple", async () => {
         const wake = vi.fn();
-        const stored = plainStoredEnvelope();
+        const stored = await plainStoredEnvelope();
         const encodedEnvelope = new TextDecoder().decode(serializeStoredPluginWebhookDeliveryContentV1(stored.envelope));
         const parse = vi.spyOn(JSON, "parse");
         let envelopeParseCount: number;
@@ -201,7 +200,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "a".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-10T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
 
@@ -246,7 +245,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "b".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-2" });
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).not.toHaveBeenCalled();
@@ -271,7 +270,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "a".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             deadlineAtMs: Date.now() + 2_000,
         }).then(value => ({ value }), error => ({ error }));
         try {
@@ -296,7 +295,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "a".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-10T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "duplicate", deliveryId: "delivery-existing" });
 
@@ -344,7 +343,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "c".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).not.toHaveBeenCalled();
@@ -359,7 +358,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-2",
             deliveryIdentityDigest: "d".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
         expect(mocks.tx.pluginWebhookEndpoint.updateMany).toHaveBeenCalledWith({
@@ -400,7 +399,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             verifierKind: "github_hmac_sha256_v1",
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "e".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: await plainStoredEnvelope(),
             now: new Date("2026-08-11T00:00:00.000Z"),
         })).resolves.toEqual({ kind: "endpointUnavailable" });
         expect(mocks.delivery.create).not.toHaveBeenCalled();

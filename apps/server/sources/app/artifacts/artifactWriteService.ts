@@ -1106,6 +1106,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         header: params.header,
         body: params.body,
         dataEncryptionKey: params.dataEncryptionKey,
+        kind: params.kind,
     })
     ) {
         return { ok: false, error: "invalid-params" };

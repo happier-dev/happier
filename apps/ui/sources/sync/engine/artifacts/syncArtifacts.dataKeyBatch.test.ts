@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { encodeBase64 } from '@/encryption/base64';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 import { decryptArtifactListItems, fetchAndApplyArtifactsList, type ArtifactDataKeyCache } from './syncArtifacts';
 
@@ -20,7 +23,8 @@ vi.mock('@/log', () => ({
 function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Array>) {
     const decryptEncryptionKeys = vi.fn(async (values: readonly string[]) =>
         values.map((value) => dataKeyByEnvelope.get(value) ?? null));
-    const decryptEncryptionKey = vi.fn(async (value: string) => dataKeyByEnvelope.get(value) ?? null);
+    const decryptEncryptionKey = vi.fn(async (value: string, _scope?: Readonly<{ dataKeyPurpose?: string; workClass?: string }>) =>
+        dataKeyByEnvelope.get(value) ?? null);
     return {
         encryption: { decryptEncryptionKeys, decryptEncryptionKey } as never,
         decryptEncryptionKeys, decryptEncryptionKey,
@@ -75,6 +79,20 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         expect(opened[1]?.body).toBeUndefined();
         expect(opened[2]?.isDecrypted).toBe(false);
         expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens a Home-sealed Account notice key with the notice purpose', async () => {
+        // After rotation the Home wraps notice keys OTHER to the current PQ key; only a purpose-bound open reads them.
+        const otherBytes = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes);
+        otherBytes[0] = ENCRYPTED_DATA_KEY_OTHER_TAG;
+        const otherEnvelope = encodeBase64(otherBytes);
+        const key = new Uint8Array(32).fill(5);
+        const notice = { ...await buildArtifact('n', otherEnvelope, key), kindHint: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 };
+        const { encryption, decryptEncryptionKey } = createEncryptionHarness(new Map());
+        decryptEncryptionKey.mockImplementation(async (value, scope) =>
+            value === otherEnvelope && scope?.dataKeyPurpose === 'account-notice' && scope.workClass === 'interactive' ? key : null);
+        const opened = await decryptArtifactListItems({ artifacts: [notice], encryption, artifactDataKeys: new Map() });
+        expect(opened[0]).toMatchObject({ isDecrypted: true, title: 'title-n' });
     });
 
     it('opens an unchanged list header once across refreshes and reopens a revised one', async () => {

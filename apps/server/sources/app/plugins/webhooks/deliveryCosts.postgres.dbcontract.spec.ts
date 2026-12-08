@@ -56,9 +56,9 @@ function readsFrom(table: string): string[] {
     return statements.filter(sql => new RegExp(`^\\s*SELECT\\b[\\s\\S]*\\bFROM\\s+"(?:public"\\.)?"?${table}"`, "i").test(sql));
 }
 
-function createStoredDeliveryFixture(receivedAt: Date) {
-    const stored = createPluginWebhookStoredEnvelopeV1({
-        account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+async function createStoredDeliveryFixture(receivedAt: Date) {
+    const stored = await createPluginWebhookStoredEnvelopeV1({
+        recipient: { kind: "plain" },
         content: {
             v: 1, receivedAtMs: receivedAt.getTime(), contentType: "application/json", headers: [],
             rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "webhook-cost-fixture" },
@@ -380,8 +380,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
 
     it("admits through one quota census and still enforces the endpoint byte limit", async () => {
         const endpoint = await createEndpoint();
-        const stored = createPluginWebhookStoredEnvelopeV1({
-            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+        const stored = await createPluginWebhookStoredEnvelopeV1({
+            recipient: { kind: "plain" },
             content: {
                 v: 1, receivedAtMs: NOW.getTime(), contentType: "application/json", headers: [],
                 rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "delivery-cost-fixture" },
@@ -491,8 +491,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         const endpoint = await createEndpoint();
         const verifier = "github_hmac_sha256_v1";
         await db.pluginWebhookRoute.update({ where: { id: endpoint.routeId }, data: { verifierKind: verifier } });
-        const stored = createPluginWebhookStoredEnvelopeV1({
-            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+        const stored = await createPluginWebhookStoredEnvelopeV1({
+            recipient: { kind: "plain" },
             content: {
                 v: 1, receivedAtMs: NOW.getTime(), contentType: null,
                 headers: [{ name: "x-github-event", value: "issues" }], rawBodyBytes: 0, rawBodyBase64: "",
@@ -587,7 +587,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         const endpoint = await createEndpoint();
         const earlier = new Date(NOW.getTime() - 1_000);
         const later = new Date(NOW.getTime() + 60_000);
-        const stored = createStoredDeliveryFixture(earlier);
+        const stored = await createStoredDeliveryFixture(earlier);
         const readWithDueRows = async (rowsPerTransition: number, lease: "unstarted" | "retrying" | "exhausted" = "unstarted") => {
             await db.pluginWebhookDelivery.createMany({ data: Array.from({ length: 2 * rowsPerTransition }, (_, index) => {
                 const claimed = index < rowsPerTransition;
@@ -657,7 +657,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
     it("deletes the ordered retention batch in one set while publishing each affected plugin", async () => {
         const earlier = new Date(NOW.getTime() - 1_000);
         const later = new Date(NOW.getTime() + 1_000);
-        const stored = createStoredDeliveryFixture(earlier);
+        const stored = await createStoredDeliveryFixture(earlier);
         const runForPlugins = async (pluginIds: string[]) => {
             const endpoints = await Promise.all(pluginIds.map(pluginId => createEndpoint(INSTALLATION_ID, pluginId)));
             const rows = endpoints.map((endpoint, index) => ({

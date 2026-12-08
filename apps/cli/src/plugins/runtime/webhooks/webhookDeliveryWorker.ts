@@ -3,9 +3,13 @@ import { PluginWebhookActionInputV1Schema, PluginWebhookActionResultV1Schema, Pl
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1, PluginWebhookAutomationAdmissionUnresolvedV1, PluginWebhookClaimResultV1, PluginWebhookSettleResultV1 } from '@happier-dev/protocol';
 
+import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 import {
   readCurrentPluginWebhookAutomationAdmissionUnresolvedV1,
@@ -67,22 +71,43 @@ export type PluginWebhookDeliveryWorkerTransportV1 = Readonly<{
   }>): Promise<PluginWebhookSettleResultV1>;
 }>;
 
-function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredentials) {
-  if (claim.envelope.t === 'plain') {
-    const parsed = StoredDeliveryContentV1Schema.safeParse(claim.envelope.v);
-    return parsed.success ? parsed.data : null;
+async function openSealedContentV1(envelope: Exclude<DeliveryClaimV1['envelope'], { t: 'plain' }>, credentials: StoredCredentials) {
+  const bytes = decodeBase64(envelope.c, 'base64');
+  if (envelope.t === 'encrypted-other') {
+    // Sealed after the Account switched: an X-Wing box to the current content root's PQ key.
+    const { encryption } = credentials;
+    if (!encryption) return null;
+    let seed: Uint8Array;
+    try {
+      seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
+    } catch (error) {
+      if (error instanceof PairingContentRelinkRequiredError) return null;
+      throw error;
+    }
+    try {
+      const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      const recipient = await createXWingDraft11Recipient(seed);
+      try {
+        return openXWingBoxV1({ envelope: bytes, recipient, purpose: 'webhook-delivery', context: new Uint8Array(0),
+          kem: await loadXWingDraft11() });
+      } finally { recipient.secretKey.fill(0); }
+    } finally { seed.fill(0); }
   }
   const material = resolveCliAccountScopedPredecessorMaterial(credentials);
   if (!material) return null;
   // Released delivery content was sealed to the Account content public key.
   const key = resolveAccountContentSecretKey(material);
-  let plaintext: Uint8Array | null;
   try {
-    plaintext = openBoxBundle({
-      bundle: decodeBase64(claim.envelope.c, 'base64'),
-      recipientSecretKeyOrSeed: key,
-    });
+    return openBoxBundle({ bundle: bytes, recipientSecretKeyOrSeed: key });
   } finally { key.fill(0); }
+}
+
+async function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredentials) {
+  if (claim.envelope.t === 'plain') {
+    const parsed = StoredDeliveryContentV1Schema.safeParse(claim.envelope.v);
+    return parsed.success ? parsed.data : null;
+  }
+  const plaintext = await openSealedContentV1(claim.envelope, credentials);
   if (!plaintext) return null;
   try {
     return StoredDeliveryContentV1Schema.parse(JSON.parse(
@@ -93,8 +118,8 @@ function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredentials) {
   }
 }
 
-function buildActionInputV1(claim: DeliveryClaimV1, credentials: StoredCredentials): PluginWebhookActionInputV1 | null {
-  const content = openContentV1(claim, credentials);
+async function buildActionInputV1(claim: DeliveryClaimV1, credentials: StoredCredentials): Promise<PluginWebhookActionInputV1 | null> {
+  const content = await openContentV1(claim, credentials);
   if (!content) return null;
   return PluginWebhookActionInputV1Schema.parse({
     v: 1,
@@ -147,7 +172,7 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
   // lease transition below addresses that same target.
   const target = params.claim.target;
   if (params.signal?.aborted) return daemonStopped();
-  const input = buildActionInputV1(params.claim, params.credentials);
+  const input = await buildActionInputV1(params.claim, params.credentials);
   if (!input) {
     if (params.signal?.aborted) return daemonStopped();
     return await params.transport.fail({

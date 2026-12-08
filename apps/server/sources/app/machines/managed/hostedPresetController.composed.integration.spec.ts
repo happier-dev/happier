@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, openEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { decryptWithDataKey } from '../../../../../cli/src/api/encryption';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -178,6 +181,43 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const opened = openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!, recipientSecretKeyOrSeed: content.secretKey });
         expect(opened).not.toBeNull();
         expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox', platform: 'linux' });
+    });
+
+    it('seals the hosted Machine key to the current Account key after rotation and refuses a supplied retired-key wrap', async () => {
+        pqc.enabled = true;
+        try {
+            const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const presetId = randomUUID();
+            await createRealLaunchablePreset(plainAccount.id, presetId);
+            const rotated = await createRotatedE2eeAccount({ seed: 47, existingAccountId: plainAccount.id });
+            const signing = tweetnacl.sign.keyPair();
+            const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, presetId, requesterAccountId: rotated.accountId, requestId: randomUUID(),
+            }));
+            const { machine: managed } = await admitHostedPresetSandbox({ job });
+            const enroll = (extra: { encryptedMetadata?: string; dataEncryptionKey?: Uint8Array | null } = {}) =>
+                inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+                    job, managedId: managed.id, installationPublicKey: signing.publicKey,
+                    nativeResource: { vmId: 'rotated' }, ...extra,
+                }));
+            const retiredWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: randomBytes(32),
+                recipientPublicKey: rotated.retiredContent.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)) });
+            await expect(enroll({ encryptedMetadata: Buffer.from('opaque').toString('base64'), dataEncryptionKey: retiredWrap }))
+                .rejects.toMatchObject({ code: 'admission_unavailable' });
+            expect(await db.machine.count({ where: { accountId: rotated.accountId } })).toBe(0);
+
+            const { enrolledMachineId } = await enroll();
+            const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
+            const envelope = new Uint8Array(stored.dataEncryptionKey!);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: rotated.retiredContent.secretKey })).toBeNull();
+            const opened = openEncryptedDataKeyEnvelopeV1({ envelope, recipient: rotated.currentRecipient, purpose: 'machine',
+                kem: await loadXWingDraft11() });
+            expect(opened).toHaveLength(32);
+            expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox' });
+            expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(rotated.currentRecipient.publicKey));
+        } finally {
+            pqc.enabled = false;
+        }
     });
 
     it('acquires, enrolls, and binds a fresh sandbox with zero pre-existing user Machines or daemons online', async () => {

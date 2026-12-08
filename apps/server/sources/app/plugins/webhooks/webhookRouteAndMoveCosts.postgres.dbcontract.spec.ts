@@ -139,8 +139,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             data: { accountEndpointId: endpointId },
         });
 
-        const stored = createPluginWebhookStoredEnvelopeV1({
-            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+        const stored = await createPluginWebhookStoredEnvelopeV1({
+            recipient: { kind: "plain" },
             content: {
                 v: 1, receivedAtMs: NOW.getTime(), contentType: "application/json", headers: [],
                 rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "move-cost" },

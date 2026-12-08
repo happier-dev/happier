@@ -18,6 +18,8 @@ export const PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 = 26_214_400;
 export const PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1 = 34_952_536;
 export const PLUGIN_WEBHOOK_MAX_CONTENT_JSON_BYTES_V1 = 36_700_160;
 export const PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1 = 36_700_232;
+/** An X-Wing box (`xWingBoxV1`): tag + 1120-byte KEM ciphertext + secretbox overhead over the bounded content JSON. */
+export const PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1 = 36_701_297;
 export const PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1 = 51_380_224;
 
 const ASCII_TOKEN_128_SCHEMA = z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u));
@@ -118,19 +120,26 @@ export const PluginWebhookDeliveryContentV1Schema = lazyZodSchema(() => z.readon
   if (headerIssue) context.addIssue({ code: 'custom', path: ['verified', 'eventType'], message: headerIssue });
 }))));
 
-const PluginWebhookEncryptedContentV1Schema = lazyZodSchema(() => z.strictObject({
-  t: z.literal('encrypted'),
-  c: z.string().check(z.maxLength(48_933_644)),
-}).check(z.superRefine((value, context) => {
-  const decodedLength = readCanonicalPaddedBase64DecodedLength(value.c);
-  if (!isCanonicalPaddedBase64(value.c) || decodedLength === null || decodedLength > PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1) {
-    context.addIssue({ code: 'custom', path: ['c'], message: 'Encrypted content must be a bounded canonical padded base64 bundle' });
-  }
-})));
+function encryptedContentSchema<T extends 'encrypted' | 'encrypted-other'>(t: T, maxBytes: number) {
+  return z.strictObject({
+    t: z.literal(t),
+    c: z.string().check(z.maxLength(4 * Math.ceil(maxBytes / 3))),
+  }).check(z.superRefine((value, context) => {
+    const decodedLength = readCanonicalPaddedBase64DecodedLength(value.c);
+    if (!isCanonicalPaddedBase64(value.c) || decodedLength === null || decodedLength > maxBytes) {
+      context.addIssue({ code: 'custom', path: ['c'], message: 'Encrypted content must be a bounded canonical padded base64 bundle' });
+    }
+  }));
+}
+
+/** `encrypted` is a BOX bundle to the classical Account key; `encrypted-other` an X-Wing box to the current PQ Account key. */
+const PluginWebhookEncryptedContentV1Schema = lazyZodSchema(() => encryptedContentSchema('encrypted', PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1));
+const PluginWebhookOtherSealedContentV1Schema = lazyZodSchema(() => encryptedContentSchema('encrypted-other', PLUGIN_WEBHOOK_MAX_OTHER_SEALED_BYTES_V1));
 
 export const StoredPluginWebhookDeliveryContentV1Schema = lazyZodSchema(() => z.readonly(z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: PluginWebhookDeliveryContentV1Schema }),
   PluginWebhookEncryptedContentV1Schema,
+  PluginWebhookOtherSealedContentV1Schema,
 ])));
 
 const QualifiedWebhookContributionRefV1Schema = lazyZodSchema(() => z.strictObject({

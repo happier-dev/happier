@@ -43,6 +43,8 @@ import {
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
 import {
     artifactAccessProjection, artifactStorageIdentity, decodePlainArtifactBody, decodePlainArtifactHeader,
@@ -164,7 +166,7 @@ export type ArtifactDataKeyCache = Map<string, ArtifactDataKeyCacheEntry>;
  * than an envelope and never reach the batch.
  */
 async function resolveArtifactDataKeys(params: {
-    artifacts: readonly Pick<Artifact, 'id' | 'dataEncryptionKey' | 'provenanceDataEncryptionKey'>[];
+    artifacts: readonly Pick<Artifact, 'id' | 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'kindHint'>[];
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     provenanceKeys?: Map<string, Uint8Array | null>;
@@ -174,6 +176,8 @@ async function resolveArtifactDataKeys(params: {
     const resolved = new Map<string, Uint8Array | null>();
     const pendingEnvelopes: string[] = [];
     const publishKeys: Array<(key: Uint8Array | null) => void> = [];
+    // The Home wraps a switched Account's notices OTHER to its current PQ key; that open is purpose-bound.
+    const pendingNotices: Array<Readonly<{ envelope: string; publish: (key: Uint8Array | null) => void }>> = [];
 
     for (const artifact of artifacts) {
         const { id, dataEncryptionKey: envelope, provenanceDataEncryptionKey: provenanceEnvelope } = artifact;
@@ -187,12 +191,18 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey) {
             resolved.set(id, cached.dataKey);
         } else {
-            pendingEnvelopes.push(envelope);
-            publishKeys.push(dataKey => {
+            const publish = (dataKey: Uint8Array | null) => {
                 if (dataKey) artifactDataKeys.set(id, { envelope, dataKey });
                 else artifactDataKeys.delete(id);
                 resolved.set(id, dataKey);
-            });
+            };
+            if (artifact.kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1
+                && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                pendingNotices.push({ envelope, publish });
+            } else {
+                pendingEnvelopes.push(envelope);
+                publishKeys.push(publish);
+            }
         }
         if (!provenanceKeys || !provenanceEnvelope) continue;
         if (sameContentKey && cached.provenanceEnvelope === provenanceEnvelope && cached.provenanceDataKey) {
@@ -216,6 +226,10 @@ async function resolveArtifactDataKeys(params: {
             ? await encryption.decryptEncryptionKeys(pendingEnvelopes, { workClass: params.workClass })
             : [];
         publishKeys.forEach((publish, index) => publish(decryptedKeys[index] ?? null));
+    }
+    for (const notice of pendingNotices) {
+        notice.publish(encryption ? await encryption.decryptEncryptionKey(notice.envelope, {
+            dataKeyPurpose: 'account-notice', workClass: 'interactive' }) : null);
     }
     return resolved;
 }

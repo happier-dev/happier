@@ -2,7 +2,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { randomUUID } from 'node:crypto';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
-import { db } from "@/storage/db";
+import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { inReadSnapshot } from "@/storage/inTx";
 
 import { recordPluginWebhookHeartbeatReceiptV1 } from "./heartbeat";
 import { readPluginWebhookVerificationCredentialsV1 } from "./credentialStore";
@@ -30,12 +31,6 @@ import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
 const CONTENT_TYPE_PATTERN_V1 = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u;
 
-type AccountEnvelopeRowV1 = Readonly<{
-    publicKey: string | null;
-    encryptionMode: string | null;
-    contentPublicKey: Uint8Array | null;
-    contentPublicKeySig: Uint8Array | null;
-}>;
 
 type AdmissionResultV1 = Awaited<ReturnType<typeof admitPluginWebhookDeliveryV1>>;
 
@@ -51,7 +46,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         routingKind: "accountEndpoint" | "providerInstallation";
         providerInstallationId?: string;
     }>) => Promise<ActivePluginWebhookEndpointV1 | null>;
-    readAccount: (accountId: string) => Promise<AccountEnvelopeRowV1 | null>;
+    readSealRecipient: (accountId: string) => Promise<AccountSealRecipient>;
     admitDelivery: (params: Readonly<{
         endpointId: string;
         expectedEndpointRevision: number;
@@ -75,16 +70,8 @@ const DEFAULT_DEPENDENCIES: PluginWebhookIngestDependenciesV1 = {
         return parsed.ok ? parsed : null;
     },
     resolveEndpoint: resolveActivePluginWebhookEndpointV1,
-    async readAccount(accountId) {
-        return await db.account.findUnique({
-            where: { id: accountId },
-            select: {
-                publicKey: true,
-                encryptionMode: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        });
+    async readSealRecipient(accountId) {
+        return await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId));
     },
     admitDelivery: admitPluginWebhookDeliveryV1,
 };
@@ -294,10 +281,10 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     try {
         const afterReservation = unavailableIfAborted();
         if (afterReservation) return afterReservation;
-        const account = await dependencies.readAccount(endpoint.accountId);
+        const recipient = await dependencies.readSealRecipient(endpoint.accountId);
         const afterAccount = unavailableIfAborted();
         if (afterAccount) return afterAccount;
-        if (!account) return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        if (recipient.kind === "unavailable") return { kind: "rejected", statusCode: 503, code: "unavailable" };
         const eventHeader = signed?.eventHeader ? PluginWebhookSelectedHeaderV1Schema.safeParse({
             name: signed.eventHeader, value: readSingleHeader(params.headers, signed.eventHeader),
         }) : null;
@@ -317,7 +304,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(credentialVersionId ? { credentialVersionId } : {}),
             },
         });
-        const stored = createPluginWebhookStoredEnvelopeV1({ account, content });
+        const stored = await createPluginWebhookStoredEnvelopeV1({ recipient, content });
         if (!stored.ok) return { kind: "rejected", statusCode: 503, code: "unavailable" };
 
         // The verifier authenticates the body; this header correlates that verified

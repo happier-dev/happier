@@ -3,7 +3,9 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTI
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
@@ -91,6 +93,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
+    /** The public stored kind; only a Home-written Account notice may carry an OTHER owner key. */
+    kind?: string | null;
 }>): boolean {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
     if (!artifactDataKeyMatchesAccountMode(params)) return false;
@@ -101,7 +105,11 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     }
     if (pqcWriterActivationEnabled) {
         const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
-        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG) return false;
+        // The Home has no content root, so the notices it writes to a switched Account
+        // are wrapped OTHER to that Account's current PQ key (`writeAccountNotice`).
+        const homeSealedNotice = ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
+            && decodeArtifactKindV1(params.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1;
+        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice) return false;
     }
     return !isPlainStoredContent(params.header) && !isPlainStoredContent(params.body);
 }

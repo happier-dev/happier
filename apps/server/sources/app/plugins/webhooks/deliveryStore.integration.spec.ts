@@ -49,7 +49,8 @@ import { db, getActivePrismaRuntime } from "@/storage/db";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
@@ -85,19 +86,15 @@ const CONTENT: PluginWebhookDeliveryContentV1 = {
     },
 };
 
-function plainStoredEnvelope() {
-    const stored = createPluginWebhookStoredEnvelopeV1({
-        account: {
-            publicKey: null,
-            encryptionMode: "plain",
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        },
+async function plainStoredEnvelope() {
+    const stored = await createPluginWebhookStoredEnvelopeV1({
+        recipient: { kind: "plain" },
         content: CONTENT,
     });
     if (!stored.ok) throw new Error("Expected a plain stored webhook envelope");
     return stored;
 }
+const PLAIN_STORED = await plainStoredEnvelope();
 const RELEASE_FACTS = normalizePluginReleaseFactsV1({
     ref: { pluginId: "acme.github", version: "1.0.0" },
     archiveDigestSha256: `sha256:${"a".repeat(64)}`,
@@ -1051,7 +1048,7 @@ describe("plugin webhook durable delivery admission", () => {
             verifierKind: "github_hmac_sha256_v1" as const,
             credentialVersionId: "credential-1",
             deliveryIdentityDigest: "a".repeat(64),
-            stored: plainStoredEnvelope(),
+            stored: PLAIN_STORED,
             now: NOW,
         };
     }
@@ -1288,15 +1285,7 @@ describe("plugin webhook durable delivery admission", () => {
                 targetMachineInstallationId: "installation-1",
                 targetPluginVersion: "1.0.0",
             })),
-            readAccount: async (accountId) => await db.account.findUnique({
-                where: { id: accountId },
-                select: {
-                    publicKey: true,
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                },
-            }),
+            readSealRecipient: async (accountId) => await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId)),
             admitDelivery: admitPluginWebhookDeliveryV1,
         };
 

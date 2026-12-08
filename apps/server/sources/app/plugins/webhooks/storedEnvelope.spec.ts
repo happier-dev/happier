@@ -6,6 +6,11 @@ import {
 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
+import { openXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
+
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 
@@ -42,17 +47,15 @@ function e2eeAccount() {
     };
 }
 
+function legacyRecipient(account: ReturnType<typeof e2eeAccount>) {
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account.row);
+    if (readiness.status !== "available") throw new Error("Expected a ready classical binding");
+    return { kind: "legacy", binding: readiness.binding } as const;
+}
+
 describe("createPluginWebhookStoredEnvelopeV1", () => {
-    it("stores explicit plain content for a plain Account", () => {
-        const result = createPluginWebhookStoredEnvelopeV1({
-            account: {
-                publicKey: null,
-                encryptionMode: "plain",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-            },
-            content,
-        });
+    it("stores explicit plain content for a plain Account", async () => {
+        const result = await createPluginWebhookStoredEnvelopeV1({ recipient: { kind: "plain" }, content });
         expect(result).toMatchObject({
             ok: true,
             encryption: { mode: "plain", contentKeyFingerprint: null },
@@ -63,9 +66,9 @@ describe("createPluginWebhookStoredEnvelopeV1", () => {
         expect(result.payloadBytes).toBe(serializeStoredPluginWebhookDeliveryContentV1(envelope).byteLength);
     });
 
-    it("seals canonical content to the verified Account content key in E2EE mode", () => {
+    it("seals canonical content to the verified classical Account content key before the write switch", async () => {
         const account = e2eeAccount();
-        const result = createPluginWebhookStoredEnvelopeV1({ account: account.row, content });
+        const result = await createPluginWebhookStoredEnvelopeV1({ recipient: legacyRecipient(account), content });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
         const { envelope } = result;
@@ -84,16 +87,21 @@ describe("createPluginWebhookStoredEnvelopeV1", () => {
         expect(JSON.parse(new TextDecoder().decode(opened!))).toEqual(content);
     });
 
-    it("fails closed when E2EE key material is absent or invalid", () => {
-        const result = createPluginWebhookStoredEnvelopeV1({
-            account: {
-                publicKey: null,
-                encryptionMode: "e2ee",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-            },
-            content,
-        });
-        expect(result).toEqual({ ok: false, code: "accountEncryptionInconsistent", reason: "missing_or_invalid_signing_key" });
+    it("seals to the current PQ Account key once the Account writes current formats", async () => {
+        const kem = await loadXWingDraft11();
+        const current = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+        const recipient = { kind: "other", recipient: { recipientAccountId: "acct", publicKey: current.publicKey, bindingFingerprint: "b" } } as const;
+        const result = await createPluginWebhookStoredEnvelopeV1({ recipient, content });
+        if (!result.ok || result.envelope.t !== "encrypted-other") throw new Error("Expected a PQ-sealed envelope");
+        expect(result.encryption.contentKeyFingerprint).toBe(computeContentPublicKeyFingerprint(current.publicKey));
+        const opened = openXWingBoxV1({ envelope: decodeBase64(result.envelope.c, "base64"), recipient: current,
+            purpose: "webhook-delivery", context: new Uint8Array(0), kem });
+        expect(JSON.parse(new TextDecoder().decode(opened!))).toEqual(content);
+    });
+
+    it("fails closed when the Account has no admitted recipient", async () => {
+        const result = await createPluginWebhookStoredEnvelopeV1({
+            recipient: { kind: "unavailable", reason: "encryption_setup_required" }, content });
+        expect(result).toEqual({ ok: false, code: "accountEncryptionInconsistent", reason: "encryption_setup_required" });
     });
 });

@@ -1,11 +1,13 @@
 import {
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
+    readCurrentAccountPqBindingInTx,
     type AccountEncryptionCurrentnessResult,
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -116,6 +118,53 @@ export function deriveAccountRecipientEnvelopeReadinessFromRow(
         : { status: "unavailable", reason: "encryption_inconsistent" };
 }
 
+
+/** The recipient a Home-written seal may target for one Account right now. */
+export type AccountSealRecipient =
+    | Readonly<{ kind: "plain" }>
+    | Readonly<{ kind: "legacy"; binding: VerifiedAccountContentKeyBinding }>
+    | Readonly<{ kind: "other"; recipient: VerifiedOtherResourceRecipientV1 }>
+    | Readonly<{ kind: "unavailable"; reason: AccountRecipientEnvelopeUnavailableReason }>;
+
+/**
+ * Once an Account writes current formats (or carries a recovery rotation
+ * proof) its classical binding is retired: no Home write, and no Home-relayed
+ * envelope another writer prepares, may target it.
+ */
+export function isAccountClassicalSealRetired(
+    account: Readonly<{ accountScopedWriteV2At: Date | null; pqRecoveryRotationProofV1: unknown }>,
+): boolean {
+    return account.accountScopedWriteV2At !== null || account.pqRecoveryRotationProofV1 !== null;
+}
+
+/**
+ * The one decision for content the Home itself seals to an Account (notices,
+ * webhook deliveries, hosted Machine keys). It follows the Account's own write
+ * policy: once `accountScopedWriteV2At` is set (PQ upgrade completed, or a
+ * recovery rotation committed) the Home seals OTHER to the current signed PQ
+ * binding; before that it seals LEGACY to the classical binding, which no
+ * rotation proof can then have retired.
+ */
+export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): Promise<AccountSealRecipient> {
+    const account = await tx.account.findUnique({
+        where: { id: accountId },
+        select: {
+            publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+            accountScopedWriteV2At: true, pqRecoveryRotationProofV1: true,
+        },
+    });
+    if (!account) return { kind: "unavailable", reason: "encryption_inconsistent" };
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    if (readiness.status === "unavailable") {
+        return readiness.reason === "plain_account" ? { kind: "plain" } : { kind: "unavailable", reason: readiness.reason };
+    }
+    if (!isAccountClassicalSealRetired(account)) return { kind: "legacy", binding: readiness.binding };
+    if (account.accountScopedWriteV2At === null) return { kind: "unavailable", reason: "encryption_inconsistent" };
+    const current = await readCurrentAccountPqBindingInTx(tx, accountId);
+    return current
+        ? { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(current.binding) }
+        : { kind: "unavailable", reason: "encryption_inconsistent" };
+}
 
 /** Legacy envelopes may only be written to Accounts whose classical binding is current. */
 export function classicalRecipientEnvelopeWriteFilter() {
