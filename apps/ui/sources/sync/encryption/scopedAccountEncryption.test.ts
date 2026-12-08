@@ -35,11 +35,16 @@ describe('Home Account encryption material lifetime', () => {
         const url = 'https://rotated-material.example.test';
         const token = `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature`;
         const locator = deriveAccountSigningPublicKey(oldSecret);
-        const credentials = { token, secret: encodeBase64(currentSecret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url') };
         const root = deriveAccountContentRootV2(currentSecret);
         const oldRoot = deriveAccountContentRootV2(oldSecret);
         const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
         const legacyContentKey = await deriveLegacyAccountContentKey(oldSecret);
+        const credentials = {
+            token,
+            secret: encodeBase64(currentSecret, 'base64url'),
+            recoveryLocator: encodeBase64(locator, 'base64url'),
+            legacyContentKey: encodeBase64(legacyContentKey, 'base64url'),
+        };
         const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator },
             recoverySecret: currentSecret, legacyContentKey, legacySecretboxKey: oldSecret,
             predecessorContentRoots: [oldRoot], randomBytes: getRandomBytes });
@@ -49,7 +54,7 @@ describe('Home Account encryption material lifetime', () => {
             xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
             previousBindingDigest: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
             historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
-        const signature = await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed);
+        const signature = await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes);
         const requests: string[] = [];
         let historyCapsule = encodeBase64(capsule, 'base64url');
         setRuntimeFetch(async (input, init) => {

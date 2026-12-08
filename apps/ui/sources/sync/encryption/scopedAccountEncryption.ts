@@ -160,7 +160,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
         ? { token: credentials.token, encryption: { ...credentials.encryption }, ...custody }
         : isLegacyAuthCredentials(credentials)
             ? { token: credentials.token, secret: credentials.secret,
-                ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator } : {}), ...custody }
+                ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator } : {}),
+                ...(credentials.legacyContentKey ? { legacyContentKey: credentials.legacyContentKey } : {}), ...custody }
             : null;
     if (!material) return null;
     let owner: AccountEncryptionOwner;
