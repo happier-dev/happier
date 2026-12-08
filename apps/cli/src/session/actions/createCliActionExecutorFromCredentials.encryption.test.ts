@@ -16,6 +16,11 @@ import { readStoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 
 const persistentMachineBootstrap = ExternalActionMachineBootstrapListV1Schema.parse([
   { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null },
@@ -105,6 +110,89 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
         expect(failures).toEqual([]);
         expect(JSON.stringify(captured)).not.toContain('sentinel');
         expect(JSON.stringify(captured)).not.toContain(token);
+      });
+    } finally {
+      env.restore(); reloadConfiguration();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it.each([false, true])('carries the token requester content access for a contributed Action invoked over MCP (direct daemon: %s)', async (directDaemon) => {
+    // SQ6: a token MCP caller's contributed Action must reach its Machine as the
+    // token's requester with content custody, never as the installed daemon's Account.
+    const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
+    const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1', tokenId: '123e4567-e89b-42d3-a456-426614174000',
+      contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const bearer = `hap_v1_${context.tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+    const token = formatAccountApiTokenCredentialV1({ bearer, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey });
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: material.machineKey,
+      randomBytes: (length) => new Uint8Array(length).fill(3) });
+    const invoked: unknown[] = [];
+    const failures: unknown[] = [];
+    const server = createServer((request, response) => {
+      void (async () => {
+        let body = '';
+        for await (const chunk of request) body += String(chunk);
+        expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
+        let result: unknown;
+        if (request.url?.endsWith('/encryption-access')) {
+          result = { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess };
+        } else if (request.url?.endsWith('/v1/machines')) {
+          result = persistentMachineBootstrap;
+        } else {
+          const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(body));
+          const actionId = decodeURIComponent(request.url!.split('/').at(-1)!);
+          const binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId,
+            credentialId: context.tokenId, actionId, requestId: envelope.requestId, target: envelope.target! };
+          const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material });
+          invoked.push({ actionId, target: envelope.target, contentAccess: Boolean(opened?.apiTokenContentAccess) });
+          result = prepareExternalActionResponseV2({ request: envelope, binding, material, executedMachineId: 'machine-1',
+            randomBytes: (length) => new Uint8Array(length).fill(4), execution: { ok: true, result: { rows: [] } } }).response;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(result));
+      })().catch((error: unknown) => { failures.push(error); response.writeHead(500); response.end('{}'); });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN']);
+    try {
+      await withTempDir('happier-cli-token-invoke-', async (homeDir) => {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint, HAPPIER_TOKEN: undefined });
+        reloadConfiguration();
+        if (directDaemon) {
+          await mkdir(join(homeDir, 'servers', 'cloud'), { recursive: true });
+          await writeFile(join(homeDir, 'servers', 'cloud', 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+            httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', machineId: 'machine-1' }));
+        }
+        await withCliApiToken(token, async () => {
+          const credentials = await readStoredCredentials();
+          if (!credentials) throw new Error('Expected invocation credential');
+          // The real external MCP server, Action bridge, PAT executor and SDK; Home HTTP is the boundary.
+          const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({ credentials, machineId: 'machine-1' }));
+          const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+          const client = new Client({ name: 'pat-mcp-invoke', version: '1' });
+          try {
+            await mcp.connect(serverTransport);
+            await client.connect(clientTransport);
+            const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
+              actionId: 'action.invoke', input: { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: {} },
+              machineId: 'machine-1' } }));
+            if (failures.length) throw new AggregateError(failures, 'HTTP fixture failed');
+            expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
+          } finally {
+            await client.close();
+            await mcp.close();
+          }
+        });
+        expect(failures).toEqual([]);
+        expect(invoked).toEqual([{ actionId: 'action.invoke', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: true }]);
       });
     } finally {
       env.restore(); reloadConfiguration();

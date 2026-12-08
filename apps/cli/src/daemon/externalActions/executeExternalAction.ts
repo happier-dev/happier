@@ -1007,8 +1007,15 @@ async function executeExternalActionRequest(input: Readonly<{
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
     Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
   }
-  if (admittedAuthorization && 'credentialId' in admittedAuthorization.binding
-    && (hasProtectedTokenContentAccess || admittedAuthorization.binding.actionId === 'deployments.deploy')) {
+  // The Action spec decides once whether this PAT root carries the requester's
+  // Account content. Deploy and same-token access refuse without it; any other
+  // demanding Action runs unprojected and its content hop refuses with its own cause.
+  const tokenAccountProjection = admittedAuthorization && 'credentialId' in admittedAuthorization.binding
+    ? hasProtectedTokenContentAccess || admittedAuthorization.binding.actionId === 'deployments.deploy' ? 'required'
+      : doesExternalActionConsumeRequesterAccountContentV1({ actionId: actionId.data, input: decodedInput,
+          target: admittedAuthorization.binding.target }) ? 'demanded' : undefined
+    : undefined;
+  if (admittedAuthorization && tokenAccountProjection) {
     // The signed HTTP projector freezes its carrier. Retain its exact immutable
     // wire/private descriptors on an extensible invocation before adding custody.
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
@@ -1019,17 +1026,15 @@ async function executeExternalActionRequest(input: Readonly<{
     releaseTokenContentAccess = retainApiTokenDeploymentContentAccess(admittedAuthorization, decodedTokenContentAccess);
     decodedTokenContentAccess = undefined;
   }
-  if (admittedAuthorization && 'credentialId' in admittedAuthorization.binding
-    && (hasProtectedTokenContentAccess || admittedAuthorization.binding.actionId === 'deployments.deploy')
-    && !admittedAuthorization.requesterAccountProjection) {
+  if (admittedAuthorization && tokenAccountProjection && !admittedAuthorization.requesterAccountProjection) {
     const projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal);
     // The projection refused. An encrypted Account root without same-token access
     // is the caller's missing credential; every other refusal stays unavailable.
-    if (!projected) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+    if (!projected && tokenAccountProjection === 'required') return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
       execution: admittedAuthorization.binding.accountEncryptionMode === 'e2ee' && !hasProtectedTokenContentAccess
         ? apiTokenEncryptionAccessRequired()
         : { ok: false, errorCode: 'content_unavailable', error: 'api_token_encryption_access_unavailable' } });
-    releaseTokenAccountProjection = projected.dispose;
+    releaseTokenAccountProjection = projected?.dispose;
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,

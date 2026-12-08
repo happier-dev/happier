@@ -84,6 +84,7 @@ import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type 
 
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { PluginAccountStorageRequester, StablePluginAccountStorageHost } from './storage';
@@ -256,6 +257,9 @@ export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Read
 }>;
 
 const ACCOUNT_DATA_UNAVAILABLE_CODE = 'plugin_account_storage_unavailable';
+// The Rows owner's typed requester cause: a token root admitted without content access.
+const REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE = 'requester_account_material_unavailable';
+const ACCOUNT_ENCRYPTION_CURRENTNESS_HTTP_PATH = '/v1/account/encryption/currentness';
 const COLLECTION_UNDECLARED_CODE = 'plugin_collection_undeclared';
 const COLLECTION_INVALID_VALUE_CODE = 'plugin_collection_invalid_value';
 const COLLECTION_PROTOCOL_INVALID_CODE = 'plugin_collection_protocol_invalid';
@@ -800,6 +804,21 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         const transport = authorization
             ? readRequesterAccountActionTransportContext(authorization)
             : requester?.sessionAccount;
+        // An API-token root has no Account credential. Its admission projected the
+        // requester's content (signed root HTTP plus material): that projection is the
+        // only custody here. Without it the person must grant the token content access.
+        const tokenRoot = !transport && authorization && 'credentialId' in authorization.binding ? authorization : undefined;
+        const tokenHttp = tokenRoot?.requesterHttpProjection;
+        const tokenProjection = tokenRoot?.requesterAccountProjection;
+        const tokenCustody = tokenRoot && tokenHttp && tokenProjection
+            && tokenHttp.accountId === tokenRoot.binding.accountId && tokenProjection.accountId === tokenRoot.binding.accountId
+            ? Object.freeze({ http: tokenHttp, projection: tokenProjection, effectActionId: tokenRoot.binding.actionId,
+                // An identity handle for this bound context only: it carries no bearer, so
+                // a request that missed the signed path is refused by Home.
+                credentials: Object.freeze({ token: '', encryption: null }) satisfies StoredCredentials as StoredCredentials })
+            : undefined;
+        const requesterMaterialUnavailable = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
+            'Grant this token content access to use Account Data');
         const sessionCaller = Boolean(requester?.agentCaller || context?.sessionActionOrigin
             || authorization?.binding.sessionActionOrigin || (context && isAgentCaller(context)));
         const automation = sessionCaller || external?.authority === 'account_automation'
@@ -809,13 +828,25 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             : requester.accountId ?? undefined;
         const needsLocalAdmission = expectedAccountId !== undefined || sessionCaller
             || carriesNonLocalRequesterAuthority(context) || external !== undefined;
-        const accountBaseUrl = () => transport?.serverHttpBaseUrl ?? resolveBaseUrl();
+        const accountBaseUrl = () => transport?.serverHttpBaseUrl ?? tokenHttp?.serverHttpBaseUrl ?? resolveBaseUrl();
         // Requester-bound transports do not own the installed Account's change stream.
         // Leave that stream, retained rows, and declaration claims with its owner.
-        const accountScopeKey = () => transport ? null : currentAccountScopeKey();
-        const accountRequestConfig = (credentials: StoredCredentials, signal: AbortSignal) => (
-            requestConfig(credentials, signal, automation)
-        );
+        const accountScopeKey = () => transport || tokenRoot ? null : currentAccountScopeKey();
+        const accountRequestConfig = async (
+            credentials: StoredCredentials,
+            signal: AbortSignal,
+            request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>,
+        ) => {
+            const config = requestConfig(credentials, signal, automation);
+            if (!tokenRoot) return config;
+            if (!tokenCustody || credentials !== tokenCustody.credentials) throw requesterMaterialUnavailable();
+            // Home admits this exact plugin-data purpose for the token's root once, at admission.
+            const headers = await tokenCustody.http.createRequestHeaders({ ...request,
+                effectActionId: tokenCustody.effectActionId, signal });
+            if (!headers) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data is not admitted for this token request');
+            return { ...config, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
+                'Content-Type': 'application/json' } };
+        };
         const transportAccountId = transport ? readAccountIdFromToken(transport.credentials.token) : null;
         const permitsTransportCustody = requester?.accountId !== null && transportAccountId !== null
             && (!expectedAccountId || expectedAccountId === transportAccountId)
@@ -830,9 +861,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             operationSignal?: AbortSignal,
         ): Promise<void> => {
             await assertBoundCurrent(lifecycle, operationSignal);
+            if (tokenRoot && !tokenCustody) throw requesterMaterialUnavailable();
             let current = false;
             try {
-                if (transport) {
+                if (tokenCustody) {
+                    current = credentials === tokenCustody.credentials
+                        && (!expectedAccountId || expectedAccountId === tokenCustody.projection.accountId)
+                        && await tokenCustody.projection.isCurrent();
+                } else if (transport) {
                     current = permitsTransportCustody && credentials === transport.credentials
                         && await transport.isCurrent(signalFor(operationSignal));
                 } else {
@@ -857,7 +893,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         );
         const currentCredentials = async (operationSignal?: AbortSignal): Promise<StoredCredentials> => {
             await assertBoundCurrent(lifecycle, operationSignal);
-            const current = transport ? transport.credentials : await readCredentials();
+            if (tokenRoot && !tokenCustody) throw requesterMaterialUnavailable();
+            const current = transport ? transport.credentials : tokenCustody ? tokenCustody.credentials : await readCredentials();
             await assertBoundCurrent(lifecycle, operationSignal);
             if (!current) {
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data requires current Account credentials');
@@ -880,6 +917,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // ApiMachine's authenticated holder owns the subscription.
                     // Borrow only its exact credential/Home identity; absent
                     // holders retain this operation's fresh transport and signal.
+                    if (tokenCustody) {
+                        const config = await accountRequestConfig(current, signal,
+                            { method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_HTTP_PATH });
+                        return await waitForObservation(fetchAccountEncryptionCurrentness({ token: current.token,
+                            authorizationHeaders: config.headers, serverBaseUrl: accountBaseUrl(), timeoutMs: 0, signal }), signal);
+                    }
                     const readInput = {
                         token: current.token, credentials: current, serverBaseUrl: accountBaseUrl(), timeoutMs: 0, signal,
                     };
@@ -897,7 +940,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 let material: AccountScopedCryptoMaterial;
                 let contentPublicKeyFingerprint: string;
                 try {
-                    const snapshot = createCliAccountScopedCryptoMaterialSnapshot(current);
+                    const snapshot = tokenRoot
+                        ? readRequesterAccountEncryptionMaterialSnapshot(tokenRoot)
+                        : createCliAccountScopedCryptoMaterialSnapshot(current);
                     if (!snapshot) throw new Error('Account encryption material is unavailable');
                     material = snapshot.material;
                     contentPublicKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -962,7 +1007,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     ...(input.diagnosticClaimAttemptId ? { claimAttemptId: input.diagnosticClaimAttemptId } : {}),
                 };
                 const response = await runTracedExternalActionInnerStage(`collection.http.${operation}`, async () => {
-                    const config = accountRequestConfig(input.credentials, signal);
+                    const config = await accountRequestConfig(input.credentials, signal,
+                        { method: 'POST', path: input.path, body: input.body });
                     const publisher = operation === 'claim' || operation === 'claim_batch'
                         ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path: input.path, body: input.body })
                         : null;
@@ -1979,9 +2025,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 material: AccountScopedCryptoMaterial | null;
             }>;
 
-            const accountKvUrl = (): string => (
-                `${accountBaseUrl()}/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`
-            );
+            const accountKvPath = `/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`;
+            const accountKvUrl = (): string => `${accountBaseUrl()}${accountKvPath}`;
 
             type KvHttpResponse = Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
             const openKvResponse = (
@@ -2038,7 +2083,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 try {
                     signal.throwIfAborted();
                     if (!transport || accountScopeKey === null) {
-                        snapshot = openKvResponse(await http.get(url, accountRequestConfig(credentials, signal)), encryption);
+                        snapshot = openKvResponse(await http.get(url,
+                            await accountRequestConfig(credentials, signal, { method: 'GET', path: accountKvPath })), encryption);
                     } else {
                         let states = kvReadStatesByTransport.get(transport);
                         if (!states) {
@@ -2061,7 +2107,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             if (!read) {
                                 const controller = new AbortController();
                                 // Each borrower retains its own invocation cancellation.
-                                const result = http.get(url, accountRequestConfig(credentials, controller.signal))
+                                const result = accountRequestConfig(credentials, controller.signal, { method: 'GET', path: accountKvPath })
+                                    .then(config => http.get(url, config))
                                     .then(response => openKvResponse(response, encryption));
                                 const observed = state;
                                 const created = { result, controller, borrowers: 0 };
@@ -2149,7 +2196,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     response = await http.post(
                         accountKvUrl(),
                         encodedBody,
-                        accountRequestConfig(input.snapshot.credentials, signal),
+                        await accountRequestConfig(input.snapshot.credentials, signal,
+                            { method: 'POST', path: accountKvPath, body }),
                     );
                 } catch {
                     throw accountKvOutcomeUnknown('Account KV write outcome is unknown');

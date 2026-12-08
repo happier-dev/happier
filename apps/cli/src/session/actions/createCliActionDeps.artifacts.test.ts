@@ -56,7 +56,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey,
   libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
-import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -187,6 +187,157 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       expect(http.post).toHaveBeenCalledTimes(1);
     } finally { custody?.dispose(); retire(); }
   });
+  it('opens a viewer\'s Artifact inside an admitted contributed Action on another Account\'s Machine with the viewer\'s material', async () => {
+    // F2: a recipient's pinned Analytics View call runs on the owner's Machine and
+    // its plugin reads the View through the nested artifact.get port.
+    const machineKey = new Uint8Array(32).fill(31);
+    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+    const wrappingSecret = new Uint8Array(32).fill(5);
+    const keyPair = tweetnacl.sign.keyPair();
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const tokenId = '44444444-4444-4444-8444-444444444444';
+    const accountId = 'view-recipient';
+    const serverIdentityId = 'srv_view-home';
+    const rootFor = (requester: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-root-proof`, binding: {
+      accountId: requester, principalId: requester, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      accountEncryptionMode: 'e2ee', serverIdentityId, machineId: target.machineId,
+      custodianAccountId: 'daemon-owner', installationId: 'installation', actionId: 'action.invoke',
+      requestId: `${requester}-view`, requestEnvelopeDigest: 'd'.repeat(43), target,
+    }, requesterHttpProjection: { accountId: requester, serverId: 'home', serverIdentityId,
+      serverHttpBaseUrl: 'https://view-home.test', accountEncryptionMode: 'e2ee', isCurrent: async () => true,
+      createRequestHeaders: async () => ({ 'x-test-root': 'view-key-acquisition' }) } });
+    const authorization = rootFor(accountId);
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId, accountId, tokenId, contentPublicKey },
+      wrappingSecret, contentPrivateKey: machineKey, randomBytes: length => new Uint8Array(length).fill(1) });
+    http.request.mockImplementation(async request => {
+      expect(new URL(request.url).pathname).toBe('/v1/auth/api-tokens/encryption-access');
+      return { status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } };
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    let stored: ReturnType<typeof readCarrierMutation> | undefined;
+    const daemonBearerReads: string[] = [];
+    const unexpectedReads: string[] = [];
+    http.post.mockImplementation(async (url: string, body) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts');
+      stored = readCarrierMutation(body);
+      return { status: 200, data: { id: stored.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    http.get.mockImplementation(async (url: string, config: { headers?: Record<string, string> } | undefined) => {
+      const path = new URL(url).pathname;
+      if (config?.headers?.Authorization) daemonBearerReads.push(path);
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+      if (stored && path === `/v1/artifacts/${stored.id}`) return { status: 200, data: {
+        ...stored, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      if (stored && path === `/v1/artifacts/${stored.id}/access/recipients`) return { status: 200, data: {
+        artifactId: stored.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: stored.dataEncryptionKey, callerDataEncryptionKey: stored.dataEncryptionKey,
+        provenanceDataEncryptionKey: null, callerProvenanceDataEncryptionKey: null, recipients: [] } };
+      unexpectedReads.push(path);
+      throw new Error(`Unexpected View read ${path}`);
+    });
+    const retire = retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+    const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    try {
+      expect(custody).not.toBeNull();
+      const body = JSON.stringify({ kind: 'analytics_view.v1', marker: 'VIEWER_MARKER' });
+      // The viewer's own E2EE View, sealed with the viewer's Account material.
+      await readRequesterDeploymentArtifactStore(authorization)!.create({ header: { kind: 'analytics_view.v1' }, body,
+        authorizationHeaders: async () => ({ 'x-test-root': 'viewer-create' }) });
+      const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
+      const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+        sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId,
+        serverHttpBaseUrl: 'https://view-home.test', externalActionMachineRequestPrivateKey: keyPair.secretKey,
+        externalActionMachineInstallationId: 'installation' });
+      const context = { surface: 'plugin' as const, authority: 'account_automation' as const,
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target };
+      const viewed = await host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id }, context });
+      expect(viewed, JSON.stringify({ unexpectedReads, daemonBearerReads })).toMatchObject({ artifact: { artifactId: stored!.id, body } });
+      // A requester without admitted custody is refused with the typed cause and
+      // never served through the installed Account's credential or material.
+      const foreign = rootFor('foreign-actor');
+      await expect(host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id },
+        context: { ...context, externalActionExecutionAuthorization: foreign } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+      expect(daemonBearerReads).toEqual([]);
+    } finally { custody?.dispose(); retire(); }
+  });
+
+  it('opens a viewer\'s Artifact for the viewer\'s agent Session on another Account\'s Machine with the Session\'s admitted custody', async () => {
+    // F2, agent requester: the viewer's agent Session runs on the owner's shared
+    // Machine and its contributed Action reads the View through artifact.get.
+    const machineId = 'shared-machine';
+    const installationId = 'installation';
+    const target = { kind: 'machine' as const, machineId };
+    const accountId = 'view-recipient';
+    const serverIdentityId = 'srv_view-home';
+    const home = 'https://view-home.test';
+    const keyPair = tweetnacl.sign.keyPair();
+    const viewerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+    const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
+    const rootFor = (requester: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-agent-root`, binding: {
+      accountId: requester, authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'daemon-owner',
+      serverIdentityId, machineId, installationId, actionId: 'action.invoke', requestId: `${requester}-agent-view`,
+      requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'e2ee', target,
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'viewer-agent-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'viewer-turn', callerPermissionMode: 'default', causalPermissionAuthority: null, requestId: `${requester}-agent-view` },
+      sessionActionSource: { machineId, installationId },
+    } });
+    let stored: ReturnType<typeof readCarrierMutation> | undefined;
+    const daemonBearerReads: string[] = [];
+    const unexpectedReads: string[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    http.post.mockImplementation(async (url: string, body) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts');
+      stored = readCarrierMutation(body);
+      return { status: 200, data: { id: stored.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    http.get.mockImplementation(async (url: string, config: { headers?: Record<string, string> } | undefined) => {
+      const path = new URL(url).pathname;
+      if (config?.headers?.Authorization === `Bearer ${daemonToken}`) daemonBearerReads.push(path);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+      if (stored && path === `/v1/artifacts/${stored.id}`) return { status: 200, data: {
+        ...stored, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      if (stored && path === `/v1/artifacts/${stored.id}/access/recipients`) return { status: 200, data: {
+        artifactId: stored.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: stored.dataEncryptionKey, callerDataEncryptionKey: stored.dataEncryptionKey,
+        provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey ?? null,
+        callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey ?? null, recipients: [] } };
+      unexpectedReads.push(path);
+      throw new Error(`Unexpected View read ${path}`);
+    });
+    // The same installed Session custody projection Discuss and Workflows use.
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: rootFor(accountId), serverIdentityId,
+      bootstrap: { credentials: viewerCredentials, serverHttpBaseUrl: home, isCurrent: async () => true,
+        getBoundSessionId: () => 'viewer-agent-session',
+        attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    expect(authorization, JSON.stringify({ unexpectedReads })).not.toBeNull();
+    const body = JSON.stringify({ kind: 'analytics_view.v1', marker: 'AGENT_VIEWER_MARKER' });
+    await readRequesterDeploymentArtifactStore(authorization!)!.create({ header: { kind: 'analytics_view.v1' }, body,
+      authorizationHeaders: async () => ({ Authorization: `Bearer ${viewerCredentials.token}` }) });
+    const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl: home,
+      externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: installationId });
+    const context = { surface: 'plugin' as const, authority: 'account_automation' as const,
+      externalActionExecutionAuthorization: authorization!, externalActionTarget: target };
+    const viewed = await host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id }, context });
+    expect(viewed, JSON.stringify({ unexpectedReads, daemonBearerReads })).toMatchObject({ artifact: { artifactId: stored!.id, body } });
+    // Another person's agent root without admitted custody never borrows the installed Account.
+    await expect(host.artifactAction!({ actionId: 'artifact.get', input: { artifactId: stored!.id },
+      context: { ...context, externalActionExecutionAuthorization: rootFor('foreign-actor') } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
+    expect(daemonBearerReads).toEqual([]);
+  });
+
   it('projects native Artifact metadata onto the strict get document while preserving content and missing reads', async () => {
     const header = { kind: 'doc.v1', title: 'Team document' };
     const row = { id: artifactId, ownerAccountId: 'owner', ownerDisplayName: 'Document owner',

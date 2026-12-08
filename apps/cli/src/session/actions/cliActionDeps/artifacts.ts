@@ -53,9 +53,16 @@ export function createCliArtifactsActionDeps(
       }
       const setupDecision = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
       const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
-      const requesterStore = setupDecision || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+      // Work admitted for another Account (a recipient's pinned Action on this
+      // Machine) reads with that requester's captured store, as deployment and
+      // transfer do; the installed Account's material is never substituted.
+      const foreignRequester = authorization !== undefined && authorization.binding.accountId !== homeAccountId;
+      const requesterStore = setupDecision || foreignRequester || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
         ? readRequesterDeploymentArtifactStore(authorization) : null;
       if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
+      // A plain requester's signed reads need no Account material.
+      if (foreignRequester && !requesterStore && authorization?.binding.accountEncryptionMode !== 'plain')
+        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
       if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
         return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
       if (expectedHomeServerId !== undefined && !requesterStore

@@ -247,6 +247,10 @@ function createActionOptionsActionSpecs() {
     sideEffectClass: 'external',
     safety: 'safe',
     placements: [],
+    // A contributed Action may read the requester's Account content through any
+    // host port (Rows, plugin Account storage, Artifacts). Its Machine hop runs
+    // with the requester's content custody, never the installed custodian's.
+    requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'invokeAction', rpcMethod: 'action.invoke' },
     examples: {

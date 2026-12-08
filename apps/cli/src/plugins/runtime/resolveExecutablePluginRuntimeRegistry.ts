@@ -5102,8 +5102,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 });
                 if (accepted.project.projectId !== projectKey) return undefined;
                 return { accepted, account, serverHttpBaseUrl };
-            } catch {
+            } catch (error) {
                 seed.signal.throwIfAborted();
+                // The Rows owner's typed requester cause reaches the person
+                // unchanged; only a genuinely absent Workspace reads as none.
+                const code = error instanceof Error && 'code' in error ? error.code : undefined;
+                if (code === 'requester_account_material_unavailable' || code === 'project_requester_authority_unavailable') {
+                    throw new PluginError({ code, message: code });
+                }
                 return undefined;
             }
         };

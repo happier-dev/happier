@@ -172,6 +172,10 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
   if (!input.authorization) return;
   const account = input.authorization.requesterAccountProjection;
   const http = input.authorization.requesterHttpProjection;
+  // An API-token root carries requester content only when its admission
+  // projected it; without that projection the person must grant content access.
+  if ('credentialId' in input.authorization.binding && (!account || input.authorization.binding.accountEncryptionMode !== undefined
+    && account.accountEncryptionMode !== input.authorization.binding.accountEncryptionMode)) throw rowError('requester_account_material_unavailable');
   if (!account || !http || account.accountId !== input.authorization.binding.accountId || http.accountId !== account.accountId
     || account.serverId !== http.serverId || input.serverId && !await isServerProfileHomeIdentity(account.serverId, input.serverId)
     || http.accountEncryptionMode !== undefined && account.accountEncryptionMode !== http.accountEncryptionMode

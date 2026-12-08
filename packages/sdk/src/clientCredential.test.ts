@@ -57,7 +57,9 @@ describe('SDK API-token credential lifetime', () => {
     const material = await credential.encryption!.getMaterial(() => fetch(access));
     expect(material.machineKey).toEqual(contentPrivateKey);
     expect(material.contentRoot).toEqual(contentRoot);
-    expect(() => credential.encryption!.apiTokenContentAccess()).toThrow();
+    // A restricted credential has no same-token access to delegate; the receiving
+    // owner answers with its typed requirement instead of a client-side failure.
+    expect(credential.encryption!.apiTokenContentAccess()).toBeNull();
     credential.dispose();
     expect(material.machineKey).toEqual(new Uint8Array(32));
     expect(material.contentRoot).toEqual(new Uint8Array(32));

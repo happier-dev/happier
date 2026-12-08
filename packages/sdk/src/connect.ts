@@ -938,6 +938,8 @@ function createClient(
                 } }),
               ));
             }
+            const apiTokenContentAccess = doesActionSpecConsumeRequesterAccountContent(actionSpec, requestInput, target.data)
+              ? encryption.apiTokenContentAccess() : null;
             protectedInvocation = { material, binding, request: sealExternalActionRequestV2({
               projectMachineRuntimeDemand: (reqActionId, reqInput, reqTarget) => (
                 reqActionId === actionId
@@ -945,8 +947,7 @@ function createClient(
                   : undefined
               ),
               binding, input: requestInput, material,
-              ...(doesActionSpecConsumeRequesterAccountContent(actionSpec, requestInput, target.data)
-                ? { apiTokenContentAccess: encryption.apiTokenContentAccess() } : {}),
+              ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
               ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
               randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
             }) };

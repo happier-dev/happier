@@ -9,6 +9,7 @@ import { updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
@@ -887,6 +888,27 @@ describe('Project Account row transport', () => {
     current = false;
     transport.mockClear();
     await expect(readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it('refuses an API-token root without requester content custody with the typed material cause, never as an unavailable target', async () => {
+    boundary([]);
+    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n).fill(2) });
+    const http = { accountId: 'bob', serverId: 'home-a', serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://bob-home.example',
+      accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-requester-proof': 'bob' }) };
+    const tokenRoot = (projection?: ExternalActionExecutionAuthorizationV1['requesterAccountProjection']) => ({ v: 1 as const,
+      token: 'scoped-token-root', binding: { accountId: 'bob', principalId: 'bob', credentialId: '55555555-5555-4555-8555-555555555555',
+        grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'home-identity', machineId: 'machine-a', custodianAccountId: 'daemon-owner',
+        installationId: 'installation-a', actionId: 'action.invoke', requestId: 'scoped-rows', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine' as const, machineId: 'machine-a' }, accountEncryptionMode: 'e2ee' as const },
+      requesterHttpProjection: http, ...(projection ? { requesterAccountProjection: projection } : {}) }) satisfies ExternalActionExecutionAuthorizationV1;
+    const transport = vi.mocked(axios.post);
+    transport.mockClear();
+    // A token whose admission carried no content access, and one whose projection disagrees with the admitted mode.
+    for (const authorization of [tokenRoot(), tokenRoot({ accountId: 'bob', serverId: 'home-a', accountEncryptionMode: 'plain',
+      projectAccountRowCipher: cipher, isCurrent: async () => true, readArtifact: async () => null })]) {
+      await expect(readProjectAccountRows({ authorization, effectActionId: 'action.invoke', serverId: 'home-a',
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+    }
     expect(transport).not.toHaveBeenCalled();
   });
   it('does not resurrect a deleted ref or older graph when an earlier complete read arrives last', async () => {

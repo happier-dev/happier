@@ -182,6 +182,50 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(await admitted!.requesterAccountProjection!.isCurrent()).toBe(false);
     } finally { executed.mockRestore(); network.mockRestore(); diagnostics.mockRestore(); }
   });
+  it.each(['plain', 'e2ee'] as const)('hands a PAT-invoked contributed Action the requester Account projection, never the custodian (%s)', async mode => {
+    // SQ5/SQ6: SDK, protected HTTP and PAT MCP reach this ingress with the same
+    // signed root. The Machine belongs to another Account (custodian 'alice').
+    const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
+    const wrappingSecret = new Uint8Array(32).fill(3);
+    const invokeBinding = { ...binding, actionId: 'action.invoke', requestId: `invoke-${mode}` };
+    const input = { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } };
+    const envelope = mode === 'e2ee'
+      ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: invokeBinding,
+        input, material, apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+        randomBytes: length => new Uint8Array(length).fill(1) })
+      : { v: 1 as const, requestId: invokeBinding.requestId, target, input };
+    const access = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId: binding.serverIdentityId,
+      accountId: principal.accountId, tokenId: credentialId, contentPublicKey: publicKey }, wrappingSecret,
+      contentPrivateKey: material.machineKey, randomBytes: length => new Uint8Array(length).fill(2) });
+    // Home's token encryption-access read is the network boundary.
+    const network = vi.spyOn(axios, 'request').mockImplementation(async request => {
+      if (mode === 'e2ee' && request.url?.endsWith('/encryption-access')) return { status: 200, data: { v: 1,
+        accountId: principal.accountId, tokenId: credentialId, encryptionAccess: access } };
+      throw new Error('Unexpected private token read');
+    });
+    const executor = owner().executor;
+    const executed = vi.spyOn(executor, 'execute'); // Observe the real executor; no internal behavior is replaced.
+    try {
+      const root = executionAuthorization('action.invoke', envelope, `invoke-root-${mode}`);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
+        custodianAccountId: 'alice', accountEncryptionMode: mode } });
+      Object.defineProperty(authorization, 'requesterHttpProjection', { enumerable: false, value: { accountId: principal.accountId,
+        serverId: binding.serverIdentityId, serverIdentityId: binding.serverIdentityId, serverHttpBaseUrl: 'https://token.test',
+        accountEncryptionMode: mode, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
+      Object.freeze(authorization);
+      await executeExternalAction({ ...owner(), executor, actionId: 'action.invoke', envelope, principal,
+        currentMachineId: target.machineId, currentInstallationId: 'machine-installation-1', executionAuthorization: authorization });
+      expect(executed).toHaveBeenCalled();
+      const admitted = executed.mock.calls[0]?.[2]?.externalActionExecutionAuthorization;
+      const projection = admitted?.requesterAccountProjection;
+      expect(projection && { accountId: projection.accountId, mode: projection.accountEncryptionMode })
+        .toEqual({ accountId: principal.accountId, mode });
+      // The requester's own Account codec, not the custodian's: a row it seals opens under the requester material.
+      const key = { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: 'requester-project' } as const;
+      expect(projection!.projectAccountRowCipher.open(key, projection!.projectAccountRowCipher.seal({ key, value: { pinned: true } })))
+        .toMatchObject({ value: { pinned: true } });
+    } finally { executed.mockRestore(); network.mockRestore(); }
+  });
   it.each(['bearer', 'sealed-without-access'] as const)('tells an E2EE CI deploy without token encryption access what it needs (%s)', async shape => {
     // A plain hap_v1 bearer, or a sealed request that carries no same-token
     // content access, cannot open the encrypted Account's Environment content.

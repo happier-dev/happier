@@ -614,6 +614,13 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expectsContentAccess: true,
     },
     {
+      caseName: 'action.invoke of a contributed Action on a Machine',
+      actionId: 'action.invoke',
+      input: { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
       caseName: 'session.spawn_new without software setup',
       actionId: 'session.spawn_new',
       input: {

@@ -124,12 +124,11 @@ export function createClientCredential(token: string) {
   return {
     bearer,
     encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial,
-      /** Same-token content access stays inside the encrypted request, never an Authorization value. */
+      /** Same-token content access stays inside the encrypted request, never an Authorization value.
+       * A restricted credential has none to delegate (null); the receiving owner answers with its typed requirement. */
       apiTokenContentAccess: () => {
         if (disposed) throw new HappierClientClosedError();
-        if (accountXWingPublicKey) throw new HappierTransportError('This API credential requires a restricted delegated content projection.', {
-          code: 'invalid_encrypted_envelope',
-        });
+        if (accountXWingPublicKey) return null;
         return { contentPublicKey: pins.contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') };
       },
     },
