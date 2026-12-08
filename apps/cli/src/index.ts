@@ -8,17 +8,12 @@
 
 import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliProcessArgs } from './cli/processArgs';
 import { isTopLevelVersionRequest, printCliVersion } from './cli/version';
-import { ORGANIZATION_POLICY_CLI_ROOT } from '@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1';
 import type { MachineEffectInternalRecord } from './machines/setup/effectInternalProtocol';
 
 const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE === '1';
 
 if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) {
   printCliVersion();
-} else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === ORGANIZATION_POLICY_CLI_ROOT) {
-  void import('./cli/actions/adapters/organizationPolicy').then(({ runOrganizationPolicyCli }) =>
-    runOrganizationPolicyCli(readCliProcessArgs()))
-    .catch(() => { process.stderr.write('organization_policy_command_failed\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'installation-public-key') {
   // The hosted bootstrap reads the same installation identity the daemon uses.
   void (async () => {
@@ -145,20 +140,35 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   }).then(async ({ runCliBootstrap }) => {
     if (!isCliDistIntegrityProbe) await runCliBootstrap(import.meta.url);
   });
-  const dispatch = !isCliDistIntegrityProbe && isTopLevelHelpRequest(readCliProcessArgs())
-    ? import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+  const dispatch = async () => {
+    const { ORGANIZATION_POLICY_CLI_ROOT } = await import('@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1');
+    if (isCliDistIntegrityProbe) return runBootstrap();
+
+    const args = readCliProcessArgs();
+    if (args[0] === ORGANIZATION_POLICY_CLI_ROOT) {
+      try {
+        const { runOrganizationPolicyCli } = await import('./cli/actions/adapters/organizationPolicy');
+        await runOrganizationPolicyCli(args);
+      } catch {
+        process.stderr.write('organization_policy_command_failed\n');
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const isTopLevelHelp = isTopLevelHelpRequest(args);
+    if (isTopLevelHelp || isFamilyHelpRequest(args)) {
+      const { enableCliCompileCache } = await import('./cli/compileCache');
       enableCliCompileCache({ quiet: true });
-      return import('./cli/rootHelp');
-    }).then(({ printRootHelp }) => printRootHelp())
-    : !isCliDistIntegrityProbe && isFamilyHelpRequest(readCliProcessArgs())
-      ? import('./cli/compileCache').then(({ enableCliCompileCache }) => {
-        enableCliCompileCache({ quiet: true });
-        return import('./cli/familyHelp');
-      }).then(async ({ tryPrintFamilyHelp }) => {
-        if (!await tryPrintFamilyHelp(readCliProcessArgs())) await runBootstrap();
-      })
-      : runBootstrap();
-  void dispatch.catch((error) => {
+      if (isTopLevelHelp) {
+        const { printRootHelp } = await import('./cli/rootHelp');
+        return printRootHelp();
+      }
+      const { tryPrintFamilyHelp } = await import('./cli/familyHelp');
+      if (await tryPrintFamilyHelp(args)) return;
+    }
+    return runBootstrap();
+  };
+  void dispatch().catch((error) => {
       // Bootstrap's own failures retain its logger/formatting; a failed module
       // import must be reported without importing the same graph again.
       console.error(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`);

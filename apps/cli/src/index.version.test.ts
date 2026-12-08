@@ -24,7 +24,7 @@ const preload = `
 
 describe('CLI version entrypoint cost', () => {
   it.each(['--version', '--help'])('preserves a successful exit when the stdout reader closes before %s output', async (flag) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', flag], {
+    const child = spawn(process.execPath, ['--conditions=happier-source', '--import', 'tsx', 'src/index.ts', flag], {
       cwd: cliRoot,
       env: { ...process.env, HAPPIER_CLI_DIST_INTEGRITY_PROBE: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -47,6 +47,7 @@ describe('CLI version entrypoint cost', () => {
       // A real source process observes the production entrypoint, without mocking
       // bootstrap, configuration, dispatch, or the plugin/schema dependency graph.
       const result = await runProcess(process.execPath, [
+        '--conditions=happier-source',
         '--import', 'tsx',
         '--import', `data:text/javascript,${encodeURIComponent(preload)}`,
         'src/index.ts', flag,
