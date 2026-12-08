@@ -7,13 +7,14 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import type { Fastify } from '@/app/api/types';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import {
     alwaysOnLimitFailure, alwaysOnUnitsPerPack, countAccountManagedServersInTx, countAccountServerMonitorsInTx,
     readAccountAlwaysOnCapacityInTx,
 } from '@/app/plans/accountPlanEntitlement';
 import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 
 import { PolarRequestError, type createPolarClient } from './polarClient';
@@ -35,8 +36,9 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
         },
     }, async (request, reply) => {
         const accountId = request.userId;
-        const { addOn, units } = request.body;
-        const table = resolveLimitTable(await readHomeEffectiveEnv({ env: input.env, request }));
+        const { addOn, units, termsAcceptance } = request.body;
+        const env = await readHomeEffectiveEnv({ env: input.env, request });
+        const table = resolveLimitTable(env);
         const unavailable = { ok: false, error: 'always_on_unavailable' } as const;
         if (!table.ok || !table.config?.alwaysOn) return reply.code(409).send(unavailable);
         const addOns = table.config.alwaysOn;
@@ -49,6 +51,11 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
             // Keep Polar HTTP calls outside the DB capacity lock.
             const subscription = readPolarAddOnSubscription(await input.polar.listSubscriptionsForRef(accountId, 'units'), productId);
             if (subscription === null) return reply.code(409).send(unavailable);
+            if (units > (subscription?.units ?? 0)) {
+                await inTx(tx => acceptHostedTermsOptInInTx(tx, {
+                    accountId, context: 'always_on', acceptance: termsAcceptance, env,
+                }));
+            }
             const decrease = units < Math.max(subscription?.units ?? 0, allowance.addOnUnits);
             if (decrease) {
                 const limitFailure = await inReadSnapshot(async tx => {
@@ -82,6 +89,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
             if (decrease) await applyConfirmedPolarAddOnDecrease({ accountId, addOns, addOn, units: verifiedUnits });
             return reply.send({ ok: true, kind: 'updated', units: verifiedUnits } as const);
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ ok: false, error: 'terms_acceptance_required' });
             if (error instanceof PolarRequestError) return reply.code(502).send({ ok: false, error: 'provider_unavailable' });
             throw error;
         }

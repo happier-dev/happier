@@ -181,6 +181,7 @@ export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.
 export const AlwaysOnAddOnSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   addOn: AlwaysOnAddOnV1Schema,
   units: z.int().check(z.minimum(0)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 
 export const AlwaysOnAddOnSetResultV1Schema = lazyZodSchema(() => z.union([
@@ -190,7 +191,7 @@ export const AlwaysOnAddOnSetResultV1Schema = lazyZodSchema(() => z.union([
 
 export const AlwaysOnAddOnSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
-  z.strictObject({ ok: z.literal(false), error: z.enum(['always_on_unavailable', 'provider_unavailable']) }),
+  z.strictObject({ ok: z.literal(false), error: z.enum(['always_on_unavailable', 'provider_unavailable', 'terms_acceptance_required']) }),
 ]));
 
 export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {

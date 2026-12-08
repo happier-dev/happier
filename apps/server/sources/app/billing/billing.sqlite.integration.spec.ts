@@ -21,6 +21,7 @@ import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceSer
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 
 const { emitUpdate } = vi.hoisted(() => ({ emitUpdate: vi.fn() }));
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -355,6 +356,49 @@ describe("Polar billing end to end on a real database", () => {
             await app.close();
         }
     }
+
+    it("records Always-On consent before the first Monitor pack checkout", async () => {
+        const { accountId } = await createAccountWithSessions(0);
+        const polar = createFakePolar();
+        const monitorSku = randomUUID();
+        polar.state.subscriptions.push(subscription(accountId, PLUS.id));
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: null, plans: [LITE, PLUS],
+                alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+                    serverMonitors: { polarProductId: monitorSku, amountMinor: 900 } },
+            }),
+        };
+        const recorded = () => db.accountLegalAcceptance.count({
+            where: { accountId, termsVersion: HAPPIER_CLOUD_TERMS_VERSION, context: "always_on" },
+        });
+        const checkout = vi.fn(async () => {
+            expect(await recorded()).toBe(1);
+            return Response.json({ url: "https://polar.sh/checkout/monitor-pack" });
+        });
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
+            ? checkout()
+            : polar.fetchImpl(input, init));
+        try {
+            const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
+            expect((await app.inject({ method: "POST", url: "/v1/billing/polar", payload,
+                headers: signedWebhookHeaders(payload) })).statusCode).toBe(200);
+            const purchase = (termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION }) => app.inject({
+                method: "POST", url: "/v1/billing/always-on/add-ons/set", headers: { "x-test-user-id": accountId },
+                payload: { addOn: "serverMonitors", units: 1, termsAcceptance },
+            });
+            const missing = await purchase();
+            expect(missing.json()).toMatchObject({ ok: false, error: "terms_acceptance_required" });
+            expect(checkout).not.toHaveBeenCalled();
+            expect(await recorded()).toBe(0);
+            expect((await purchase({ version: HAPPIER_CLOUD_TERMS_VERSION })).json()).toMatchObject({ ok: true, kind: "checkout" });
+            expect((await purchase()).json()).toMatchObject({ ok: true, kind: "checkout" });
+            expect(checkout).toHaveBeenCalledTimes(2);
+            expect(await recorded()).toBe(1);
+        } finally { await app.close(); }
+    });
 
     it("a paid Plus subscription lifts the pin limit through the webhook, and replays write nothing", async () => {
         const polar = createFakePolar();
