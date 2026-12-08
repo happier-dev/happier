@@ -12,13 +12,13 @@ const cleanup: Array<() => Promise<void>> = [];
 const resource = { workspaceId: 'workspace', ownerId: 'user-a', ownerName: 'alice', workspaceName: coderWorkspaceName('managed-test'),
   organizationId: 'org', templateId: 'template', agentName: 'main', managedId: 'managed-test' };
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
-async function deployment(status = 200) {
+async function deployment(status = 200, workspacePower: 'running' | 'stopped' = 'running') {
   const paths: string[] = [];
   const server = createServer((req, res) => { const path = new URL(req.url!, 'http://fixture').pathname; paths.push(path); res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(path.endsWith('/users/me') ? { id: 'user-a', username: 'alice' }
       : path === '/api/v2/workspaces/workspace' ? { id: resource.workspaceId, owner_id: resource.ownerId, owner_name: resource.ownerName,
         name: resource.workspaceName, organization_id: resource.organizationId, template_id: resource.templateId,
-        latest_build: { id: 'build', workspace_id: resource.workspaceId, template_version_id: 'version', transition: 'start', status: 'running',
+        latest_build: { id: 'build', workspace_id: resource.workspaceId, template_version_id: 'version', transition: workspacePower === 'running' ? 'start' : 'stop', status: workspacePower,
           job: { status: 'succeeded' }, resources: [{ agents: [{ id: 'main', name: 'main', status: 'connected' }] }] } }
       : path.endsWith('/templates') ? [{ id: 'template', name: 'Docker', organization_id: 'org', active_version_id: 'version' }]
       : path.endsWith('/rich-parameters') ? [{ name: 'project', required: true, default_value: '' }]
@@ -63,7 +63,7 @@ describe('Coder public authoring entry and portable authentication', () => {
       ?.authentication.modes.find(entry => entry.id === 'token')).not.toHaveProperty('machineSetup');
   });
   it.each(['missing', 'ready'] as const)('uses the host dependency %s result and preserves actionable CLI remediation', async state => {
-    const h = await deployment();
+    const h = await deployment(200, 'stopped');
     // The managed-dependency service is the genuine host boundary for a plugin;
     // the public testkit runs declaration admission, Action projection and HTTP.
     let installed = false;
@@ -83,6 +83,11 @@ describe('Coder public authoring entry and portable authentication', () => {
     const result = kit.invokeAction('check', {}, { surface: 'plugin' });
     if (state === 'ready') {
       expect(MachineProvisionerCheckResultV1Schema.parse(await result)).toEqual({ available: true });
+      await expect(kit.invokeAction('bootstrap', { resource }, { surface: 'plugin' })).rejects.toMatchObject({
+        code: 'managed_power_required',
+        message: expect.stringContaining('Open in Coder'),
+        remediation: { kind: 'openUrl', url: `${h.endpoint}/@alice/${resource.workspaceName}` },
+      });
     } else {
       const check = MachineProvisionerCheckResultV1Schema.parse(await result);
       expect(check).toMatchObject({ available: false, code: 'coder_cli_unavailable', prerequisites: [{
@@ -105,7 +110,7 @@ describe('Coder public authoring entry and portable authentication', () => {
       expect(error.message).toContain('matching your Coder deployment');
       expect(JSON.stringify(error)).not.toContain('private-token');
     }
-    expect(h.paths).toEqual(state === 'ready' ? ['/api/v2/users/me'] : ['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace']);
+    expect(h.paths).toEqual(state === 'ready' ? ['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace'] : ['/api/v2/users/me', '/api/v2/users/me']);
   });
   it('runs the existing options action through the loaded declaration and selected account', async () => {
     const h = await deployment(); let materializations = 0;

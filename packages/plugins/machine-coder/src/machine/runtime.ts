@@ -8,7 +8,7 @@ import { CONTRIBUTION, DEPENDENCY_ID, type CoderResource, type ROLE_SCHEMAS } fr
 
 export async function coderRuntime(context: PluginInvocationContext) {
   const connection = await prepareCoderConnection(context.services.connectedAccounts, context.services.http, context.signal);
-  const client = createCoderClient({ request: connection.request, signal: context.signal, observedAt: context.invokedAtMs,
+  const client = createCoderClient({ endpoint: connection.endpoint, request: connection.request, signal: context.signal, observedAt: context.invokedAtMs,
     waitForObservation: () => context.services.machineProvisioners.waitForNativeObservation() });
   async function transport() {
     const status = await readManagedDependencyExecutable(context.services.managedServices.dependencies, DEPENDENCY_ID, context.signal);
@@ -16,30 +16,41 @@ export async function coderRuntime(context: PluginInvocationContext) {
     if (status.state !== 'ready') throw new PluginError({ code: 'coder_cli_unavailable' });
     return createCoderTransport({ ...connection, exec: context.services.exec, executable: status.executable, signal: context.signal });
   }
+  async function checkedTransport() {
+    // Resolve both prerequisites before inspecting workspace state. If both
+    // prerequisites fail, report the credential failure first.
+    const [checked, resolved] = await Promise.allSettled([client.check(), transport()]);
+    if (checked.status === 'rejected') throw checked.reason;
+    if (resolved.status === 'rejected') throw resolved.reason;
+    return resolved.value;
+  }
   return { ...client,
     async check() {
-      const [checked, resolved] = await Promise.allSettled([client.check(), transport()]);
-      if (checked.status === 'rejected') throw checked.reason;
-      if (resolved.status === 'rejected') {
-        if (resolved.reason instanceof CoderCliUnavailable) return resolved.reason.checkResult;
-        throw resolved.reason;
+      try { await checkedTransport(); }
+      catch (error) {
+        if (error instanceof CoderCliUnavailable) return error.checkResult;
+        throw error;
       }
       return { available: true };
     },
     async exec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>) {
-      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource), transport()]);
+      const resolvedTransport = await checkedTransport();
+      const resource = await client.guest(value.resource);
       return resolvedTransport.exec({ ...value, resource });
     },
     async stream(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.parse>) {
-      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource, connection.openWorkspaceWatch), transport()]);
+      const resolvedTransport = await checkedTransport();
+      const resource = await client.guest(value.resource, connection.openWorkspaceWatch);
       return resolvedTransport.stream({ ...value, resource });
     },
     async putFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>) {
-      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource), transport()]);
+      const resolvedTransport = await checkedTransport();
+      const resource = await client.guest(value.resource);
       return resolvedTransport.putFile({ ...value, resource });
     },
     async bootstrap(value: CoderResource) {
-      const [resource, resolvedTransport] = await Promise.all([client.guest(value), transport()]);
+      const resolvedTransport = await checkedTransport();
+      const resource = await client.guest(value);
       const result = await resolvedTransport.exec({ resource, allowWake: false,
         argv: ['sh', '-c', 'printf "%s\\n" "$HOME"'] });
       if (!('stdoutBase64' in result) || result.termination.requestedBy.kind !== 'none'

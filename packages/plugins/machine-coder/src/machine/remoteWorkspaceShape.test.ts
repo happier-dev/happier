@@ -71,13 +71,13 @@ describe('remote workspace provider shape contracts', () => {
     expect(options.dimensions.image).toEqual([expect.objectContaining({
       id: resource.workspaceId,
       title: resource.workspaceName,
-      nativeFacts: { image: { id: resource.templateId, title: 'API Development' }, workspaceStatus: 'running' },
+      nativeFacts: { image: { id: resource.templateId, title: 'API Development · Outer workspace' }, workspaceStatus: 'running' },
     }), expect.objectContaining({
       id: 'stopped',
-      nativeFacts: { image: { id: resource.templateId, title: 'api' }, workspaceStatus: 'stopped' },
+      nativeFacts: { image: { id: resource.templateId, title: 'api · Outer workspace' }, workspaceStatus: 'stopped' },
     }), expect.objectContaining({
       id: 'starting',
-      nativeFacts: { workspaceStatus: 'starting' },
+      nativeFacts: { image: { id: resource.templateId, title: 'Outer workspace' }, workspaceStatus: 'starting' },
     })]);
     const selected = projectMachineProvisionerSelectionV1({ options, selection: { image: resource.workspaceId },
       launchSchema: CoderLaunchSchema.jsonSchema });
@@ -91,12 +91,15 @@ describe('remote workspace provider shape contracts', () => {
   });
 
   it('offers distinct attach launches for routable agents in one Coder workspace', async () => {
+    const multiAgent = workspace(resource.workspaceName, 'start', 'running', ['main', 'tools', 'duplicate', 'duplicate', 'invalid name']);
     const client = createCoderClient({
       signal: new AbortController().signal,
       observedAt: 1,
       waitForObservation: async () => undefined,
       request: async () => response({ workspaces: [
-        workspace(resource.workspaceName, 'start', 'running', ['main', 'tools', 'duplicate', 'duplicate', 'invalid name']),
+        { ...multiAgent, latest_build: { ...multiAgent.latest_build, resources: multiAgent.latest_build.resources.map(({ agents }) => ({
+          agents: agents.map(agent => ({ ...agent, parent_id: agent.name === 'tools' ? 'agent-0' : null })),
+        })) } },
         { ...workspace('without-agents', 'start', 'starting', []), id: 'without-agents' },
       ], count: 2 }),
     });
@@ -106,6 +109,7 @@ describe('remote workspace provider shape contracts', () => {
       `${resource.workspaceName} (main)`,
       `${resource.workspaceName} (tools)`,
     ]);
+    expect(rows.map(row => row.nativeFacts?.image?.title)).toEqual(['Outer workspace', 'Dev Container']);
     expect(new Set(rows.map(row => row.id)).size).toBe(2);
     for (const [index, row] of rows.entries()) {
       const selected = projectMachineProvisionerSelectionV1({ options, selection: { image: row.id },

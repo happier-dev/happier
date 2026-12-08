@@ -6,14 +6,14 @@ import { projectMachineProvisionerActionFailure as projectExternalActionFailure,
 import { coderCredentialUnavailable } from './connection.js';
 import { BILLING, CoderAgentNameSchema, CoderOperationSchema, CoderResourceSchema, reference, RECONCILIATION, type CoderAcquireOperation, type CoderDeleteOperation, type CoderLaunch, type CoderResource } from './schemas.js';
 
-// Coder v2.39.0 codersdk/{workspaces,workspacebuilds}.go. Decode consumed
+// Coder v2.39.0 codersdk/{workspaces,workspacebuilds,workspaceagents}.go. Decode consumed
 // fields at the HTTP boundary; native response additions remain compatible.
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
 const nullableText = defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]);
 const userSchema = defineProtocolObject({ id: text, username: text }, open);
 const templateVersionSchema = defineProtocolObject({ id: text, template_id: text, organization_id: text }, open);
-const agentSchema = defineProtocolObject({ id: text, name: text, status: text }, open);
+const agentSchema = defineProtocolObject({ id: text, name: text, status: text, parent_id: nullableText.optional() }, open);
 const buildSchema = defineProtocolObject({ id: text, workspace_id: text, template_version_id: text, transition: text, status: text,
   job: defineProtocolObject({ status: text }, open),
   resources: defineProtocolArray(defineProtocolObject({ agents: defineProtocolArray(agentSchema).nullable().optional() }, open)).nullable().optional(),
@@ -48,13 +48,12 @@ export function coderWorkspaceStatus(native: Workspace): 'running' | 'stopped' |
   const status = native.latest_build.status;
   return status === 'running' || status === 'stopped' || status === 'starting' ? status : 'unknown';
 }
-export function routableCoderAgentNames(native: Workspace): string[] {
-  const counts = new Map<string, number>();
+export function routableCoderAgents(native: Workspace) {
+  const agents = new Map<string, ReturnType<typeof agentSchema.parse> | null>();
   for (const resource of native.latest_build.resources ?? []) {
-    for (const { name } of resource.agents ?? []) counts.set(name, (counts.get(name) ?? 0) + 1);
+    for (const agent of resource.agents ?? []) agents.set(agent.name, agents.has(agent.name) ? null : agent);
   }
-  return [...counts].flatMap(([name, count]) =>
-    count === 1 && CoderAgentNameSchema.safeParse(name).success ? [name] : []);
+  return [...agents.values()].flatMap(agent => agent && CoderAgentNameSchema.safeParse(agent.name).success ? [agent] : []);
 }
 function powerOf(native: Workspace) {
   const status = coderWorkspaceStatus(native);
@@ -63,7 +62,7 @@ function powerOf(native: Workspace) {
 const inProgress = (status: string) => status === 'pending' || status === 'starting' || status === 'stopping' || status === 'deleting' || status === 'canceling';
 const pendingStop = (build: Workspace['latest_build']) => build.transition === 'stop' && inProgress(build.status);
 
-export function createCoderClient(input: { request: (path: string, init?: RequestInit) => Promise<Response>; signal: AbortSignal; observedAt: number; waitForObservation: () => Promise<void> }) {
+export function createCoderClient(input: { endpoint?: string; request: (path: string, init?: RequestInit) => Promise<Response>; signal: AbortSignal; observedAt: number; waitForObservation: () => Promise<void> }) {
   let userPromise: Promise<ReturnType<typeof userSchema.parse>> | undefined;
   async function request(path: string, method = 'GET', body?: unknown, acceptMissing = false) {
     input.signal.throwIfAborted();
@@ -325,8 +324,14 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
       if (native.latest_build.status === 'deleted') throw new PluginError({ code: 'managed_not_found' });
       if (native.dormant_at) throw new PluginError({ code: 'coder_dormant' });
       const power = powerOf(native);
-      if (power === 'stopped') throw new PluginError({ code: 'managed_power_required' });
-      if (power !== 'running' || !routableCoderAgentNames(native).includes(resource.agentName)) {
+      if (power === 'stopped') {
+        const path = `/@${encodeURIComponent(native.owner_name)}/${encodeURIComponent(native.name)}`;
+        throw new PluginError({ code: 'managed_power_required',
+          message: 'This Coder workspace is stopped. Open in Coder to start it.',
+          ...(input.endpoint ? { remediation: { kind: 'openUrl', url: new URL(path, input.endpoint).href } } : {}),
+        });
+      }
+      if (power !== 'running' || !routableCoderAgents(native).some(agent => agent.name === resource.agentName)) {
         throw new PluginError({ code: 'coder_agent_unavailable' });
       }
       return { ...resource, ownerName: native.owner_name, workspaceName: native.name };
