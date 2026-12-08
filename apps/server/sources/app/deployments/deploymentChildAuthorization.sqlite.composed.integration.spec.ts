@@ -225,8 +225,7 @@ import { hasCurrentDeploymentWorkflowOriginInTx } from '@/app/auth/deploymentWor
 import { DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
-import { readInstallationXWingPublicKey } from '../../../../cli/src/daemon/identity/readInstallationXWingPublicKey';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 
 describe('deployment children retain their controller Action authority', () => {
     const serverId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
@@ -6764,7 +6763,7 @@ describe('deployment children retain their controller Action authority', () => {
             await db.machine.update({ where: { id: f.controller.id }, data: {
                 installationId: identity.installationId,
                 installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
-                installationXWingPublicKey: privacyKit.decodeBase64(await readInstallationXWingPublicKey(identity), 'base64url'),
+                installationXWingPublicKey: await xWingPublicKeyFromSeed(await installationStore.readOrCreateInstallationXWingSeed(identity)),
             } });
             const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const credentials = { token, encryption: null };
@@ -8198,7 +8197,7 @@ describe('deployment children retain their controller Action authority', () => {
             await db.machine.update({ where: { id: f.controller.id }, data: {
                 installationId: identity.installationId,
                 installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
-                installationXWingPublicKey: privacyKit.decodeBase64(await readInstallationXWingPublicKey(identity), 'base64url'),
+                installationXWingPublicKey: await xWingPublicKeyFromSeed(await installationStore.readOrCreateInstallationXWingSeed(identity)),
             } });
             const actionId = 'deployments.environments.telemetry.set';
             const bindingAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;

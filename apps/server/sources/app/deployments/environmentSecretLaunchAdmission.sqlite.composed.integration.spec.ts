@@ -57,9 +57,8 @@ import { withTempDir } from '../../../../cli/src/testkit/fs/tempDir';
 import { createEnvKeyScope } from '../../../../cli/src/testkit/env/envScope';
 import { seedTestServerProfile } from '../../../../cli/src/testkit/serverProfiles';
 import { reloadConfiguration } from '../../../../cli/src/configuration';
-import { readOrCreateInstallationIdentitySync } from '../../../../cli/src/daemon/identity/store';
-import { readInstallationXWingPublicKey } from '../../../../cli/src/daemon/identity/readInstallationXWingPublicKey';
-import { machineSecretGrantTestKeys } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { readOrCreateInstallationIdentitySync, readOrCreateInstallationXWingSeed } from '../../../../cli/src/daemon/identity/store';
+import { machineSecretGrantTestKeys, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from '../../../../cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../../../cli/src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -126,7 +125,7 @@ describe('private installed Environment secret launch transport', () => {
             metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: installedIdentity
-                ? decodeBase64(await readInstallationXWingPublicKey(installedIdentity), 'base64url')
+                ? await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installedIdentity))
                 : await xWingPublicKeyFor(keys.secretKey) } });
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), machineId } });
         // The definition/binding writer manages the Machine; workload delivery
@@ -704,7 +703,7 @@ describe('private installed Environment secret launch transport', () => {
                 // the server transport receives a fixture identity or secret callback.
                 const installation = readOrCreateInstallationIdentitySync();
                 const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
-                const installationXWingPublicKey = decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url');
+                const installationXWingPublicKey = await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installation));
                 const f = await admittedTeamDelivery('plain', true, undefined, 'host', managedQueryRolePassword);
                 await db.machine.update({ where: { id: f.controller.machineId }, data: {
                     installationId: installation.installationId, installationPublicKey, installationXWingPublicKey,
@@ -871,7 +870,7 @@ describe('private installed Environment secret launch transport', () => {
                 const content = await fixture.artifact('deployment-environment.v1', definition);
                 const grant = await sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
                     resourceId: fixture.resourceId, resourceRevision: fixture.resourceRevision },
-                    installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installedIdentity), 'base64url'),
+                    installationXWingPublicKey: await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installedIdentity)),
                     content: { kind: 'secret', value: managedQueryRolePassword } });
                 const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, fixture.owner.id, {
                     serverId, environmentId, expectedRevision: deployed.revision, ...content, grants: [grant],
