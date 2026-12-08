@@ -11,10 +11,23 @@ async function prepareBundledAgentHelp(
   args: readonly string[],
   happyHomeDir: string,
   declarations: Awaited<ReturnType<typeof import('./rootHelp').resolveReadOnlyHelpDeclarations>>,
+  options: Readonly<{ allowDefaultAgentFallback?: boolean }> = {},
 ): Promise<(() => void) | null> {
-  const flag = args[1];
-  if (declarations.hasInstalledAuthority || args.length !== 2 || (flag !== '--help' && flag !== '-h')) return null;
-  const agent = declarations.agents.find((entry) => entry.cliSubcommand === args[0]);
+  if (declarations.hasInstalledAuthority) return null;
+  if (!args.some((arg) => arg === '--help' || arg === '-h')) return null;
+  if (!args.every((arg) => arg === '--help' || arg === '-h' || (arg.length > 0 && !arg.startsWith('-')))) return null;
+  const explicitAgent = declarations.agents.find((entry) => entry.cliSubcommand === args[0]);
+  let agent = explicitAgent;
+  let providerArgs: readonly string[];
+  if (explicitAgent) {
+    providerArgs = args.slice(1);
+  } else {
+    if (!options.allowDefaultAgentFallback) return null;
+    if (declarations.entries.some((entry) => entry.command === args[0])) return null;
+    const { DEFAULT_AGENT_ID } = await import('@happier-dev/protocol/agents/defaultAgent');
+    agent = declarations.agents.find((entry) => entry.cliSubcommand === DEFAULT_AGENT_ID || entry.id === DEFAULT_AGENT_ID);
+    providerArgs = args;
+  }
   if (!agent) return null;
   const [{ resolveCliAgentHelpRows }, { resolveAgentCliLaunchSpecForRuntime }] = await Promise.all([
     import('./helpDeclarationFacts'), import('@/packagedRuntime/managedTools/agentCliLaunchSpec'),
@@ -29,7 +42,7 @@ async function prepareBundledAgentHelp(
   ]);
   return () => {
     console.log(renderProviderSessionHelpText(renderRootHelpText(declarations.entries), row.id));
-    spawnProviderCliPassthrough({ launch, providerArgs: [flag], processEnv: process.env, cwd: process.cwd() });
+    spawnProviderCliPassthrough({ launch, providerArgs, processEnv: process.env, cwd: process.cwd() });
   };
 }
 
@@ -55,9 +68,13 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
     const happyHomeDir = resolveCliHappyHomeDir(process.env);
     const { resolveReadOnlyHelpDeclarations } = await import('./rootHelp');
     const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
-    agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
-    if (!agentHelp) {
+    if (declarations.agents.some((entry) => entry.cliSubcommand === root)) {
+      agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
+    } else {
       pluginHelp = await (await import('./pluginCommandHelp')).resolveReadOnlyPluginCommandHelp(args, happyHomeDir, declarations);
+      if (pluginHelp === null && !descriptor) {
+        agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations, { allowDefaultAgentFallback: true });
+      }
     }
     if (!agentHelp && pluginHelp === null) return false;
   }

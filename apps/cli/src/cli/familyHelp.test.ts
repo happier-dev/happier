@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { tryPrintFamilyHelp } from './familyHelp';
 
@@ -102,4 +105,56 @@ it.each([
     expect(await tryPrintFamilyHelp(args)).toBe(true);
     expect([...output.logs, ...output.stdoutChunks].join('\n').replaceAll(' ', '')).toContain(expected.replaceAll(' ', ''));
   } finally { output.restore(); }
+});
+
+
+it('serves default-agent and multi-word bundled-agent help on the fast declaration path while failing closed on non-help flags and reserved roots', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'happier-family-help-agent-'));
+  const binDir = join(dir, 'bin');
+  const homeDir = join(dir, 'home');
+  const argsFile = join(dir, 'claude-args.txt');
+  await mkdir(binDir, { recursive: true });
+  await mkdir(homeDir, { recursive: true });
+  const stubPath = join(binDir, 'claude');
+  await writeFile(stubPath, `#!/bin/sh\nprintf "%s" "$*" > "${argsFile}"\n`, 'utf8');
+  await chmod(stubPath, 0o755);
+
+  const prevPath = process.env.PATH;
+  const prevHome = process.env.HAPPIER_HOME_DIR;
+  vi.stubEnv('PATH', `${binDir}:${prevPath ?? ''}`);
+  vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+  try {
+    for (const [args, expectedForwarded] of [
+      [['plugin', '--help'], 'plugin --help'],
+      [['workspace', '--help'], 'workspace --help'],
+      [['claude', 'plugin', '--help'], 'plugin --help'],
+    ] as const) {
+      const output = captureConsoleLogAndMuteStdout();
+      try {
+        expect(await tryPrintFamilyHelp([...args])).toBe(true);
+        const text = [...output.logs, ...output.stdoutChunks].join('\n');
+        expect(text).toContain('Happier session options:');
+        expect(text).toContain('happier claude [options]');
+      } finally {
+        output.restore();
+      }
+      expect(await readFile(argsFile, 'utf8')).toBe(expectedForwarded);
+    }
+
+    // Non-help flags, bare help on unregistered roots, and handler-only reserved static roots must fail closed.
+    for (const failClosedArgs of [
+      ['plugin', '--help', '--json'],
+      ['claude', '--model', 'sonnet', '--help'],
+      ['plugin', 'help'],
+      ['agent-launch', '--help'],
+      ['session-host', '--help'],
+    ]) {
+      expect(await tryPrintFamilyHelp(failClosedArgs)).toBe(false);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    if (prevPath !== undefined) process.env.PATH = prevPath;
+    if (prevHome !== undefined) process.env.HAPPIER_HOME_DIR = prevHome;
+    await rm(dir, { recursive: true, force: true });
+  }
 });

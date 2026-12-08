@@ -309,8 +309,9 @@ pub fn desktop_capture_read_result(state: State<'_, CaptureState>, capture_ref: 
     state.0.files.lock().unwrap().describe(&capture_ref)
 }
 #[tauri::command]
-pub async fn desktop_capture_read_source_png(state: State<'_, CaptureState>, capture_ref: String) -> Result<Vec<u8>, CaptureError> {
-    let state = state.inner().clone(); blocking(move || state.read_source(&capture_ref)).await
+pub async fn desktop_capture_read_source_png(state: State<'_, CaptureState>, capture_ref: String) -> Result<tauri::ipc::Response, CaptureError> {
+    let state = state.inner().clone();
+    blocking(move || state.read_source(&capture_ref).map(tauri::ipc::Response::new)).await
 }
 #[tauri::command]
 pub async fn desktop_capture_write_prepared_png(state: State<'_, CaptureState>, capture_ref: String, bytes: Vec<u8>, disclosure: CaptureDisclosure,
@@ -323,8 +324,9 @@ pub async fn desktop_capture_retain_prepared_png(state: State<'_, CaptureState>,
     let state = state.inner().clone(); blocking(move || state.0.files.lock().unwrap().retain_prepared_png(&capture_ref)).await
 }
 #[tauri::command]
-pub async fn desktop_capture_read_prepared_png(state: State<'_, CaptureState>, capture_ref: String) -> Result<Vec<u8>, CaptureError> {
-    let state = state.inner().clone(); blocking(move || state.0.files.lock().unwrap().read_prepared_png(&capture_ref)).await
+pub async fn desktop_capture_read_prepared_png(state: State<'_, CaptureState>, capture_ref: String) -> Result<tauri::ipc::Response, CaptureError> {
+    let state = state.inner().clone();
+    blocking(move || state.0.files.lock().unwrap().read_prepared_png(&capture_ref).map(tauri::ipc::Response::new)).await
 }
 #[tauri::command]
 pub async fn desktop_capture_discard(app: AppHandle, window: tauri::WebviewWindow,
@@ -338,9 +340,12 @@ pub async fn desktop_capture_discard(app: AppHandle, window: tauri::WebviewWindo
     Ok(())
 }
 #[tauri::command]
-pub fn desktop_capture_show_in_folder(app: AppHandle, state: State<'_, CaptureState>, capture_ref: String) -> Result<(), CaptureError> {
-    let result = state.0.files.lock().unwrap().describe(&capture_ref)?;
-    app.opener().reveal_item_in_dir(result.path).map_err(|_| CaptureError::FileIo)
+pub async fn desktop_capture_show_in_folder(app: AppHandle, state: State<'_, CaptureState>, capture_ref: String) -> Result<(), CaptureError> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let result = state.0.files.lock().unwrap().describe(&capture_ref)?;
+        app.opener().reveal_item_in_dir(result.path).map_err(|_| CaptureError::FileIo)
+    }).await
 }
 #[tauri::command]
 pub async fn desktop_capture_show_library_folder(app: AppHandle, state: State<'_, CaptureState>) -> Result<(), CaptureError> {
@@ -402,5 +407,29 @@ mod selection_pointer_tests {
         assert_eq!((point.x, point.y), (100., 25.));
         assert!(selection_pointer(tauri::PhysicalPosition::new(-501., 50.), origin, 2., frame).is_none());
         assert!(selection_pointer(tauri::PhysicalPosition::new(-200., 50.), origin, 2., frame).is_none());
+    }
+    #[test]
+    fn binary_media_readers_use_raw_ipc_response_and_reveal_is_off_main_thread() {
+        fn assert_raw_ipc_reader<'a, F, Fut>(_: F)
+        where
+            F: Fn(State<'a, CaptureState>, String) -> Fut,
+            Fut: std::future::Future<Output = Result<tauri::ipc::Response, CaptureError>> + 'a,
+        {}
+        fn assert_async_reveal<'a, F, Fut>(_: F)
+        where
+            F: Fn(AppHandle, State<'a, CaptureState>, String) -> Fut,
+            Fut: std::future::Future<Output = Result<(), CaptureError>> + 'a,
+        {}
+        assert_raw_ipc_reader(desktop_capture_read_source_png);
+        assert_raw_ipc_reader(desktop_capture_read_prepared_png);
+        assert_async_reveal(desktop_capture_show_in_folder);
+
+        let payload = vec![137u8, 80, 78, 71, 13, 10, 26, 10];
+        use tauri::ipc::IpcResponse;
+        let response = tauri::ipc::Response::new(payload.clone());
+        match response.body().unwrap() {
+            tauri::ipc::InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, payload),
+            tauri::ipc::InvokeResponseBody::Json(_) => panic!("capture media IPC must return raw bytes, not JSON array"),
+        }
     }
 }
