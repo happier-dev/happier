@@ -706,6 +706,37 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     let prepared: Awaited<ReturnType<typeof fixture>>;
     beforeEach(async () => { prepared = await fixture(true); }, 120_000);
 
+  it('retains the sudo launch refusal for a protected Join file check', async () => {
+    const { f, api, selected } = prepared;
+    try {
+      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+        serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }));
+      const grantPath = review.plan?.basis.credentialFileReview?.path;
+      if (!grantPath) throw new Error('Expected a reviewed credential file');
+      let sudoRefused = false;
+      f.elevation.setOnSettled(() => {
+        // The native prerequisites have finished. The next sudo process would
+        // check the exact protected credential file before membership changes.
+        f.elevation.setOnSettled(undefined);
+        f.elevation.failNextSpawn(() => {
+          sudoRefused = true;
+          throw Object.assign(new Error('Synthetic sudo spawn refusal'), { code: 'EACCES' });
+        });
+      });
+
+      const { result, request } = await executeReviewedReachabilityConfigure(f, api, review);
+
+      expect(sudoRefused).toBe(true);
+      const refusal = { ok: false, errorCode: 'denied', effectAttempted: true };
+      expect(result).toMatchObject(refusal);
+      expect(request.execution).toMatchObject(refusal);
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+      await expect(lstat(grantPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await f.home.readConnectorGrantCount()).toBe(0);
+    } finally { await api.dispose(); }
+  });
+
   it('retains both the native Join failure and the credential cleanup disposition', async () => {
     const { f, api, selected } = prepared;
     let grantCountAtNativeFailure: number | undefined;

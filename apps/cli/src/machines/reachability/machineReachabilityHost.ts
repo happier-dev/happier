@@ -669,9 +669,10 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             const setup = await getMachineSetupDesiredV1(deps.port);
             if (setup.status !== 'ready') return refuse('machine_setup_content_unavailable');
             const basis = { kind: 'setup' as const, machineId: deps.target.machineId, desiredRevision: setup.policy.revision };
-            const staged = await checkElevatedMachineSetupPlan({ machineId: deps.target.machineId, operationId, basis,
+            const stagingCheck = await checkElevatedMachineSetupPlanResult({ machineId: deps.target.machineId, operationId, basis,
               steps: [file], signal: deps.context.signal }, elevation);
-            if (!staged) return refuse('needs_attendance');
+            if (stagingCheck.outcome !== 'checked') return refuseMembershipElevation(stagingCheck);
+            const staged = stagingCheck.plan;
             if (staged.nativeFacts.some(fact => fact.facts.present === true && fact.status !== 'satisfied')) return refuse('foreign_effect_conflict');
             const fileAlreadyPresent = staged.nativeFacts.some(fact => fact.facts.present === true);
             let fileMayExist = fileAlreadyPresent;
