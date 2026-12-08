@@ -11906,6 +11906,13 @@ types. Existing positional requests keep their behavior. The Analytics Views
 series Action and Workbench must use matching 0.3 builds because earlier strict
 statement input schemas reject the field.
 
+The unreleased 0.3 Database Workbench `targets/list` Action accepts a
+`connection` scope with the existing closed owner Account and connection IDs.
+It returns the admitted connection descriptor or the connection owner's typed
+refusal. Existing list scopes and saved Collection rows keep their shapes.
+The Workbench UI, SDK and bundled Action declaration load together for this
+development cut. Earlier strict Action readers reject the new scope.
+
 In unreleased 0.3, a dynamic Resource producer can supply partition and purpose
 pairs to its in-process invalidation callback. The same daemon passes the pairs
 to the producer's optional `invalidatedScopes` read option. Callbacks with no

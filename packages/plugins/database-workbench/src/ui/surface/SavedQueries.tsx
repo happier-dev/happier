@@ -52,6 +52,7 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
+import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 
 /** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
 const FLOW_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center' } as const;
@@ -156,10 +157,12 @@ export function SaveQueryFlow(
   const selectsStatement = selection.start === selection.end
     || normalizeSavedQuerySql(sql.slice(selection.start, selection.end)) === statement;
   const defaults = selectsStatement ? console.parameterInputs.get('parameters')[0] : undefined;
-  const parameters = (single ? layout[0]!.parameterSlots : []).map(slot => {
+  const parameters = (single ? layout[0]!.parameterSlots : []).map((slot, position) => {
     const input = defaults?.[slot.index - 1];
-    const value =
-      input && (input.type === 'null' || input.text !== '') ? readConsoleParameter(input) : undefined;
+    const previous = own ? saved?.parameters[position] : undefined;
+    const value = input && (input.type === 'null' || input.text !== '')
+      ? readConsoleParameter(input)
+      : previous?.name === slot.placeholder ? previous.defaultValue : undefined;
     return {
       name: slot.placeholder,
       ...(value ? { defaultValue: value } : {}),
@@ -546,18 +549,21 @@ export function SavedQueryMenu(
 
 type QueryListState = Readonly<
   | { status: 'loading' }
-  | { status: 'ready'; queries: readonly SavedQuery[]; nextCursor?: string }
+  | { status: 'ready'; queries: readonly SavedQuery[]; nextCursor?: string;
+      continuation?: { status: 'loading' } | { status: 'unavailable'; error: unknown } }
   | { status: 'unavailable'; error: unknown }
 >;
 
-/** One page of saved queries through `queries/list`: own by default, or the ones a Team was given. */
+/** Read the first page of the selected audience, then advance only on request. */
 export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number) {
   const host = usePluginHostApi();
   const [state, setState] = React.useState<QueryListState>({
     status: 'loading',
   });
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  const readyPage = React.useRef<{ signal: AbortSignal; nextCursor?: string } | null>(null);
   React.useEffect(() => {
+    readyPage.current = null;
     if (!enabled) return;
     const controller = new AbortController();
     // A refresh keeps the last list on screen until the new page arrives.
@@ -568,12 +574,14 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
       controller.signal,
     ).then(
       (page) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          readyPage.current = { signal: controller.signal, nextCursor: page.nextCursor };
           setState({
             status: 'ready',
             queries: latestSavedQueries(page.queries),
-            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            nextCursor: page.nextCursor,
           });
+        }
       },
       (error) => {
         if (!controller.signal.aborted)
@@ -582,7 +590,25 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     );
     return () => controller.abort();
   }, [host, teamId, attempt, enabled, listRevision]);
-  return { ...state, retry };
+
+  const loadMore = async () => {
+    const pending = readyPage.current;
+    if (state.status !== 'ready' || !pending?.nextCursor || pending.nextCursor !== state.nextCursor || pending.signal.aborted) return;
+    const { signal, nextCursor: cursor } = pending;
+    readyPage.current = null;
+    setState({ ...state, continuation: { status: 'loading' } });
+    try {
+      const page = await listSavedQueries(host, { ...(teamId ? { teamId } : {}), cursor }, signal);
+      if (signal.aborted) return;
+      readyPage.current = { signal, nextCursor: page.nextCursor };
+      setState({ status: 'ready', queries: latestSavedQueries([...state.queries, ...page.queries]), nextCursor: page.nextCursor });
+    } catch (error) {
+      if (signal.aborted) return;
+      readyPage.current = pending;
+      setState({ ...state, continuation: { status: 'unavailable', error } });
+    }
+  };
+  return { ...state, retry, loadMore };
 }
 
 /** Open a saved revision into this database's Console: its SQL, its badge, then the Console. */
@@ -618,16 +644,22 @@ export function SavedQueriesRailGroup(
   const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
   const list = useSavedQueryList(undefined, target.kind === 'connection', listRevision);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
-  if (target.kind !== 'connection' || list.status !== 'ready') return null;
+  if (target.kind !== 'connection' || list.status === 'loading') return null;
+  const title = t('plugins.database.savedQuery.railTitle', 'Saved queries');
+  if (list.status === 'unavailable') return (
+    <NavigationList.Group title={title}>
+      <CatalogueReadFailure error={list.error} refresh={list.retry} />
+    </NavigationList.Group>
+  );
   const queries = list.queries.filter(
     (query) =>
       query.connectionRef.ownerAccountId === target.ownerAccountId &&
       query.connectionRef.connectionId === target.connectionId,
   );
-  if (queries.length === 0) return null;
+  if (queries.length === 0 && !list.nextCursor) return null;
   return (
     <NavigationList.Group
-      title={t('plugins.database.savedQuery.railTitle', 'Saved queries')}
+      title={title}
       count={queries.length}
     >
       {queries.map((query) => (
@@ -644,6 +676,17 @@ export function SavedQueriesRailGroup(
           onPress={() => open(savedQueryRef(query))}
         />
       ))}
+      {list.continuation?.status === 'unavailable' ? (
+        <CatalogueReadFailure error={list.continuation.error} refresh={list.loadMore} />
+      ) : list.nextCursor ? (
+        <NavigationList.Row
+          title={list.continuation?.status === 'loading'
+            ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
+            : t('plugins.database.savedQuery.morePages', 'More saved queries')}
+          disabled={list.continuation?.status === 'loading'}
+          onPress={list.loadMore}
+        />
+      ) : null}
       {failure ? (
         <Action.Failure
           execution={projectPluginActionRejectionV1(failure, t)}

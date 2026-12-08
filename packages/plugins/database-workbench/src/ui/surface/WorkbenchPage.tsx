@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -210,38 +211,55 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
       {page?.nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => setCursor(page.nextCursor)} /> : null}
     </ItemGroup>
-    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} connections={page?.targets} teamId={teamId} onError={setError} />
+    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} connections={page?.targets} teamId={teamId} />
   </Stack>;
 }
 
 /** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, connections, teamId, onError }: Readonly<{
+function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<{
   hostApi: RenderContext['hostApi'];
+  client: ReturnType<typeof createHostTargetCatalogueClient>;
   connections?: readonly DatabaseDescriptorV1[];
   teamId?: string;
-  onError(error: unknown): void;
 }>) {
   const t = usePluginTranslation();
   const list = useSavedQueryList(teamId);
+  const [failedOpen, setFailedOpen] = React.useState<{ query: SavedQuery; error: unknown }>();
   const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'
     && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
     && descriptor.target.connectionId === query.connectionRef.connectionId);
+  const open = async (query: SavedQuery) => {
+    setFailedOpen(undefined);
+    try {
+      const { targets: [descriptor] } = await client.targets({ scope: { kind: 'connection', ...query.connectionRef } });
+      if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
+      await openWorkbenchPage(hostApi, descriptor, { mode: 'console' }, undefined, savedQueryRef(query));
+    } catch (error) {
+      setFailedOpen({ query, error });
+    }
+  };
   return <ItemGroup title={t('plugins.database.savedQuery.railTitle', 'Saved queries')}
     description={teamId ? t('plugins.database.catalogue.teamQueries', 'Shared with this Team for viewing. They run with your own database access.')
       : t('plugins.database.catalogue.queriesDetail', 'Save a query from a database’s Console.')}>
     {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
     {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
-    {list.status === 'ready' && list.queries.length === 0 ? <EmptyState layout="line"
+    {failedOpen ? <CatalogueReadFailure error={failedOpen.error} refresh={() => open(failedOpen.query)} /> : null}
+    {list.status === 'ready' && list.queries.length === 0 && !list.nextCursor ? <EmptyState layout="line"
       title={teamId ? t('plugins.database.catalogue.noTeamQueries', 'Nothing shared with this Team yet')
         : t('plugins.database.catalogue.noQueries', 'No saved queries yet')} /> : null}
-    {list.status === 'ready' && connections ? list.queries.map(query => {
+    {list.status === 'ready' ? list.queries.map(query => {
       const descriptor = connectionFor(query);
       const badge = savedQueryBadgeWord(t, query.status);
       return <Item key={`${query.ownerAccountId}/${query.queryId}`} title={query.label} icon={<Icon name="file" tone="secondary" />}
-        subtitle={descriptor ? descriptor.label : t('plugins.database.catalogue.connectionHidden', 'Its connection is not available to you')}
-        detail={badge} showChevron={descriptor !== undefined} disabled={descriptor === undefined}
-        onPress={() => { if (descriptor) void openWorkbenchPage(hostApi, descriptor, { mode: 'console' }, undefined, savedQueryRef(query)).catch(onError); }} />;
+        subtitle={descriptor?.label} detail={badge} showChevron onPress={() => { void open(query); }} />;
     }) : null}
+    {list.status === 'ready' && (list.continuation?.status === 'unavailable'
+      ? <CatalogueReadFailure error={list.continuation.error} refresh={list.loadMore} />
+      : list.nextCursor ? <Item
+        title={list.continuation?.status === 'loading'
+          ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
+          : t('plugins.database.savedQuery.morePages', 'More saved queries')}
+        showChevron disabled={list.continuation?.status === 'loading'} onPress={list.loadMore} /> : null)}
   </ItemGroup>;
 }
 

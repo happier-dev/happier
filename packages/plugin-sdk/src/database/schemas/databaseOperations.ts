@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { DeploymentEnvironmentRefV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { AutomationDatabaseSubjectReadV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { DatabaseEngineIdV1Schema, DatabaseTargetV1Schema, DatabaseWorktreeTargetV1Schema } from './databaseTargets.js';
+import { DatabaseConnectionTargetV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetV1Schema, DatabaseWorktreeTargetV1Schema } from './databaseTargets.js';
 import { DatabaseAccessSummaryV1Schema, DatabaseOperationClassV1Schema } from './databaseAccess.js';
 import { DatabaseStatsObservationV1Schema, DatabaseStatsSizeV1Schema } from './databaseStats.js';
 import {
@@ -147,6 +147,7 @@ const databaseTargetsConnectScopes = [
 export const DatabaseTargetsConnectScopeV1Schema = z.discriminatedUnion('kind', databaseTargetsConnectScopes);
 export const DatabaseTargetsListInputV1Schema = z.strictObject({
     scope: z.discriminatedUnion('kind', [
+        DatabaseConnectionTargetV1Schema,
         DatabaseWorktreeScopeV1Schema,
         z.extend(databaseTargetsConnectScopes[1], {
             selection: z.optional(z.discriminatedUnion('kind', [

@@ -12,6 +12,7 @@ import {
     type DatabaseDescriptorV1,
     type DatabaseOperationResultV1,
     type DatabaseTargetV1,
+    type DatabaseTargetsListInputV1,
     type DatabaseTargetsListResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -32,9 +33,9 @@ type HostOptions = Readonly<{
   pageDisplay?: WorkbenchTargetDisplay;
 }>;
 
-export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets'> {
+export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
   return {
-    async targets(input, signal) {
+    async targets(input: DatabaseTargetsListInputV1, signal?: AbortSignal): Promise<DatabaseTargetsListResultV1> {
       const result = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
         projectNativeJsonValueForTransport(input),

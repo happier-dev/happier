@@ -43,8 +43,7 @@ import { WorkbenchProvider } from '../hooks.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
-import { useSavedQueryList } from './SavedQueries.js';
-import { SavedQueriesRailGroup } from './SavedQueries.js';
+import { SavedQueriesRailGroup, useSavedQueryList } from './SavedQueries.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
@@ -204,6 +203,7 @@ async function mountConsole(
     sql: string;
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
+    readRailPage?: (cursor?: string) => Promise<JsonValue>;
   }>,
 ) {
   const remote = await daemon();
@@ -255,8 +255,10 @@ async function mountConsole(
     return (
       mounted && (
         <WorkbenchProvider instance={mounted}>
-          {options.showRail ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} /> : null}
-          <DatabaseConsole targetKey={targetKey} />
+          {options.showRail || options.readRailPage
+            ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
+            : null}
+          {options.readRailPage ? null : <DatabaseConsole targetKey={targetKey} />}
         </WorkbenchProvider>
       )
     );
@@ -305,6 +307,9 @@ async function mountConsole(
       }),
       actionControl: control.handler,
       executeAction: async (request: PluginUiTestkitExecuteActionInput) => {
+        if (request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 && options.readRailPage) {
+          return options.readRailPage((request.input as { cursor?: string }).cursor);
+        }
         // The core Team directory is Home's; the workbench only reads names and ids from it.
         if (request.action === TEAM_LIST_ACTION_ID_V1) {
           return TeamsPageV1Schema.parse({ items: (options.teams ?? []).map(team => ({ ...team, description: null, logo: null,
@@ -340,6 +345,33 @@ function typeInto(label: string, value: string) {
 }
 
 describe('saved queries in the Console', () => {
+  it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
+    const sql = 'SELECT ?1 AS original';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const defaultValue = { type: 'text', value: 'monthly' };
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Parameterized answer', connectionRef, sql, parameters: [{ name: '?1', defaultValue }],
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...original, sql }); });
+    await act(async () => instance.console(targetKey).setText('SELECT ?1 AS updated'));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect(await page.getByText('Draft · revision 2')).toBeTruthy();
+    const revision = instance.console(targetKey).saved.get('saved');
+    expect(revision?.parameters).toEqual([{ name: '?1', defaultValue }]);
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true,
+      provenance: { savedQuery: { revision: 2 } },
+      results: [{ rows: [{ cells: [defaultValue] }] }],
+    });
+  });
+
   it('saves the full statement and its parameter definitions with a fragment selected', async () => {
     const sql = 'SELECT ?1 AS bound, 42 AS selected';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
@@ -552,6 +584,29 @@ describe('saved queries in the Databases catalogue', () => {
     expect(commits).toEqual(['loading', 'ready']);
   });
 
+  it('lets the rail advance when its connection has no matches on the first Account page', async () => {
+    const calls: Array<string | undefined> = [];
+    const query = {
+      ownerAccountId: owner, rowId: 'owner-query:1', queryId: 'owner-query', revision: 1,
+      label: 'Matching query', connectionRef, visibility: 'private', status: 'draft', access: 'owner',
+      parameters: [], contentDigest: 'a'.repeat(64),
+    };
+    const { page } = await mountConsole({ sql: '', readRailPage: async cursor => {
+      calls.push(cursor);
+      return cursor === undefined
+        ? { queries: [{ ...query, rowId: 'other-query:1', queryId: 'other-query', label: 'Other connection',
+            connectionRef: { ...connectionRef, connectionId: 'other' } }], nextCursor: 'second' }
+        : { queries: [query] };
+    } });
+    expect(calls).toEqual([undefined]);
+    expect(await page.queryByText('Other connection')).toBeUndefined();
+    await act(async () => page.press(await page.getByRole('button', { name: 'More saved queries' })));
+    await settle();
+    expect(calls).toEqual([undefined, 'second']);
+    expect(await page.getByRole('button', { name: 'Matching query' })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
+  });
+
   it('lists each saved query once with its trust word and opens it into its connection’s Console', async () => {
     const remote = await daemon();
     const first = await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 1', parameters: [] }) as
@@ -561,6 +616,8 @@ describe('saved queries in the Databases catalogue', () => {
     await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 2', parameters: [],
       previous: { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision } });
     const opened: { subPath?: string }[] = [];
+    const teamPages: Array<string | undefined> = [];
+    const connectionLookups: unknown[] = [];
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'saved-query-catalogue', mountNonce: 'saved-query-catalogue' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -580,6 +637,19 @@ describe('saved queries in the Databases catalogue', () => {
             });
           }
           const action = typeof request.action === 'string' ? request.action : request.action.localId;
+          if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) {
+            const scope = (request.input as { scope?: { kind?: string; connectionId?: string; teamId?: string } }).scope;
+            if (scope?.kind === 'connection') {
+              connectionLookups.push(scope);
+              if (scope.connectionId === teamConnection.connectionId) return projectNativeJsonValueForTransport({
+                targets: [{ ...connectionDescriptor(), label: 'Team billing', target: { kind: 'connection', ...teamConnection } }],
+                completeness: { complete: true },
+              });
+            }
+            if (scope?.kind === 'catalog' && !scope.teamId) return {
+              targets: [], completeness: { complete: false, reason: 'page' }, nextCursor: 'later-connections',
+            };
+          }
           if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) &&
               (request.input as { scope?: { teamId?: string } }).scope?.teamId === catalogueTeam.id) {
             return projectNativeJsonValueForTransport({
@@ -589,6 +659,9 @@ describe('saved queries in the Databases catalogue', () => {
           }
           if (action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 &&
               (request.input as { teamId?: string }).teamId === catalogueTeam.id) {
+            const { cursor } = request.input as { cursor?: string };
+            teamPages.push(cursor);
+            if (cursor === undefined) return { queries: [], nextCursor: 'finance-next' };
             const query = SavedDatabaseQueryReadResultV1Schema.parse({
               ownerAccountId: teamConnection.ownerAccountId, rowId: 'team-query:1', revision: 1,
               queryId: 'team-query', label: 'Team revenue', connectionRef: teamConnection,
@@ -605,11 +678,16 @@ describe('saved queries in the Databases catalogue', () => {
     cleanups.push(() => page.dispose());
     await settle();
     expect(await page.getByText('Saved queries')).toBeTruthy();
-    // One row per query: its name, its connection, and the trust of its latest revision (Draft after the edit).
-    const rows = await page.getAllByRole('button', { name: 'MRR by monthbilling_devDraft' });
-    expect(rows).toHaveLength(1);
-    await act(async () => page.press(rows[0]!));
+    // The pinned query can open even when its connection is on a different Connections page.
+    expect(await page.getByText('MRR by month')).toBeTruthy();
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"], button'))
+      .filter(button => button.textContent?.startsWith('MRR by month'));
+    expect(row).toHaveLength(1);
+    expect(row[0]?.textContent).toContain('Draft');
+    expect(connectionLookups).toEqual([]);
+    await act(async () => row[0]?.click());
     await settle();
+    expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }]);
     const decoded = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(decoded).toMatchObject({ target: { kind: 'connection', ...connectionRef }, place: { mode: 'console' },
       savedQuery: { ownerAccountId: owner, revision: 2 } });
@@ -619,10 +697,17 @@ describe('saved queries in the Databases catalogue', () => {
     const finance = await page.getByRole('menuitemradio', { name: 'Finance' });
     await act(async () => page.press(finance));
     await settle();
+    expect(teamPages).toEqual([undefined]);
+    expect(await page.queryByText('Team revenue')).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: 'More saved queries' }));
+    await settle();
+    expect(teamPages).toEqual([undefined, 'finance-next']);
     expect(await page.getByText('Team revenue')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Its connection is not available to you');
     const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified' });
     await act(async () => page.press(shared));
+    await settle();
+    expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }, { kind: 'connection', ...teamConnection }]);
     const sharedTarget = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
       savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });

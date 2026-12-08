@@ -86,6 +86,14 @@ const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, conte
 const runtime = createDatabaseRuntime({
     async listTargets(input, context) {
         if (input.scope.kind === 'environment') return deploymentTargets(context.services).listTargets(input);
+        if (input.scope.kind === 'connection') {
+            const connectionContext = connectionActionContext(context);
+            const { value, facts } = await admitConnection(input.scope, 'read', connectionContext);
+            return {
+                targets: [projectConnectionDescriptor(value, connectionContext, facts.person.mayWrite)],
+                completeness: { complete: true },
+            };
+        }
         if (input.scope.kind === 'catalog') {
             const requester = context.requesterAccount;
             if (!requester) throw new PluginError({ code: 'database_target_unavailable' });
