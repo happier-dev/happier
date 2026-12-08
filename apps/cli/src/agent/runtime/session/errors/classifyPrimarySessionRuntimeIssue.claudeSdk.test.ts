@@ -1,6 +1,12 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
+import { buildRecoveryIntentFromUsageLimitIssue } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import {
   createEventsFixture,
   createPluginContextFixture,
@@ -9,10 +15,104 @@ import {
 } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../../../packages/plugins/claude/src/agent/definition';
+import { CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../../../../../../../packages/plugins/claude/src/agent/auth/services/native/provenance';
 import { classifyPrimarySessionRuntimeIssue } from './classifyPrimarySessionRuntimeIssue';
-import { createNativeAgentSessionOperations } from '../../registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionOperations, resolveNativeAgentSessionNativeHomeService } from '../../registry/engineRegistry/nativeAgentSession';
+import { createSessionTurnLifecycle } from '../turn/lifecycle';
 
 describe('Claude SDK quota failure through the primary runtime issue owner', () => {
+  it.each(['selected home', 'selected home and config source'] as const)(
+    'carries the issued profile and measured SDK window into the durable failed turn with %s',
+    async homeLayout => withTempDir('happier-claude-measured-quota-', async cwd => {
+        const exec = createSdkExecFixture();
+        const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const revision = 'csr_abcdefghijklmnopqrstuv';
+        const sessionId = 'measured-quota-session';
+        const turnId = 'measured-quota-turn';
+        const serviceId = 'happier.agent.claude/claude-subscription';
+        const selectedHome = join(cwd, 'selected-home');
+        const configSource = join(cwd, 'config-source');
+        await mkdir(selectedHome);
+        await mkdir(configSource);
+        await writeFile(join(selectedHome, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify({
+          v: 1, serviceId: 'claude-subscription', credentialProfileId: 'issued-profile',
+          credentialFingerprint: `sha256:${'a'.repeat(64)}`, credentialRevision: revision,
+        }));
+        const launchEnv = {
+          CLAUDE_CONFIG_DIR: selectedHome,
+          ...(homeLayout === 'selected home and config source' ? { HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: configSource } : {}),
+          HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
+            { kind: 'profile', serviceId, profileId: 'issued-profile', credentialRevision: revision },
+          ]),
+        };
+        const agent = projectManifestAgentContribution({
+          definition: { id: 'claude', title: 'Claude', runtime: { kind: 'custom' }, primary: 'sessions',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: false } } },
+          pluginId: 'happier.agent.claude', provenance: 'external', source: { kind: 'package' },
+        });
+        const nativeHome = await resolveNativeAgentSessionNativeHomeService({
+          agent: { ...agent, catalogEntry: { id: 'claude', cliSubcommand: 'claude',
+            getConnectedServiceStateSharingDescriptor: async () => ({ providerId: 'claude', ...AGENT_STATE_SHARING_DESCRIPTOR }),
+          } },
+          sourceEnvironment: launchEnv,
+        });
+        if (!nativeHome) throw new Error('Claude native home is unreadable');
+        const ctx = { ...base, agentRuntime: { ...base.agentRuntime, nativeHome } };
+        const context = { services: { exec: exec.service }, session: { services: {
+          activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+        } } } as unknown as AgentSessionRuntimeContext;
+        const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+          ctx, directory: cwd, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
+        }), { kind: 'create', sessionId, cwd, launchEnvironment: { values: launchEnv, unset: [] } }, context);
+        const host = createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
+          context, cwd, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+          cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        });
+        const durableIssues: SessionRuntimeIssueV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({ agentId: 'claude', session: {
+          sessionId,
+          enqueueSessionTurnMutation(mutation) {
+            if (mutation.action === 'fail') durableIssues.push(mutation.issue);
+          },
+        } });
+        const rawFailures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+        const nativeSubscription = native.watch(event => { if (event.kind === 'turn-failed') rawFailures.push(event); });
+        const unsubscribe = host.subscribeRuntimeEvents(event => lifecycle.observeRuntimeEvent(event));
+        const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+        const expectedWindow = { meterId: 'five_hour', remainingPct: 0, resetAtMs };
+        try {
+          await host.sendTurnPrompt('prompt', { localId: 'measured-quota-input', turnId });
+          await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+            status: 'rejected', rateLimitType: 'five_hour',
+            unifiedWindows: { five_hour: { utilization: 1, resetsAt: resetAtMs / 1000 } },
+          } });
+          await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+            session_id: 'native-measured-quota', apiErrorStatus: 429, error: 'rate_limit_error', errors: ['Usage limit reached'],
+            quotaLimits: { providerLimitId: 'five_hour', utilization: 100, resetAtMs },
+          });
+          await vi.waitFor(() => expect(durableIssues).toHaveLength(1));
+          expect(rawFailures).toMatchObject([{ diagnostic: { details: {
+            runtimeAuthClassification: { serviceId, profileId: 'issued-profile', expectedCredentialRevision: revision },
+            usageLimit: { effectiveMeterId: 'five_hour', allWindows: [expectedWindow] },
+          } } }]);
+          expect(durableIssues).toMatchObject([{ source: 'usage_limit', usageLimit: {
+            connectedService: { serviceId, profileId: 'issued-profile', groupId: null },
+            resetAtMs, effectiveMeterId: 'five_hour', allWindows: [expectedWindow],
+          } }]);
+          expect(buildRecoveryIntentFromUsageLimitIssue({ issue: durableIssues[0]! })).toMatchObject({
+            status: 'waiting', resetAtMs, nextCheckAtMs: resetAtMs,
+            selectedAuth: { kind: 'profile', serviceId, profileId: 'issued-profile' },
+          });
+        } finally {
+          unsubscribe();
+          nativeSubscription.dispose();
+          lifecycle.dispose();
+          await host.resetOrDisposeRuntime('session_closed');
+        }
+    }),
+  );
+
   it.each([
     { entry: 'assistant', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)", resetAtMs: Date.parse('2026-11-09T15:00:00Z') },
     { entry: 'result', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)", resetAtMs: Date.parse('2026-11-09T15:00:00Z') },

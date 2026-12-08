@@ -52,7 +52,7 @@ import { isSessionTerminalPermanentlyAbsent, SessionTerminalMetadataSchema } fro
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
-import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, SessionInputCausalPermissionAuthorityV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, AgentStartSessionCallerV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import {
@@ -1836,6 +1836,7 @@ function projectPublicNativeAgentRuntimeDiagnostic(
         ? diagnostic.details as Readonly<Record<string, unknown>> : null;
     const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(details?.failureCause);
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(details?.runtimeAuthClassification);
+    const measuredQuota = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit).data;
     // Public lifecycle listeners need selected-account recovery facts, never private token evidence.
     const publicClassification = classification
         ? (({ failingAccessTokenFingerprint: _fingerprint, sourceProviderOrganizationId: _organization, rateLimits: _raw, ...safe }) => safe)(classification)
@@ -1850,6 +1851,21 @@ function projectPublicNativeAgentRuntimeDiagnostic(
             ...(source ? { source } : {}),
             ...(failureCause.success ? { failureCause: failureCause.data } : {}),
             ...(source && publicClassification ? { runtimeAuthClassification: publicClassification } : {}),
+            // The Session turn owner gets the Agent's measurements. Account identity and
+            // recovery action continue to come from the sanitized auth classification.
+            ...(measuredQuota ? { usageLimit: {
+                v: measuredQuota.v,
+                resetAtMs: measuredQuota.resetAtMs,
+                retryAfterMs: measuredQuota.retryAfterMs,
+                quotaScope: measuredQuota.quotaScope,
+                recoverability: 'wait',
+                ...(measuredQuota.providerLimitId === undefined ? {} : { providerLimitId: measuredQuota.providerLimitId }),
+                ...(measuredQuota.limitCategory === undefined ? {} : { limitCategory: measuredQuota.limitCategory }),
+                ...(measuredQuota.utilization === undefined ? {} : { utilization: measuredQuota.utilization }),
+                ...(measuredQuota.effectiveMeterId === undefined ? {} : { effectiveMeterId: measuredQuota.effectiveMeterId }),
+                ...(measuredQuota.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measuredQuota.effectiveRemainingPct }),
+                ...(measuredQuota.allWindows === undefined ? {} : { allWindows: measuredQuota.allWindows }),
+            } } : {}),
         } } : {}),
     };
 }
@@ -2215,9 +2231,11 @@ export async function resolveNativeAgentSessionNativeHomeService(params: Readonl
     if (descriptor?.providerSupportStatus !== 'supported' || !descriptor.nativeHome) {
         return null;
     }
+    // The source override belongs to state sharing. Read credentials from the home the Agent launches with.
+    const { sourceEnvironmentKey: _sourceEnvironmentKey, ...launchHome } = descriptor.nativeHome;
     return createAgentNativeHomeReadService({
         root: resolveConnectedServiceNativeHomeRoot({
-            nativeHome: descriptor.nativeHome,
+            nativeHome: launchHome,
             sourceEnvironment: params.sourceEnvironment,
             homeDir: resolveHomeDirFromEnvironment(params.sourceEnvironment),
         }),
