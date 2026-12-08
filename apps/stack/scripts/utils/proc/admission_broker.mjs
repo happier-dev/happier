@@ -466,9 +466,9 @@ export function createAdmissionBroker({ root,
   const pastLearnedDuration = (item, now) => now - item.arrivedAt >
     (collectLearnedClassMaximums().get(item.resourceClass ?? item.className) ?? Infinity);
   const compareService = now => (left, right) =>
-    Number(pastLearnedDuration(right, now)) - Number(pastLearnedDuration(left, now))
+    Number(reload(right)) - Number(reload(left))
+    || Number(pastLearnedDuration(right, now)) - Number(pastLearnedDuration(left, now))
     || (pastLearnedDuration(left, now) ? left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder : 0)
-    || Number(reload(right)) - Number(reload(left))
     || Number(overdue(right, now)) - Number(overdue(left, now))
     || (overdue(left, now) ? 0 : right.headPriority - left.headPriority)
     || left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder;

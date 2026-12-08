@@ -1644,6 +1644,24 @@ test('QA reload preparation runs ahead of overdue waiters (reload #173)', linux,
   await overdue.admit();
 });
 
+for (const reloadFirst of [true, false]) test(`learned-duration ordering: ${reloadFirst ? 'repo-dev reload precedes aged validation' : 'aged validation precedes ordinary producer rank'}`, linux, async t => {
+  const { root } = await fixture(t);
+  const history = JSON.stringify(['validation', '.', 'node prior-validation.mjs', []]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [1000] }));
+  const holder = await (await acquire(root, 100, t)).admit();
+  const aged = await acquire(root, 60, t, { arrivedAt: Date.now() - 2000 });
+  const producer = await acquire(root, 60, t, { ...priorityIdentity(root, 'producer'),
+    ...(reloadFirst ? { preparesClass: 'source-reload' } : {}) });
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.head.className, reloadFirst ? 'source-bundle' : 'validation');
+  await holder.release();
+  const [first, second] = reloadFirst ? [producer, aged] : [aged, producer];
+  const started = await first.admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'only one waiter fits in the released capacity');
+  await started.release();
+  await second.admit();
+});
+
 test('the shared current-source server starts next after a busy producer lock is released', linux, async t => {
   const { root, broker } = await fixture(t);
   const locks = [{ path: join(root, 'build-producer.lock'), kind: 'workspace' }];
