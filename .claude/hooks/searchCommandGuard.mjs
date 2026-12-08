@@ -2,29 +2,23 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { commandWords, shellCommands, shellScopeState } from './shellCommands.mjs';
 
-export function evaluateSearchCommandGuard(command) {
+export function evaluateSearchCommandGuard(commands) {
+  const basename = (value) => path.posix.basename(value.replaceAll('\\', '/'));
+  const searchCommands = new Set(['rg', 'grep', 'find', 'bfs', 'du', 'ugrep', 'fd', 'fdfind', 'ag']);
+  if (!commands.some(({ args }) => {
+    const executable = basename(commandWords(args)[0] ?? '');
+    return searchCommands.has(executable) || executable === 'hstack-exec';
+  })) return '';
   const repoRootResult = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   const repoRoot = repoRootResult.status === 0 ? repoRootResult.stdout.trim() : process.cwd();
   const root = path.resolve(repoRoot);
 
-  const tokenPattern = /"(?:\\.|[^"\\])*"|'[^']*'|&&|\|\||[\n;&|()<>`]|[^\s;&|()<>`]+/g;
-  const separators = /^(?:&&|\|\||[\n;&|()<>`])$/;
-  const searchCommands = new Set(['rg', 'grep', 'find', 'bfs', 'du', 'ugrep', 'fd', 'fdfind', 'ag']);
-
-  const unquote = (value) => {
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      return value.slice(1, -1);
-    }
-    return value;
-  };
-
-  const basename = (value) => path.posix.basename(value.replaceAll('\\', '/'));
   const isRootPath = (value, cwd) => {
-    const unquoted = unquote(value);
-    if (unquoted === root || unquoted === `${root}/`) return true;
-    if (unquoted === '$(git rev-parse --show-toplevel)' || unquoted === '`git rev-parse --show-toplevel`') return true;
-    return path.resolve(cwd, unquoted) === root;
+    if (value === root || value === `${root}/`) return true;
+    if (value === '$(git rev-parse --show-toplevel)' || value === '`git rev-parse --show-toplevel`') return true;
+    return path.resolve(cwd, value) === root;
   };
 
   const searchesWholeTree = (paths, cwd) => {
@@ -91,19 +85,9 @@ export function evaluateSearchCommandGuard(command) {
     return paths;
   };
 
-  const wordsForCommand = (segment) => segment.filter((token) => !separators.test(token));
-
-  const isSearchOverRoot = (words, cwd) => {
-    if (words.length === 0) return false;
-    let executableIndex = 0;
-    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[executableIndex] ?? '')) executableIndex++;
-    if (words[executableIndex] === 'command') executableIndex++;
-    if (words[executableIndex] === 'env') {
-      executableIndex++;
-      while (words[executableIndex]?.includes('=') && !words[executableIndex].startsWith('-')) executableIndex++;
-    }
-
-    const executable = basename(words[executableIndex] ?? '');
+  const isSearchOverRoot = (rawWords, cwd) => {
+    const words = commandWords(rawWords);
+    const executable = basename(words[0] ?? '');
     if (executable === 'hstack-exec') {
       if (words.includes('--local')) {
         const separatorIndex = words.indexOf('--');
@@ -114,7 +98,7 @@ export function evaluateSearchCommandGuard(command) {
     }
     if (!searchCommands.has(executable)) return false;
 
-    const rawArgs = words.slice(executableIndex + 1);
+    const rawArgs = words.slice(1);
     if (executable === 'grep' && !rawArgs.some((arg) => arg === '--recursive' || /^-[^-]*[rR]/.test(arg))) return false;
     if (executable === 'find' || executable === 'bfs') {
       return searchesWholeTree(findStartPaths(rawArgs), cwd);
@@ -123,30 +107,18 @@ export function evaluateSearchCommandGuard(command) {
     return searchesWholeTree(searchPaths(rawArgs), cwd);
   };
 
-  const tokens = command.match(tokenPattern) ?? [];
-  let segment = [];
-  let cwd = process.cwd();
-  let redirectTarget = false;
-  for (const token of [...tokens, ';']) {
-    if (redirectTarget) { redirectTarget = false; continue; }
-    if (token === '>' || token === '<') { redirectTarget = true; continue; }
-    if (!separators.test(token)) {
-      segment.push(unquote(token));
-      continue;
+  const stateFor = shellScopeState((parent) => ({ cwd: parent?.cwd ?? process.cwd() }));
+  for (const { args, scope } of commands) {
+    const state = stateFor(scope);
+    if (isSearchOverRoot(args, state.cwd)) return 'repo-wide search on controller';
+    const [executable, target] = commandWords(args);
+    if (executable === 'cd' && target) {
+      state.cwd = isRootPath(target, state.cwd) ? root : path.resolve(state.cwd, target);
     }
-    const words = wordsForCommand(segment);
-    if (isSearchOverRoot(words, cwd)) {
-      return 'repo-wide search on controller';
-    }
-    if (words[0] === 'cd' && words[1]) {
-      const target = unquote(words[1]);
-      cwd = target.includes('git rev-parse --show-toplevel') ? root : path.resolve(cwd, target);
-    }
-    segment = [];
   }
   return '';
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.stdout.write(evaluateSearchCommandGuard(readFileSync(0, 'utf8')));
+  process.stdout.write(evaluateSearchCommandGuard(shellCommands(readFileSync(0, 'utf8'))));
 }

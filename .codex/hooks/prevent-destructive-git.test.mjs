@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after, before } from 'node:test';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
+const source = fileURLToPath(new URL('../../', import.meta.url));
+let root;
+before(() => {
+  // Routed replicas can carry an unusable worktree .git pointer. The configured
+  // command still runs against a real Git root containing the actual hook files.
+  root = mkdtempSync(join(tmpdir(), 'codex-git-hook-'));
+  const init = spawnSync('git', ['init', '--quiet', root], { encoding: 'utf8' });
+  assert.ifError(init.error);
+  assert.equal(init.status, 0, init.stderr);
+  for (const directory of ['.claude/hooks', '.codex/hooks']) {
+    cpSync(join(source, directory), join(root, directory), { recursive: true });
+  }
+});
+after(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+});
 const config = JSON.parse(readFileSync(new URL('../hooks.json', import.meta.url), 'utf8'));
 
 for (const [command, expectedStatus] of [

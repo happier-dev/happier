@@ -138,8 +138,7 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   bytes without a commit/merge cycle). Shared live tooling follows the narrow out-of-tree exception in
   [happier-remote-work](../.agents/skills/happier-remote-work/SKILL.md#shared-live-tooling-changes).
   Enforcement
-  belongs in `.claude/hooks/prevent-destructive-git.sh`, which matches the whole command string and
-  therefore catches every clause of a compound command.
+  belongs in `.claude/hooks/prevent-destructive-git.sh`, which inspects literal invocations in compound commands and shell substitutions.
 The same guard also refuses controller-wide `rg`, recursive `grep`, `find`, and `du`; route those
 searches through `./apps/stack/bin/hstack-exec -- rg <pattern> <narrow path>` or use a narrow path.
 It also refuses index/older-revision bytes written over shared source (including temp-file copies),

@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
+import { commandWords, shellCommands, shellScopeState } from './shellCommands.mjs';
 
-export function evaluateDependencyPatchGuard(event) {
+export function evaluateDependencyPatchGuard(event, commands) {
   // One policy for Claude and the Codex envelope adapter. This catches literal
   // edit targets, not arbitrary programs or dynamically evaluated shell paths.
   // The dependency refresh owner can recover escaped edits to existing patches
@@ -12,6 +13,10 @@ export function evaluateDependencyPatchGuard(event) {
   const tool = event.tool_name ?? event.tool;
   if (process.env.HAPPIER_DEPENDENCY_APPLIER === '1' || !['Write', 'Edit', 'MultiEdit', 'apply_patch', 'Bash'].includes(tool)) return '';
   const input = event.tool_input ?? event.args ?? {};
+  if (tool === 'Bash') {
+    commands ??= shellCommands(typeof input.command === 'string' ? input.command : '');
+    if (!commands.some(({ redirects }) => redirects.length)) return '';
+  }
   const hookRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   let primary = hookRoot;
   try {
@@ -77,15 +82,21 @@ export function evaluateDependencyPatchGuard(event) {
   }
   let blocked = false;
   if (tool === 'Bash') {
-    const command = input.command ?? '';
-    // Follow literal cd clauses and output redirections without evaluating shell.
-    const words = [...command.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'|>>?|[;&|\n]|[^\s;&|<>]+/g)].map(([word]) => word.replace(/^(['"])(.*)\1$/, '$2'));
-    let base = cwd;
-    for (let i = 0; i < words.length; i++) {
-      if (words[i] === 'cd' && words[i + 1]) base = resolve(base, words[++i]);
-      else if (/^>>?$/.test(words[i]) && words[i + 1] && target(words[++i], base)) blocked = true;
+    const stateFor = shellScopeState((parent) => ({ base: parent?.base ?? cwd }));
+    for (const { args, redirects, scope } of commands) {
+      const state = stateFor(scope);
+      for (const { target: file, writesFile } of redirects) {
+        if (writesFile && file && target(file, state.base)) blocked = true;
+      }
+      const [executable, directory] = commandWords(args);
+      if (executable === 'cd' && directory) state.base = resolve(state.base, directory);
+      if (basename(executable ?? '') === 'apply_patch') {
+        for (const { body, operator, target: text } of redirects) {
+          const patch = body ?? (operator === '<<<' ? text : '');
+          if (patch.startsWith('*** Begin Patch') && patchBlocked(patch, state.base)) blocked = true;
+        }
+      }
     }
-    if (command.includes('*** Begin Patch')) blocked ||= patchBlocked(command, base);
   } else if (tool === 'apply_patch') {
     blocked = patchBlocked(typeof input === 'string' ? input : input.patch ?? input.command ?? input.input ?? '');
   } else if (typeof input.file_path === 'string') {
@@ -99,6 +110,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const refusal = evaluateDependencyPatchGuard(JSON.parse(readFileSync(0, 'utf8') || '{}'));
   if (refusal) {
     process.stderr.write(refusal);
-    process.exitCode = 1;
+    process.exitCode = 2;
   }
 }

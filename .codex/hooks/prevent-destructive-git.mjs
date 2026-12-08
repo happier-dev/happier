@@ -7,8 +7,7 @@ try {
   const event = JSON.parse(readFileSync(0, 'utf8'));
   const result = evaluateGitGuard(event);
   if (result.status !== 0) {
-    process.stderr.write(result.stdout || result.stderr || 'Destructive Git guard could not run.\n');
-    // Claude's guard uses exit 1; Codex requires exit 2 to block before execution.
+    process.stderr.write(result.stderr || 'Destructive Git guard could not run.\n');
     process.exitCode = 2;
   }
 } catch {

@@ -32,7 +32,7 @@ for (const ingress of ['claude', 'codex']) {
           },
         });
         assert.ifError(result.error);
-        assert.equal(result.status, blocked ? (ingress === 'claude' ? 1 : 2) : 0);
+        assert.equal(result.status, blocked ? 2 : 0);
         assert.equal(readFileSync(counter, 'utf8').split('\n').filter(Boolean).length, 1,
           `${ingress} must evaluate ${blocked ? 'a refusal' : 'an allowed command'} in one Node process`);
       }
@@ -54,7 +54,7 @@ for (const ingress of ['claude', 'codex']) {
         env: { ...process.env, ALLOW_DESTRUCTIVE_GIT: '' },
       });
       assert.ifError(result.error);
-      assert.equal(result.status, ingress === 'claude' ? 1 : 2);
+      assert.equal(result.status, 2);
     }
   });
 }

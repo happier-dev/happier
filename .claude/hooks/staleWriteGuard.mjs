@@ -2,80 +2,63 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { commandWords, gitCommand, shellCommands, shellScopeState } from './shellCommands.mjs';
 
-export function evaluateStaleWriteGuard(command) {
-  // Accidental-command guard, not a shell/Python interpreter. Never execute input.
-  // Unrelated calls need no Git lookup or tokenization.
-  if (!/\b(?:show|cat-file|archive|checkout-index|read-tree)\b/.test(command)) return '';
+export function evaluateStaleWriteGuard(commands) {
+  const writesGitTree = (script) => /\[\s*['"]git['"]\s*,\s*['"]read-tree['"]\s*,\s*(?:['"]--reset['"]\s*,\s*)?['"][0-9a-f]{7,40}['"]\s*\]/.test(script)
+    && /['"]commit-tree['"]/.test(script)
+    && /['"]rev-parse['"]\s*,\s*['"]HEAD['"]/.test(script);
+  const refusal = 'stale Git bytes into shared source: observe RED in an OS-temp copy or a separate git worktree add; never restore older bytes over shared source';
+  for (const { args, redirects } of commands) {
+    const [executable = '', ...operands] = commandWords(args);
+    if (!/^python(?:[23](?:\.\d+)?)?$/.test(path.basename(executable))) continue;
+    const code = operands.indexOf('-c');
+    const script = code >= 0 ? operands[code + 1] : redirects.find(({ body }) => body !== undefined)?.body;
+    if (script && writesGitTree(script)) return refusal;
+  }
+  if (!commands.some(({ args }) => ['show', 'cat-file', 'archive', 'checkout-index'].includes(gitCommand(args)?.action))) return '';
   const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   const root = path.resolve(result.status === 0 ? result.stdout.trim() : process.cwd());
   const within = (base, target) => target === base || target.startsWith(`${base}${path.sep}`);
-  const variables = new Map();
-  const expand = (word) => word.replace(/\$\{(\w+)\}|\$(\w+)/g, (match, braced, plain) => variables.get(braced ?? plain) ?? ((braced ?? plain) === 'TMPDIR' ? (process.env.TMPDIR || '/tmp') : match));
-  const resolve = (word, cwd) => path.resolve(cwd, expand(word));
-  const shared = (word, cwd) => {
-    const target = resolve(word, cwd);
-    return within(root, target) && !within(path.join(root, '.project/tmp'), target);
-  };
-  const refusal = 'stale Git bytes into shared source: observe RED in an OS-temp copy or a separate git worktree add; never restore older bytes over shared source';
-
-  // The second observed incident did not write worktree bytes: a Python command
-  // seeded a private index from a literal old commit, then attached it to fresh HEAD.
-  // Match that literal family only; ordinary correctly based private-index CAS stays usable.
-  const stalePythonTree = /\[\s*['"]git['"]\s*,\s*['"]read-tree['"]\s*,\s*(?:['"]--reset['"]\s*,\s*)?['"][0-9a-f]{7,40}['"]\s*\]/.test(command)
-    && /['"]commit-tree['"]/.test(command)
-    && /['"]rev-parse['"]\s*,\s*['"]HEAD['"]/.test(command);
-  if (stalePythonTree) {
-    return refusal;
-  }
-
-  // Preserve mixed quoted words (e.g. :"$p") and shell clause boundaries.
-  const tokens = command.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s'";&|<>])+|&&|\|\||>>|[\n;&|<>]/g) ?? [];
-  const unquote = (word) => word.replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, double, single) => single ?? double.replace(/\\(["\\$])/g, '$1'));
-  let cwd = process.cwd();
-  let staleOutput = false;
+  const stateFor = shellScopeState((parent) => ({
+    cwd: parent?.cwd ?? process.cwd(),
+    variables: new Map(parent?.variables),
+    staleOutput: false,
+  }));
   const staleFiles = new Set();
   let blocked = false;
-  let words = [];
-  const processClause = () => {
-    const redirects = [];
-    const args = [];
-    for (let i = 0; i < words.length; i++) {
-      if (words[i] === '>' || words[i] === '>>') { if (words[i + 1]) redirects.push(words[++i]); }
-      else args.push(words[i]);
-    }
-    words = [];
-    while (['do', 'then'].includes(args[0])) args.shift();
-    while (/^[A-Za-z_]\w*=/.test(args[0] ?? '')) {
-      const assignment = args.shift();
-      const equal = assignment.indexOf('=');
-      variables.set(assignment.slice(0, equal), expand(assignment.slice(equal + 1)));
-    }
-    if (args[0] === 'cd' && args[1]) { cwd = resolve(args[1], cwd); return; }
-    let gitCwd = cwd;
-    let action;
-    let operands = [];
-    if (args[0] === 'git') {
-      let i = 1;
-      while (args[i]?.startsWith('-')) {
-        if (args[i] === '-C') { gitCwd = resolve(args[i + 1], gitCwd); i += 2; }
-        else if (args[i] === '-c') i += 2;
-        else break;
+  for (const { args: words, redirects, scope, precedingOperator } of commands) {
+    const state = stateFor(scope);
+    const { cwd, variables } = state;
+    if (!['|', '|&'].includes(precedingOperator)) state.staleOutput = false;
+    const expand = (word) => word.replace(/\$\{(\w+)\}|\$(\w+)/g, (match, braced, plain) => variables.get(braced ?? plain) ?? ((braced ?? plain) === 'TMPDIR' ? (process.env.TMPDIR || '/tmp') : match));
+    const resolve = (word, base) => path.resolve(base, expand(word));
+    const shared = (word, base) => {
+      const target = resolve(word, base);
+      return within(root, target) && !within(path.join(root, '.project/tmp'), target);
+    };
+    const args = commandWords(words);
+    if (!args.length) {
+      for (const assignment of words) {
+        const equal = assignment.indexOf('=');
+        if (equal >= 0) variables.set(assignment.slice(0, equal), expand(assignment.slice(equal + 1)));
       }
-      action = args[i];
-      operands = args.slice(i + 1);
     }
+    if (args[0] === 'cd' && args[1]) { state.cwd = resolve(args[1], cwd); continue; }
+    const { action, operands = [], directories = [] } = gitCommand(words) ?? {};
+    const gitCwd = directories.reduce((base, directory) => resolve(directory, base), cwd);
     const blob = operands.some((arg) => !arg.startsWith('-') && arg.includes(':'));
-    if ((action === 'show' || (action === 'cat-file' && operands.includes('-p'))) && blob) staleOutput = true;
-    if (action === 'archive') staleOutput = true;
+    if ((action === 'show' || (action === 'cat-file' && operands.includes('-p'))) && blob) state.staleOutput = true;
+    if (action === 'archive') state.staleOutput = true;
     if (action === 'checkout-index') {
       const prefix = operands.find((arg) => arg.startsWith('--prefix='))?.slice(9)
         ?? (operands.includes('--prefix') ? operands[operands.indexOf('--prefix') + 1] : undefined);
       // --temp only writes temporary names; --prefix scopes actual checkout writes.
       if (!operands.includes('--temp') && shared(prefix ?? '.', gitCwd)) blocked = true;
     }
-    if (staleOutput) {
-      for (const target of redirects) {
+    if (state.staleOutput) {
+      for (const { target, writesFile } of redirects) {
+        if (!writesFile || !target) continue;
         if (shared(target, cwd)) blocked = true;
         staleFiles.add(resolve(target, cwd));
       }
@@ -99,16 +82,10 @@ export function evaluateStaleWriteGuard(command) {
         staleFiles.add(resolve(files.at(-1), cwd));
       }
     }
-  };
-  for (const token of [...tokens, ';']) {
-    if ([';', '&&', '||', '\n', '|', '&'].includes(token)) {
-      processClause();
-      if (token !== '|') staleOutput = false;
-    } else words.push(unquote(token));
   }
   return blocked ? refusal : '';
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.stdout.write(evaluateStaleWriteGuard(readFileSync(0, 'utf8')));
+  process.stdout.write(evaluateStaleWriteGuard(shellCommands(readFileSync(0, 'utf8'))));
 }
