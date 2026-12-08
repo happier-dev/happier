@@ -205,7 +205,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
         }
     }
     const memberships = new Map<string, TeamMembershipLifetimeContext>();
-    for (const chunk of portableQueryChunks({ values: [...wantedMemberships.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: [...wantedMemberships.values()], bindingsPerValue: 2, fixedBindings: 2 })) {
         const rows = await resolveTeamMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
         for (const row of rows) memberships.set(teamAccountKey(row.teamId, row.accountId), row);
     }
@@ -221,7 +221,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
         }
     }
     const groups = new Map<string, TeamGroupMembershipLifetimeContext[]>();
-    for (const chunk of portableQueryChunks({ values: [...wantedGroups.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: [...wantedGroups.values()], bindingsPerValue: 2, fixedBindings: 2 })) {
         const rows = await resolveTeamGroupMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
         for (const row of rows) {
             const key = teamAccountKey(row.teamId, row.accountId);
