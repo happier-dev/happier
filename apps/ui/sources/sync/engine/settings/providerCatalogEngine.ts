@@ -52,7 +52,9 @@ export function retainAcknowledgedProviderCatalog(scope: ServerAccountScope): vo
     // The successful write supplies the row. Keep its change subscription without creating a reader.
     loader.retain(targetFor(scope)).release();
 }
-export function refreshProviderCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
+export function refreshProviderCatalog(scope: ServerAccountScope, signal?: AbortSignal): Promise<void> {
+    return loader.refresh(targetFor(scope), signal);
+}
 export async function readProviderCatalogForAction(scope: ServerAccountScope, signal?: AbortSignal) {
     await loader.readIfNeeded(targetFor(scope), signal);
     return getProviderCatalogSnapshot(scope)?.catalog ?? { status: 'unavailable', reason: 'authority-not-confirmed' } as const;

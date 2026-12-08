@@ -192,8 +192,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     }, [accountStillCurrent]);
     const reviewCurrentState = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
-        await catalog.refresh();
-    }, [accountStillCurrent, catalog.refresh]);
+        await catalog.reviewCurrentState();
+    }, [accountStillCurrent, catalog.reviewCurrentState]);
     const showTransportError = React.useCallback((
         caught: unknown,
         retry: () => Promise<void>,

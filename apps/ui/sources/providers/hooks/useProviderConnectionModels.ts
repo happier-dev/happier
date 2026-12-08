@@ -3,6 +3,7 @@ import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { DaemonProviderModelRowV1 } from '@happier-dev/protocol/rpc';
 import { beginProviderConnectionModelsRead, getProviderConnectionModelsSnapshot, subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
@@ -74,7 +75,7 @@ export function useProviderConnectionModels(input: Readonly<{
         return () => registration?.dispose();
     }, [accountLifetime]);
 
-    const refreshWithResult = React.useCallback(async (forceRefresh = false) => {
+    const refreshWithResult = React.useCallback(async (mode: 'read' | 'probe' | 'review' = 'read') => {
         if (!activeRef.current) return null;
         const requestGeneration = ++generation.current;
         const requestStillCurrent = (): boolean => (
@@ -109,12 +110,15 @@ export function useProviderConnectionModels(input: Readonly<{
         setLoading(true);
         const publish = beginProviderConnectionModelsRead(binding.scope, binding.credentialKey, queryKey);
         try {
+            if (mode === 'review' && !input.machineId) {
+                await refreshProviderCatalog(binding.scope, controller.signal);
+            }
             const request = {
                 ...(input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
                 connectionId: input.connectionId,
             };
-            const result = forceRefresh && input.machineId
+            const result = mode === 'probe' && input.machineId
                 ? await refreshProviderConnectionModels({ ...request, machineId: input.machineId }, { signal: controller.signal })
                 : await describeProviderConnectionModels(request, { signal: controller.signal });
             if (generation.current !== requestGeneration || !requestStillCurrent()) return null;
@@ -147,7 +151,10 @@ export function useProviderConnectionModels(input: Readonly<{
         }
     }, [accountLifetime, binding, describeProviderConnectionModels, refreshProviderConnectionModels, ready, input.connectionId, input.enabled, input.machineId, input.serverId, queryKey, scopeKey]);
 
-    const forceRefresh = React.useCallback(() => refreshWithResult(true), [refreshWithResult]);
+    const forceRefresh = React.useCallback(() => refreshWithResult('probe'), [refreshWithResult]);
+    const reviewCurrentState = React.useCallback(async (): Promise<void> => {
+        await refreshWithResult('review');
+    }, [refreshWithResult]);
     const refresh = React.useCallback(async (): Promise<void> => {
         await refreshWithResult();
     }, [refreshWithResult]);
@@ -195,6 +202,7 @@ export function useProviderConnectionModels(input: Readonly<{
             && (!ready || !stateMatchesScope || loading),
         refresh,
         refreshWithResult,
+        reviewCurrentState,
         pendingApproval,
     };
 }
