@@ -212,6 +212,21 @@ definePlugin({
 - Turning the role on or off applies on the running daemon. Off stops the listed services through
   their normal abort signal; on starts them again through your usual activation trigger.
 
+## Access providers (0.3 development source)
+
+Declare an `accessProviders` entry to offer Machine management, HTTPS ingress,
+or private-network access. The descriptor names the supported targets, a closed
+schema for non-secret configuration, credential purposes, and the same-plugin
+Actions that handle its roles. Every descriptor names an `inspect` Action.
+Ingress also names `configure` and `disable`. Private networks name `join` and
+`leave` and can supply native membership recipes for the reviewed Machine setup
+interpreter.
+
+Use the [access-provider authoring guide](/plugins/guides/cross-plugin-contributions#machine-access-descriptors-in-03-development-source)
+for the SDK imports, the reviewed parent Action, and the protected credential
+file used by native Join. Check the [availability report](/plugins/manifest/availability)
+for the contribution family in your SDK and host.
+
 ## Bot templates (0.3 development source)
 
 Package reusable Bots as JSON releases. In `definePlugin(...)`, `botTemplates`
