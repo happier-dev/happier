@@ -71,8 +71,8 @@ function contributesAmbientTypes(file, readSource) {
       || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)));
 }
 
-export function readTypecheckAmbientModules(file) {
-  const source = readAmbientSource(file);
+export function readTypecheckAmbientModules(file, readSource) {
+  const source = readAmbientSource(file, readSource);
   const namespaces = [];
   const modules = [];
   const moduleDefinitions = [];
@@ -348,7 +348,25 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
       // source environment. Independent test globals belong to its own test
       // check, while a test fixture actually imported by a seed stays reachable.
       const sourceRoots = owner.parsed.fileNames.filter(file => !isIndependentTypecheckTest(file));
-      const producerInputs = importClosure([...sourceRoots, ...primaryInputs], acceptsOwnerInput, owner)
+      const inheritedAmbientRoots = [];
+      if (owner.config.extends && privateNamespace(owner)) {
+        const source = ts.readJsonConfigFile(owner.configPath, ts.sys.readFile);
+        ts.parseJsonSourceFileConfigFileContent(source, ts.sys, dirname(owner.configPath), undefined, owner.configPath);
+        const namespace = JSON.stringify(privateNamespace(owner));
+        for (const extendedPath of source.extendedSourceFiles ?? []) {
+          const configPath = resolve(extendedPath);
+          const inherited = contexts.get(configPath) ?? { ...readProject(configPath), configPath };
+          if (JSON.stringify(privateNamespace(inherited)) !== namespace) continue;
+          for (const file of inherited.parsed.fileNames) {
+            if (isIndependentTypecheckTest(file)) continue;
+            const declaration = readTypecheckAmbientModules(file, readSource);
+            if (!declaration.hasOtherGlobals && declaration.namespaces.length && acceptsOwnerInput(file)) inheritedAmbientRoots.push(file);
+          }
+        }
+      }
+      // A nested declaration producer can compile source in the inherited alias
+      // context even when its own include replaces the parent's source roots.
+      const producerInputs = importClosure([...sourceRoots, ...inheritedAmbientRoots, ...primaryInputs], acceptsOwnerInput, owner)
         .filter(file => contributesAmbientTypes(file, readSource));
       const authoredAmbientRoots = sourceRoots.filter(file =>
         !/[\\/]node_modules[\\/]/.test(file) && acceptsOwnerInput(file) && contributesAmbientTypes(file, readSource));

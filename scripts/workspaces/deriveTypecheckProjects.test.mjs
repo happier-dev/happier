@@ -678,7 +678,9 @@ test('server build scripts keep testkit imports out of the Server declaration pr
     'apps/cli/src/entry.ts': 'export const entry = true;',
     'apps/cli/src/consumer.test.ts': 'import { launch } from "../../../packages/tests/src/serverLight"; import { harness } from "../../server/sources/harness"; export { launch, harness };',
     'apps/server/sources/harness.ts': 'import { cache } from "../../../packages/tests/src/cache.mjs"; export const harness = cache;',
-    'apps/server/scripts/generateClients.ts': 'export const current = true;',
+    'apps/server/sources/storage/types.ts': 'export {}; declare global { namespace PrismaJson { type UsageReportData = { count: number }; } }',
+    'apps/server/sources/usage.ts': 'export const usage: PrismaJson.UsageReportData = { count: 1 };',
+    'apps/server/scripts/generateClients.ts': 'import { usage } from "../sources/usage"; export const current = usage.count > 0;',
     'packages/tests/src/serverLight.ts': 'import { current } from "../../../apps/server/scripts/generateClients"; export const launch = current;',
     'packages/tests/src/ambient.ts': 'import { launch } from "./serverLight"; declare global { var fixtureLaunch: typeof launch; }',
     'packages/tests/src/cache.d.mts': 'export declare const cache: boolean;',
@@ -704,7 +706,11 @@ test('server build scripts keep testkit imports out of the Server declaration pr
   }));
   const inventory = await deriveCliTypecheckProjects(cli);
   const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
-  await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const scripts = producers.find(item => item.project.startsWith(join(root, 'apps/server/scripts')));
+  const { config } = readTypecheckProject(scripts.project);
+  assert.ok(config.files.includes(join(root, 'apps/server/sources/usage.ts')), 'the script producer compiles the imported Server implementation');
+  assert.ok(config.files.includes(join(root, 'apps/server/sources/storage/types.ts')), 'the script producer inherits the Server type namespace');
 });
 
 test('CLI build scripts do not make Server declarations depend on CLI source', async t => {
