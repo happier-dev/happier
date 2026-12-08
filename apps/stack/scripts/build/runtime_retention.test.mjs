@@ -189,6 +189,84 @@ test('resolveRuntimeRetentionPolicy defaults to keeping current plus previous ru
   });
 });
 
+test('artifact dry run predicts apply while preserving selected, external and retained snapshot references without writes', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-artifact-inventory-' });
+  const storage = join(root, 'stacks'), stackBaseDir = join(storage, 'producer');
+  const selected = await writeRuntimeSnapshot(stackBaseDir, 'selected', '2026-10-01T00:00:00Z');
+  const external = await writeRuntimeSnapshot(stackBaseDir, 'external', '2026-10-02T00:00:00Z');
+  await writeRuntimeSnapshot(stackBaseDir, 'retained', '2026-10-03T00:00:00Z');
+  await writeRuntimePointer({ currentPath: join(stackBaseDir, 'runtime', 'current.json'),
+    pointer: { version: 1, snapshotId: 'selected', snapshotPath: selected, sourceFingerprint: 'source-selected' } });
+  await writeRuntimePointer({ currentPath: join(storage, 'consumer', 'runtime', 'current.json'),
+    pointer: { version: 1, snapshotId: 'external', snapshotPath: external, sourceFingerprint: 'source-external', producerStackName: 'producer' } });
+  for (const id of ['selected', 'external', 'retained']) await writeArtifact(stackBaseDir, 'server', `server-${id}`, '2026-10-01T00:00:00Z');
+  const obsolete = await writeArtifact(stackBaseDir, 'server', 'obsolete', '2026-10-01T00:00:00Z');
+  await writeArtifact(stackBaseDir, 'server', 'latest', '2026-10-04T00:00:00Z');
+  const invalid = join(stackBaseDir, 'artifacts', 'server', 'invalid');
+  await mkdir(invalid);
+  const privateDir = join(stackBaseDir, 'artifacts', 'server', '.tmp.in-progress');
+  await mkdir(privateDir);
+  const options = { stackBaseDir, component: 'server', keepCount: 1, runtimeSnapshotKeepCount: 3, externalReferenceStorageRoot: storage };
+  // The filesystem is the boundary: dry-run inventory must not acquire even
+  // the retention lock or invoke a write/removal adapter.
+  const writes = [];
+  for (const name of ['mkdir', 'writeFile', 'rename', 'rm', 'unlink']) {
+    t.mock.method(fs.promises, name, (...args) => { writes.push(name); throw new Error(`unexpected dry-run filesystem mutation: ${name}`); });
+  }
+  for (const name of ['mkdirSync', 'writeFileSync', 'renameSync', 'rmSync', 'unlinkSync']) {
+    t.mock.method(fs, name, () => { writes.push(name); throw new Error(`unexpected dry-run filesystem mutation: ${name}`); });
+  }
+  syncBuiltinESMExports();
+  let dry;
+  try {
+    dry = await pruneComponentArtifacts({ ...options, dryRun: true });
+  } finally {
+    t.mock.restoreAll(); syncBuiltinESMExports();
+  }
+  assert.deepEqual(writes, []);
+  assert.deepEqual(dry.removedEntries, []);
+  const inventory = new Map(dry.entries.map(entry => [entry.fingerprint, entry]));
+  for (const id of ['selected', 'external', 'retained']) {
+    assert.equal(inventory.get(`server-${id}`).reason, 'retained_snapshot_reference');
+    assert.equal(inventory.get(`server-${id}`).disposition, 'keep');
+  }
+  assert.equal(inventory.get('latest').reason, 'newest_artifact');
+  assert.equal(inventory.get('invalid').reason, 'invalid_manifest');
+  assert.equal(inventory.get('.tmp.in-progress').reason, 'publication_in_progress');
+  assert.equal(inventory.get('obsolete').directory, obsolete);
+  assert.equal(inventory.get('obsolete').component, 'server');
+  const predicted = dry.entries.filter(entry => entry.disposition === 'candidate').map(entry => entry.fingerprint).sort();
+  const applied = await pruneComponentArtifacts(options);
+  assert.deepEqual(applied.removedEntries.sort(), predicted);
+  assert.deepEqual(applied.keptFingerprints.sort(), dry.keptFingerprints.sort());
+  await assert.rejects(readFile(join(obsolete, 'manifest.json')), { code: 'ENOENT' });
+});
+
+test('artifact references preserve invalid manifests selected locally, externally or by snapshot retention', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-artifact-invalid-reference-' });
+  const storage = join(root, 'stacks');
+  const stackBaseDir = join(storage, 'producer');
+  for (const [index, id] of ['selected', 'external', 'retained'].entries()) {
+    await writeRuntimeSnapshot(stackBaseDir, id, `2026-10-0${index + 1}T00:00:00Z`);
+    const artifactDir = join(stackBaseDir, 'artifacts', 'server', `server-${id}`);
+    await mkdir(artifactDir, { recursive: true });
+    await writeFile(join(artifactDir, 'payload'), id);
+  }
+  await writeRuntimePointer({
+    currentPath: join(stackBaseDir, 'runtime', 'current.json'),
+    pointer: { version: 1, snapshotId: 'selected', snapshotPath: join(stackBaseDir, 'runtime', 'builds', 'selected'), sourceFingerprint: 'source-selected', updatedAt: '2026-10-01T00:00:00Z' },
+  });
+  await writeRuntimePointer({
+    currentPath: join(storage, 'consumer', 'runtime', 'current.json'),
+    pointer: { version: 1, producerStackName: 'producer', snapshotId: 'external', snapshotPath: join(stackBaseDir, 'runtime', 'builds', 'external'), sourceFingerprint: 'source-external', updatedAt: '2026-10-02T00:00:00Z' },
+  });
+  const result = await pruneComponentArtifacts({ stackBaseDir, component: 'server', keepCount: 1, runtimeSnapshotKeepCount: 3, externalReferenceStorageRoot: storage });
+  assert.deepEqual(result.removedEntries, []);
+  for (const id of ['selected', 'external', 'retained']) {
+    assert.equal(await readFile(join(stackBaseDir, 'artifacts', 'server', `server-${id}`, 'payload'), 'utf8'), id);
+  }
+});
+
 test('pruneRuntimeSnapshots keeps the active snapshot plus the newest previous snapshot and removes invalid directories', async () => {
   const stackBaseDir = await mkdtemp(join(tmpdir(), 'runtime-retention-runtime-'));
 

@@ -280,35 +280,49 @@ export async function pruneComponentArtifacts({
   runtimeSnapshotKeepCount = DEFAULT_RETENTION_COUNT,
   externalReferenceStorageRoot = '',
   unusedArtifactProcRoot,
+  dryRun = false,
 }) {
-  return await withWorkspaceBundleLock(() => pruneComponentArtifactsUnderLock({
-    stackBaseDir, component, keepCount, runtimeSnapshotKeepCount, externalReferenceStorageRoot, unusedArtifactProcRoot,
-  }), { lockPath: resolveStackRuntimePaths({ stackBaseDir }).lockPath,
+  const prune = () => pruneComponentArtifactsContents({
+    stackBaseDir, component, keepCount, runtimeSnapshotKeepCount, externalReferenceStorageRoot, unusedArtifactProcRoot, dryRun,
+  });
+  // An observational inventory must not create even a publication lock.
+  if (dryRun) return await prune();
+  return await withWorkspaceBundleLock(prune, { lockPath: resolveStackRuntimePaths({ stackBaseDir }).lockPath,
     errorLabel: 'runtime artifact retention lock' });
 }
 
-async function pruneComponentArtifactsUnderLock({ stackBaseDir, component, keepCount, runtimeSnapshotKeepCount, externalReferenceStorageRoot, unusedArtifactProcRoot }) {
-  const componentDir = join(resolveStackArtifactsDir({ stackBaseDir }), String(component ?? '').trim());
+async function pruneComponentArtifactsContents({ stackBaseDir, component, keepCount, runtimeSnapshotKeepCount, externalReferenceStorageRoot, unusedArtifactProcRoot, dryRun }) {
+  const normalizedComponent = String(component ?? '').trim();
+  const componentDir = join(resolveStackArtifactsDir({ stackBaseDir }), normalizedComponent);
   const artifactIds = await listChildDirectories(componentDir);
   const retainedFingerprintsByComponent = await collectRetainedComponentArtifactFingerprints({
     stackBaseDir,
     runtimeSnapshotKeepCount,
     externalReferenceStorageRoot,
   });
-  const keep = new Set(retainedFingerprintsByComponent.get(String(component ?? '').trim()) ?? []);
+  const referencedFingerprints = retainedFingerprintsByComponent.get(normalizedComponent) ?? new Set();
+  const keep = new Set(referencedFingerprints);
   const validArtifacts = [];
   const removedEntries = [];
   const eligibleIds = [];
+  const entries = dryRun ? [] : null;
 
   for (const artifactId of artifactIds) {
     // atomic_dir_swap owns private staging/rollback directories until commit.
     // They are not published artifacts and may belong to a concurrent build.
-    if (artifactId.startsWith('.tmp.') || artifactId.startsWith('.backup.')) continue;
     const artifactDir = join(componentDir, artifactId);
+    if (artifactId.startsWith('.tmp.') || artifactId.startsWith('.backup.')) {
+      entries?.push({ component: normalizedComponent, fingerprint: artifactId, directory: artifactDir, disposition: 'keep', reason: 'publication_in_progress' });
+      continue;
+    }
     const manifest = await readArtifactManifest({ artifactDir });
     const validation = validateArtifactManifest(manifest);
     if (!validation.ok) {
-      eligibleIds.push(artifactId);
+      // The snapshot graph owns references even when this artifact's own
+      // manifest is damaged or missing. Validation cannot withdraw that reference.
+      const referenced = referencedFingerprints.has(artifactId);
+      if (!referenced) eligibleIds.push(artifactId);
+      entries?.push({ component: normalizedComponent, fingerprint: artifactId, directory: artifactDir, disposition: referenced ? 'keep' : 'candidate', reason: referenced ? 'retained_snapshot_reference' : 'invalid_manifest' });
       continue;
     }
     validArtifacts.push({
@@ -324,10 +338,20 @@ async function pruneComponentArtifactsUnderLock({ stackBaseDir, component, keepC
   }
 
   for (const artifact of validArtifacts) {
+    entries?.push({ component: normalizedComponent, fingerprint: artifact.id, directory: artifact.dir, disposition: keep.has(artifact.id) ? 'keep' : 'candidate', reason: referencedFingerprints.has(artifact.id) ? 'retained_snapshot_reference' : keep.has(artifact.id) ? 'newest_artifact' : 'unreferenced' });
     if (keep.has(artifact.id)) continue;
     eligibleIds.push(artifact.id);
   }
 
+  if (dryRun) {
+    // Predictions describe retention eligibility; apply still proves process
+    // non-use when its caller supplies the existing process-observation owner.
+    return {
+      keptFingerprints: validArtifacts.filter((artifact) => keep.has(artifact.id)).map((artifact) => artifact.id),
+      removedEntries,
+      entries,
+    };
+  }
   if (unusedArtifactProcRoot && eligibleIds.length > 0) {
     const { reapHistoricalTempRoots } = await import('../utils/dev_targets/historical_temp_roots.mjs');
     // Count/reference retention owns eligibility. Custody proves the entire
