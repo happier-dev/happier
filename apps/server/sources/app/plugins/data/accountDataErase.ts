@@ -6,6 +6,7 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { AccountErasureDeploymentBlockerV1, HomeGovernanceErrorV1 } from "@happier-dev/protocol/home/governance";
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from "@/app/machines/managed/managedRead";
+import { listHostedManagedMachineIdsForAccountInTx } from "@/app/machines/managed/hostedMachineCleanup";
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './collections/sharingStorage';
 
@@ -807,6 +808,13 @@ export async function finishPendingAccountErasures(): Promise<void> {
 }
 
 /** Owns retirement, idempotent external cleanup, and the fenced database purge. */
+async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, accountId: string): Promise<readonly ManagedResourceDependencyV1[]> {
+    const resources = await readManagedResourceDependenciesInTx(tx, { kind: "account", accountId });
+    if (resources.length === 0) return resources;
+    const hosted = new Set(await listHostedManagedMachineIdsForAccountInTx(tx, accountId));
+    return resources.filter(resource => !hosted.has(resource.managedId));
+}
+
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
     const actor: AccountErasureActor = input.actor ?? { kind: "self" };
     const pendingKey = pendingErasureKey(input.accountId, actor);
@@ -894,7 +902,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         if (deploymentCleanup.status === "rejected") return deploymentCleanup;
 
-        const resources = await readManagedResourceDependenciesInTx(tx, { kind: "account", accountId: input.accountId });
+        const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, dispositions)) {
             return { status: "rejected" as const, code: "account_erasure_managed_resources_review_required" as const, resources };
         }
@@ -1041,7 +1049,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         if (teamOwnership.status === "rejected") {
             return { status: "failed", code: teamOwnership.code };
         }
-        const resources = await readManagedResourceDependenciesInTx(tx, { kind: "account", accountId: input.accountId });
+        const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, preflight.dispositions)) {
             // Retirement already committed. Preserve custody and report pending
             // deletion; the next Home owner request reviews the current resource

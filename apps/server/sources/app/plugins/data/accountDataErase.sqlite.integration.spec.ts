@@ -44,6 +44,7 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
     submitSessionTeamCredentialNativeDeliveryInTx, completeSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
+import { beginHostedSandboxLeaseInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
@@ -771,6 +772,31 @@ describe("plugin Account data erasure", () => {
             expect(await db.userKVStore.findMany({ where: { accountId }, select: { value: true } }))
                 .toEqual([{ value: null }, { value: null }]);
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({ allocation: 'bound', resource });
+        });
+    });
+
+    it("keeps an Account retired but preserves its sandbox custody while the native resource may exist", async () => {
+        const accountId = "hosted-sandbox-account-erasure";
+        const managedMachineId = "pending-hosted-sandbox-erasure";
+        await createPlainAccount(accountId);
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: managedMachineId, accountId, kind: "included", credits: 500,
+        }));
+        const lease = await reserveHostedSandboxLease({
+            funding: { kind: "happierCredits", meter: "awakeSeconds" },
+            accountId, managedMachineId, provider: "fly", resourceTier: "standard_2vcpu_4gb",
+            now: new Date(), maxLeaseSeconds: 3600, globalDailyLimitUsd: 1,
+            providerRates: { fly: 0.1, daytona: 0.35, e2b: 0.4 },
+        });
+        await inTx(tx => beginHostedSandboxLeaseInTx(tx, {
+            leaseId: lease.id, fenceToken: lease.fenceToken, providerResourceId: "native-sandbox",
+            resource: { machineId: "native-sandbox" }, startedAt: new Date(),
+        }));
+
+        await expect(deleteAccountForErasure({ accountId })).resolves.toMatchObject({ status: "disabled_pending_completion" });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: "disabled" });
+        await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toMatchObject({
+            status: "running", providerResourceId: "native-sandbox",
         });
     });
 

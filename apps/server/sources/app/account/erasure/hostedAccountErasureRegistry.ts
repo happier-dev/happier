@@ -1,6 +1,7 @@
 import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
 import { cancelPolarAccountSubscriptionsForErasure } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, readPolarConfig } from '@/app/billing/polarClient';
+import { eraseHostedMachinesForAccount } from '@/app/machines/managed/hostedMachineCleanup';
 import { warn } from '@/utils/logging/log';
 
 type HostedAccountErasure = Readonly<{
@@ -16,6 +17,7 @@ const hostedAccountErasureParticipants = {
         return true;
     },
     backupVault: ({ accountId, env }: HostedAccountErasure) => eraseBackupVaultForAccount(accountId, env),
+    managedMachines: ({ accountId, env }: HostedAccountErasure) => eraseHostedMachinesForAccount(accountId, env),
 } satisfies Record<string, (erasure: HostedAccountErasure) => Promise<boolean>>;
 
 export async function finishHostedAccountErasure(input: HostedAccountErasure): Promise<boolean> {
