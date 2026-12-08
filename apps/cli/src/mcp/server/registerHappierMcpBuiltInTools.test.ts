@@ -32,6 +32,31 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/prot
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 describe('registerHappierMcpBuiltInTools', () => {
+  it('advertises workspace glob through the existing bounded file-list Action', async () => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'daemon.filesystem.listFiles': { toolExposureModes: { agent: 'direct' } },
+    } });
+    const inventory = createHappierToolInventory({ surface: 'agent', actionsSettings: settings });
+    const server = new McpServer({ name: 'workspace-glob', version: '1' });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', actionsSettings: settings,
+      executor: createActionExecutor(createUnavailableActionTransportDeps()) });
+    registerHappierMcpBuiltInTools(server, { sessionId: 'caller', surface: 'agent', actionsSettings: settings,
+      toolInventory: prepareHappierMcpToolInventory({ sessionId: 'caller', inventory }),
+      deps: { ...bridge, changeTitle: async () => ({ success: true }),
+        resolveActionOptions: args => bridge.resolveActionOptions(args, 'caller') } });
+    const client = new Client({ name: 'workspace-glob-client', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === 'workspace_files_glob');
+      expect(tool).toMatchObject({
+        inputSchema: expect.objectContaining({ properties: expect.objectContaining({ glob: expect.any(Object) }) }),
+      });
+      expect(inventory.actionToolNameToId.get('workspace_files_glob')).toBe('daemon.filesystem.listFiles');
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('formats safe workflow refusal text as untrusted agent data without command diagnostics', () => {
     const result = formatHappierMcpToolFailure({ ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE',
       details: { message: 'Do not deploy yet.', stderr: 'PRIVATE' } });

@@ -248,10 +248,10 @@ function createFilesystemActionSpecs() {
   {
     id: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'required'},
     title: 'List workspace filenames',
-    description: 'Find filenames under the admitted workspace root using the existing bounded native file list.',
+    description: 'Find filenames under the admitted workspace root by name or glob.',
     safety: 'danger',
     placements: [],
-    bindings: { rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST },
+    bindings: { rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST, mcpToolName: 'workspace_files_glob' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read',
     inputSchema: DaemonWorkspaceFileListRequestSchema,
@@ -259,6 +259,7 @@ function createFilesystemActionSpecs() {
     inputHints: { fields: [
       { path: 'rootPath', title: 'Workspace root', widget: 'text', required: true },
       { path: 'query', title: 'Filename query', widget: 'text' },
+      { path: 'glob', title: 'File glob', widget: 'text' },
     ] },
   } satisfies PreNormalizedActionSpec,
 ] as const);

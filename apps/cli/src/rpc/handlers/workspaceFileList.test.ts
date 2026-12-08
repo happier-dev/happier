@@ -86,6 +86,21 @@ describe('registerWorkspaceFileListHandler', () => {
         });
     });
 
+    it('matches a workspace glob while preserving the workspace exclusions', async () => {
+        fixtureRoot = await mkdtemp(join(tmpdir(), 'workspace-file-glob-'));
+        for (const directory of ['src', 'node_modules']) {
+            await mkdir(join(fixtureRoot, directory));
+            await writeFile(join(fixtureRoot, directory, 'component.ts'), '');
+        }
+        await writeFile(join(fixtureRoot, 'README.md'), '');
+        const { run } = await vi.importActual<typeof import('@/integrations/ripgrep/index')>('@/integrations/ripgrep/index');
+        runRipgrepMock.mockImplementation(run);
+
+        await expect(createHandler()({ rootPath: fixtureRoot, glob: '**/*.ts' })).resolves.toEqual({
+            ok: true, paths: ['src/component.ts'], truncated: false,
+        });
+    });
+
     it.skipIf(process.platform === 'win32')('retains sparse native output while an ignore-file read stalls traversal', async () => {
         fixtureRoot = await mkdtemp(join(tmpdir(), 'workspace-file-list-'));
         await writeFile(join(fixtureRoot, 'needle.txt'), 'fixture');

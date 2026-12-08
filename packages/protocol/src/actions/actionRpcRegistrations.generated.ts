@@ -487,7 +487,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["daemon.filesystem.getDirectoryTree",{"rpcMethod":"daemon.filesystem.getDirectoryTree","rpcMethodAliases":["getDirectoryTree"],"mcpToolName":"daemon_filesystem_get_directory_tree","voiceClientToolName":"daemonFilesystemGetDirectoryTree"}],
     ["daemon.filesystem.listRoots",{"rpcMethod":"daemon.filesystem.listRoots"}],
     ["daemon.filesystem.browseDirectory",{"rpcMethod":"daemon.filesystem.listDirectory"}],
-    ["daemon.filesystem.listFiles",{"rpcMethod":"daemon.workspaceFiles.list.v1"}],
+    ["daemon.filesystem.listFiles",{"rpcMethod":"daemon.workspaceFiles.list.v1","mcpToolName":"workspace_files_glob"}],
     ["bugreport.collectDiagnostics",{"rpcMethod":"bugreport.collectDiagnostics"}],
     ["bugreport.getLogTail",{"rpcMethod":"bugreport.getLogTail"}],
     ["bugreport.uploadArtifact",{"rpcMethod":"bugreport.uploadArtifact"}],

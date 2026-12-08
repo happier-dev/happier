@@ -1803,6 +1803,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["daemon_filesystem_transfer_cancel", "daemon.filesystem.transfer.cancel"],
   ["daemon_filesystem_list_directory", "daemon.filesystem.listDirectory"],
   ["daemon_filesystem_get_directory_tree", "daemon.filesystem.getDirectoryTree"],
+  ["workspace_files_glob", "daemon.filesystem.listFiles"],
   ["bugreport_submit", "bugreport.submit"],
   ["approval_request_list", "approval.request.list"],
   ["approval_request_get", "approval.request.get"],

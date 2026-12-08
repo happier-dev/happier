@@ -176,6 +176,7 @@ describe('workspace source consumers', () => {
 
   it('searches, previews, replaces and restores the explicitly addressed managed filesystem at the same controller path', async () => {
     await fs.writeFile(join(visibleRoot, 'target-only.txt'), 'LOCAL');
+    await fs.writeFile(join(visibleRoot, 'target-decoy.txt'), 'LOCAL');
     await fs.writeFile(join(backingRoot, 'target-only.txt'), 'TARGET');
     const target = createFakeTargetSource(visibleRoot, backingRoot);
     const { call, action, dispose } = registerSelected(target.source, 'guest');
@@ -186,6 +187,8 @@ describe('workspace source consumers', () => {
     try {
       const search = await call(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH, { rootPath: visibleRoot, workspace, query: matcher.query });
       expect(search).toMatchObject({ ok: true, files: [{ path: 'target-only.txt', matches: [{ text: 'TARGET' }] }] });
+      expect(await call(RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST, { rootPath: visibleRoot, workspace, glob: 'target-*.txt' }))
+        .toEqual({ ok: true, paths: ['target-only.txt'], truncated: false });
       const previewInput = { rootPath: visibleRoot, workspace, ...matcher };
       const preview = await action(previewInput, () => previewWorkspaceFileReplace(previewInput, visibleRoot, policy));
       expect(preview).toMatchObject({ ok: true, files: [{ path: 'target-only.txt', matchCount: 1 }] });

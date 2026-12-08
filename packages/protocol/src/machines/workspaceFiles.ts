@@ -41,6 +41,7 @@ export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strict
   rootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000)),
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   query: z.optional(z.string().check(maxCodeUnits(WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS))),
+  glob: z.optional(z.string().check(z.minLength(1), maxCodeUnits(WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS))),
   includeHidden: z.optional(z.boolean()),
   limit: z.optional(z.number().check(z.int(), z.positive())),
   /**
@@ -52,7 +53,10 @@ export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strict
   maxDepth: z.optional(z.number().check(z.int(), z.positive())),
   /** Remaining caller operation budget at dispatch; expiry returns an incomplete page. */
   budgetMs: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
-}));
+}).check(z.refine((request) => request.glob === undefined || (request.query === undefined && request.resultType !== 'folder'), {
+  path: ['glob'],
+  message: 'A file glob cannot be combined with a name query or folder search',
+})));
 export type DaemonWorkspaceFileListRequest = z.infer<typeof DaemonWorkspaceFileListRequestSchema>;
 
 export const DaemonWorkspaceFileListErrorCodeSchema = lazyZodSchema(() => z.enum([

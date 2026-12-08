@@ -21,7 +21,12 @@ function escapeRipgrepGlob(input: string): string {
         .replace(/\}/g, '\\}');
 }
 
-function buildWorkspaceFileListArguments(query: string | undefined, includeHidden: boolean, maxDepth: number | undefined): string[] {
+function buildWorkspaceFileListArguments(
+    query: string | undefined,
+    includeHidden: boolean,
+    maxDepth: number | undefined,
+    glob: string | undefined,
+): string[] {
     const args = [
         '--no-config',
         '--files',
@@ -37,7 +42,8 @@ function buildWorkspaceFileListArguments(query: string | undefined, includeHidde
         // the UI can project matching folders from the same canonical file list.
         args.push('--iglob', `*${needle}*`, '--iglob', `**/*${needle}*/**`);
     }
-    // Keep exclusions authoritative after the positive query globs.
+    if (glob !== undefined) args.push('--glob', glob);
+    // Keep exclusions authoritative after the positive globs.
     args.push(...workspaceFileExclusionArguments('--iglob'));
     return args;
 }
@@ -124,6 +130,7 @@ export function registerWorkspaceFileListHandler(
                     parsed.data.query,
                     parsed.data.includeHidden === true,
                     parsed.data.maxDepth,
+                    parsed.data.glob,
                 ), {
                     cwd: authorization.resolvedPath,
                     ...(context?.signal ? { signal: context.signal } : {}),
