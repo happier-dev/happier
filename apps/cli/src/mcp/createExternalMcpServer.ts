@@ -51,6 +51,16 @@ import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/f
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
 import { logger } from '@/ui/logger';
 
+const REGISTRY_ACTION_ID_SET: ReadonlySet<string> = new Set(REGISTRY_ACTION_IDS_V1);
+const publicActionIdCache = new Map<string, boolean>();
+function isPublicActionIdCached(id: string): boolean {
+  const cached = publicActionIdCache.get(id);
+  if (cached !== undefined) return cached;
+  const ok = PublicActionIdSchema.safeParse(id).success;
+  if (publicActionIdCache.size < 4096) publicActionIdCache.set(id, ok);
+  return ok;
+}
+
 function normalizeId(raw: unknown): string {
   return String(raw ?? '').trim();
 }
@@ -108,7 +118,7 @@ export function createExternalMcpServer(params: Readonly<{
     readServerFeaturesSnapshot: () => params.serverFeaturesSnapshot,
   });
   const readDecision = (id: ActionId) => {
-    if ((usesApiToken && !PublicActionIdSchema.safeParse(id).success)
+    if ((usesApiToken && !isPublicActionIdCached(id))
       || !isActionExecutableFromStandaloneMcp(getActionSpec(id))) return { enabled: false };
     return isServerFeatureAvailable.readDecision?.(id) ?? { enabled: isServerFeatureAvailable(id) };
   };
@@ -324,7 +334,7 @@ export function createExternalMcpServer(params: Readonly<{
                 && (!workflowActionId.success || executionPlacement !== 'account')
                 && (daemonControlTarget !== null || builtInSpec.originalExecution?.accountRoot !== 'allowed'))
               && !requiresManagedMachineDaemonIngress(builtInActionId.data, executionPlacement, controlControllerTarget)
-              && !REGISTRY_ACTION_IDS_V1.some(id => id === builtInActionId.data)
+              && !REGISTRY_ACTION_ID_SET.has(builtInActionId.data)
             )) {
               return await pluginExecutor.execute(actionId, input, {
                 ...context,

@@ -1,13 +1,8 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
-import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
-import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { z } from 'zod/mini';
 
 import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
@@ -52,24 +47,51 @@ function projectRedactedBridgeOutput(
 ): unknown {
   if (typeof value === 'string') return outputRedaction.redact(value);
   if (Array.isArray(value)) {
-    return value.map(item => projectRedactedBridgeOutput(outputRedaction, item, inUntrustedDictionary));
+    let cloned: unknown[] | null = null;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      const next = projectRedactedBridgeOutput(outputRedaction, item, inUntrustedDictionary);
+      if (next !== item) {
+        cloned ??= value.slice();
+        cloned[i] = next;
+      }
+    }
+    return cloned ?? value;
   }
   if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  let cloned: Record<string, unknown> | null = null;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const entry = record[key];
     const safeKey = !inUntrustedDictionary && MCP_PROTOCOL_WIRE_KEYS.has(key)
       ? key
       : outputRedaction.redact(key);
-    if (!inUntrustedDictionary && typeof entry === 'string') {
-      if (MCP_PRESERVED_STRING_VALUE_KEYS.has(key)) {
-        return [safeKey, entry];
-      }
-      if (key === 'type' && MCP_CONTENT_ITEM_TYPE_LITERALS.has(entry)) {
-        return [safeKey, entry];
-      }
+    let nextEntry: unknown;
+    if (
+      !inUntrustedDictionary
+      && typeof entry === 'string'
+      && (MCP_PRESERVED_STRING_VALUE_KEYS.has(key)
+        || (key === 'type' && MCP_CONTENT_ITEM_TYPE_LITERALS.has(entry)))
+    ) {
+      nextEntry = entry;
+    } else {
+      const childUntrusted = inUntrustedDictionary || MCP_UNTRUSTED_DICTIONARY_KEYS.has(key);
+      nextEntry = projectRedactedBridgeOutput(outputRedaction, entry, childUntrusted);
     }
-    const childUntrusted = inUntrustedDictionary || MCP_UNTRUSTED_DICTIONARY_KEYS.has(key);
-    return [safeKey, projectRedactedBridgeOutput(outputRedaction, entry, childUntrusted)];
-  }));
+    if (cloned !== null) {
+      cloned[safeKey] = nextEntry;
+    } else if (safeKey !== key || nextEntry !== entry) {
+      cloned = {};
+      for (let j = 0; j < i; j += 1) {
+        const prevKey = keys[j]!;
+        cloned[prevKey] = record[prevKey];
+      }
+      cloned[safeKey] = nextEntry;
+    }
+  }
+  return cloned ?? value;
 }
 
 export const RemoteBridgeConfigSchema = lazyZodSchema(() => z.object({
@@ -131,12 +153,22 @@ export async function connectRemoteMcpClient(
   const headers = { ...config.headers };
   // Configured headers can contain materialized Saved Secrets under arbitrary names.
   const configuredPrivateHeaderNames = new Set(new Headers(headers).keys());
-  const canonicalResource = config.auth ? canonicalMcpOAuthResourceUrlV1(config.auth.resource) : null;
-  if (canonicalResource && canonicalResource !== canonicalMcpOAuthResourceUrlV1(config.url)) throw new McpResourceMismatchError();
-  const requestAuth = config.auth ? await createConnectedAccountRequestAuthClient({ capabilityFile: config.auth.capabilityFile }) : null;
+  let canonicalMcpOAuthResourceUrl: ((url: string) => string) | null = null;
+  let canonicalResource: string | null = null;
+  let requestAuth: Awaited<ReturnType<typeof import('@happier-dev/plugin-sdk/connected-accounts/request-auth').createConnectedAccountRequestAuthClient>> | null = null;
+  if (config.auth) {
+    const [{ canonicalMcpOAuthResourceUrlV1 }, { createConnectedAccountRequestAuthClient }] = await Promise.all([
+      import('@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1'),
+      import('@happier-dev/plugin-sdk/connected-accounts/request-auth'),
+    ]);
+    canonicalMcpOAuthResourceUrl = canonicalMcpOAuthResourceUrlV1;
+    canonicalResource = canonicalMcpOAuthResourceUrlV1(config.auth.resource);
+    if (canonicalResource !== canonicalMcpOAuthResourceUrlV1(config.url)) throw new McpResourceMismatchError();
+    requestAuth = await createConnectedAccountRequestAuthClient({ capabilityFile: config.auth.capabilityFile });
+  }
   let lastRedactedHeaders: Map<string, string> | null = null;
-  const fetchRemoteRequest: FetchLike = requestAuth && canonicalResource ? async (target, init) => {
-    const destination = canonicalMcpOAuthResourceUrlV1(String(target));
+  const fetchRemoteRequest: FetchLike = requestAuth && canonicalResource && canonicalMcpOAuthResourceUrl ? async (target, init) => {
+    const destination = canonicalMcpOAuthResourceUrl(String(target));
     // SSE advertises a same-origin POST endpoint after the initial connection.
     // The capability remains bound to the exact initial resource above; this
     // transport path does not select a different grant or bearer audience.
@@ -188,6 +220,7 @@ export async function connectRemoteMcpClient(
       response = await send(lease);
     }
     if (response.status === 403) {
+      const { extractWWWAuthenticateParams } = await import('@modelcontextprotocol/sdk/client/auth.js');
       const challenge = extractWWWAuthenticateParams(response);
       if (challenge.error === 'insufficient_scope') {
         await response.body?.cancel().catch(() => undefined);
@@ -229,8 +262,11 @@ export async function connectRemoteMcpClient(
 
   const transport =
     config.transport === 'http'
-      ? new StreamableHTTPClientTransport(url, { requestInit: { headers }, ...(fetchRemote ? { fetch: fetchRemote } : {}) })
-      : new SSEClientTransport(url, {
+      ? new (await import('@modelcontextprotocol/sdk/client/streamableHttp.js')).StreamableHTTPClientTransport(
+          url,
+          { requestInit: { headers }, ...(fetchRemote ? { fetch: fetchRemote } : {}) },
+        )
+      : new (await import('@modelcontextprotocol/sdk/client/sse.js')).SSEClientTransport(url, {
         requestInit: { headers },
         ...(fetchRemote ? { fetch: fetchRemote, eventSourceInit: { fetch: fetchRemote } } : {}),
       });

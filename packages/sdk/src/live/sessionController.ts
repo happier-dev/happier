@@ -15,7 +15,6 @@ import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessio
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { TranscriptOpenedFollowOutputV1Schema } from '@happier-dev/protocol/actions/specs/session/persistedTranscript';
 import type { SessionEffectiveAccessV1, SessionMessageV1, SessionMessagesPageV1, TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -27,7 +26,6 @@ import {
   createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY,
   type ManagedConnectionTransport, type ManagedProbeReportScope, type ReadinessProbeResult,
 } from '@happier-dev/connection-supervisor';
-import { followTranscriptSourceWithFiniteActions } from '@happier-dev/agents/runtime/facets/transcriptSource';
 
 import { HappierActionError, HappierClientClosedError, HappierTransportError } from '../errors.js';
 import type { ActionExecute } from '../types.js';
@@ -63,6 +61,18 @@ function probeFailure(error: unknown): Exclude<ReadinessProbeResult, { status: '
   return error instanceof HappierTransportError && (error.status === 401 || error.status === 403)
     ? { status: 'auth_failed', statusCode: error.status, errorMessage: error.message }
     : { status: 'server_unreachable', errorMessage: error instanceof Error ? error.message : 'Live Session transport failed' };
+}
+
+let persistedTranscriptModulePromise: Promise<typeof import('@happier-dev/protocol/actions/specs/session/persistedTranscript')> | undefined;
+function loadPersistedTranscriptModule() {
+  persistedTranscriptModulePromise ??= import('@happier-dev/protocol/actions/specs/session/persistedTranscript');
+  return persistedTranscriptModulePromise;
+}
+
+let transcriptSourceModulePromise: Promise<typeof import('@happier-dev/agents/runtime/facets/transcriptSource')> | undefined;
+function loadTranscriptSourceModule() {
+  transcriptSourceModulePromise ??= import('@happier-dev/agents/runtime/facets/transcriptSource');
+  return transcriptSourceModulePromise;
 }
 
 const emptyTranscript = (): OrderedTranscript => ({ messageIdsOldestFirst: [], messagesById: {} });
@@ -107,16 +117,42 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     captured.throwIfAborted();
     signal.throwIfAborted();
   };
+  type TranscriptMessage = OrderedTranscript['messagesById'][string];
+  let cachedMessagesTranscript: OrderedTranscript | undefined;
+  let cachedOrderedMessages: TranscriptMessage[] = [];
+  const getOrderedMessages = (transcript: OrderedTranscript): TranscriptMessage[] => {
+    if (cachedMessagesTranscript === transcript) return cachedOrderedMessages;
+    const ids = transcript.messageIdsOldestFirst;
+    const messages = new Array<TranscriptMessage>(ids.length);
+    for (let i = 0; i < ids.length; i += 1) messages[i] = transcript.messagesById[ids[i]!]!;
+    cachedMessagesTranscript = transcript;
+    cachedOrderedMessages = messages;
+    return messages;
+  };
   const publish = (patch: SnapshotPatch) => {
     if (signal.aborted) return;
     if (patch.history && patch.history.loading === snapshot.history.loading && patch.history.hasMoreOlder === snapshot.history.hasMoreOlder) patch.history = snapshot.history;
-    if (patch.actions && Object.keys(snapshot.actions).every((key) => patch.actions![key as keyof typeof snapshot.actions] === snapshot.actions[key as keyof typeof snapshot.actions])) patch.actions = snapshot.actions;
-    if (Object.entries(patch).every(([key, value]) => snapshot[key as keyof HappierSessionSnapshot] === value)) return;
+    if (patch.pendingRequests && patch.pendingRequests.length === 0 && snapshot.pendingRequests.length === 0) patch.pendingRequests = snapshot.pendingRequests;
+    if (patch.actions
+      && patch.actions.send === snapshot.actions.send
+      && patch.actions.respondToPermission === snapshot.actions.respondToPermission
+      && patch.actions.answerUserAction === snapshot.actions.answerUserAction
+      && patch.actions.abort === snapshot.actions.abort) {
+      patch.actions = snapshot.actions;
+    }
+    let changed = false;
+    for (const key in patch) {
+      if (snapshot[key as keyof HappierSessionSnapshot] !== patch[key as keyof SnapshotPatch]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     snapshot = { ...snapshot, ...patch };
     for (const listener of listeners) listener();
   };
   const refreshPending = (transcript = snapshot.transcript) => {
-    const messages = transcript.messageIdsOldestFirst.map((id) => transcript.messagesById[id]!);
+    const messages = getOrderedMessages(transcript);
     publish({ transcript, pendingRequests: listPendingRequests(facts, messages), actions: {
       send: facts.active && capabilities?.submitAgentInput === true,
       respondToPermission: facts.active && capabilities?.approveRuntimePermissions === true,
@@ -251,6 +287,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   const openedFollow = async (cursor: string, leaseId: string, captured: AbortSignal, waitForChanges = false) => {
     const value = await params.execute('transcript.follow', { sessionId: params.sessionId, cursor, leaseId,
       projection: 'openedMessagesV1', agentStateVersion, sharedMetadataVersion: metadataVersion, waitForChanges }, { signal: captured });
+    assertCurrent(captured);
+    const { TranscriptOpenedFollowOutputV1Schema } = await loadPersistedTranscriptModule();
     assertCurrent(captured);
     const parsedResult = TranscriptOpenedFollowOutputV1Schema.safeParse(value);
     if (!parsedResult.success) throw new HappierTransportError('The daemon did not return opened Session rows.', { code: 'opened_messages_projection_unavailable' });
@@ -466,6 +504,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
           }
           firstConnect = false;
           assertCurrent(captured);
+          const { followTranscriptSourceWithFiniteActions } = await loadTranscriptSourceModule();
+          assertCurrent(captured);
           const leaseId = crypto.randomUUID();
           runner = followTranscriptSourceWithFiniteActions<SessionMessageV1>({ initialCursor: String(lastSeq), leaseId,
             stopWhenInactive: false,
@@ -533,6 +573,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       if (selected === 'action') {
         const before = firstSeq;
         let reachedAnchor = false;
+        const { followTranscriptSourceWithFiniteActions } = await loadTranscriptSourceModule();
+        assertCurrent(captured);
         const leaseId = crypto.randomUUID();
         await followTranscriptSourceWithFiniteActions<SessionMessageV1>({ initialCursor: '0', leaseId,
           follow: async ({ cursor }) => {

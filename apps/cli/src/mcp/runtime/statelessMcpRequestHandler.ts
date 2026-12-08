@@ -3,6 +3,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from '@/mcp/sdk/protocolBoundary';
 
+let cachedStreamableHttpTransportPromise: Promise<typeof StreamableHTTPServerTransport> | undefined;
+function loadStreamableHttpServerTransport(): Promise<typeof StreamableHTTPServerTransport> {
+    return cachedStreamableHttpTransportPromise ??= import('@modelcontextprotocol/sdk/server/streamableHttp.js')
+        .then((mod) => mod.StreamableHTTPServerTransport);
+}
+
 /** Disposable MCP request servers; connection admission belongs to the endpoint. */
 export function createStatelessMcpRequestHandler(input: Readonly<{
     signal?: AbortSignal;
@@ -30,11 +36,11 @@ export function createStatelessMcpRequestHandler(input: Readonly<{
             const protocolGuard = prepareDualProtocolHttpRequest(req, res);
             try {
                 signal.throwIfAborted();
-                const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
+                const StreamableHTTPServerTransportCtor = await loadStreamableHttpServerTransport();
                 signal.throwIfAborted();
                 mcp = input.createServer(signal);
                 attachDualMcpProtocolBoundary(mcp);
-                transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+                transport = new StreamableHTTPServerTransportCtor({ sessionIdGenerator: undefined });
                 await mcp.connect(transport);
                 await transport.handleRequest(req, res);
             } catch {

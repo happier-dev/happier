@@ -33,6 +33,10 @@ import {
 } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 
 const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+let cachedStructuredContentSchema: ReturnType<typeof CallToolResultSchema.shape.structuredContent.unwrap> | undefined;
+function getStructuredContentSchema() {
+    return cachedStructuredContentSchema ??= CallToolResultSchema.shape.structuredContent.unwrap();
+}
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
     inputSchema: z.ZodMiniType;
@@ -201,7 +205,7 @@ function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMedia
             const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
             if (!parsed.success) throw new BrowserMediaUnavailableError();
             const existing = references.get(parsed.data.mediaId);
-            if (existing && JSON.stringify(existing) !== JSON.stringify(parsed.data)) throw new BrowserMediaUnavailableError();
+            if (existing && !isDeepStrictEqual(existing, parsed.data)) throw new BrowserMediaUnavailableError();
             references.set(parsed.data.mediaId, parsed.data);
             return;
         }
@@ -431,7 +435,7 @@ export function registerHappierMcpBuiltInTools(
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // The MCP wire contract requires an object even though
                                 // Action dispatch can return arbitrary JSON values.
-                                structuredContent: CallToolResultSchema.shape.structuredContent.unwrap().parse(result.result),
+                                structuredContent: getStructuredContentSchema().parse(result.result),
                             }),
                             isError: false as const,
                         };

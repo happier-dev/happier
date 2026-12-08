@@ -97,6 +97,33 @@ function openPublishedMachineEnvelope(
  * more than one is a Home-authored ambiguity and fails closed. A Session no
  * Runner claims keeps the released Account sealing, which the Home cannot open.
  */
+type MachineBootstrapRowIndex = Readonly<{
+  byId: ReadonlyMap<string, ExternalActionMachineBootstrapV1>;
+  byRunnerSessionId: ReadonlyMap<string, ExternalActionMachineBootstrapV1 | 'ambiguous'>;
+}>;
+
+const machineBootstrapRowIndexes = new WeakMap<readonly ExternalActionMachineBootstrapV1[], MachineBootstrapRowIndex>();
+
+function getMachineBootstrapRowIndex(rows: readonly ExternalActionMachineBootstrapV1[]): MachineBootstrapRowIndex {
+  const cached = machineBootstrapRowIndexes.get(rows);
+  if (cached !== undefined) return cached;
+  const byId = new Map<string, ExternalActionMachineBootstrapV1>();
+  const byRunnerSessionId = new Map<string, ExternalActionMachineBootstrapV1 | 'ambiguous'>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const candidate = rows[i]!;
+    if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+    if (candidate.kind === 'ephemeral_session_runner') {
+      const sessionId = candidate.runnerClaim?.payload.binding.sessionId;
+      if (sessionId !== undefined) {
+        byRunnerSessionId.set(sessionId, byRunnerSessionId.has(sessionId) ? 'ambiguous' : candidate);
+      }
+    }
+  }
+  const index: MachineBootstrapRowIndex = { byId, byRunnerSessionId };
+  machineBootstrapRowIndexes.set(rows, index);
+  return index;
+}
+
 export function resolveMachineProtectedActionMaterial(params: Readonly<{
   rows: readonly ExternalActionMachineBootstrapV1[];
   target: ExternalActionTargetV1;
@@ -105,16 +132,14 @@ export function resolveMachineProtectedActionMaterial(params: Readonly<{
   accountMaterial?: ProtectedActionMaterial;
 }>): MachineProtectedActionMaterialResolution {
   const target = params.target;
+  const index = getMachineBootstrapRowIndex(params.rows);
   let row: ExternalActionMachineBootstrapV1 | undefined;
   if (target.kind === 'machine') {
-    row = params.rows.find((candidate) => candidate.id === target.machineId);
+    row = index.byId.get(target.machineId);
   } else {
-    const claimed = params.rows.filter((candidate) => (
-      candidate.kind === 'ephemeral_session_runner'
-      && candidate.runnerClaim?.payload.binding.sessionId === target.sessionId
-    ));
-    if (claimed.length > 1) return { kind: 'unavailable' };
-    row = claimed[0];
+    const claimed = index.byRunnerSessionId.get(target.sessionId);
+    if (claimed === 'ambiguous') return { kind: 'unavailable' };
+    row = claimed;
   }
   if (!row) return { kind: 'account' };
   if (row.kind !== 'ephemeral_session_runner') {

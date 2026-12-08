@@ -289,6 +289,14 @@ function unfreezeJsonValue<T>(value: T): T {
     return (cloned ?? value) as T;
 }
 
+const frozenInputSchemaProjectionCache = new WeakMap<JsonSchemaObject, JsonSchemaObject>();
+
+function isCacheableFrozenSchema(schema: JsonSchemaObject): boolean {
+    if (!Object.isFrozen(schema)) return false;
+    const props = schema.properties;
+    return props === undefined || typeof props !== 'object' || props === null || Object.isFrozen(props);
+}
+
 /**
  * Provider-facing presentation only. MCP arguments remain the original flat
  * object, and the original Action/plugin validator still checks every call.
@@ -297,8 +305,15 @@ function unfreezeJsonValue<T>(value: T): T {
  * Cross-field/variant correlations remain authoritative at call validation.
  */
 export function projectMcpToolInputJsonSchema(schema: JsonSchemaObject): JsonSchemaObject {
+    const cacheable = isCacheableFrozenSchema(schema);
+    if (cacheable) {
+        const cached = frozenInputSchemaProjectionCache.get(schema);
+        if (cached !== undefined) return structuredClone(cached);
+    }
     const projected = unfreezeJsonValue(projectSchemaDepth(projectMcpToolObjectRoot(schema)));
-    return compactToolJsonSchema(projectActionSchemaForToolAdvertisement(projected));
+    const result = compactToolJsonSchema(projectActionSchemaForToolAdvertisement(projected));
+    if (cacheable) frozenInputSchemaProjectionCache.set(schema, structuredClone(result));
+    return result;
 }
 
 function projectMcpToolObjectRoot(schema: JsonSchemaObject): JsonSchemaObject {
@@ -352,8 +367,12 @@ function projectObjectInputSchema(input: JsonSchemaObject, document: JsonSchemaO
                 // branch, so its additional-property schema must also be allowed.
                 return branch.additionalProperties === false ? [] : [branch.additionalProperties ?? {}];
             });
-            const unique = [...new Map(alternatives.map(value => [JSON.stringify(value), value])).values()];
-            projectedProperties[name] = unique.length === 1 ? unique[0] : { [key === 'allOf' ? 'allOf' : 'anyOf']: unique };
+            if (alternatives.length <= 1) {
+                projectedProperties[name] = alternatives[0];
+            } else {
+                const unique = [...new Map(alternatives.map(value => [JSON.stringify(value), value])).values()];
+                projectedProperties[name] = unique.length === 1 ? unique[0] : { [key === 'allOf' ? 'allOf' : 'anyOf']: unique };
+            }
         }
         properties = Object.fromEntries([...new Set([...Object.keys(properties), ...names])].map(name => {
             if (!Object.hasOwn(properties, name)) return [name, projectedProperties[name]];

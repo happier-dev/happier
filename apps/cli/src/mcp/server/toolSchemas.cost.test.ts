@@ -72,8 +72,8 @@ describe('Session MCP input schema preparation cost', () => {
             stringifySpy.mockClear();
             const unchanged = compactToolJsonSchema(nonCompactableSchema);
             expect(unchanged).toBe(nonCompactableSchema);
-            // When nothing is extracted into $defs, no second JSON.stringify is needed.
-            expect(stringifySpy.mock.calls.length).toBe(1);
+            // When nothing is extracted into $defs, Pass 1 returns early with 0 JSON.stringify calls.
+            expect(stringifySpy.mock.calls.length).toBe(0);
         } finally {
             stringifySpy.mockRestore();
         }

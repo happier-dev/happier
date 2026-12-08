@@ -78,8 +78,14 @@ function createSdkCompatibleObjectSchema(jsonSchema?: Record<string, unknown>, i
     if (jsonSchema) {
         // Protocol/AJV remains the schema-semantics owner. This hook only
         // preserves the already-validated schema in MCP tool discovery.
+        let cachedProjected: Record<string, unknown> | undefined;
         adapter._zod.processJSONSchema = (_ctx, json) => {
-            Object.assign(json, input ? projectMcpToolInputJsonSchema(jsonSchema) : jsonSchema);
+            if (input) {
+                cachedProjected ??= projectMcpToolInputJsonSchema(jsonSchema);
+                Object.assign(json, structuredClone(cachedProjected));
+            } else {
+                Object.assign(json, jsonSchema);
+            }
         };
     }
     const candidate: unknown = adapter;

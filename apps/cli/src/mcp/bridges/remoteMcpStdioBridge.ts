@@ -1,4 +1,3 @@
-import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 /**
  * Remote MCP STDIO Bridge
@@ -24,27 +23,21 @@ import {
   RemoteBridgeConfigSchema, type RemoteBridgeConfig,
 } from './connectRemoteMcpClient';
 import {
-  ErrorCode, CallToolRequestSchema, CallToolResultSchema, InitializeResultSchema, JSONRPCMessageSchema,
-  JSONRPCNotificationSchema, JSONRPCResultResponseSchema,
-  ListToolsRequestSchema, ListToolsResultSchema, ProgressNotificationSchema,
+  ErrorCode, CallToolRequestSchema, CallToolResultSchema, JSONRPCMessageSchema, ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod/mini';
 
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { forwardHappierBridgeTool } from './registerHappierBridgeTools';
-import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
+
+let projectMcpToolInputJsonSchemaPromise: Promise<typeof import('@/mcp/server/projectMcpToolInputJsonSchema')> | undefined;
+function loadProjectMcpToolInputJsonSchema() {
+  return projectMcpToolInputJsonSchemaPromise ??= import('@/mcp/server/projectMcpToolInputJsonSchema');
+}
 
 // Keep already-issued values protected through late responses and credential
 // rotations; this lease ends with this single bridge process, not a request.
 const outputRedaction = createRemoteMcpOutputRedaction();
-
-// Borrow the SDK field validators unchanged; the bridge owns only these native Mini containers.
-const BridgeOutputSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...JSONRPCResultResponseSchema.shape, result: z.union([InitializeResultSchema, ListToolsResultSchema, CallToolResultSchema]) }),
-  z.strictObject({ ...JSONRPCNotificationSchema.shape, ...ProgressNotificationSchema.shape }),
-  JSONRPCMessageSchema,
-]));
 
 function writeStderr(line: string): void {
   try {
@@ -106,7 +99,10 @@ async function main(): Promise<void> {
   // Discovery has its own MCP request lifetime. Keeping it out of initialize
   // avoids charging upstream connection and every tool page to one handshake.
   server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
-    const page = await remoteClient.listTools(request.params, { signal: extra.signal });
+    const [page, { projectMcpToolInputJsonSchema }] = await Promise.all([
+      remoteClient.listTools(request.params, { signal: extra.signal }),
+      loadProjectMcpToolInputJsonSchema(),
+    ]);
     return { ...page, tools: page.tools.map(tool => ({ ...tool,
       inputSchema: projectMcpToolInputJsonSchema(tool.inputSchema),
     })) };
@@ -130,7 +126,7 @@ async function main(): Promise<void> {
       // protocol errors and progress without choosing or filtering any tools.
       const send = stdio.send.bind(stdio);
       stdio.send = async (message) => await send(JSONRPCMessageSchema.parse(
-        outputRedaction.project(message, BridgeOutputSchema),
+        outputRedaction.project(message),
       ));
       await server.connect(stdio);
       return { transport: stdio, upstream: remoteClient };
