@@ -9,6 +9,7 @@ import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
  */
 export interface PermissionResult {
   decision: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
+  optionId?: string;
   execPolicyAmendment?: Readonly<{
     command: string[];
   }>;

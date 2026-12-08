@@ -158,7 +158,7 @@ describe('useNewSessionMcpSelection', () => {
             const [selection, setSelection] = React.useState(() => SessionMcpSelectionV1Schema.parse({}));
             const result = useNewSessionMcpSelection({
                 selectedMachineId: 'machine-1',
-                selectedPath: '/workspace',
+                selectedPath: '/workspace ',
                 selectedMachineName: 'Machine One',
                 agentType: 'codex',
                 targetServerId: 'server-a',
@@ -209,7 +209,7 @@ describe('useNewSessionMcpSelection', () => {
             'machine-1',
             expect.objectContaining({
                 agentId: 'codex',
-                directory: '/workspace',
+                directory: '/workspace ',
                 selection: expect.objectContaining({ managedServersEnabled: true }),
             }),
             { serverId: 'server-a' },

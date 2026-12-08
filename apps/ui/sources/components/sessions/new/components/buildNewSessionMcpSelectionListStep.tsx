@@ -129,7 +129,7 @@ function resolveManagedItems(args: BuildNewSessionMcpSelectionListStepArgs) {
     try {
         return resolveManagedSessionMcpSelectionV1(args.mcpServersSettings, {
             machineId: args.machineId,
-            directory: args.directory.trim(),
+            directory: args.directory,
             selection: args.selection,
         });
     } catch {

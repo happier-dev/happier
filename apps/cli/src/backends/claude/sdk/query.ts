@@ -3,7 +3,7 @@
  * Handles spawning Claude process and managing message streams
  */
 
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { existsSync } from 'node:fs'
 import { Stream } from './stream'
@@ -30,7 +30,8 @@ import { createManagedChildProcess } from '@/subprocess/supervision/managedChild
 import { resolveJavaScriptRuntimeExecutable } from '@/runtime/js/resolveJavaScriptRuntimeExecutable'
 import { buildMissingJavaScriptRuntimeMessage } from '@/runtime/js/buildMissingJavaScriptRuntimeMessage'
 import { prepareClaudeSubprocessEnv } from '@/backends/claude/spawn/buildClaudeSubprocessEnv'
-import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process'
+import { resolveClaudeLaunchSettingsOverlayArg } from '@/backends/claude/utils/resolveClaudeLaunchSettingsOverlay'
+import { spawnBackgroundSync, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process'
 import { resolveExistingManagedJavaScriptRuntimeCommand } from '@happier-dev/cli-common/providers'
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree'
 import { logClaudeRuntimeAuthEnvDiagnostic } from '@/backends/claude/spawn/logClaudeRuntimeAuthEnvDiagnostic'
@@ -272,10 +273,20 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                 throw new Error('Cannot apply a permission decision without a canonical tool-use ID')
             }
             const agentId = readNonBlankOpaqueIdentifier(request.request.agent_id ?? request.request.agentId)
+            const { permission_suggestions, blocked_path, decision_reason } = request.request
+            const requireExplicitApproval = request.request.requires_user_interaction === true
+                || request.request.suppress_always_allow_rule === true
+                || request.request.decision_reason_type === 'rule'
+                || (request.request.decision_reason_type === 'hook'
+                    && request.request.decision_reason_hook_event === 'PreToolUse')
             return this.canCallTool(request.request.tool_name, request.request.input, {
                 signal,
                 toolUseId,
                 ...(agentId ? { agentId } : {}),
+                ...(Array.isArray(permission_suggestions) ? { suggestions: permission_suggestions } : {}),
+                ...(typeof blocked_path === 'string' ? { blockedPath: blocked_path } : {}),
+                ...(typeof decision_reason === 'string' ? { decisionReason: decision_reason } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
             })
         }
         
@@ -336,6 +347,9 @@ export function query(config: {
 	    } = config
 
     const envOverlay = env ?? {}
+    const isCommandOnly = pathToClaudeCodeExecutable === 'claude'
+    const baseEnv = isCommandOnly ? getCleanEnv() : process.env
+    const spawnEnv = prepareClaudeSubprocessEnv({ baseEnv, envOverlay })
 
     // Build command arguments
     const args = ['--output-format', 'stream-json', '--verbose']
@@ -360,7 +374,6 @@ export function query(config: {
 	    if (permissionMode && (forcePermissionMode || permissionMode !== 'default')) {
 	        args.push('--permission-mode', permissionMode)
 	    }
-	    if (settingsPath) args.push('--settings', settingsPath)
 
 	    if (fallbackModel) {
         if (model && fallbackModel === model) {
@@ -374,6 +387,15 @@ export function query(config: {
 	        args.push(...extraArgs);
 	    }
 
+        const settingsOverlay = resolveClaudeLaunchSettingsOverlayArg({
+            args,
+            settingsPath,
+            launchSettings: {},
+            cwd: cwd,
+            env: { ...baseEnv, ...envOverlay, ...spawnEnv },
+        })
+	    if (settingsOverlay) args.push('--settings', settingsOverlay)
+
 	    // Handle prompt input
 	    if (typeof prompt === 'string') {
 	        args.push('--print', prompt.trim())
@@ -386,7 +408,6 @@ export function query(config: {
     // - If it's just 'claude' command → resolve + wrap on Windows (PATHEXT .cmd/.bat)
     // - If it's a full path to binary → spawn(path, args)
     const isJsFile = pathToClaudeCodeExecutable.endsWith('.js') || pathToClaudeCodeExecutable.endsWith('.cjs')
-    const isCommandOnly = pathToClaudeCodeExecutable === 'claude'
     const isFirstPartyWrapper = pathToClaudeCodeExecutable === resolveCliRuntimeAssetPath('scripts', 'claude_remote_launcher.cjs')
     const isBunRuntime = typeof process.versions.bun === 'string'
     const resolvedExecutable =
@@ -413,8 +434,6 @@ export function query(config: {
 
     // Spawn Claude Code process
     // Use clean env for global claude to avoid local node_modules/.bin taking precedence
-    const baseEnv = isCommandOnly ? getCleanEnv() : process.env
-    const spawnEnv = prepareClaudeSubprocessEnv({ baseEnv, envOverlay })
     logClaudeRuntimeAuthEnvDiagnostic({
         logPrefix: 'claudeSdkQuery',
         sessionId: null,
@@ -494,7 +513,7 @@ export function query(config: {
 
         if (process.platform === 'win32') {
             try {
-                const result = spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore' })
+                const result = spawnBackgroundSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore' })
                 if (!result.error && result.status === 0) return
             } catch {
                 // ignore and fall back to a direct child signal

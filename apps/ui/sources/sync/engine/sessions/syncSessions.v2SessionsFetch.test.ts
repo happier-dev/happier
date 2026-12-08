@@ -4421,14 +4421,210 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         await expect.poll(() => signals[0]?.aborted).toBe(true);
         await secondFetch;
         firstDecrypt.resolve([new Uint8Array([1, 1])]);
-        await firstFetch;
+        const superseded = await firstFetch;
 
         expect(sessionDataKeys.has('s_superseded_old')).toBe(false);
+        expect(superseded.current).toBe(false);
         expect(sessionDataKeys.get('s_superseded_new')).toEqual(new Uint8Array([2, 2]));
         expect(initializeSessions).toHaveBeenCalledTimes(1);
         expectInitializeSessionsCall(initializeSessions, [
             ['s_superseded_new', new Uint8Array([2, 2])],
         ], { serverId: 'server-superseded' });
+    });
+
+    it('does not publish archived rows from a superseded read of the same page', async () => {
+        const { encryption, decryptMetadata } = createEncryptionHarness();
+        const oldDecryptStarted = createDeferred<void>();
+        const oldDecrypt = createDeferred<{ decrypted: string }>();
+        decryptMetadata.mockImplementationOnce(async () => {
+            oldDecryptStarted.resolve();
+            return await oldDecrypt.promise;
+        });
+        const published: string[] = [];
+        const cursor = encodeV2SessionListCursorV1('s_archived_previous');
+        const readArchivedPage = (id: string, nextCursor: string | null) => fetchAndApplySessions({
+            serverId: 'server-archived',
+            sessionListPath: '/v2/sessions/archived',
+            sessionListCursor: cursor,
+            credentials: { token: 't', secret: 's' },
+            encryption,
+            sessionDataKeys: new Map(),
+            request: async () => jsonResponse({
+                sessions: [buildSessionRow({ id, archivedAt: 1 })],
+                nextCursor,
+                hasNext: nextCursor !== null,
+            }),
+            applySessions: (sessions) => published.push(...sessions.map((session) => session.id)),
+            repairInvalidReadStateV1: async () => {},
+            log: { log: () => {} },
+        });
+
+        const oldRead = readArchivedPage('s_archived_old', encodeV2SessionListCursorV1('s_archived_old'));
+        await oldDecryptStarted.promise;
+        const retry = await readArchivedPage('s_archived_current', null);
+        oldDecrypt.resolve({ decrypted: 'metadata-s_archived_old' });
+        const superseded = await oldRead;
+
+        expect(published).toEqual(['s_archived_current']);
+        expect(retry).toMatchObject({ current: true, nextCursor: null, hasNext: false });
+        expect(superseded.current).toBe(false);
+    });
+
+    it('keeps hydrating an appended page when the next page is appended', async () => {
+        const pageTwoCursor = encodeV2SessionListCursorV1('s_page_one_last');
+        const pageThreeCursor = encodeV2SessionListCursorV1('s_page_two_last');
+        const pageTwoRequest = vi.fn(async () =>
+            jsonResponse({
+                sessions: [
+                    buildSessionRow({ id: 's_page_two', dataEncryptionKey: 'page-two-envelope' }),
+                ],
+                nextCursor: pageThreeCursor,
+                hasNext: true,
+            }),
+        );
+        const pageThreeRequest = vi.fn(async () =>
+            jsonResponse({
+                sessions: [
+                    buildSessionRow({ id: 's_page_three', dataEncryptionKey: 'page-three-envelope' }),
+                ],
+                nextCursor: null,
+                hasNext: false,
+            }),
+        );
+        const { encryption, decryptMetadata } = createEncryptionHarness();
+        const pageTwoDecryptStarted = createDeferred<void>();
+        const pageTwoDecrypt = createDeferred<{ decrypted: string }>();
+        decryptMetadata.mockImplementation(async (_version: number, value: string) => {
+            if (value === 'metadata-s_page_two') {
+                pageTwoDecryptStarted.resolve();
+                return await pageTwoDecrypt.promise;
+            }
+            return { decrypted: value };
+        });
+        const sessionDataKeys = new Map<string, Uint8Array>();
+        const published: string[] = [];
+        const readPage = (cursor: string, request: typeof pageTwoRequest) => fetchAndApplySessions({
+            serverId: 'server-append',
+            credentials: { token: 't', secret: 's' },
+            encryption,
+            sessionDataKeys,
+            sessionListCursor: cursor,
+            request,
+            applySessions: (sessions) => published.push(...sessions.map((session) => session.id)),
+            applySessionListRenderables: vi.fn(),
+            repairInvalidReadStateV1: async () => {},
+            log: { log: () => {} },
+        });
+
+        const pageTwo = await readPage(pageTwoCursor, pageTwoRequest);
+        await pageTwoDecryptStarted.promise;
+        expect(pageTwo.nextCursor).toBe(pageThreeCursor);
+        await readPage(pageThreeCursor, pageThreeRequest);
+        await expect.poll(() => published).toEqual(['s_page_three']);
+        pageTwoDecrypt.resolve({ decrypted: 'metadata-s_page_two' });
+        await expect.poll(() => published).toEqual(['s_page_three', 's_page_two']);
+    });
+
+    it('does not publish an in-flight append after the list is refreshed', async () => {
+        const { encryption } = createEncryptionHarness();
+        const appendStarted = createDeferred<void>();
+        const appendResponse = createDeferred<Response>();
+        const read = (sessionListCursor: string | null, request: () => Promise<Response>, applySessionListRenderables: () => void) =>
+            fetchAndApplySessions({
+                credentials: { token: 't', secret: 's' },
+                encryption,
+                sessionDataKeys: new Map(),
+                sessionListCursor,
+                request,
+                applySessions: vi.fn(),
+                applySessionListRenderables,
+                repairInvalidReadStateV1: async () => {},
+                log: { log: () => {} },
+            });
+        const appendPublished = vi.fn();
+        const append = read(encodeV2SessionListCursorV1('s_previous_last'), () => {
+            appendStarted.resolve();
+            return appendResponse.promise;
+        }, appendPublished);
+        await appendStarted.promise;
+
+        const refresh = await read(null, async () => jsonResponse({
+            sessions: [buildSessionRow({ id: 's_refreshed' })], nextCursor: null, hasNext: false,
+        }), vi.fn());
+        appendResponse.resolve(jsonResponse({
+            sessions: [buildSessionRow({ id: 's_stale_append' })], nextCursor: null, hasNext: false,
+        }));
+
+        expect(refresh.current).toBe(true);
+        expect((await append).current).toBe(false);
+        expect(appendPublished).not.toHaveBeenCalled();
+    });
+
+    it('stops unfinished rows when a required row fails, before a same-page retry', async () => {
+        const rows = [
+            buildSessionRow({ id: 's_failed_required', dataEncryptionKey: 'required-envelope' }),
+            buildSessionRow({ id: 's_still_hydrating' }),
+        ];
+        const request = vi.fn(async () => jsonResponse({ sessions: rows, nextCursor: null, hasNext: false }));
+        const harness = createEncryptionHarness();
+        const lateDecrypt = createDeferred<{ decrypted: string }>();
+        const siblingDecryptStarted = createDeferred<void>();
+        let siblingDecryptFinished = false;
+        harness.decryptMetadata.mockImplementation(async (_version: number, value: string) => {
+            if (value === 'metadata-s_failed_required') {
+                // Fail only once the sibling row is already inside its decrypt.
+                await siblingDecryptStarted.promise;
+                throw new Error('decrypt failed');
+            }
+            if (value === 'metadata-s_still_hydrating') {
+                siblingDecryptStarted.resolve();
+                const decrypted = await lateDecrypt.promise;
+                siblingDecryptFinished = true;
+                return decrypted;
+            }
+            return { decrypted: value };
+        });
+        const failedFetchApplied: string[] = [];
+
+        const failedFetch = fetchAndApplySessions({
+            serverId: 'server-retry',
+            credentials: { token: 't', secret: 's' },
+            encryption: harness.encryption,
+            sessionDataKeys: new Map(),
+            request,
+            requiredHydrationSessionIds: ['s_failed_required'],
+            awaitSessionListHydration: true,
+            sessionListBackgroundHydrationConcurrencyLimit: 2,
+            applySessions: (sessions) => {
+                failedFetchApplied.push(...sessions.map((session) => session.id));
+            },
+            applySessionListRenderables: vi.fn(),
+            repairInvalidReadStateV1: async () => {},
+            log: { log: () => {} },
+        });
+        await expect(failedFetch).rejects.toThrow();
+        const scope = harness.decryptEncryptionKeys.mock.calls[0]?.[1] as { signal?: AbortSignal } | undefined;
+        expect(scope?.signal?.aborted).toBe(true);
+
+        harness.decryptMetadata.mockImplementation(async (_version: number, value: string) => ({ decrypted: value }));
+        await fetchAndApplySessions({
+            serverId: 'server-retry',
+            credentials: { token: 't', secret: 's' },
+            encryption: harness.encryption,
+            sessionDataKeys: new Map(),
+            request,
+            applySessions: vi.fn(),
+            applySessionListRenderables: vi.fn(),
+            repairInvalidReadStateV1: async () => {},
+            log: { log: () => {} },
+        });
+
+        lateDecrypt.resolve({ decrypted: 'metadata-s_still_hydrating' });
+        await expect.poll(() => siblingDecryptFinished).toBe(true);
+        // Let the apply batcher's delayed flush run before checking nothing was applied.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        expect(failedFetchApplied).not.toContain('s_still_hydrating');
     });
 
     it('aborts inactive session-list data-key hydration before queued native work dispatches', async () => {

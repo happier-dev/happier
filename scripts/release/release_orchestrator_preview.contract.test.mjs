@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 
@@ -19,23 +21,21 @@ async function loadFile(rel) {
 }
 
 test('release workflow only promotes and publishes the exact prepared candidate source', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
+  const planning = await loadWorkflow('release-channel-plan.yml');
 
-  // If CI gate fails, checks is skipped; downstream must not treat that as OK to promote/deploy.
-  assert.doesNotMatch(
-    raw,
-    /needs\.plan\.result == 'success' \|\| needs\.plan\.result == 'skipped'/,
-    'release orchestrator must not treat skipped checks as eligible for promotion/deploy',
-  );
-
-  // promote_main must remain reachable after plan success; final releases never create a post-admission bump commit.
-  assert.match(
-    raw,
-    /promote_main:[\s\S]*?if:\s*always\(\)\s*&&[\s\S]*?inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.plan\.result == 'success'/,
-  );
-  assert.doesNotMatch(raw, /^  bump_versions_dev:/m);
-  assert.doesNotMatch(raw, /needs\.bump_versions_dev/);
-  assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
+  const jobs = parse(raw).jobs;
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!String(job.if).includes("needs.plan.result == 'skipped'")) continue;
+    assert.ok(everyTruthyPathRequires(job.if, (atom) => atom === "needs.plan.result == 'success'"),
+      `${id} must not treat skipped admission as eligible for promotion/deploy`);
+  }
+  for (const required of ["needs.plan.result == 'success'", "inputs.dry_run != true", "inputs.environment == 'production'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.promote_main.if, (atom) => atom === required), `main promotion requires ${required}`);
+  }
+  assert.doesNotMatch(`${raw}\n${planning}`, /^  bump_versions_dev:/m);
+  assert.doesNotMatch(`${raw}\n${planning}`, /needs\.bump_versions_dev/);
+  assert.match(planning, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
   const previewDispatch = {
     authorizedPromotionSourceSha: 'a'.repeat(40),
     releaseNotesId: 'release-1',
@@ -44,32 +44,32 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     environment: 'preview',
     dryRun: false,
   };
-  assert.equal(validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }).mode, 'preview_release');
+  assert.throws(() => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to preview' }), /no longer receives updates/u);
   assert.throws(
     () => validateReleaseDispatch({ ...previewDispatch, confirm: 'release dev to main' }),
-    /Confirmation mismatch for preview releases/u,
+    /no longer receives updates/u,
   );
 
-  assert.match(raw, /source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
-  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
+  assert.match(raw, /source_ref:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
+  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
-  assert.match(
-    raw,
-    /sync_dev:[\s\S]*?if:\s*\$\{\{\s*inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.release_verify\.result == 'success'/,
-  );
+  for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
+  }
   assert.doesNotMatch(raw, /needs\.release_verify\.result == 'skipped'/, 'production sync must not accept skipped release verification');
-  assert.match(raw, /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?compute-versioned-component-changes\.mjs/);
-  assert.match(raw, /VERSIONED_APP_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_app\s*\}\}/);
-  assert.match(raw, /VERSIONED_CLI_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_cli\s*\}\}/);
+  assert.match(planning, /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?compute-versioned-component-changes\.mjs/);
+  assert.match(planning, /VERSIONED_APP_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_app\s*\}\}/);
+  assert.match(planning, /VERSIONED_CLI_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_cli\s*\}\}/);
 });
 
 test('release workflow publishes server runner only when explicitly requested', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
+  const planning = await loadWorkflow('release-channel-plan.yml');
 
   // Server runner publishing must be an explicit target so server deploy remains independent.
   // The logic lives in the shared pipeline script (not inline bash).
-  assert.match(raw, /node \.\.\/scripts\/pipeline\/release\/resolve-bump-plan\.mjs/);
-  assert.match(raw, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
+  assert.match(planning, /node \.\.\/scripts\/pipeline\/release\/resolve-bump-plan\.mjs/);
+  assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
 
   assert.match(
     raw,
@@ -83,7 +83,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   );
   assert.match(
     raw,
-    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
     'server runtime publishing should build from the exact prepared candidate',
   );
   assert.match(
@@ -99,16 +99,16 @@ test('release workflow publishes server runner only when explicitly requested', 
 });
 
 test('release workflow accepts the public validation profile and routes its automatic suites', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
-  const validationProfile = workflow?.on?.workflow_dispatch?.inputs?.validation_profile;
-  const candidateVerifier = workflow?.jobs?.verify_release_candidates;
+  const validationProfile = parse(await loadWorkflow('release.yml')).on.workflow_dispatch.inputs.validation_profile;
+  const candidateVerifier = workflow?.jobs?.verify_candidates;
 
   assert.equal(validationProfile?.type, 'choice');
   assert.equal(validationProfile?.default, 'integrated');
-  assert.deepEqual(validationProfile?.options, ['integrated', 'stable']);
+  assert.deepEqual(validationProfile?.options, ['integrated', 'stable', 'hotfix']);
 
-  assert.equal(candidateVerifier?.with?.validation_profile, '${{ needs.plan.outputs.validation_profile }}');
+  assert.equal(candidateVerifier?.with?.validation_profile, "${{ fromJSON(needs.plan.outputs.value || '{}').validation_profile }}");
   assert.equal(candidateVerifier?.with?.run_binary_smoke, undefined);
   assert.equal(candidateVerifier?.with?.run_session_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_cli_update_continuity, undefined);
@@ -118,34 +118,35 @@ test('release workflow accepts the public validation profile and routes its auto
 
 test('release workflow fans a versioned Stack target through immutable publication, grouped verification, promotion, npm, and core signoff', async () => {
   const [raw, verifierRaw] = await Promise.all([
-    loadWorkflow('release.yml'),
+    loadWorkflow('release-channel.yml'),
     loadWorkflow('release-verify.yml'),
   ]);
   const jobs = parse(raw)?.jobs ?? {};
   const publisher = jobs.publish_hstack_binaries;
-  const candidateVerifier = jobs.verify_release_candidates;
+  const candidateVerifier = jobs.verify_candidates;
   const promoter = jobs.promote_hstack_binaries;
   const npm = jobs.publish_npm;
   const finalVerifier = jobs.release_verify;
   const verifierInputs = parse(verifierRaw)?.on?.workflow_call?.inputs ?? {};
 
   assert.equal(publisher?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.match(String(publisher?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.prepare_release_candidate\.outputs\.source_sha/);
+  assert.match(String(publisher?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_stack == 'true'/);
+  assert.match(String(publisher?.with?.authorized_sha ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha/);
   assert.equal(publisher?.with?.publish_rolling, false);
 
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
   assert.match(String(candidateVerifier?.with?.candidate_stack_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-  assert.match(String(candidateVerifier?.with?.verify_stack_release ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
+  assert.equal(candidateVerifier?.with?.verify_stack_release, false);
+  assert.match(String(candidateVerifier?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
 
   assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.ok(promoter?.needs?.includes('verify_release_candidates'));
+  assert.ok(promoter?.needs?.includes('verify_candidates'));
   assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(promoter?.if ?? ''), /needs\.verify_release_candidates\.result == 'success'/);
+  assert.match(String(promoter?.if ?? ''), /needs\.verify_candidates\.outputs\.stack_verified == 'true'/);
   assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
 
-  assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_npm_needed == 'true'/);
-  assert.match(String(npm?.with?.publish_stack ?? ''), /needs\.plan\.outputs\.npm_publish_stack_needed == 'true'/);
+  assert.match(String(npm?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_npm_needed == 'true'/);
+  assert.match(String(npm?.with?.publish_stack ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.npm_publish_stack_needed == 'true'/);
   assert.ok(npm?.needs?.includes('publish_cli_binaries'));
   assert.ok(npm?.needs?.includes('publish_hstack_binaries'));
   assert.ok(npm?.needs?.includes('publish_server_runtime'));
@@ -153,7 +154,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.equal(npm?.with?.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
   assert.equal(npm?.with?.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
 
-  assert.equal(finalVerifier?.needs?.includes('publish_hstack_binaries'), false);
+  assert.ok(finalVerifier?.needs?.includes('publish_hstack_binaries'));
   assert.ok(finalVerifier?.needs?.includes('verify_release_candidates'));
   assert.ok(finalVerifier?.needs?.includes('promote_hstack_binaries'));
   assert.match(String(finalVerifier?.if ?? ''), /needs\.promote_hstack_binaries\.result == 'success'/);
@@ -168,7 +169,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
 });
 
 test('release workflow can publish self-host UI web bundle via a dedicated workflow', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
   assert.match(
     raw,
     /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-ui-web\.yml/,
@@ -181,7 +182,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
   );
   assert.match(
     raw,
-    /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
     'ui web bundle publishing should build from the exact prepared candidate',
   );
   assert.match(
@@ -192,7 +193,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
 });
 
 test('release workflow routes docker publishing through stable for production and preview for preview', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
   assert.match(
     raw,
     /publish_docker:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
@@ -200,13 +201,13 @@ test('release workflow routes docker publishing through stable for production an
   );
   assert.match(
     raw,
-    /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
     'docker publishing should build from the exact prepared candidate',
   );
 });
 
 test('release workflow delegates deploy plan computation to pipeline script', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel-plan.yml');
 
   assert.match(
     raw,
@@ -222,12 +223,13 @@ test('release workflow delegates deploy plan computation to pipeline script', as
 });
 
 test('release workflows do not embed invalid JS escaping in node -p/-e snippets', async () => {
-  const release = await loadWorkflow('release.yml');
+  const release = await loadWorkflow('release-channel.yml');
+  const planning = await loadWorkflow('release-channel-plan.yml');
   const releaseNpm = await loadWorkflow('release-npm.yml');
   const promoteServer = await loadWorkflow('promote-server.yml');
 
   // These sequences produce broken JavaScript (backslashes are passed literally to Node).
-  for (const raw of [release, releaseNpm, promoteServer]) {
+  for (const raw of [release, planning, releaseNpm, promoteServer]) {
     assert.doesNotMatch(raw, /require\(\\"/, 'do not use require(\\") style escaping in workflows');
     assert.doesNotMatch(raw, /require\(\\"node:fs\\"/, 'do not escape quotes inside node -e single-quoted strings');
   }
@@ -326,9 +328,15 @@ test('release-npm reuses caller-bound candidate versions instead of allocating r
 });
 
 test('final release workflows only consume already-materialized version bumps', async () => {
-  const orchestrator = await loadWorkflow('release.yml');
+  const orchestrator = await loadWorkflow('release-channel.yml');
+  const control = `${orchestrator}\n${await loadWorkflow('release-channel-plan.yml')}`;
   const releaseNpm = await loadWorkflow('release-npm.yml');
   const workflow = parse(orchestrator);
+
+  for (const event of ['workflow_dispatch', 'workflow_call']) {
+    assert.equal(workflow.on[event]?.inputs.qualified_v4_activation_approval, undefined,
+      '0.2 release ingress must not advertise an unsupported activation');
+  }
 
   assert.equal(
     workflow?.on?.workflow_dispatch?.inputs?.bump,
@@ -336,11 +344,11 @@ test('final release workflows only consume already-materialized version bumps', 
     'manual final release dispatch must not advertise version mutations',
   );
 
-  assert.doesNotMatch(orchestrator, /bump-versions-dev\.mjs/);
-  assert.doesNotMatch(orchestrator, /BUMP_STACK:\s*\$\{\{ needs\.plan\.outputs\.bump_stack \}\}/);
-  assert.doesNotMatch(orchestrator, /--bump-stack "\$BUMP_STACK"/);
-  assert.doesNotMatch(orchestrator, /node scripts\/release\/bump-version\.mjs --component stack/, 'release.yml should delegate version bumps to the pipeline script');
-  assert.doesNotMatch(orchestrator, /BUMP="\$\{\{ needs\.plan\.outputs\.bump_stack \}\}" node - <<'NODE'/);
+  assert.doesNotMatch(control, /bump-versions-dev\.mjs/);
+  assert.doesNotMatch(control, /BUMP_STACK:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.bump_stack \}\}/);
+  assert.doesNotMatch(control, /--bump-stack "\$BUMP_STACK"/);
+  assert.doesNotMatch(control, /node scripts\/release\/bump-version\.mjs --component stack/, 'release.yml should delegate version bumps to the pipeline script');
+  assert.doesNotMatch(control, /BUMP="\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.bump_stack \}\}" node - <<'NODE'/);
 
   // The final release consumes an already committed source, so release-npm must not create its own version bumps.
   assert.doesNotMatch(releaseNpm, /bump-version\.mjs --component cli/, 'release-npm should not bump cli on main');
@@ -368,7 +376,7 @@ test('promote-ui native_submit uses the shared Expo submit script and reports pr
   assert.match(promoteUi, /action:\s*\$\{\{\s*\(inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'\) && 'build_and_submit' \|\| 'build_only'\s*\}\}/);
 
   const buildUiMobileLocal = await loadWorkflow('build-ui-mobile-local.yml');
-  assert.match(buildUiMobileLocal, /node scripts\/pipeline\/run\.mjs ui-mobile-release/);
+  assert.match(buildUiMobileLocal, /node \.mobile-control\/scripts\/pipeline\/run\.mjs ui-mobile-release/);
   assert.match(buildUiMobileLocal, /--action "\$\{\{\s*inputs\.action == 'build_and_submit' && 'native_submit' \|\| 'native'\s*\}\}"/);
   assert.doesNotMatch(buildUiMobileLocal, /node scripts\/pipeline\/run\.mjs expo-submit/);
 
@@ -430,7 +438,7 @@ test('promote-ui prepares OTA bytes without secrets and publishes the exact boun
 });
 
 test('release workflow lets promote-ui derive exact-candidate Expo notes from the approved release ID', async () => {
-  const raw = await loadWorkflow('release.yml');
+  const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
   assert.equal(workflow?.on?.workflow_dispatch?.inputs?.release_message, undefined, 'release.yml must not accept operator-authored release notes');
   assert.match(raw, /deploy_ui:[\s\S]*?uses:\s*\.\/\.github\/workflows\/promote-ui\.yml/);

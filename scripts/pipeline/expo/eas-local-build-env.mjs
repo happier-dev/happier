@@ -25,6 +25,14 @@ function ensureFlag(parts, flag, predicate = (candidate) => candidate === flag) 
  */
 export function createEasLocalBuildEnv(opts) {
   const env = { ...opts.baseEnv };
+  // EAS CLI/build-tools 18.0.1 expose these optional metadata/eager-bundle phases.
+  // The pipeline owns the native fingerprint; Gradle and Fastlane still produce the release JS bundle.
+  if (!Object.prototype.hasOwnProperty.call(env, 'EAS_SKIP_AUTO_FINGERPRINT')) {
+    env.EAS_SKIP_AUTO_FINGERPRINT = '1';
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP')) {
+    env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP = '1';
+  }
   if (!Object.prototype.hasOwnProperty.call(env, 'EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP')) {
     env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP = '1';
   }
@@ -38,16 +46,17 @@ export function createEasLocalBuildEnv(opts) {
   }
 
   if (opts.platform === 'android') {
-    const gradleHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_HEAP_MB) ?? 8192;
+    // Hosted Android runners have 4 CPUs / 16 GiB: share memory with Kotlin, Metro and CMake.
+    // Keep Gradle's heap local to Gradle; JAVA_TOOL_OPTIONS is inherited by every forked JVM.
+    const gradleHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_HEAP_MB) ?? 4096;
     const kotlinDaemonHeapMb = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_KOTLIN_DAEMON_HEAP_MB) ?? 2048;
-    const gradleWorkersMax = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_WORKERS_MAX) ?? 1;
+    const gradleWorkersMax = parseNonNegativeInt(env.HAPPIER_EAS_ANDROID_GRADLE_WORKERS_MAX) ?? 2;
     const gradleJvmArgs = `-Xmx${gradleHeapMb}m -Dfile.encoding=UTF-8`;
     const kotlinDaemonJvmArgs = `-Xmx${kotlinDaemonHeapMb}m`;
 
     const preferIpv4Raw = String(env.HAPPIER_EAS_ANDROID_PREFER_IPV4 ?? '').trim().toLowerCase();
     const preferIpv4 = preferIpv4Raw ? preferIpv4Raw !== '0' && preferIpv4Raw !== 'false' : true;
     const javaToolOptions = splitFlags(env.JAVA_TOOL_OPTIONS);
-    ensureFlag(javaToolOptions, `-Xmx${gradleHeapMb}m`, (candidate) => /^-Xmx/i.test(candidate));
     ensureFlag(javaToolOptions, '-Dfile.encoding=UTF-8', (candidate) => candidate.startsWith('-Dfile.encoding='));
     if (preferIpv4) {
       ensureFlag(javaToolOptions, '-Djava.net.preferIPv4Stack=true');
@@ -69,7 +78,8 @@ export function createEasLocalBuildEnv(opts) {
     ensureFlag(gradleOptions, `-Xmx${gradleHeapMb}m`, (candidate) => /^-Xmx/i.test(candidate));
     ensureFlag(gradleOptions, '-Dfile.encoding=UTF-8', (candidate) => candidate.startsWith('-Dfile.encoding='));
     ensureFlag(gradleOptions, '-Dorg.gradle.daemon=false', (candidate) => candidate.startsWith('-Dorg.gradle.daemon='));
-    ensureFlag(gradleOptions, '-Dorg.gradle.parallel=false', (candidate) => candidate.startsWith('-Dorg.gradle.parallel='));
+    ensureFlag(gradleOptions, '-Dorg.gradle.parallel=true', (candidate) => candidate.startsWith('-Dorg.gradle.parallel='));
+    ensureFlag(gradleOptions, '-Dorg.gradle.caching=true', (candidate) => candidate.startsWith('-Dorg.gradle.caching='));
     ensureFlag(
       gradleOptions,
       `-Dorg.gradle.workers.max=${gradleWorkersMax}`,

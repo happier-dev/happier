@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 const storageHooks = vi.hoisted(() => ({
@@ -187,6 +188,14 @@ describe('ActionOperationActivityButton', () => {
         const { ActionOperationActivityButton } = await import('./ActionOperationActivityButton');
         const screen = await renderScreen(<ActionOperationActivityButton />);
 
+        const trigger = screen.findByTestId('action-operation-activity-button')!;
+        await act(async () => { trigger.props.onHoverIn?.(); });
+        const tooltips = screen.findAllByType(DeferredAnchoredTooltip);
+        expect(tooltips).toHaveLength(1);
+        expect(tooltips[0]!.props.label).toBe(trigger.props.accessibilityLabel);
+        await act(async () => { trigger.props.onHoverOut?.(); });
+        expect(screen.findAllByType(DeferredAnchoredTooltip)).toHaveLength(0);
+
         expect(storageHooks.useAllMachines).not.toHaveBeenCalled();
         expect(storageHooks.useAllSessions).not.toHaveBeenCalled();
         expect(storageHooks.useAllSessionListRenderables).not.toHaveBeenCalled();
@@ -199,7 +208,7 @@ describe('ActionOperationActivityButton', () => {
         expect(screen.findByTestId(`action-operation-row-${active.operationId}`)).not.toBeNull();
     });
 
-    it('marks terminal operations seen when the model-backed popover opens', async () => {
+    it('acknowledges terminal operations on explicit open without acknowledging later arrivals on render', async () => {
         const terminal = operation({
             operationId: 'operation-model-backed',
             state: 'succeeded',
@@ -212,5 +221,13 @@ describe('ActionOperationActivityButton', () => {
         expect(actionOperationStore.getState().terminalSeenAtById.has(terminal.operationId)).toBe(false);
         await screen.pressByTestIdAsync('action-operation-activity-button');
         expect(actionOperationStore.getState().terminalSeenAtById.has(terminal.operationId)).toBe(true);
+
+        const later = operation({ ...terminal, operationId: 'operation-arrived-while-open' });
+        await act(async () => { actionOperationStore.merge(later); });
+        expect(actionOperationStore.getState().terminalSeenAtById.has(later.operationId)).toBe(false);
+
+        await screen.pressByTestIdAsync('action-operation-activity-button');
+        await screen.pressByTestIdAsync('action-operation-activity-button');
+        expect(actionOperationStore.getState().terminalSeenAtById.has(later.operationId)).toBe(true);
     });
 });

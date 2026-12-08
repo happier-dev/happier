@@ -10,6 +10,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 function writeCapabilityAgentScript(params: {
   dir: string;
   declareLoadSession: boolean;
+  declareResume?: boolean;
   failLoad?: boolean;
 }): { scriptPath: string; callsPath: string } {
   const callsPath = join(params.dir, 'calls.jsonl');
@@ -32,13 +33,20 @@ function writeCapabilityAgentScript(params: {
             result: {
               protocolVersion: 1,
               authMethods: [],
-              agentCapabilities: { loadSession: ${params.declareLoadSession} },
+              agentCapabilities: {
+                loadSession: ${params.declareLoadSession},
+                ${params.declareResume ? 'sessionCapabilities: { resume: {} },' : ''}
+              },
             },
           });
           return;
         }
         if (request.method === 'session/new') {
           send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'fresh-session' } });
+          return;
+        }
+        if (request.method === 'session/resume') {
+          send({ jsonrpc: '2.0', id: request.id, result: {} });
           return;
         }
         if (request.method === 'session/load') {
@@ -136,6 +144,65 @@ describe('AcpBackend session load capability', () => {
       try {
         await expect(backend.loadSession('existing-session')).rejects.toThrow(/upstream load failed/i);
         expect(readCalls(callsPath)).not.toContain('session/new');
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('keeps session/load for an advertised session/resume the provider did not opt into', async () => {
+    await withTempDir('happier-acp-resume-not-preferred-', async (dir) => {
+      const { scriptPath, callsPath } = writeCapabilityAgentScript({ dir, declareLoadSession: true, declareResume: true });
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        command: process.execPath,
+        args: [scriptPath],
+        declaredSessionLoadSupport: true,
+      });
+      try {
+        await expect(backend.loadSession('existing-session')).resolves.toEqual({ sessionId: 'existing-session' });
+        expect(readCalls(callsPath).filter((method) => method === 'session/load')).toHaveLength(1);
+        expect(readCalls(callsPath)).not.toContain('session/resume');
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('reattaches with session/resume when advertised and preferred by the provider, without replaying history', async () => {
+    await withTempDir('happier-acp-resume-', async (dir) => {
+      const { scriptPath, callsPath } = writeCapabilityAgentScript({ dir, declareLoadSession: true, declareResume: true });
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        prepareProcessLaunch: async () => ({ command: process.execPath, args: [scriptPath], preferSessionResume: true }),
+        declaredSessionLoadSupport: true,
+      });
+      try {
+        await expect(backend.loadSession('existing-session')).resolves.toEqual({ sessionId: 'existing-session' });
+        expect(readCalls(callsPath).filter((method) => method === 'session/resume')).toHaveLength(1);
+        expect(readCalls(callsPath)).not.toContain('session/load');
+        expect(readCalls(callsPath)).not.toContain('session/new');
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('still uses session/load when the caller captures history replay', async () => {
+    await withTempDir('happier-acp-resume-replay-', async (dir) => {
+      const { scriptPath, callsPath } = writeCapabilityAgentScript({ dir, declareLoadSession: true, declareResume: true });
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        prepareProcessLaunch: async () => ({ command: process.execPath, args: [scriptPath], preferSessionResume: true }),
+        declaredSessionLoadSupport: true,
+      });
+      try {
+        await expect(backend.loadSessionWithReplayCapture('existing-session')).resolves.toMatchObject({ sessionId: 'existing-session' });
+        expect(readCalls(callsPath)).toContain('session/load');
+        expect(readCalls(callsPath)).not.toContain('session/resume');
       } finally {
         await backend.dispose();
       }

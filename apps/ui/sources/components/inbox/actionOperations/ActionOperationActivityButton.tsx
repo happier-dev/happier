@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PressableSurface } from '@/components/ui/interaction/PressableSurface';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { useActionOperationActivitySummary } from '@/sync/domains/actionOperations/useActionOperations';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
@@ -48,6 +50,7 @@ type ActionOperationActivityPopoverPlacement = Readonly<{
 type ActionOperationActivityButtonChromeProps = Readonly<{
     activeCount: number;
     hasAttention: boolean;
+    onOpen: () => void;
     renderDetails: (placement: ActionOperationActivityPopoverPlacement) => React.ReactNode;
     tintColor?: string;
     buttonSize?: number;
@@ -73,14 +76,18 @@ const ActionOperationActivityButtonChrome = React.memo(function ActionOperationA
     if (!visible) return null;
 
     const tintColor = props.tintColor ?? theme.colors.chrome.header.foreground;
+    const accessibilityLabel = t('inbox.updates');
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor}>
-            <Pressable
+            <PressableSurface
                 testID={props.testID ?? 'action-operation-activity-button'}
                 accessibilityRole="button"
-                accessibilityLabel={t('inbox.updates')}
+                accessibilityLabel={accessibilityLabel}
+                webTooltip={accessibilityLabel}
+                focusRingRadius={(props.buttonSize ?? 44) / 2}
                 accessibilityState={{ expanded: open }}
                 onPress={(event) => {
+                    if (!open) props.onOpen();
                     if (!open && Platform.OS === 'web') {
                         const target = event?.currentTarget as unknown as {
                             getBoundingClientRect?: () => Readonly<{
@@ -102,14 +109,13 @@ const ActionOperationActivityButtonChrome = React.memo(function ActionOperationA
                     }
                     setOpen((current) => !current);
                 }}
-                style={({ pressed }) => [
+                style={[
                     styles.button,
                     props.buttonSize != null ? {
                         width: props.buttonSize,
                         height: props.buttonSize,
                         borderRadius: props.buttonSize / 2,
                     } : null,
-                    pressed ? styles.buttonPressed : null,
                 ]}
             >
                 <View style={styles.glyph}>
@@ -120,7 +126,7 @@ const ActionOperationActivityButtonChrome = React.memo(function ActionOperationA
                         <TabBadge testID="action-operation-activity-attention-dot" variant="dot" />
                     )}
                 </View>
-            </Pressable>
+            </PressableSurface>
             {open ? props.renderDetails({
                 anchorRef,
                 anchor: webAnchorRect ? {
@@ -141,7 +147,6 @@ type ActionOperationActivityDetailsViewProps = Pick<
     | 'observationForOperation'
     | 'contextForOperation'
     | 'onOpenOperation'
-    | 'onMarkVisibleTerminalSeen'
     | 'onClearRecent'
     | 'canDismissOperation'
     | 'onDismissOperation'
@@ -150,10 +155,6 @@ type ActionOperationActivityDetailsViewProps = Pick<
 const ActionOperationActivityDetailsView = React.memo(function ActionOperationActivityDetailsView(
     props: ActionOperationActivityDetailsViewProps,
 ) {
-    React.useEffect(() => {
-        props.onMarkVisibleTerminalSeen();
-    }, [props.onMarkVisibleTerminalSeen, props.operations]);
-
     const handleOpenOperation = React.useCallback((operationId: string) => {
         props.onRequestClose();
         props.onOpenOperation(operationId);
@@ -228,7 +229,6 @@ export const ActionOperationActivityButtonView = React.memo(function ActionOpera
             observationForOperation={props.observationForOperation}
             contextForOperation={props.contextForOperation}
             onOpenOperation={props.onOpenOperation}
-            onMarkVisibleTerminalSeen={props.onMarkVisibleTerminalSeen}
             onClearRecent={props.onClearRecent}
             canDismissOperation={props.canDismissOperation}
             onDismissOperation={props.onDismissOperation}
@@ -239,7 +239,6 @@ export const ActionOperationActivityButtonView = React.memo(function ActionOpera
         props.observationForOperation,
         props.onClearRecent,
         props.onDismissOperation,
-        props.onMarkVisibleTerminalSeen,
         props.onOpenOperation,
         props.operations,
         props.preferredSessionId,
@@ -248,6 +247,7 @@ export const ActionOperationActivityButtonView = React.memo(function ActionOpera
         <ActionOperationActivityButtonChrome
             activeCount={activeCount}
             hasAttention={props.hasAttention}
+            onOpen={props.onMarkVisibleTerminalSeen}
             renderDetails={renderDetails}
             tintColor={props.tintColor}
             buttonSize={props.buttonSize}
@@ -269,7 +269,6 @@ const ActionOperationActivityDetails = React.memo(function ActionOperationActivi
             observationForOperation={model.observationForOperation}
             contextForOperation={model.contextForOperation}
             onOpenOperation={openActionOperationDetail}
-            onMarkVisibleTerminalSeen={model.markVisibleTerminalSeen}
             onClearRecent={model.clearRecent}
             canDismissOperation={model.canDismissOperation}
             onDismissOperation={model.dismissOperation}
@@ -286,12 +285,16 @@ export const ActionOperationActivityButton = React.memo(function ActionOperation
 }>) {
     const accountId = useActiveServerAccountScope()?.accountId ?? '';
     const summary = useActionOperationActivitySummary(accountId);
+    const handleOpen = React.useCallback(() => {
+        actionOperationStore.markAccountTerminalSeen(accountId);
+    }, [accountId]);
     const renderDetails = React.useCallback((placement: ActionOperationActivityPopoverPlacement) => (
         <ActionOperationActivityDetails {...placement} preferredSessionId={props.preferredSessionId} />
     ), [props.preferredSessionId]);
     return (
         <ActionOperationActivityButtonChrome
             {...summary}
+            onOpen={handleOpen}
             renderDetails={renderDetails}
             tintColor={props.tintColor}
             buttonSize={props.buttonSize}
@@ -312,10 +315,6 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         borderRadius: 22,
-    },
-    buttonPressed: {
-        opacity: 0.68,
-        transform: [{ scale: 0.96 }],
     },
     glyph: {
         position: 'relative',

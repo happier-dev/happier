@@ -66,7 +66,13 @@ metadata publication and preflight probing. It prefers the catalog's exact
 selector with category `model`. Several model-category fields are not a model
 catalog: agents may use that category for provider or fast controls too. Other
 configuration fields remain available through generic configuration controls;
-observed model-scoped choices apply to the observed model. Full successful
+observed model-scoped choices apply to the observed model. An agent that reports
+model-scoped choices only for its selected model declares
+`acpModelScopedOptionsDiscovery: 'select_each_model'` (agy); the preflight probe
+(`probeModelsFromAcpBackend`) then selects each listed model through the catalog's
+`acpModelSetMethod` (`agent/acp/applyAcpModelSelection.ts`, shared with execution-run
+model application), records that model's choices and restores the original
+selection, all within the probe's existing deadline and without a model turn. Full successful
 `set_config_option` response snapshots refresh dependent choices even without
 notifications; rejected setters preserve the previous observed state.
 
@@ -83,6 +89,26 @@ legacy permission metadata only when the advertised or static options actually
 contain that mode. Explicit requested modes retain their pending state even when
 discovery is unavailable. ACP usage notifications remain the authority for live
 context counts; a mode descriptor or model name cannot supply usage telemetry.
+
+### ACP startup failures (development source)
+
+The generic CLI `AcpBackend` owns MCP startup recovery for both new and loaded
+sessions. It serializes stdio servers in the ACP v1 shape without a transport
+discriminator; the SDK types check that boundary. A provider rejection naming
+exactly one passed MCP server permits one
+new start request without that server. A successful retry publishes an ordinary
+session notice with the server name and sanitized provider reason. An unnamed,
+ambiguous, or persistent rejection fails with the same bounded issue preview;
+deterministic JSON-RPC request rejections are not resent unchanged. Transport and
+other transient failures retain the existing retry policy. No MCP pre-probe is
+performed.
+
+The session runtime records startup failures even before a prompt has opened a
+turn. Issue-bearing `turn_failed` records project through the UI's existing
+transcript notice row; the session lifecycle still owns failure and recovery
+state. New-session model selection is scoped to the backend target, so changing
+Agents adopts the new Agent's default or remembered selection. An explicit
+model choice made with that target change remains authoritative.
 
 ### Session identity in UI (development source)
 
@@ -183,6 +209,20 @@ Every `cli.<agentId>` capability is wrapped by `apps/cli/src/capabilities/cliUpd
 - Update action: `install` with `{ intent: 'update', allowVendorRecipeExecution? }`. A `managed` install is reinstalled through the managed install owner. A `native` install runs the vendor updater (`claude update`, `codex update`, `opencode upgrade`, `agent update`) on the resolved executable, and only with `allowVendorRecipeExecution: true` (the UI's confirmation). Every other owner returns `update-not-available`, and its message includes the owner's command. Happier never spawns a package manager. The action succeeds only when a fresh detect reports a different version. That re-read uses the snapshot's slow-probe budget (`verifyVersion`), so a slow `--version` is not mistaken for "no version". If the version is unchanged because the managed installer's release-age rule still holds the newer version, the error is `update-held-by-release-age` (for example "0.24.6 is less than a day old; Happier installs it once it's a day old."). Otherwise it fails with `update-not-verified`.
 - Old daemons do not report these fields. Clients must offer the update action only when `updateSupported === true` is present, because an old daemon ignores `intent` and runs a plain install.
 
+### CLI inventory version reuse (development source)
+
+`apps/cli/src/capabilities/snapshots/cliSnapshot.ts` owns the daemon's CLI inventory.
+After the ordinary snapshot expires, recognized native installations can reuse a
+successful version while the real executable's filesystem identity is unchanged.
+Eligibility uses the existing install classifier and native executable headers;
+opaque scripts, package-manager shims and unclassified overrides keep probing.
+Concurrent ordinary version probes share the existing bounded execution path.
+Explicit `bypassCache` and `verifyVersion` requests always probe afresh, and
+invalidation retires pending observations so they cannot restore stale facts.
+Banners from failed executions remain best-effort metadata for that observation,
+but are not retained as version facts. This is development-source behavior,
+with no new request fields or persistent storage format.
+
 ### Checklist id conventions
 
 Checklist ids are treated as stable API between daemon and app:
@@ -200,6 +240,12 @@ resumes but publishes fresh identities only with Agent-native resume evidence:
 a matching Claude transcript, or an accepted Codex turn/native attachment
 materialization. Observed ids remain available inside the live runner for hook
 and transcript correlation while provisional.
+
+Both Claude terminal modes use the transcript scanner to request a new proof
+check when the first matching native record arrives for a trusted session. The
+unified terminal can do this after `UserPromptSubmit` has already confirmed the
+first prompt. The session metadata writer validates the native file before
+publishing the id and path together.
 
 This changes publication timing, not the recorded identity format or resume
 failure policy. Established identities are retained; unavailable native state
@@ -221,11 +267,23 @@ In development source, the custom ACP backend editor exposes **Supports session 
 
 Kimi Code discovery is a development exception for executable identity: current Kimi Code and legacy Python `kimi-cli` share the command name and cannot be distinguished by version ordering. Its provider-owned discovery uses a no-auth `initialize` fingerprint (including close/delete/fork and SSE), honors explicit executable overrides, and refuses unknown or legacy launches. This does not create a second resume policy. Probe cache identity includes the effective process environment, hashed in memory to avoid retaining credentials in cache keys.
 
-Built-in ACP `supportsModes: 'no'` disables mode projection and both mode mutation paths at the shared backend. Kimi uses that policy until authenticated live mode behavior is verified; model controls remain available.
+In development source, the shared ACP catalog maps Happier’s **Default**, **Safe YOLO**, and **YOLO** to Kimi’s native `default`, `yolo` (Ask When Needed), and `auto` (Never Ask). New, loaded, forked, and reopened sessions apply the selected approval mode before accepting prompts. Automatic approval modes require the live ACP advertisement. Kimi Code 2.8.1 and 2.9.0 both advertise them.
 
-In development, Antigravity admits the exact quota diagnostic rendered by the pinned ACP 1.3.0 server through its provider-owned turn hook. The shared ACP runtime preserves earlier output and settles the failed turn before reporting the selected profile or pool tuple to the existing daemon recovery owner. Native authentication has no Connected Account recovery target. Advisory reset prose supplies no exact reset timestamp, so inactive recovery uses the existing shared backoff policy. Managed account launches remove only `AGY_ACP_CCPA_BASE_URL` and `AGY_ACP_CCPA_PROJECT`, which otherwise override that account's endpoint and project; native launches retain those customizations. The same provider owns the pinned authentication setup classifier: ACP code `-32000` with the exact onboarding failure reason produces only `authenticationSetupFailure: true` in the canonical request failure log. The peer strips provider error data before downstream consumers; logs retain the numeric request code and fixed boolean, without exposing the reason or credential-bearing values. Generic missing authentication remains distinct from a diagnosed setup failure.
+For Kimi Code 2.9.0 and newer, the Mode picker offers **Build** and **Plan** when the session advertises Plan. Approval modes belong to **Permissions**. Kimi enters Plan with manual approval and stays manual if it continues work in the review turn. Kimi’s return to Build clears the applied Plan override, and Happier reapplies the selected permission mode before the next Build prompt. Model controls continue to come from the active session.
 
-The development Antigravity connected-service adapter returns the selected profile's durable home through the existing materialization result, including when that profile is a pool member. It uses the existing destination lock and validates group currentness before writing credentials, with the same profile identity used to resolve the home. A superseded selection returns a blocking diagnostic without replacing the current credential files. Probe materialization uses the passed temporary root and isolated configuration/state. The common materialization and descriptor/import owners retain lifecycle and adoption authority; the adapter has no old-attempt-root adoption flow. That AGY connected-home transition is unreleased, while same-account history preservation in the durable home has owner-test coverage. Authenticated continuation and the evolved 0.3 selected-account-home contract remain pending integration validation.
+In development source, Kimi's ACP connection remains the execution and filesystem owner. A provider-owned reader of that same session's versioned wire journal supplies task-origin continuations omitted by Kimi 2.4.1's ACP stream. The supported journal protocol is 1.5; unknown protocols, replacement, truncation, and read errors fail the session. Historical records are skipped on load. The shared ACP turn owner captures permission context at admitted parent tool calls, registers their exact task descendants, and consumes each registration once. Continuations retain that context across intervening foreground turns and use the existing transcript, plan, activity, and terminal publishers. Native terminal records settle them after earlier updates; arbitrary late ACP chunks do not establish a new turn. Cancellation closes and reloads the native session, stopping pending tasks as well as active continuations. An idle detached shell alone does not create another activity owner.
+
+In development, every Antigravity session, resume, execution run and probe runs the CLI's own ACP server (`agy acp`); the pinned `agy_acp_server` is retired. `backends/agy/acp/agyAcpLaunch.ts` owns the single launch decision. Machine login strips `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` from the child and passes a configured `GEMINI_HOME` as `--gemini-dir`. A launch carrying an Antigravity connected-service selection runs `--gemini-dir <materialized home> --app-data-dir antigravity-cli` with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` scoped to that child; without it an empty profile silently falls back to the machine keyring login. Only `agy` 1.5.16 and newer honor the variable (the first release binary containing it), so the launch hands the ACP backend an `admitInitializedAgent` check that rejects an older `agentInfo.version` after `initialize` and before any session request with a `ProviderCliVersionUnsupportedError`; machine-login launches get the same check at 1.5.1 (the 1.5.0 ACP server offers non-Gemini models only to allowlisted editors; a peer reporting no version is admitted); the primary-session classifier reports it as a `dependency_failure` issue (code `provider_cli_version_unsupported`) whose preview is the error's update message. A missing materialized home fails instead of using the machine login. Daemon admission runs `agy acp --help` for both. Every agy version floor (sessions 1.5.1, the 1.5.15 background-command change, connected accounts 1.5.16, `agy usage` 1.5.22) lives in `backends/agy/cliReleases.ts`. Processes Happier starts on its own (`agy acp --help`, the capability `--version` probe through the catalog `CliDetectSpec.probeEnv`, and the usage read) carry `AGY_CLI_DISABLE_AUTO_UPDATE=true` (`AGY_BACKGROUND_PROBE_ENV` in `agyAcpLaunch.ts`; agy ignores `1`), so a background check never starts agy's self-updater; sessions keep the user's own update behavior because Happier does not own the agy install and runs `agy update` explicitly. The path requires the requested ID to appear in `session/list` before `session/load`, because `agy acp` can otherwise accept an unknown ID and open empty history. When the requested ID is absent from `antigravity-cli/conversations` but present in the retired server's `antigravity-acp/conversations` in the same profile, launch copies its SQLite sidecars, `.meta` and `brain/<id>`, then the `.db` last (the CLI store's presence marker, so an interrupted import is retried), into the CLI store through the shared session-file import owner and loads it natively; sources stay, and an existing CLI copy is never replaced. A shared connected profile also finds the machine profile's retired store through its CLI conversations link. The retired store has no `annotations/`, so the CLI derives its own title for an imported conversation; Happier's session title is unaffected. Model application uses `session/set_model` when a session reports its config options without the provider's model option. Both kinds of login share one store layout, so session auth switching follows the shared-state rule (native↔connected and connected↔connected).
+
+In development, Antigravity also declares ACP session listing (`sessionListing: 'supported'`, `sessionListingSource: 'acp'`) and conversation fork (`sessionFork.conversation`) in `packages/agents/src/manifest.ts`, so the generic owners serve it: direct-session browsing through `backends/directSessions/acpSessionListProviderOps.ts` (agy 1.5.20 and newer list only this CLI's conversations; older releases also list other Antigravity apps' conversations, which fail on the first prompt) and native fork through the daemon's `acp_fork_latest` route (`api/machine/rpcHandlers.ts`). `AcpBackend.forkSession` dispatches `session/fork` only when the live `initialize` advertised `sessionCapabilities.fork` (agy 1.5.23 and newer), else it throws `AcpSessionCapabilityNotNegotiatedError` before any request, and an explicit native fork request reports that refusal instead of degrading to Replay. For a parent bound to connected services, the daemon launches that fork agent inside the parent's connected-service materialization, resolved by the daemon's `resolveExistingStateEnvironment` handler (the same `resolveConnectedServiceAuthForSpawn` owner existing-state handoff uses, with the daemon's refresh coordinator and the Account's state-sharing policy); this is generic for every catalog ACP agent (agy, Codex ACP). If that materialization is unavailable the fork fails before dispatch rather than opening in the machine login (`auto` then falls back to Replay). Reopening an existing session is generic: `AcpBackend` uses `session/resume` (no history replay) whenever the live `initialize` advertised `sessionCapabilities.resume`, and `session/load` otherwise or when a caller needs the replayed history (`loadSessionWithReplayCapture(id, { historyRequired })`; the runtime asks for history only when importing it, sidechain import and other callers keep the default). Agents report their default model after either call (agy 1.5.25 does), so the runtime's existing startup re-application (`applyStartupModeOverride`, `applyStartupModelOverride` from session metadata, and the config-option synchronizer) restores the Session's mode, model and effort after every reopen. agy's `session/list` ignores `cwd` and answers every conversation in one page (1.5.25: 300, no cursor), so `AcpBackend.listSessions` drops listed sessions whose `cwd` names another folder (`normalizePathForComparison`); a session without a `cwd` is kept.
+
+After a native prompt returns, an observed background tool can wake Antigravity and send further ACP updates or permissions. The shared ACP tracker keeps the original tool call open across prompt completion and publishes its eventual result under the same call ID. The Antigravity adapter keeps the continuation open across context-usage reports until it has seen assistant output and blocking tools have settled. Agy versions before 1.5.15 can leave ordinary commands with `WaitMsBeforeAsync` running after generation, so the adapter reads the connected peer's version from ACP initialization to identify those commands. Completion relies on a quiet period because the observed ACP stream carries no terminal event for autonomous work. A workspace `Stop` hook can resume execution after that period. The shared ACP backend captures the permission policy of each background task when it is admitted. Unattributed ACP tool approvals and filesystem writes inherit that policy only when all possible live owners share the current session policy; differing policies require an explicit decision. Composer permission changes apply immediately to the foreground turn, including its pending requests, while background and subagent work retain their admitted policy. A provider-abandoned permission is withdrawn when its tool call ends; a subagent request the provider still waits on is retained past foreground turn completion. A subagent launch whose child still works is held open like a running background tool, so the session stays busy and a continuation cannot time out while any launched (or re-messaged) child works; the adapter reads agy's parent inbox, child records, swarm board and roster when ACP shows the session moving on (usage reports, tool calls, config updates, a resumed turn) and closes each launch as its children stop. When the turn source attaches after a restart or session load, it reopens the cards of children agy still records at work as background tasks; agy's stopped notice on the next turn settles them cancelled. Usage published by the shared ACP backend carries `modelId` from the provider turn source's `readExecutedModelId` when ACP names none; agy implements it by following the session's `transcript.jsonl` (the latest `PLANNER_RESPONSE.model` since the last user input).
+
+Account-usage reads (development): every connected service whose quota/usage Happier reads itself declares it once, on the agent that owns the reader, in `connectedServices.accountUsageReads` (`packages/agents/src/manifest.ts`): `{ serviceId, defaultEnabled, confirmBeforeEnabling, learnMoreUrl? }`. claude declares `claude-subscription` and codex `openai-codex` (default on, no dialog); gemini declares `gemini` and agy `antigravity` (default off, confirm dialog, agy with Google's FAQ link). `createConnectedServiceQuotaFetchers.test.ts` fails when a catalog reader's service has no declaration. `packages/agents/src/connectedServices/poolConsent.ts` owns the rule. The switch value is the account setting `connectedServicesAccountUsageReadsByServiceIdV1[serviceId]`, else a released 0.2.23 per-agent value `connectedServicesAccountStatusByAgentIdV1[agentId]` of an agent declaring the service (read-only fallback), else `defaultEnabled`. Reads are allowed when the switch is on, or, for a default-off service only, when the account is a pool member; for a default-on service off stops reads for pool members too. The CLI host asks one function, `daemon/connectedServices/consent/isConnectedServiceAccountReadConsented.ts`, from the quota coordinator (which drops unconsented bindings before any credential read or fetch, reads pool membership only for default-off services the switch has not already consented, returns an empty `complete` group probe when reads are off so selection proceeds on runtime evidence and classified failures, and pauses polling of an account whose backoff reaches its cap until next use or a forced refresh), and the runtime-auth `probeQuota` adapters. Runtime-event snapshots (for example Claude `rate_limit_event`) are not reads and are never gated. The coordinator also skips an account's endpoint poll while the daemon holds a fresh runtime-event snapshot for it (an entry in the runtime quota snapshot store or the profile's account-usage record whose source classifies as `runtimeSignal` through `accountUsage/fromConnectedServiceQuotaObservation.ts`; its own reads keep the persisted-snapshot path) under the same freshness budget as a persisted snapshot (`staleAfterMs`, at least the fetcher's `minPollIntervalMs`); forced refreshes still poll. The UI renders one switch per declared service generically (`components/settings/connectedServices/consent/**`) on the service's detail page and on the declaring agent's settings page, and shows the declared confirm dialog before turning on a `confirmBeforeEnabling` service or creating its pool. Antigravity quota comes from the installed CLI (`agy usage --json`, agy 1.5.22+, `backends/agy/connectedServices/quotaFetcher.ts`) with a throwaway `HOME`/`USERPROFILE` holding only the account token under `.gemini/antigravity-cli` and file-only token storage (top-level agy ignores `GEMINI_HOME`; environment from `buildAgyAccountProbeEnv`, token file from `writeAgyNativeTokenFile`, both shared with session materialization). An older or unrecognized `--version` fails the read before any token is written with `providerCode: 'agent_cli_update_required'` (`provider_backoff`), and agy's `please sign in` refusal is an `auth_failure` that takes the coordinator's refresh-probe path; Happier no longer calls `onboardUser` or reads Antigravity quota over HTTP. Quota model families: agy meters each model group apart (Gemini vs "Claude and GPT"), so the `accountUsageReads` entry may declare `modelFamilies: [{ id, modelIdPrefixes }]` (agy: `gemini` ← `gemini-*`, `3p` ← `claude-*`/`gpt-*`); the fetcher sets meter `modelFamilies` from the bucket id prefix (`gemini-weekly`, `3p-5h`), `packages/agents/src/connectedServices/quotaModelFamilies.ts` maps a model id to its family, and protocol `isConnectedServiceQuotaMeterApplicableToModel` is the one predicate the composer gauge uses (exact `modelId`, else declared family, every family while the model's family is unknown). Account pages, pool ranking and recovery stay account-wide: pool member quota state is one account projection, so an exhausted Gemini group still counts against the account there. Happier makes no Antigravity entitlement request: a verification link comes only from the failure evidence below.
+
+Turn failures: `agy acp` sends no structured error for a failed turn; it streams one assistant chunk `⚠ <error>` and ends the prompt with `end_turn` (observed on 1.5.18), except an exhausted quota, which the CLI ends with the ACP stop reason `refusal`. The provider-neutral ACP turn hook `classifyAssistantTurnFailure` (`agent/acp/runtime/createAcpRuntime.ts`) receives the turn text, the stop reason and the provider session id. `backends/agy/connectedServices/classifyAgyRuntimeFailure.ts` fails the turn on that terminal chunk or a `refusal` (quoted or discussed text never fails a turn) and classifies its evidence: the chunk plus the error agy recorded for the turn, read-only from the conversation's own CLI store (`backends/agy/acp/readAgyTurnErrorRecord.ts`: `<profile>/antigravity-cli/conversations/<id>.db`, the last error step, type 17, after the latest user-input step, type 14, that no planner response, type 15, followed; other bookkeeping steps may trail it; observed on 1.5.x). Invalid API key (`reason:API_KEY_INVALID`, observed) is an authentication failure; `Individual quota reached.` (observed), `You have exhausted your quota on this model.`, the ErrorInfo reason `QUOTA_EXHAUSTED` (Go-map or recorded JSON body, observed), a `RESOURCE_EXHAUSTED` status and a `refusal` are a usage limit, with the reset from the shared `parseProviderResetAt` (`quotaResetDelay`, `retryDelay`, `quotaResetTimeStamp` or `Resets in`, Go duration syntax); the empty prepaid wallet is a plan failure; identity verification (`VALIDATION_REQUIRED`) is `validation`, with the recorded ErrorInfo `validation_url` (or a printed Google link) as the issue action; the Terms of Service block is `account_disabled` with its appeal link. Any other failure fails the turn unclassified, which the shared runtime-issue classifier surfaces as a provider error. An upstream 404 (`NOT_FOUND (code 404)`, one local sample) after the model had already written output in the turn, typically right after a mid-turn steer, is transient: the classifier attaches `turnFailureContinuation` (`agent/runtime/session/recoverableTurnFailurePolicy.ts`), and the provider-neutral ACP runtime continues the turn once instead of failing it. `AcpBackend.setFailedTurnContinuation` keeps an answered turn open while the runtime decides; the runtime re-runs `classifyAssistantTurnFailure` (which also receives the whole turn's output, `turnText`), asks `resolveRecoverableTurnFailureRetryDecision` (budget one per turn, prompt `GENERIC_CONTINUATION_RESUME_PROMPT`), logs, posts the provider's notice ("Continued after a temporary Antigravity error.") as a session event, and the backend sends the continuation through the in-flight steer path. The continuation's own answer settles the turn: a second failure, a 404 before any output (unknown or unentitled model) or any other failure fails the turn as usual, and a continuation the provider refuses settles the turn on the original failure. Connected-account failures are reported to daemon recovery with the classification the turn carried; without a verification link the session is told to verify with Google in the Antigravity app or `agy`. The selected account's quota probe still reports exhaustion independently. Two prompt facts in `AGENTS_CORE`: `connectedServices.accountSlashCommands` (agy `/login`, `/logout`) are answered by the standard prompt loop (`agent/runtime/providerAccountSlashCommands.ts`) with a notice and never sent or steered to the agent, because they would change its sign-in underneath Happier's account state; `promptSlashCommandsRunAnywhere` (the agy built-in commands; agy 1.5.25 runs any known command, built-in or skill, found anywhere in every prompt) declares that Happier-authored prompt text must keep commands inert. The one transform is `agent/runtime/prompt/happierAuthoredPromptText.ts` (U+2060 after the slash of the declared commands plus the commands the live session advertised in `metadata.slashCommands`; paths such as `/tmp` and other `/word` text keep their bytes; `resolveAgentPromptSlashCommandsRunAnywhere` in `packages/agents`). It is applied to the replay seed (`buildProviderPromptWithReplaySeed`), to the relayed-message, Session-reference and provider-context blocks of `resolveProviderPromptForDispatch` (every send and steer), to the fresh-session system prompt the prompt loop prepends, and to every prompt sent to a catalog execution-run backend (`createCatalogDefinedExecutionRunBackendFactory`: run instructions, ephemeral tasks), all keyed by the receiving agent. The user's own typed message is never transformed, so a command they type keeps its meaning. Steering: agy answers the steered prompt with `end_turn` at once but keeps streaming the reply it was writing, ends it with a `usage_update`, then answers the steer (1.5.25). The catalog fact `runtimeInput.inFlightSteerReplyBoundary: 'usage_report'` makes the generic ACP runtime close the assistant row at that usage report instead of at the steer, so the first reply keeps its tail and the steer's answer starts a new row (when a reply has streamed and already reached its usage report, the row closes at the steer as before; a steer that arrives before the reply starts waits for the usage report that ends that reply, skipping the empty one agy sends at turn start). Auto-review: in accept-edits mode agy puts `_meta.antigravity.autoReview` (`{ decision: approved|escalated, mode, trigger?: { type } }`) on a call's `pending` update and on its `session/request_permission`; the agy transport's `readToolCallAutoReview` hook projects it to the provider-neutral `AcpToolCallAutoReview`, which the ACP tool-call lifecycle keeps on the call and publishes as `_acp.autoReview`; the UI tool header shows auto-approved or asked (with the no-matching-rule reason). agy's `update_steps` checklist, a generic `Run update_steps` call with `{ steps: [{ title, status }] }`, is named `TodoWrite` by its transport (`backends/agy/acp/transport.ts`) and read by the shared todo family. Model controls are provider-owned (`backends/agy/acp/modelControls.ts`): the standard `model` config option carries model families and `thought_level` the effort, while the legacy `models` list repeats each family per effort. The adapter projects families with the current effort control, applies models through `session/set_config_option`, maps saved `<family>-<effort>` ids to family plus `thought_level`, and maps the provider-neutral `reasoning_effort` override to `thought_level`; catalog-defined execution runs receive the same resolvers. Released clients still detect and prewarm `dep.agy-acp-server`; the daemon answers that id as installed with a no-op install.
+
+The development Antigravity connected-service adapter writes the CLI consumer token envelope to `antigravity-cli/antigravity-oauth-token` through the codec shared with the native credential reader, and returns the selected profile's durable home (`GEMINI_HOME` in the materialized env) through the existing materialization result, including when that profile is a pool member. It uses the existing destination lock and validates group currentness before writing credentials, with the same profile identity used to resolve the home. A superseded selection returns a blocking diagnostic without replacing the current credential files. Probe materialization uses the passed temporary root and isolated configuration/state. The common materialization and descriptor/import owners retain lifecycle and adoption authority; the adapter has no old-attempt-root adoption flow. That AGY connected-home transition is unreleased, while same-account history preservation in the durable home has owner-test coverage. Authenticated continuation and the evolved 0.3 selected-account-home contract remain pending integration validation.
 
 ### Native-login import
 
@@ -239,6 +297,31 @@ Agents whose ACP server advertises `session/list` expose their own sessions as *
 - Runtime authority: `AcpBackend.listSessions` checks the negotiated `agentCapabilities.sessionCapabilities.list` from `initialize` and fails with `AcpSessionCapabilityNotNegotiatedError` before dispatching `session/list`; the daemon reports it as `provider_unavailable`.
 - UI/daemon compatibility: before sending the new `{ kind: 'acpSessionList' }` source, the canonical UI machine-direct-sessions operation probes `daemon.directSessions.acpSessionList.capability.get`. A missing method on the released `cli-v0.2.12` daemon degrades only this browse source to `provider_unavailable`; the UI never sends that daemon a source its released schema rejects. The capability is explicitly `resumeOnly: true` and grants no adjacent direct-session operation.
 - Candidates are opaque provider identifiers preserved byte-exactly after nonblank validation, plus title/cwd/updatedAt. They feed the new-session **resume** picker only. Transcript paging, activity, follow leases, linking and takeover are intentionally absent for this source (optional members on `DirectSessionProviderOps`), and `listDirectBrowseProviderIds()` excludes `resumeOnly` browse sources so the link/open browse list never offers them.
+
+### Direct-session local history
+
+The optional `DirectSessionProviderOps.retention` member handles the machine-scoped
+`daemon.directSessions.retention` RPC. Claude uses the daemon-validated config
+source and its existing settings lock and atomic editor. The direct write checks
+managed settings and the released account preference before publishing an edit.
+The app's Local History settings lists providers with a `localHistory` capability
+in the UI agent registry. The capability supplies the RPC source and account settings route.
+
+In 0.2, the Claude local-history operation owns Keep, Let go, and due-session
+reads. Keep changes the transcript's modification time and records the original
+activity and filesystem-confirmed timestamp in the Machine's server-scoped
+`daemon/agent-sessions-kept.json` file. Let go removes the record. A due read
+checks the kept entries' file metadata and removes records for missing or
+changed transcripts. The daemon publishes the earliest seven-day notice in
+Machine `daemonState.keptDueAtMs`. The session-list footer and the Local history
+settings read due sessions on demand. The footer gives the cloud notice priority.
+
+Codex transcript paging and browse metadata recognize both rollout formats and
+prefer the plain file when both variants exist. Direct paging uses a private
+seekable decode for compressed rollouts and retains the provider file identity in
+its cursor. The active follow lease reuses a decode while the source version
+matches and releases its scratch files on detach. Native history still owns
+paginated rollouts with a history base.
 - `session/close` is dispatched at `AcpBackend.dispose()` for the active session when negotiated, so agents that own session resources beyond the local process release them. When the live handshake also negotiates `session/delete`, the resume picker advertises a provider-owned candidate action and dispatches exactly one generic delete request after destructive confirmation. Agents that omit the capability remain valid and see no delete action; deleting a persisted Happier session never deletes the provider-owned candidate.
 
 ### Dynamic model lists
@@ -328,8 +411,33 @@ A provider with both surfaces needs **one owner** for the model list. Claude's i
 `apps/cli/src/backends/claude/models/resolveClaudeModelCatalog.ts`: the preflight probe adapter and
 the in-session `sessionModelsV1` publisher both read it, so the two pickers cannot disagree about
 which models exist or which effort tiers they report. Its provider-owned cache identity is the
-normalized endpoint, credential kind, and full SHA-256 credential hash. A warm cache entry avoids a
+normalized endpoint, credential kind, and full SHA-256 credential hash, plus the pinned certificate
+fingerprint for a gateway sign-in. A warm cache entry avoids a
 network request; a cold session start may fetch the catalog before publishing the resolved models.
+In development source, the same target resolver reads user-scoped Claude Code `apiKeyHelper`
+settings and executes the configured shell command when the canonical launch settings-source policy
+includes `user`. Explicit auth tokens/API keys precede the helper; `CLAUDE_CODE_OAUTH_TOKEN` and saved login follow it. The existing
+`ANTHROPIC_OAUTH_TOKEN` bearer alias remains supported. A configured helper failure is terminal
+for credential selection: it cannot substitute another account. Without caller cancellation, this
+unavailable target returns the built-in catalog for the current call and leaves cached observations
+untouched. Malformed JSON, non-object user settings roots and non-string helper settings are
+skipped, matching Claude Code's non-interactive settings loading. Project helpers are not executed without
+Claude Code's workspace-trust decision. The helper receives the effective profile/session
+environment and selected session directory, and its credential kind and value remain part of the existing endpoint-scoped cache identity. Helper, HTTP
+and installed-runtime parser phases share the caller's deadline, cancellation and owned-resource
+cleanup. Helper output uses both API-key and Bearer headers without the subscription OAuth beta
+header. Custom endpoint path prefixes are preserved, while saved subscription credentials remain restricted to Anthropic.
+The saved enterprise-gateway sign-in takes precedence over an earlier saved Claude.ai login.
+The resolver selects between them from the same keychain item or `.credentials.json`. That gateway token is used only with
+the gateway URL stored beside it, and only when `ANTHROPIC_BASE_URL` is unset or names the same
+origin. It is sent as `Authorization: Bearer` without the subscription OAuth beta header, over a
+connection whose leaf certificate matches the SHA-256 fingerprint Claude Code pinned for that host
+in `gatewayTrust`. The standard chain and hostname checks still run, each request does a fresh
+handshake so session resumption cannot skip the pin, and the request is not routed through an
+HTTP(S) proxy. A sign-in with no pin, a non-https URL, or a passed `expiresAt` is not used; the
+resolver never refreshes it or substitutes a previous Claude.ai login.
+Saved-login reads, including the macOS keychain commands, run inside the discovery deadline and
+are cancelled with it.
 For Claude, a successful account response is authoritative for membership and API capability/context
 facts; curated rows only enrich matching ids and serve as the fallback before the first success. A
 later failed refresh retains the bounded last successful account snapshot, serves it during the
@@ -346,6 +454,11 @@ observation without renewing catalog freshness or treating a pending metadata re
 When no effort has been observed, the existing catalog default remains a control fallback rather
 than a verified runtime observation. Override retirement uses the same alias-aware model support
 policy as launch, so a missing bare-alias catalog row cannot erase a supported request.
+In development source, explicit Claude effort selections remain explicit in native launch flags,
+Agent SDK options, and launch hashes even when they equal the catalog default: resumed sessions
+and native user settings may have a different effort. The unified terminal verifies startup effort
+through its existing runtime controller before committing that selection. Model changes and
+ultracode-off controls carry the selected effort so native history cannot substitute another level.
 Effort tiers are resolved once when the session mode is built and travel on the mode, so spawn-time
 resolution and launch-option hashing see the same value and hashing stays pure.
 
@@ -491,7 +604,7 @@ Instead:
 - add its built-in metadata in `@happier-dev/agents`
 - let `apps/cli/src/agent/acp/catalog/**` instantiate it generically
 - when provider-owned ACP behavior needs the live Happier session, expose it through the catalog entry's `getAcpRuntimeBackendOptionsResolver`; the generic catalog runner is the single place that resolves and passes those backend options. Do not branch on the agent id in the generic runner or create a second session-notification path.
-- keep static ACP differences on the built-in ACP definition: model config-option application, permission-intent-to-agent-mode mapping, and whether Happier MCP descriptors are passed through the standard ACP request. A `null` permission mapping is an intentional no-op, not a fallback mode. When an agent ignores the standard ACP MCP field but has a native MCP config model, keep that wire fact as `drop` and use one provider-owned, process-scoped config adapter rather than disabling Happier tools or mutating the user's files.
+- keep static ACP differences on the built-in ACP definition: model config-option application, permission-intent-to-agent-mode mapping, and whether Happier MCP descriptors are passed through the standard ACP request. `formElicitation` opts an agent into ACP form elicitation: the backend then advertises `clientCapabilities.elicitation.form` (only when the session has a permission handler) and `apps/cli/src/agent/acp/elicitation/acpFormElicitation.ts` projects each `elicitation/create` form onto the same `AskUserQuestion` owner that Claude, Cursor and Grok questions use, replying with the schema's values; a `<key>_other` text field becomes that choice question's free-form answer. A `null` permission mapping is an intentional no-op, not a fallback mode. When an agent ignores the standard ACP MCP field but has a native MCP config model, keep that wire fact as `drop` and use one provider-owned, process-scoped config adapter rather than disabling Happier tools or mutating the user's files.
 - For catalog ACP agents with permission-mode mappings, the backend owns applying that mapping on start, load, replay-load, and explicit mode-override clear. The runtime applies an explicit session-mode override after the initial mapping; permission-triggered restarts preserve that precedence. Clearing uses the latest permission intent through the same mapping function, with failures handled by the existing override synchronizer. A null mapping retains provider policy. The UI reuses negotiated mode metadata to describe the reported native policy separately from selected permission intent and pending overrides.
 
 Configured user-defined ACP backends/presets do not become `AgentId`s.
@@ -590,7 +703,9 @@ for daemon binding authorization, native-login ownership and goal reactivation.
 Claude pool sessions can proactively switch accounts during a turn through the
 shared `CLAUDE_CONFIG_DIR` home. The catalog's provider-owned auth descriptor
 declares in-turn application; the shared generation writer and verifier prove
-the selected profile, generation, credential revision and native auth. The current
+the selected profile, generation and native auth using that account's current
+credential. Credential revisions fence token writes; a missing committed revision
+or a refresh after commit does not reject application to the same account. The current
 request finishes on the old account and the next request reads the new credentials
 (maintainer live proof, 2026-07-08). External token injection, such as Codex, still
 requires exact runtime identity and refresh-selection resync. The shared predictive
@@ -623,6 +738,16 @@ without establishing global usage aliases.
 Runtime failure attribution and direct-account recovery compare that same
 context; an ambiguous live identity cannot authorize mutation of the runner's
 old launch profile. The public Session runtime-issue shape is unchanged.
+
+Claude runtime quota windows share the existing request-auth context. SDK/legacy
+submission and authenticated `UserPromptSubmit` replace that context, so queued
+read-ahead preserves the active request and measured windows cannot carry into the
+next request or selected account. A later failure supplements
+its scalar details with that request's observed windows; one resolved collection
+feeds both the Session runtime issue and the account-usage snapshot. Matching
+failure resets stay on their own window, and missing utilization remains unknown.
+Sidechain failures retain their account-quota evidence without failing the parent
+turn or replacing a complete observation with a single window.
 
 Credential metadata projects the attested organization through the protocol
 credential builder. The server invalidates usage-source aliases when that account

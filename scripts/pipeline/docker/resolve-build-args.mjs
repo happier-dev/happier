@@ -42,6 +42,7 @@ export function resolveOptionalDockerBuildArgs(env, opts) {
     args.push('--build-arg', `POSTHOG_HOST=${posthogHost}`);
   }
 
+
   const happierServerUrl = readFirstNonEmpty(
     'EXPO_PUBLIC_HAPPIER_SERVER_URL',
     'EXPO_PUBLIC_HAPPY_SERVER_URL',

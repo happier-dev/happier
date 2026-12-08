@@ -27,7 +27,7 @@ vi.mock('@/sync/ops/machineMcpServers', () => ({
 describe('McpServerTestPanel', () => {
     beforeEach(() => {
         resetMcpServersCommonModuleMockState();
-        mcpServersModuleState.openMachinePathBrowserModalSpy.mockResolvedValue('/repo/from-browser');
+        mcpServersModuleState.openMachinePathBrowserModalSpy.mockResolvedValue('/repo/from-browser ');
     });
 
     it('opens the shared path browser from the test directory input and applies the selected directory', async () => {
@@ -51,7 +51,7 @@ describe('McpServerTestPanel', () => {
         />);
 
         await act(async () => {
-            screen.changeTextByTestId('mcp.server.test.directory.input', '/repo/current');
+            screen.changeTextByTestId('mcp.server.test.directory.input', '/repo/current ');
         });
 
         await act(async () => {
@@ -61,10 +61,16 @@ describe('McpServerTestPanel', () => {
         expect(openMachinePathBrowserModalMock).toHaveBeenCalledWith({
             machineId: 'machine-1',
             serverId: 'server-1',
-            initialPath: '/repo/current',
+            initialPath: '/repo/current ',
             title: 'settings.mcpServersTestDirectoryTitle',
         });
 
-        expect(screen.findByTestId('mcp.server.test.directory.input')?.props.value).toBe('/repo/from-browser');
+        expect(screen.findByTestId('mcp.server.test.directory.input')?.props.value).toBe('/repo/from-browser ');
+
+        await act(async () => {
+            await screen.findByTestId('mcp.server.test.run')?.props.onPress?.();
+        });
+        const { machineMcpServersTest } = await import('@/sync/ops/machineMcpServers');
+        expect(machineMcpServersTest).toHaveBeenCalledWith('machine-1', expect.objectContaining({ directory: '/repo/from-browser ' }));
     });
 });

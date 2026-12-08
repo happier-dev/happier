@@ -59,7 +59,7 @@ export function clearPendingFirstInputFromEnv(env: NodeJS.ProcessEnv = process.e
 
 export type PendingFirstInputCommitter = Readonly<{
   hasPendingInput: boolean;
-  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>): Promise<void>;
+  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
 export function createPendingFirstInputCommitter(
@@ -73,7 +73,7 @@ export function createPendingFirstInputCommitter(
     get hasPendingInput() {
       return !committed;
     },
-    commit: (session) => {
+    commit: (session, signal) => {
       if (committed || pendingFirstInput === null) return Promise.resolve();
       if (inFlight) return inFlight;
 
@@ -83,6 +83,7 @@ export function createPendingFirstInputCommitter(
           localId: pendingFirstInput.localId,
           meta: { ...pendingFirstInput.meta, source: 'ui', sentFrom: 'cli' },
           requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),
+          firstInput: signal ? { signal } : {},
         });
         if (result?.recoveryBlocked) {
           throw new Error(`Pending first input was blocked: ${result.recoveryBlocked.status}`);

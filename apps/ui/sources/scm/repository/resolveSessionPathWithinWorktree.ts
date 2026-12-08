@@ -1,13 +1,12 @@
-function normalizePath(value: string): string {
-    const normalizedSeparators = value.trim().replace(/\\+/g, '/');
-    const normalizedDriveLetter = normalizedSeparators.replace(/^([A-Z]):/, (_match, driveLetter: string) => `${driveLetter.toLowerCase()}:`);
-    const trimmedTrailingSeparator = normalizedDriveLetter.replace(/\/+$/, '');
+import { normalizeLiteralFileSystemPath } from '@happier-dev/protocol';
 
-    return trimmedTrailingSeparator.length > 0 ? trimmedTrailingSeparator : normalizedDriveLetter;
+function normalizePath(value: string): string {
+    return normalizeLiteralFileSystemPath(value)
+        .replace(/^([A-Z]):/, (_match, driveLetter: string) => `${driveLetter.toLowerCase()}:`);
 }
 
 function isWindowsPath(value: string): boolean {
-    return /^[a-z]:($|\/)/i.test(value);
+    return /^[a-z]:($|\/)/i.test(value) || value.startsWith('//');
 }
 
 function normalizePathForComparison(value: string): string {
@@ -22,8 +21,8 @@ function isPathAtOrWithinRoot(path: string, rootPath: string): boolean {
         return true;
     }
 
-    const nextCharacter = comparablePath.charAt(comparableRootPath.length);
-    return comparablePath.startsWith(comparableRootPath) && nextCharacter === '/';
+    const prefix = comparableRootPath.endsWith('/') ? comparableRootPath : `${comparableRootPath}/`;
+    return comparablePath.startsWith(prefix);
 }
 
 export function resolveSessionPathWithinWorktree(params: Readonly<{
@@ -44,5 +43,6 @@ export function resolveSessionPathWithinWorktree(params: Readonly<{
         return params.worktreePath;
     }
 
-    return `${normalizedWorktreePath}/${relativePath}`;
+    const worktreePrefix = normalizedWorktreePath.endsWith('/') ? normalizedWorktreePath : `${normalizedWorktreePath}/`;
+    return `${worktreePrefix}${relativePath}`;
 }

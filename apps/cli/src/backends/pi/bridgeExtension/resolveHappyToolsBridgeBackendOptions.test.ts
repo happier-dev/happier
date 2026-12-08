@@ -22,6 +22,22 @@ afterEach(() => {
 });
 
 describe('resolveHappyToolsBridgeBackendOptions', () => {
+  it('keeps the Pi session bridge available without Happier tools after a session opt-out', async () => {
+    const agentDir = tempAgentDir();
+    const resolved = await resolveHappyToolsBridgeBackendOptions({
+      agentDir,
+      sessionId: 'restricted-session',
+      settings: null,
+      sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
+      memoryRecallGuidanceEnabled: true,
+      memoryMachineId: 'machine-1',
+    });
+    expect(resolved?.sessionConfig.directTools).toEqual([]);
+    expect(resolved?.sessionConfig.promptAddition).toContain('<options>');
+    expect(resolved?.sessionConfig.promptAddition).not.toMatch(/change_title|memory_search/);
+    expect(existsSync(resolvePiBridgeExtensionPath(agentDir))).toBe(true);
+  });
+
   it('preserves an existing title without removing the explicit rename tool', async () => {
     const resolved = await resolveHappyToolsBridgeBackendOptions({
       agentDir: tempAgentDir(),

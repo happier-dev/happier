@@ -14,12 +14,15 @@ describe('readOpenCodeUsageTelemetryFromMessageInfo', () => {
     })).toBeNull();
   });
 
-  it('derives usage totals from token breakdown fields and falls back to the caller context window', () => {
+  it.each([
+    { providerID: 'opencode', modelID: 'gpt-5-nano' },
+    { model: { providerID: 'opencode', modelID: 'gpt-5-nano' } },
+    { model: { providerID: 'opencode', id: 'gpt-5-nano' } },
+  ])('derives usage and the model identity from %j', (model) => {
     expect(readOpenCodeUsageTelemetryFromMessageInfo({
       info: {
         role: 'assistant',
-        providerID: 'opencode',
-        modelID: 'gpt-5-nano',
+        ...model,
         tokens: {
           input: 700,
           output: 250,

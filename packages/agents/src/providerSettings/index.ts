@@ -52,6 +52,8 @@ export {
   buildKimiProviderSettingsShape,
 } from './definitions/kimi.js';
 
+export { PI_PROVIDER_FIELDS } from './definitions/pi.js';
+
 export {
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResumeChoice,
@@ -71,5 +73,6 @@ export {
   buildClaudeRemoteProviderSettingsShape,
   isValidClaudeRemoteAdvancedOptionsJson,
   normalizeClaudeRemoteAdvancedOptionsJson,
+  resolveClaudeCodeIncludeInNativeHistory,
   resolveClaudeUnifiedTerminalResponseLocations,
 } from './definitions/claudeRemote.js';

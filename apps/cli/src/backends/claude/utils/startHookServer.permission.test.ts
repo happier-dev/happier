@@ -43,6 +43,7 @@ async function runPermissionForwarder(params: {
   hookEventName: string;
   secret: string;
   body: unknown;
+  nativePrompt?: boolean;
 }): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const scriptPath = resolve(process.cwd(), 'scripts', 'permission_hook_forwarder.cjs');
   return await new Promise((resolvePromise, reject) => {
@@ -54,6 +55,10 @@ async function runPermissionForwarder(params: {
     ], {
       cwd: join(process.cwd()),
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        ...(params.nativePrompt ? { HAPPIER_CLAUDE_NATIVE_PERMISSION_PROMPT: '1' } : {}),
+      },
     });
 
     const stdout: Buffer[] = [];
@@ -187,6 +192,28 @@ describe('startHookServer (permission hook)', () => {
     for (const server of servers.splice(0, servers.length)) {
       server.stop();
     }
+  });
+
+  it('leaves decisions to the provider callback in a native-prompt subprocess', async () => {
+    const onPermissionHook = vi.fn(async () => ({ continue: false }));
+    const server = await startHookServer({
+      onSessionHook: () => {},
+      onPermissionHook,
+      permissionHookSecret: 'fixture-secret',
+    });
+    servers.push(server);
+
+    const result = await runPermissionForwarder({
+      port: server.port,
+      hookEventName: 'PermissionRequest',
+      secret: 'fixture-secret',
+      body: { tool_name: 'Bash', tool_input: { command: 'pwd' } },
+      nativePrompt: true,
+    });
+
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ continue: true });
+    expect(onPermissionHook).not.toHaveBeenCalled();
   });
 
   it('withdraws an interactive question when its HTTP hook times out and rejects a late answer', async () => {

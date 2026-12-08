@@ -4,6 +4,7 @@ import {
   hasClaudeMaterializedSessionTranscript,
 } from '@/backends/claude/utils/claudeCheckSession';
 import { claudeFindLastSession } from '@/backends/claude/utils/claudeFindLastSession';
+import { markAgentNativeSessionMissing } from '@/session/agentTransition/agentNativeSessionMissing';
 
 export type ClaudeRemoteSessionStartPlan = {
   startFrom: string | null;
@@ -49,7 +50,9 @@ export function resolveClaudeRemoteSessionStartPlan(
       opts.sessionId, opts.path, opts.transcriptPath, opts.claudeConfigDir,
     );
     if (!transcriptMaterialized) {
-      throw new ClaudeResumeSessionUnavailableError(opts.sessionId);
+      // No transcript (or an empty one) is Claude's own proof the conversation is gone; an
+      // inspection failure throws above without this fact.
+      throw markAgentNativeSessionMissing(new ClaudeResumeSessionUnavailableError(opts.sessionId));
     } else if (!effectiveDeps.checkSession(
       opts.sessionId,
       opts.path,

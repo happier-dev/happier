@@ -1,4 +1,4 @@
-import type { TerminalMode } from './terminalConfig';
+import { isTerminalMode, type TerminalMode } from './terminalConfig';
 
 export type TerminalRuntimeFlags = {
   mode?: TerminalMode;
@@ -16,8 +16,7 @@ export type TerminalRuntimeFlags = {
 };
 
 function parseTerminalMode(value: string | undefined): TerminalMode | undefined {
-  if (value === 'plain' || value === 'tmux' || value === 'zellij' || value === 'herdr' || value === 'windows_terminal' || value === 'windows_console') return value;
-  return undefined;
+  return isTerminalMode(value) ? value : undefined;
 }
 
 function parseTerminalRequestedMode(value: string | undefined): TerminalMode | 'console' | undefined {

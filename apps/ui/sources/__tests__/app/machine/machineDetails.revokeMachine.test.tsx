@@ -28,7 +28,6 @@ const {
     routerBackSpy,
     routerMock,
     machineState,
-    onlineMachineIds,
 } = vi.hoisted(() => ({
     confirmSpy: vi.fn<(..._args: any[]) => Promise<boolean>>(async () => true),
     showSpy: vi.fn<(..._args: any[]) => string>(() => 'replacement-picker-modal'),
@@ -45,7 +44,6 @@ const {
     routerBackSpy: vi.fn(),
     routerMock: { back: vi.fn(), push: vi.fn(), replace: vi.fn() },
     machineState: { current: null as any, all: [] as any[] },
-    onlineMachineIds: new Set<string>(),
 }));
 
 installMachineDetailsCommonModuleMocks({
@@ -160,9 +158,6 @@ vi.mock('@/utils/errors/daemonUnavailableAlert', () => ({
     tryShowDaemonUnavailableAlertForRpcError: () => false,
     tryShowDaemonUnavailableAlertForRpcFailure: () => false,
 }));
-vi.mock('@/utils/sessions/machineUtils', () => ({
-    isMachineOnline: (machine: { id?: string } | null | undefined) => Boolean(machine?.id && onlineMachineIds.has(machine.id)),
-}));
 vi.mock('@/utils/sessions/sessionUtils', () => ({ formatPathRelativeToHome: () => '', getSessionName: () => '', getSessionSubtitle: () => '' }));
 vi.mock('@/utils/path/pathUtils', () => ({ resolveAbsolutePath: () => '' }));
 vi.mock('@/sync/domains/session/spawn/windowsRemoteSessionConsole', () => ({ resolveWindowsRemoteSessionConsoleFromMachineMetadata: () => 'visible' }));
@@ -220,9 +215,6 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
                 revokedAt: null,
             },
         ];
-        onlineMachineIds.clear();
-        onlineMachineIds.add('machine-1');
-        onlineMachineIds.add('machine-2');
         itemSpy.mockReset();
         showSpy.mockReset();
         clearReplacementSpy.mockReset();
@@ -238,6 +230,17 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         machineUpdateMetadataSpy.mockResolvedValue({});
         stackOptionsState.current = null;
         routerBackSpy.mockReset();
+    });
+
+    it('keeps daemon controls available when live presence conflicts with legacy shutdown metadata', async () => {
+        machineState.current.metadata.daemonLastKnownStatus = 'shutting-down';
+        const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');
+
+        await renderScreen(<MachineDetailScreen />);
+
+        const items = itemSpy.mock.calls.map(([props]) => props);
+        expect(items.find((item) => item.title === 'machine.status')?.detail).toBe('machine.daemonStatus.likelyAlive');
+        expect(items.find((item) => item.title === 'machine.stopDaemon')?.disabled).toBe(false);
     });
 
     it('updates the visible machine name without interrupting success with an alert', async () => {
@@ -334,7 +337,6 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
     });
 
     it('opens the replacement picker with candidates regardless of spawn readiness', async () => {
-        onlineMachineIds.delete('machine-2');
         machineState.all = machineState.all.map((machine) =>
             machine.id === 'machine-2'
                 ? { ...machine, active: false, activeAt: 0 }
@@ -398,7 +400,6 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
             active: false,
             activeAt: Date.now(),
         };
-        onlineMachineIds.add('machine-1');
         confirmSpy.mockResolvedValueOnce(true);
         const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');
 

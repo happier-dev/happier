@@ -1,31 +1,24 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import type { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
-import { projectPath } from '@/projectPath';
+import { readRecordedCliDistBuildVersion } from '@happier-dev/cli-common/cliDistBuildManifest';
+
+import { resolveDaemonLaunchVersionedEntrypoint } from './runtime/resolveDaemonLaunchSpec';
 
 type ResolveComparableCliVersionOptions = {
   fallbackVersion: string;
-  projectRootPath?: string;
   readFileSyncImpl?: typeof readFileSync;
 };
 
+/** Compare running code with the build selected for a daemon relaunch. */
 export function resolveComparableCliVersion(options: ResolveComparableCliVersionOptions): string {
   const fallbackVersion = String(options.fallbackVersion ?? '').trim();
   if (!fallbackVersion) {
     throw new Error('fallbackVersion is required');
   }
 
-  const readFile = options.readFileSyncImpl ?? readFileSync;
-  const projectRootPath = String(options.projectRootPath ?? projectPath()).trim();
-  if (!projectRootPath) return fallbackVersion;
+  const entrypoint = resolveDaemonLaunchVersionedEntrypoint();
+  if (!entrypoint) return fallbackVersion;
 
-  try {
-    const packageJson = JSON.parse(readFile(join(projectRootPath, 'package.json'), 'utf-8')) as {
-      version?: unknown;
-    };
-    const diskVersion = typeof packageJson.version === 'string' ? packageJson.version.trim() : '';
-    return diskVersion || fallbackVersion;
-  } catch {
-    return fallbackVersion;
-  }
+  return readRecordedCliDistBuildVersion(dirname(entrypoint), options.readFileSyncImpl) ?? fallbackVersion;
 }

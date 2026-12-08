@@ -1,19 +1,19 @@
-function normalizeNonEmptyString(value: unknown): string | null {
-    if (typeof value !== 'string') {
+import { normalizeLiteralFileSystemPath } from '@happier-dev/protocol';
+
+import { readNonBlankPath } from '@/utils/path/pathUtils';
+
+export function normalizeFileSystemPath(
+    value: unknown,
+    options?: Readonly<{ preserveLiteralCharacters: boolean }>,
+): string | null {
+    const path = readNonBlankPath(value);
+    if (!path) {
         return null;
     }
 
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-}
-
-export function normalizeFileSystemPath(value: unknown): string | null {
-    const normalized = normalizeNonEmptyString(value);
-    if (!normalized) {
-        return null;
-    }
-
-    const normalizedSeparators = normalized.replace(/\\/g, '/');
+    const normalizedSeparators = options?.preserveLiteralCharacters
+        ? normalizeLiteralFileSystemPath(path)
+        : path.trim().replace(/\\/g, '/');
     const normalizedDevicePath = normalizedSeparators.startsWith('//?/UNC/')
         ? `//${normalizedSeparators.slice('//?/UNC/'.length)}`
         : normalizedSeparators.startsWith('//?/')
@@ -22,6 +22,6 @@ export function normalizeFileSystemPath(value: unknown): string | null {
     const normalizedWindowsPath = /^[A-Za-z]:\//.test(normalizedDevicePath) || normalizedDevicePath.startsWith('//')
         ? normalizedDevicePath.toLowerCase()
         : normalizedDevicePath.replace(/^([A-Z]):/, (_match, driveLetter: string) => `${driveLetter.toLowerCase()}:`);
-    const trimmedTrailingSeparators = normalizedWindowsPath.replace(/[\/]+$/, '');
+    const trimmedTrailingSeparators = normalizedWindowsPath.replace(/\/+$/, '');
     return trimmedTrailingSeparators.length > 0 ? trimmedTrailingSeparators : normalizedWindowsPath;
 }

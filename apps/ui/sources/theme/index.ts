@@ -137,6 +137,20 @@ export const lightTheme = {
                 controlBackgroundPressed: '#F2F2F7',
             },
         },
+        // The one supporter colour (plans program, Decided 10): Supporter pins, the avatar ring and
+        // the plan chip glyph. Glyphs and marks only; text beside it uses `text.*` for contrast.
+        supporter: {
+            accent: '#B07C1C',
+            // The gold chip (plan chip, "Kept a year"): a 14% wash of the lab's gold with ink that
+            // clears AA on it.
+            tint: 'rgba(212, 162, 58, 0.14)',
+            onTint: '#855A0B',
+        },
+        // The Contributor-only ring: a cool silver beside the Supporter gold, for a merged-PR pass with
+        // no financial one. Glyphs and marks only, like `supporter.accent`.
+        contributor: {
+            accent: '#9BA3B0',
+        },
         /** Legacy tint helper (`Color(theme.colors.shadow.color)...`); prefer `shadowLevels` for cast shadows. */
         shadow: {
             color: '#000000',
@@ -422,6 +436,16 @@ export const darkTheme = {
                 controlBackgroundPressed: '#2A2222',
             },
         },
+        // The one supporter colour (plans program, Decided 10): Supporter pins, the avatar ring and
+        // the plan chip glyph. Glyphs and marks only; text beside it uses `text.*` for contrast.
+        supporter: {
+            accent: '#E3B95E',
+            tint: 'rgba(212, 162, 58, 0.14)',
+            onTint: '#E6BE6A',
+        },
+        contributor: {
+            accent: '#C4CBD6',
+        },
         shadow: {
             color: '#000000',
             opacity: 0.1,
@@ -475,7 +499,7 @@ export const darkTheme = {
         radio: {
             active: '#9EB9FF',
             inactive: '#766C67',
-            dot: '#131111',
+            dot: '#9EB9FF',
         },
         button: {
             primary: {
@@ -594,7 +618,7 @@ export const darkTheme = {
         // Message View colors
         message: {
             user: {
-                background: '#221C1C',
+                background: '#292423',
                 foreground: '#EFEFEF',
             },
             agent: {

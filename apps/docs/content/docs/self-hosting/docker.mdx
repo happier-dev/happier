@@ -7,18 +7,20 @@ This page explains how to deploy **your own Happier Server** with Docker. It foc
 
 Use `/apps/server/.env.example` as your base env template and load the same values in Docker/Compose.
 
+Preview no longer receives independent releases. After the next stable publication, the `:preview` Docker tag follows stable as a compatibility alias; use `:latest` for new deployments. Immutable preview tags retain their historical images.
+
 ## Prebuilt images (recommended)
 
 We publish preview Docker images on Docker Hub (recommended):
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 ```
 
 We also publish the same images to GitHub Container Registry (GHCR):
 
 ```bash
-docker pull ghcr.io/happier-dev/relay-server:preview
+docker pull ghcr.io/happier-dev/relay-server:latest
 ```
 
 Published images:
@@ -34,16 +36,16 @@ Prebuilt `relay-server` images support the default SQLite setup and the document
 
 Tags:
 
-- `:preview` (floating preview tag)
+- `:preview` (compatibility alias following stable)
 - `:preview-<short-sha>` (immutable preview build)
-- `:stable` / `:latest` (stable channel, when enabled)
+- `:stable` / `:latest` (stable channel)
 
 ## Updates
 
 Docker images do **not** update themselves. To upgrade, pull a newer tag and restart/recreate your container:
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 docker compose up -d --force-recreate
 ```
 
@@ -56,7 +58,7 @@ The `relay-server` image defaults to the **light flavor + SQLite**, with all dat
 ```bash
 docker run --rm -p 3005:3005 \
   -v happier-server-data:/data \
-  happierdev/relay-server:preview
+  happierdev/relay-server:latest
 ```
 
 Configuration docs:
@@ -91,7 +93,7 @@ services:
       - pgdata:/var/lib/postgresql/data
 
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     ports:
       - "3005:3005"
     environment:
@@ -124,12 +126,12 @@ This approach:
 - gives you a stable HTTPS URL inside your tailnet
 - keeps the Happier server image unprivileged (Tailscale runs in its own container)
 
-Minimal `docker-compose.yml` example (preview channel):
+Minimal `docker-compose.yml` example (stable channel):
 
 ```yaml
 services:
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     environment:
       PORT: "3005"
       # Optional:
@@ -190,9 +192,9 @@ The `server` and `server-worker` targets build from the source tree. The `relay-
 
 ```bash
 docker build -t happier-relay-server --target relay-server \
-  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-preview \
+  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-stable \
   --build-arg HAPPIER_RELAY_SERVER_VERSION=<server-runtime-version> \
-  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-preview \
+  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-stable \
   --build-arg HAPPIER_RELAY_UI_WEB_VERSION=<ui-web-version> \
   .
 ```
@@ -227,6 +229,54 @@ Notes:
 Happier Server supports two presets that share the same API and runtime. A preset supplies topology and backend defaults; `HAPPIER_DB_PROVIDER` independently selects the database under either preset.
 
 ### Full flavor (recommended for production)
+
+The published `happierdev/relay-server` (also
+`ghcr.io/happier-dev/relay-server`) image defaults to light/SQLite with its bundled
+UI required. Run that same image with Postgres by setting these runtime values:
+
+```dotenv
+HAPPIER_SERVER_FLAVOR=full
+HAPPIER_DB_PROVIDER=postgres
+HAPPIER_SERVER_UI_REQUIRED=0
+HAPPIER_SERVER_UI_DIR=
+SERVER_ROLE=api
+HAPPIER_SOCKET_ADAPTER=redis-streams
+RUN_MIGRATIONS=1
+```
+
+Keep your existing `DATABASE_URL`, `REDIS_URL`, `HANDY_MASTER_SECRET` and file-storage
+configuration. Clearing `HAPPIER_SERVER_UI_DIR` disables the bundled UI when you
+serve the web app separately. For a worker, use the **same pinned image** with
+`SERVER_ROLE=worker` and `RUN_MIGRATIONS=0`; keep the same database, Redis and
+storage settings. A separate worker requires Redis and
+`HAPPIER_SOCKET_ADAPTER=redis-streams` on both services. The API accepts client
+connections on port 3005; the worker does not serve the client API. Run migrations
+on one designated API or through the entrypoint's `--migrate-only` command before
+starting the other replicas. The packaged Postgres migration executable runs
+before normal server startup when `RUN_MIGRATIONS=1`.
+
+Development change, pending publication: the generic `happierdev/webapp`
+and `ghcr.io/happier-dev/webapp` images serve the web app on port 8080.
+Set `HAPPIER_WEBAPP_SERVER_URL=https://your-api.example.com` at container startup
+to select your relay without rebuilding. This public runtime value takes
+precedence over the existing `EXPO_PUBLIC_HAPPIER_SERVER_URL` build argument.
+When unset, existing build-time defaults and server selection remain available.
+Restart the container after changing the value. The same image can therefore
+serve hosted and self-hosted deployments with different runtime URLs.
+
+The webapp image sends no analytics or error reports by default. Set these
+optional startup values only if you want the web app to report to your own
+PostHog project or Sentry project:
+
+```dotenv
+HAPPIER_WEBAPP_POSTHOG_KEY=phc_your_project_key
+HAPPIER_WEBAPP_POSTHOG_HOST=https://eu.i.posthog.com
+HAPPIER_WEBAPP_SENTRY_DSN=https://public-key@o0.ingest.sentry.io/0
+HAPPIER_WEBAPP_SENTRY_ENVIRONMENT=production
+```
+
+Leave a value unset to keep that service off. In-app analytics and crash-report
+opt-outs still apply.
 
 Use this if you want a production setup: an external database, and optional Redis for multi-replica Socket.IO. By default, full flavor uses S3/Minio for public files, but you can opt into local disk storage with `HAPPIER_FILES_BACKEND=local`.
 
@@ -583,7 +633,7 @@ Run the published `relay-server` image with the plain manifests in [the server d
 
 You need a namespace, `kubectl`, a reachable Postgres database, a provisioned S3 bucket, and a TLS ingress or Gateway that supports WebSocket upgrades. Managed Postgres, CloudNativePG, or your existing database deployment can supply the database. Keep its backups and lifecycle independent of the API pods.
 
-Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:preview` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
+Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:latest` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
 
 The image declares a named non-root user. Set numeric `runAsUser: 1000` and `runAsGroup: 1000`, as the examples do, so `runAsNonRoot` can be checked by Kubernetes. Verify the UID for your chosen image before deploying it:
 

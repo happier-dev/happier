@@ -130,6 +130,31 @@ describe('ApiMachineClient transports', () => {
     expect(opts.autoConnect).toBe(false);
   });
 
+  it('hands the daemon every machine RPC handler it registered, including connected-account admission', async () => {
+    const mod = await import('./apiMachine');
+    const { registerMachineRpcHandlers } = await import('./machine/rpcHandlers');
+    const client = new mod.ApiMachineClient('fake-token', {
+      id: 'test-machine',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      metadata: null,
+      metadataVersion: 0,
+      daemonState: null,
+      daemonStateVersion: 0,
+    });
+    // An agent switch onto a connected account is refused when admission is missing.
+    const connectedServiceAdmission = { api: {}, credentialRefreshService: {} } as never;
+    client.setRPCHandlers({
+      spawnSession: async () => ({ type: 'success', sessionId: 'session-1' }),
+      stopSession: async () => true,
+      requestShutdown: () => {},
+      connectedServiceAdmission,
+    });
+
+    const registered = vi.mocked(registerMachineRpcHandlers).mock.calls.at(-1)?.[0];
+    expect(registered?.handlers.connectedServiceAdmission).toBe(connectedServiceAdmission);
+  });
+
   it('configures machine RPC to project only strict completed-stop transport proof', async () => {
     const mod = await import('./apiMachine');
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');

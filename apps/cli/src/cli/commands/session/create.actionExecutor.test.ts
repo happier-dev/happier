@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol';
 
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
 import { SESSION_CREATE_USAGE } from './create/parseSessionCreateSpawnOptions';
 
 const execute = vi.fn();
@@ -57,7 +58,7 @@ describe('happier session create (action executor)', () => {
     const output = captureConsoleJsonOutput();
     try {
       await handleSessionCommand(
-        ['create', '--path', '/tmp', '--backend', 'agent:claude', '--title', 'My title', '--tag', 'tag-1', '--prompt', 'Hello', '--json'],
+        ['create', '--path', '/tmp/project ', '--backend', 'agent:claude', '--title', 'My title', '--tag', 'tag-1', '--prompt', 'Hello', '--json'],
         {
           readCredentialsFn: async () => ({
             token: 'token_test',
@@ -70,7 +71,7 @@ describe('happier session create (action executor)', () => {
       expect(execute).toHaveBeenCalledWith(
         'session.spawn_new',
         {
-          path: '/tmp',
+          path: '/tmp/project ',
           backendTargetKey: 'agent:claude',
           title: 'My title',
           tag: 'tag-1',

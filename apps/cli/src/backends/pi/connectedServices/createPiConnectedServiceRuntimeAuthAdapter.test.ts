@@ -44,7 +44,6 @@ describe('createPiConnectedServiceRuntimeAuthAdapter', () => {
       profileId: 'claude-primary',
       groupId: 'claude-main',
       retryAfterMs: 150_000,
-      quotaScope: 'account',
       source: 'stable_provider_message',
     });
   });
@@ -89,7 +88,6 @@ describe('createPiConnectedServiceRuntimeAuthAdapter', () => {
       serviceId: 'openai-codex',
       profileId: 'leeroy',
       groupId: 'happier',
-      quotaScope: 'account',
       source: 'stable_provider_message',
     });
   });
@@ -151,6 +149,50 @@ describe('createPiConnectedServiceRuntimeAuthAdapter', () => {
       source: 'stable_provider_message',
     });
     expect(classification?.limitCategory).toBeUndefined();
+  });
+
+  it('does not give a generic rate limit an account scope its evidence does not establish', () => {
+    const adapter = createPiConnectedServiceRuntimeAuthAdapter();
+
+    const classification = adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'pi', targetId: 'pi-session-1' },
+      error: {
+        provider: 'openai',
+        message: {
+          role: 'assistant',
+          provider: 'openai',
+          stopReason: 'error',
+          errorMessage: '429 Too Many Requests',
+        },
+      },
+      selection: { kind: 'group', serviceId: 'openai', groupId: 'openai-main', activeProfileId: 'openai-primary' },
+    });
+
+    expect(classification).toMatchObject({ kind: 'rate_limit', serviceId: 'openai' });
+    expect(classification?.quotaScope).toBeUndefined();
+  });
+
+  it('does not attribute a failure that names another provider to an unrelated selection', () => {
+    const adapter = createPiConnectedServiceRuntimeAuthAdapter();
+    const selection = { kind: 'group', serviceId: 'openai', groupId: 'openai-main', activeProfileId: 'openai-primary' };
+    const failure = (provider: string) => ({
+      provider,
+      message: { role: 'assistant', provider, stopReason: 'error', errorMessage: 'Usage limit reached.' },
+    });
+
+    const anthropic = adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'pi', targetId: 'pi-session-1' },
+      error: failure('anthropic'),
+      selection,
+    });
+    expect(anthropic?.serviceId).not.toBe('openai');
+    expect(anthropic?.profileId ?? null).toBeNull();
+    expect(anthropic?.groupId ?? null).toBeNull();
+    expect(adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'pi', targetId: 'pi-session-1' },
+      error: failure('kimi-coding'),
+      selection,
+    })).toBeNull();
   });
 
   it('does not attribute untagged provider errors to the first selection when multiple selections are active', () => {

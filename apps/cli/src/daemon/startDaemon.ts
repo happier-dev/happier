@@ -1,3 +1,7 @@
+import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
+import { fanoutRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/fanoutRuntimeAuthUsageLimitRecovery';
+import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate, shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
+export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 import { matchesCurrentQuotaObservationCredential } from './connectedServices/quotas/proof/quotaProbeFreshProof';
 import fs from 'fs/promises';
 import os from 'os';
@@ -7,6 +11,9 @@ import { dirname, join, resolve } from 'node:path';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import {
   AGENT_IDS,
+  AGENTS_CORE,
+  readSessionMetadataRuntimeDescriptor,
+  resolveAgentIdFromFlavor,
   resolveAgentIdFromSessionMetadata,
   resolveAgentNativeSpawnDefinitiveRejection,
 } from '@happier-dev/agents';
@@ -44,7 +51,9 @@ import {
   SpawnSessionRunnerAcceptanceHooks,
 } from '@/rpc/handlers/registerSessionHandlers';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
-import { buildTrackedSpawnOptions, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
+import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
+import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
+import { buildTrackedSpawnOptions, isTerminalPresentationHostable, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
 import { logger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -62,6 +71,7 @@ import {
   getConnectedServiceRuntimeAuthAdapter,
   getConnectedServiceStateSharingDescriptor,
   getVendorResumeSupport,
+  readLocalHistoryKeptDueAtMsThroughCatalog,
   requireCatalogEntry,
   resolveConnectedServiceCredentialLifecycleDescriptor,
   resolveConnectedServiceGenerationApplicationScope,
@@ -109,7 +119,7 @@ import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resol
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 
 import { forceStopKnownDaemonPid, isDaemonRunningCurrentlyInstalledHappyVersion, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
-import { startDaemonControlServer } from './controlServer';
+import { createRuntimeAuthFailureReportIntake, startDaemonControlServer } from './controlServer';
 import { readBuiltInCatalogAgentIdFromBackendTarget, resolveTrackedSessionCatalogAgentId } from './sessions/resolveTrackedSessionCatalogAgentId';
 import { extractResumeIdFromCommand } from './sessions/extractResumeIdFromCommand';
 import { activatePendingSessionRuntime } from './sessions/activatePendingInactiveSession';
@@ -159,15 +169,16 @@ import { publishReportedTerminalControlServiceability } from './sessions/publish
 import { retireExactTerminalControlServiceability } from './sessions/retireTerminalControlServiceability';
 import { recoverStrandedTerminalControlServiceability } from './sessions/recoverStrandedTerminalControlServiceability';
 import { waitForVisibleConsoleSessionWebhook } from './sessions/visibleConsoleSpawnWaiter';
-import { createStopSession } from './sessions/stopSession';
+import { createStopSession, type StopSessionOptions } from './sessions/stopSession';
 import {
   isTerminalHostPhysicallyRetiredStopResult,
   type StopSessionResult,
 } from './sessions/stopSessionContract';
-import { waitForExistingSessionExitIfStopRequested } from './sessions/waitForExistingSessionExitIfStopRequested';
+import { waitForExistingSessionExitIfStopRequested, waitForTrackedSessionRunnersExit } from './sessions/waitForExistingSessionExitIfStopRequested';
 import { waitForTerminatingSessionRunnerExit } from './sessions/waitForTerminatingSessionRunnerExit';
 import { waitForTrackedRunnerProcessesExit } from './sessions/waitForTrackedRunnerProcessesExit';
 import { readProcessRunState } from './processRunState';
+import { isTrackedSessionRunnerCurrent, readTrackedSessionRunner } from './sessionRunnerProcessIdentity';
 import { resolveSpawnWebhookResult } from './sessions/resolveSpawnWebhookResult';
 import {
   classifyTrackedSessionRunnerPresence,
@@ -180,7 +191,6 @@ import {
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 import { requestDaemonSelfRestartWithLockHandoff } from './lifecycle/requestDaemonSelfRestartWithLockHandoff';
 import { assertCurrentDaemonSelfRestartAuthorization } from './lifecycle/selfRestartAuthorization';
-import { resolveDaemonSelfRestartExpectedCliVersion } from './lifecycle/resolveDaemonSelfRestartExpectedCliVersion';
 import {
   readDaemonRestartVerifyPollMs,
   readDaemonRestartVerifyTimeoutMs,
@@ -198,7 +208,7 @@ import { getSessionNotificationTitle } from '@/agent/runtime/readyNotificationCo
 import { publishShutdownStateBestEffort } from './lifecycle/publishShutdownState';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { selectPreferredTmuxSessionName, TmuxUtilities, isTmuxAvailable } from '@/integrations/tmux';
-import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
+import { isSelectableTerminalHost, resolveTerminalRequestFromSpawnOptions, type TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import {
   evaluatePredictiveSoftSwitchLiveSessionRequirement,
@@ -215,13 +225,10 @@ import { createCliUpdateMetadataPublisher, type CliUpdateMetadataPublisher } fro
 import { createDaemonShutdownController } from './lifecycle/shutdown';
 import { buildHostedRunnerSpawnConfig, buildTmuxSpawnConfig, buildTmuxWindowEnv } from './platform/tmux/spawnConfig';
 export { buildTmuxSpawnConfig, buildTmuxWindowEnv } from './platform/tmux/spawnConfig';
-import {
-  migrateTrackedSessionProcessesOutOfDaemonServiceCgroup,
-} from './platform/linux/migrateTrackedSessionProcessesOutOfDaemonServiceCgroup';
 import { removeRuntimeAuthFailureReportOutboxItemsForSession } from './connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox';
+import { drainRuntimeAuthFailureReportOutboxToDaemon } from './connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain';
 import { createConnectedServiceRecoverySupersessionCleaner } from './connectedServices/continuation/continuationRecoverySupersession';
-import { buildCgroupSelfMigratingHappyCliLaunchSpec } from './platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
-import { shouldUseSystemdUserSessionResourceGovernor } from './platform/linux/systemdUserResourceGovernor';
+import { resolveSystemdUserSessionLaunchSpec } from './platform/linux/resolveSystemdUserSessionLaunchSpec';
 import { applySpawnedChildOomScoreAdjustment } from './platform/linux/applySpawnedChildOomScoreAdjustment';
 import { resolveWindowsRemoteSessionConsoleMode } from './platform/windows/windowsSessionConsoleMode';
 import { startHappySessionInVisibleWindowsConsole } from './platform/windows/spawnHappyCliVisibleConsole';
@@ -233,7 +240,8 @@ import {
   resolveWindowsTerminalWindowName,
 } from './platform/windows/windowsHostedSessionRuntime';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
-import { resolveTerminalHostLaunchFailure, resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminalHost/errors';
+import { resolveTerminalHostLaunchFailure, resolveTerminalHostUnavailableSpawnErrorDetail, TerminalHostStartupError } from '@/integrations/terminalHost/errors';
+import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
@@ -274,6 +282,7 @@ import {
   type DaemonServerWorkScheduler,
 } from './serverWork';
 import {
+  ConnectedServiceSpawnAuthGroupAuthorityError,
   ConnectedServiceSpawnMaterializationError,
   ConnectedServiceSpawnResumeUnreachableError,
   resolveConnectedServiceAuthForSpawn,
@@ -284,12 +293,13 @@ import {
   buildConnectedServiceCredentialSpawnErrorResult,
   buildConnectedServiceDiagnosticSpawnValidationErrorResult,
   buildConnectedServiceMaterializationSpawnErrorResult,
+  readConnectedServiceSpawnFailureLogFields,
 } from './connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildConnectedServiceUxDiagnostic } from './connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { shouldResolveConnectedServiceAuthForSpawn } from './connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceRefreshCoordinator } from './connectedServices/refresh/ConnectedServiceRefreshCoordinator';
+import { applyRefreshedConnectedServiceAuthToTargets } from './connectedServices/refresh/applyRefreshedConnectedServiceAuthToTargets';
 import { prepareConnectedServiceAuthGroupCandidateForSwitch } from './connectedServices/refresh/prepareConnectedServiceAuthGroupCandidateForSwitch';
-import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from './connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { createConnectedServiceGroupMutationCurrentnessValidator } from './connectedServices/credentials/createConnectedServiceGroupMutationCurrentnessValidator';
 import { createConnectedServicesAuthUpdatedRestartHandler } from './connectedServices/refresh/createConnectedServicesAuthUpdatedRestartHandler';
 import {
@@ -317,6 +327,7 @@ import {
   reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget,
   reconcileConnectedServiceDirectCredentialRevisions,
   reconcileConnectedServiceAuthGroupGenerations,
+  listSessionGenerationRuntimeTargets,
 } from './connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import { mapCommittedGenerationApplyResult } from './connectedServices/accountGroups/generation/mapCommittedGenerationApplyResult';
 import { createRuntimeGenerationApplicationProofResolver } from './connectedServices/accountGroups/generation/createRuntimeGenerationApplicationProofResolver';
@@ -339,6 +350,8 @@ import { activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydrati
 import { createProviderAccountUsagePersistenceScheduler } from './connectedServices/accountUsage/persistence';
 import { createProviderAccountUsageStore } from './connectedServices/accountUsage/store';
 import { createDaemonConnectedServiceAuthGroupSwitchCoordinator } from './connectedServices/runtimeAuth/createDaemonConnectedServiceAuthGroupSwitchCoordinator';
+import { resolveConnectedServiceAuthGroupRequiredModelIds } from './connectedServices/runtimeAuth/resolveConnectedServiceAuthGroupRequiredModelIds';
+import { createExecutionRunRuntimeAuthFailureReportIntake } from './connectedServices/runtimeAuth/executionRunReportIntake';
 import {
   authorizeConnectedServiceRuntimeAuthFailureSource,
   handleConnectedServiceRuntimeAuthFailureForSession,
@@ -373,7 +386,11 @@ import {
   type SessionConnectedServiceAuthSwitchResult,
 } from './connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth';
 import { resolveManualSwitchPreviousGroupMembers } from './connectedServices/sessionAuthSwitch/resolveManualSwitchPreviousGroupMembers';
-import { buildConnectedServiceAuthGroupCommittedGenerationFact } from './connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
+import {
+  buildConnectedServiceAuthGroupCommittedGenerationFact,
+  hasConnectedServiceAccountApplicationProof,
+  type ConnectedServiceProviderAdoptedGenerationTarget,
+} from './connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './connectedServices/sessionAuthSwitch/buildConnectedServiceSwitchContinuationAttemptId';
 import { resolveCommittedGenerationFromRuntimeAuthRecovery } from './connectedServices/sessionAuthSwitch/resolveCommittedGenerationFromRuntimeAuthRecovery';
 import {
@@ -406,7 +423,11 @@ import { shouldRefreshSessionRunnerResumeIdentity } from './sessionRunnerRuntime
 import { resolveSessionRunnerRuntimeState } from './sessionRunnerRuntime/resolveRuntimeState';
 import { resolveSessionRunnerActivityDisabledReason as resolveSessionRunnerActivityDisabledReasonFromReaders } from './sessionRunnerRuntime/resolveActivityDisabledReason';
 import { setOpenCodeConnectedServiceInFlightTurnProvider } from './connectedServices/sessionAuthSwitch/openCodeConnectedServiceInFlightTurnRegistry';
-import { requestConnectedServiceSwitchBeforeTurnWithDeferral } from './connectedServices/sessionAuthSwitch/connectedServiceSwitchBeforeTurnDeferral';
+import {
+  applyConnectedServiceGenerationAtTurnEnd,
+  CONNECTED_SERVICE_SWITCH_HELD_UNTIL_TURN_END,
+  requestConnectedServiceSwitchBeforeTurnWithDeferral,
+} from './connectedServices/sessionAuthSwitch/connectedServiceSwitchBeforeTurnDeferral';
 import { logConnectedServiceDaemonRestartDiagnostic } from './connectedServices/sessionAuthSwitch/logConnectedServiceDaemonRestartDiagnostic';
 import { logConnectedServiceAuthSwitchResult } from './connectedServices/sessionAuthSwitch/logConnectedServiceAuthSwitchResult';
 import { resolveSharedStateRequiredSwitchContinuity } from './connectedServices/sessionAuthSwitch/resolveSharedStateRequiredSwitchContinuity';
@@ -462,7 +483,10 @@ import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { normalizeAccountSettingsVersionHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
+import { resetAccountSettingsRefreshBackoff } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createProviderAccountSettingsController } from './lifecycle/providerAccountSettings';
 import { resolveBackendDisabledSpawnError } from '@/settings/backendEnabled';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveConfiguredAcpBackendFromAccountSettings';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -472,6 +496,10 @@ import { persistExplicitSessionStopUsageLimitRecoveryCancellation } from '@/sess
 import { UsageLimitRecoveryScheduler } from './connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
 import { resolveInactiveUsageLimitRecoverySchedulerResult } from './connectedServices/usageLimitRecovery/resolveInactiveUsageLimitRecoverySchedulerResult';
+import { readQuotaRecoveryTrigger } from './connectedServices/usageLimitRecovery/selectEarlyQuotaRecovery';
+import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
+import { resolveUsageLimitRecoveryFeatureEnabled } from '@/features/usageLimitRecoveryFeatureGate';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { createUsageLimitRecoveryWakeGate } from './connectedServices/usageLimitRecovery/usageLimitRecoveryWakeGate';
 import {
   TemporaryThrottleRecoveryScheduler,
@@ -484,7 +512,8 @@ import {
 } from './connectedServices/temporaryThrottle/resolveInactiveTemporaryThrottleResumeSource';
 import { hydrateInactiveUsageLimitRecoveryFromSessionMetadata } from './connectedServices/usageLimitRecovery/hydrateInactiveUsageLimitRecoveryFromSessionMetadata';
 import {
-  createConnectedServiceContinuationMessageDispatcher,
+  createConnectedServiceContinuationHandler,
+  type RuntimeAuthRecoveryContinuationAdmission,
   type ConnectedServiceContinuationInterruption,
 } from './connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import { createConnectedServiceContinuationApplicationCorrelation } from './connectedServices/continuation/connectedServiceContinuationApplicationCorrelation';
@@ -500,7 +529,9 @@ import {
   resolveTrackedConnectedServiceBindingsRaw,
 } from './connectedServices/trackedSessionConnectedServiceBindings';
 import { materializeSessionConnectedServiceRuntimeAuthSelection } from './connectedServices/sessionAuthSwitch/materializeSessionConnectedServiceRuntimeAuthSelection';
-import { resolveTrackedConnectedServiceSwitchContinuityContext } from './connectedServices/sessionAuthSwitch/resolveTrackedConnectedServiceSwitchContinuityContext';
+import { resolveTrackedConnectedServiceSwitchContinuityContext, resolveTrackedConnectedServiceVendorResumeId } from './connectedServices/sessionAuthSwitch/resolveTrackedConnectedServiceSwitchContinuityContext';
+import { handleProviderObservedSessionAccount } from './connectedServices/sessionAuthSwitch/reconcileProviderObservedSessionAccount';
+import { projectProviderObservedAccountMetadata } from './connectedServices/sessionAuthSwitch/providerObservedAccountMetadata';
 import {
   createConnectedServiceMaterializationIdentity,
   readConnectedServiceMaterializationIdentityV1,
@@ -527,8 +558,12 @@ import { resolveCurrentCodexRuntimeAuthFailureSource } from './connectedServices
 import { resolveRuntimeAuthFailureSourceProfile } from './connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { resolveConnectedServiceGroupMemberByProviderAccountId } from './connectedServices/shared/resolveConnectedServiceGroupMemberByProviderAccountId';
 import { readCredentialAccountIdentity } from './connectedServices/quotas/coordinator/support';
-import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
-import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import {
+  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionStoredContentEncryptionMode,
+  tryDecryptSessionMetadata,
+} from '@/session/transport/encryption/sessionEncryptionContext';
+import { getSessionUsageLimitRecoveryControlAdapter } from '@/backends/catalog';
 
 function resolvePositiveIntEnv(raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number {
   const value = (raw ?? '').trim();
@@ -654,16 +689,6 @@ function readRuntimeAuthSelectionGeneration(record: Readonly<Record<string, unkn
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
-export function shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure(input: Readonly<{
-  retryable?: boolean | null;
-  kind?: string | null;
-}> | null | undefined): boolean {
-  if (!input?.retryable) return false;
-  return input.kind === 'timeout'
-    || input.kind === 'network'
-    || input.kind === 'server_error';
-}
-
 export async function commitRuntimeAuthRecoveryDiagnosticForDaemon(input: Readonly<{
   credentials: Credentials;
   delivery: Readonly<{
@@ -764,7 +789,8 @@ function toConnectedServiceSwitchEffectiveBinding(
 }
 
 function resolveConnectedServiceRestartProcessGroupPid(tracked: TrackedSession): number | null {
-  return tracked.startedBy === 'daemon' && tracked.childProcess && Number.isInteger(tracked.pid) && tracked.pid > 0
+  return tracked.startedBy === 'daemon' && tracked.childProcess?.pid === tracked.pid
+    && readTrackedSessionRunner(tracked).pid === tracked.pid && Number.isInteger(tracked.pid) && tracked.pid > 0
     ? tracked.pid
     : null;
 }
@@ -796,8 +822,8 @@ async function resumeInactiveSessionWhenUsageLimitReady(params: Readonly<{
       const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: fresh });
       const current = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
       return current.success && current.data.status !== 'cancelled' && current.data.status !== 'exhausted'
-        && current.data.issueFingerprint === recovery.data.issueFingerprint
-        && current.data.armedAtMs === recovery.data.armedAtMs;
+        && hasSameUsageLimitRecoveryIdentity(current.data, recovery.data)
+        && (params.readiness !== 'provider_ready' || current.data.status !== 'paused');
     },
     ensureRuntime: async () => (await params.spawnSession(spawnOptions)).type === 'success',
   });
@@ -884,9 +910,15 @@ async function resolveDurableConnectedServiceRuntimeAuthRecoverySession(params: 
 async function persistSessionConnectedServiceBindings(params: Readonly<{
   credentials: Credentials;
   sessionId: string;
-  normalizedBindings: ReturnType<typeof readConnectedServiceBindingsOrEmpty>;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
-}>): Promise<void> {
+}> & (
+  | Readonly<{ normalizedBindings: ReturnType<typeof readConnectedServiceBindingsOrEmpty>; providerObservedAccount?: never; isCurrent?: never }>
+  | Readonly<{
+    normalizedBindings?: never;
+    providerObservedAccount: Readonly<{ serviceId: ConnectedServiceId; groupId: string; profileId: string }>;
+    isCurrent: () => boolean;
+  }>
+)): Promise<void> {
   const rawSession = await fetchSessionByIdCompat({
     token: params.credentials.token,
     sessionId: params.sessionId,
@@ -900,6 +932,11 @@ async function persistSessionConnectedServiceBindings(params: Readonly<{
     sessionId: params.sessionId,
     rawSession,
     updater: (metadata) => {
+      if (params.isCurrent && !params.isCurrent()) return metadata;
+      const projected = params.providerObservedAccount
+        ? projectProviderObservedAccountMetadata(metadata, params.providerObservedAccount)
+        : { ...metadata, connectedServices: params.normalizedBindings };
+      if (projected === metadata) return metadata;
       const existingUpdatedAt = typeof metadata.connectedServicesUpdatedAt === 'number'
         && Number.isFinite(metadata.connectedServicesUpdatedAt)
         ? metadata.connectedServicesUpdatedAt
@@ -910,8 +947,7 @@ async function persistSessionConnectedServiceBindings(params: Readonly<{
       const nextMaterializationIdentity =
         existingMaterializationIdentity ?? params.connectedServiceMaterializationIdentityV1 ?? null;
       return {
-        ...metadata,
-        connectedServices: params.normalizedBindings,
+        ...projected,
         connectedServicesUpdatedAt: Math.max(Date.now(), existingUpdatedAt + 1),
         ...(nextMaterializationIdentity
           ? { connectedServiceMaterializationIdentityV1: nextMaterializationIdentity }
@@ -1049,46 +1085,6 @@ function readContinuationCustomResumePrompt(
   return settings?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null;
 }
 
-function createConnectedServiceContinuationHandler(params: Readonly<{
-  credentials: Credentials;
-  interruptedOriginId?: string | null;
-  resumePromptMode: SessionContinuationResumePromptModeV1;
-  customResumePrompt?: string | null;
-  recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
-  resolveInterruption: (input: Readonly<{
-    sessionId: string;
-    action: 'hot_applied' | 'restart_requested';
-    switchReason?: ConnectedServiceSessionAuthSwitchReason;
-  }>) => ConnectedServiceContinuationInterruption;
-}>) {
-  const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
-    credentials: params.credentials,
-    sendMessage: sendSessionMessage,
-  });
-  return async (input: Readonly<{
-    sessionId: string;
-    attemptId: string;
-    action: 'hot_applied' | 'restart_requested';
-    switchReason?: ConnectedServiceSessionAuthSwitchReason;
-  }>) => {
-    const interruptedOriginId = params.interruptedOriginId?.trim() ?? '';
-    if (!interruptedOriginId) return;
-    await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
-      sessionId: input.sessionId,
-      attemptId: input.attemptId,
-      interruptedOriginId,
-      interruption: params.resolveInterruption({
-        sessionId: input.sessionId,
-        action: input.action,
-        switchReason: input.switchReason,
-      }),
-      resumePromptMode: params.resumePromptMode,
-      customResumePrompt: params.customResumePrompt,
-      recoveryKind: params.recoveryKind,
-    });
-  };
-}
-
 export function resolveConnectedServiceContinuationInterruptionForSwitch(input: Readonly<{
   sessionId: string;
   interruptedSessionId?: string | null;
@@ -1125,11 +1121,9 @@ export function resolveConnectedServiceContinuationOriginId(input: Readonly<{
   activeTurnId?: string | null;
   reportId?: string | null;
 }>): string | null {
-  if (input.source === 'scheduler_retry') return null;
-  const activeTurnId = input.activeTurnId?.trim() ?? '';
-  if (activeTurnId) return activeTurnId;
-  const reportId = input.reportId?.trim() ?? '';
-  return reportId || null;
+  // Intake and replay supply the same durable recovery identity. A current user
+  // turn is lifecycle evidence, never a substitute identity for failed work.
+  return input.reportId?.trim() || null;
 }
 
 export function isSupersededRuntimeAuthFailure(input: Readonly<{
@@ -1159,8 +1153,8 @@ export async function settleSupersedingRuntimeAuthGenerationForSource(input: Rea
   fromProfileId: string | null;
   consumeCommittedAuthGroupGeneration: (
     consumeInput: Parameters<ConnectedServiceAuthGroupGenerationConsumer['consume']>[0],
-  ) => Promise<Pick<Awaited<ReturnType<ConnectedServiceAuthGroupGenerationConsumer['consume']>>, 'outcome'>>;
-}>): Promise<void> {
+  ) => Promise<Pick<Awaited<ReturnType<ConnectedServiceAuthGroupGenerationConsumer['consume']>>, 'outcome' | 'resultsBySessionId'>>;
+}>): Promise<ConnectedServiceProviderAdoptedGenerationTarget> {
   const resolved = resolveCommittedGenerationFromRuntimeAuthRecovery({
     serviceId: input.serviceId,
     groupId: input.groupId,
@@ -1186,7 +1180,10 @@ export async function settleSupersedingRuntimeAuthGenerationForSource(input: Rea
     }],
     executionAuthority: 'runtime_recovery',
   });
-  if (consumption.outcome !== 'adopted_current') {
+  const recipient = consumption.resultsBySessionId[input.sessionId];
+  const adopted = recipient?.providerAdoptedTarget;
+  if (consumption.outcome !== 'adopted_current' || recipient?.reconciliationDisposition !== 'converged'
+    || !adopted || adopted.serviceId !== input.serviceId || adopted.groupId !== input.groupId) {
     throw Object.assign(
       new Error('connected_service_runtime_auth_superseding_generation_not_acknowledged'),
       {
@@ -1196,6 +1193,7 @@ export async function settleSupersedingRuntimeAuthGenerationForSource(input: Rea
       },
     );
   }
+  return adopted;
 }
 
 const PREVIOUS_RUNNER_RETIRED_RESPAWN_TERMINAL_REASONS = new Set<SessionRunnerRespawnTerminalReason>([
@@ -1256,6 +1254,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(input: Read
   targetMaterializedEnv?: Readonly<Record<string, string>> | null;
   cwd?: string | null;
   candidatePersistedSessionFile?: string | null;
+  failedFirstLaunch?: 'retry_original_transition';
 }>) {
   const continuity = await resolveConnectedServiceSwitchContinuity(input.agentId, {
     sessionId: input.sessionId,
@@ -1285,6 +1284,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(input: Read
   }
   if (continuity.mode === 'restart_shared_state_required') {
     return resolveSharedStateRequiredSwitchContinuity({
+      failedFirstLaunch: input.failedFirstLaunch,
       agentId: input.agentId,
       accountSettings: input.accountSettings,
       warnings: continuity.reason ? [continuity.reason] : [],
@@ -1732,7 +1732,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         credentials,
         api,
         bindings: [{ serviceId, profileId }],
-      }).then((byServiceId) => byServiceId.get(serviceId) ?? null);
+      }).then((byServiceId) => byServiceId.get(serviceId) ?? null).catch(() => {
+        logger.warn('[DAEMON RUN] Connected-service credential revision read-back failed', {
+          serviceId, profileId, errorCode: 'credential_revision_read_failed',
+        });
+        return null;
+      });
       return resolved?.revisionSemantics === 'revisioned'
         ? resolved.credentialRevision
         : null;
@@ -1855,15 +1860,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         resume: () => void;
       }> | null = null;
       let connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null = null;
+      let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
       const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
       const connectedServiceRuntimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-      const providerAccountUsageStore = createProviderAccountUsageStore();
+      let onQuotaRecoveryObservation: NonNullable<Parameters<typeof createProviderAccountUsageStore>[0]>['onSnapshotAdvanced'];
+      const providerAccountUsageStore = createProviderAccountUsageStore({
+        onSnapshotAdvanced: (previous, current) => onQuotaRecoveryObservation?.(previous, current),
+      });
       const connectedServiceContinuationApplicationCorrelation =
         createConnectedServiceContinuationApplicationCorrelation<
           Readonly<{
             interruptedOriginId: string;
             resumePromptMode: SessionContinuationResumePromptModeV1;
             customResumePrompt: string | null;
+            runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
           }>
         >();
       const clearMemberRuntimeStateWithPositiveEvidenceForTarget = async (
@@ -2035,6 +2045,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         listRetainedIdentityIds: async () =>
           await listRetainedConnectedServiceMaterializationIdentityIds({ credentials, baseDir: connectedServicesMaterializationBaseDir }),
       });
+      const connectedServiceQuotaActivationAbort = new AbortController();
+      void resolvesWhenShutdownRequested.then(() => connectedServiceQuotaActivationAbort.abort());
       let connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null = null;
       let connectedServiceMaterializedHomeCleanupLoopHandle: Readonly<{
         stop: () => void;
@@ -2059,12 +2071,27 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       let memoryWorker: MemoryWorkerHandle | null = null;
       let cliUpdateMetadataPublisher: CliUpdateMetadataPublisher | null = null;
       let apiMachine: ApiMachineClient | null = null;
+      const providerAccountSettings = createProviderAccountSettingsController({
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
+        processEnv: process.env,
+        activeServerDir: configuration.activeServerDir,
+        apiMachine: {
+          updateDaemonState: async (updater) => {
+            if (apiMachine && daemonServerWorkOnline) await apiMachine.updateDaemonState(updater);
+          },
+        },
+        onError: (error) => logger.warn('[DAEMON RUN] Failed to apply provider account settings', error),
+      });
+      void providerAccountSettings.refresh().catch((error) => {
+        logger.warn('[DAEMON RUN] Failed to apply provider account settings at startup', error);
+      });
       const eventLoopStallMonitor = createDaemonEventLoopStallMonitor({
         getActiveRpcOperations: () => apiMachineForSessions?.getActiveRpcHandlerExecutions() ?? [],
         warn: (message, data) => logger.warn(message, data),
       });
       eventLoopStallMonitor.start();
 	      let machineConnectionStateCleanup: (() => void) | null = null;
+        let localServerStormCleanup: (() => void) | null = null;
 	      let shutdownInitiated = false;
 	      let connectedServiceQuotaProducersQuiesced = false;
 	      let daemonConnectivityCoordinator: ReturnType<typeof createDaemonConnectivityCoordinator> | null = null;
@@ -2196,13 +2223,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 	        let beforeShutdownOnce: Promise<void> | null = null;
 	        const quiesceConnectedServiceQuotaProducersForShutdown = async (): Promise<void> => {
 	          connectedServiceQuotaProducersQuiesced = true;
+            connectedServiceQuotaActivationAbort.abort();
 	          if (!connectedServiceQuotasLoopHandle) return;
 	          connectedServiceQuotasLoopHandle.pause();
 	          await connectedServiceQuotasLoopHandle.stop();
 	          connectedServiceQuotasLoopHandle = null;
 	        };
 	        const flushConnectedServiceQuotaPersistenceForShutdown = async (): Promise<void> => {
-	          const result = await connectedServiceQuotasCoordinator?.flushInBandQuotaPersistence(2_000);
+	          const result = await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(2_000);
           if (!result?.timedOut) return;
           logger.warn('[DAEMON RUN] Connected-service quota persistence did not drain before shutdown', result);
         };
@@ -2377,7 +2405,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const physicallyRetiredTerminalAttachmentIdBySessionId = new Map<string, string>();
         let terminalHostAdaptersPromise: ReturnType<typeof createDefaultTerminalHostRegistry> | null = null;
         const loadTerminalHostAdapters = async () => await (
-          terminalHostAdaptersPromise ??= createDefaultTerminalHostRegistry()
+          terminalHostAdaptersPromise ??= createDefaultTerminalHostRegistry({ forExistingAttachments: true })
         );
         const retireTerminalControlServiceabilityForCurrentAccount = async (
           input: Omit<Parameters<typeof retireExactTerminalControlServiceability>[0], 'credentials'>,
@@ -2405,21 +2433,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               terminalMode: attachmentInfo.terminal.mode ?? attachmentInfo.handle.kind,
             });
           },
-          areTrackedRunnersExited: async ({ trackedPids }) => {
-            const exited = await waitForTrackedRunnerProcessesExit({
-              runners: trackedPids.map((pid) => ({ pid })),
-              timeoutMs: 0,
-              pollIntervalMs: 0,
-            });
-            if (!exited) return false;
-
-            for (const pid of trackedPids) {
-              await onChildExited(pid, { reason: 'process-missing', code: null, signal: null });
-            }
-            return true;
-          },
+          areTrackedRunnersExited: async ({ trackedPids }) => await waitForTrackedSessionRunnersExit({
+            pidToTrackedSession,
+            trackedPids,
+            timeoutMs: 0,
+            pollIntervalMs: 0,
+            onExitObserved: (pid, exit) => onChildExited(pid, exit),
+          }),
           waitForTrackedRunnersExit: async ({ sessionId, trackedPids }) => {
-            await waitForExistingSessionExitIfStopRequested({
+            const exited = await waitForExistingSessionExitIfStopRequested({
               sessionId,
               pidToTrackedSession,
               timeoutMs: configuration.daemonStopSessionWaitForExitMs,
@@ -2427,7 +2449,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               trackedPids,
               onExitObserved: (pid, exit) => onChildExited(pid, exit),
             });
-            return trackedPids.every((pid) => !pidToTrackedSession.has(pid));
+            return exited && trackedPids.every((pid) => !pidToTrackedSession.has(pid));
           },
         });
 
@@ -2477,10 +2499,19 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         let connectedServiceAuthGroupGenerationConsumer: ConnectedServiceAuthGroupGenerationConsumer | null = null;
         let connectedServiceGenerationReconciliationTail = Promise.resolve();
         let latestConnectedServiceProjectionSnapshot: ConnectedServiceProjectionSnapshot | null = null;
+        const resolveProjectedCredentialHealth = (serviceId: ConnectedServiceId, profileId: string) =>
+          latestConnectedServiceProjectionSnapshot?.resolveCredentialHealth(serviceId, profileId) ?? { kind: 'unknown' as const };
         let connectedServiceProjectionReconciliationBaseline: ConnectedServiceProjectionSnapshot | null = null;
         let connectedServiceProjectionEpoch = 0;
         const lastReconciledProjectionEpochByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, number>();
         const activeRegistrationReconciliationByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, Promise<void>>();
+        const stampConnectedServiceRuntimeTargetReconciliationEpoch = (
+          registration: ConnectedServiceRuntimeTargetRegistration,
+          epoch: number,
+        ): void => {
+          const target = connectedServiceRuntimeRegistry.getCurrentTargetForRegistration(registration);
+          if (target) lastReconciledProjectionEpochByRuntimeTarget.set(target, epoch);
+        };
         const fetchConnectedServiceProjectionSnapshot = async (): Promise<ConnectedServiceProjectionSnapshot> => {
           const profile = await fetchAccountProfile({ token: credentials.token });
           const snapshot = parseConnectedServiceProjectionSnapshot({
@@ -2506,15 +2537,18 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           snapshot: ConnectedServiceProjectionSnapshot,
           signal?: AbortSignal,
         ): Promise<void> => {
+          // Run pool truth must never be addressed to the parent session's auth consumer.
+          if (registration.key.kind === 'execution_run') return;
           const consumer = connectedServiceAuthGroupGenerationConsumer;
-          if (!consumer || !connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration)) return;
-          const { target } = registration;
+          const target = connectedServiceRuntimeRegistry.getCurrentTargetForRegistration(registration);
+          if (!consumer || !target) return;
+          const currentRegistration = { ...registration, target };
           const reconciliationEpoch = connectedServiceProjectionEpoch;
           if (lastReconciledProjectionEpochByRuntimeTarget.get(target) === reconciliationEpoch) return;
-          const isCurrent = () => connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration);
+          const isCurrent = () => connectedServiceRuntimeRegistry.isCurrentTargetRegistration(currentRegistration);
           const providerAdoptedTargets = target.activeBindings.some((binding) => binding.groupId !== null)
             ? await resolveRuntimeGenerationApplicationProofs(target, {
-              isCurrent: (binding) => isCurrentRuntimeGenerationApplicationProofBinding(registration, binding),
+              isCurrent: (binding) => isCurrentRuntimeGenerationApplicationProofBinding(currentRegistration, binding),
             })
             : [];
           if (!isCurrent()) return;
@@ -2541,7 +2575,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             isCurrent,
             ...(signal ? { signal } : {}),
           });
-          if (isCurrent()) lastReconciledProjectionEpochByRuntimeTarget.set(target, reconciliationEpoch);
+          stampConnectedServiceRuntimeTargetReconciliationEpoch(currentRegistration, reconciliationEpoch);
         };
         const enqueueConnectedServiceRuntimeTargetRegistrationReconciliation = (
           registration: ConnectedServiceRuntimeTargetRegistration,
@@ -2847,18 +2881,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           logger.debug('[DAEMON RUN] Connected-service group home startup reconciliation failed (non-fatal)', error);
         });
         connectedServiceMaterializedHomeCleanupLoopHandle?.trigger();
-        if (shouldUseSystemdUserSessionResourceGovernor({ platform: process.platform, startupSource })) {
-          const migratedTrackedSessionProcesses = await migrateTrackedSessionProcessesOutOfDaemonServiceCgroup({
-            trackedSessions: pidToTrackedSession.values(),
-            daemonPid: process.pid,
-            startupSource,
-          });
-          if (migratedTrackedSessionProcesses.length > 0) {
-            logger.debug('[DAEMON RUN] Moved reattached session runner process(es) out of the daemon service cgroup', {
-              migrations: migratedTrackedSessionProcesses,
-            });
-          }
-        }
 
         const recordConnectedServiceContinuationProviderActivity =
           createConnectedServiceProviderActivityProofRecorder({
@@ -2953,10 +2975,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             ) {
               continue;
             }
+            const runner = readTrackedSessionRunner(tracked);
             const ownsTrackedRunner = () => pidToTrackedSession.get(pid) === tracked
               && tracked.pid === pid && tracked.startedBy === 'daemon'
+              && isTrackedSessionRunnerCurrent(tracked, runner)
               && normalizeSpawnNonceForAck(tracked.spawnOptions?.spawnNonce) === spawnNonce;
-            const runState = await readProcessRunState(pid).catch(() => null);
+            const runState = await readProcessRunState(runner.pid).catch(() => null);
             if (runState !== 'servable' || !ownsTrackedRunner()) continue;
             const result = buildSpawnAcceptedResult({
               pid,
@@ -2972,14 +2996,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               && !shutdownInitiated && typeof tracked.stopRequestedAtMs !== 'number'
               && tracked.reportMarkerCustody?.retiring !== true;
             const markerMatchesRunner = (marker: Awaited<ReturnType<typeof readSessionMarkerForPid>>) => Boolean(
-              marker && marker.pid === pid && marker.happySessionId === sessionId
+              marker && marker.pid === runner.pid && marker.happySessionId === sessionId
               && marker.happyHomeDir === configuration.happyHomeDir
               && marker.startedBy !== 'terminal'
               && normalizeSpawnNonceForAck(marker.respawn?.spawnNonce) === spawnNonce
-              && (!marker.processInstanceFingerprint || marker.processInstanceFingerprint === tracked.processInstanceFingerprint)
-              && (!marker.processCommandHash || marker.processCommandHash === tracked.processCommandHash)
+              && (!marker.processInstanceFingerprint || marker.processInstanceFingerprint === runner.processInstanceFingerprint)
+              && (!marker.processCommandHash || marker.processCommandHash === runner.processCommandHash)
             );
-            const marker = await readSessionMarkerForPid(pid);
+            const marker = await readSessionMarkerForPid(runner.pid);
             if (!ownsReadyRunner() || !markerMatchesRunner(marker)) return result;
             const readAttachment = () => readTerminalAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId });
             const attachmentMatchesRunner = (attachment: Awaited<ReturnType<typeof readAttachment>>) => {
@@ -3001,7 +3025,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             // committed hosting evidence that still belongs to this runner after RPC.
             const probe = await probeSessionRunnerServiceability(sessionId);
             if (probe.state !== 'runner_present' || probe.control.state !== 'servable' || !ownsReadyRunner()) return result;
-            const [currentMarker, currentAttachment] = await Promise.all([readSessionMarkerForPid(pid), readAttachment()]);
+            const [currentMarker, currentAttachment] = await Promise.all([readSessionMarkerForPid(runner.pid), readAttachment()]);
             const attachmentUnchanged = attachment.status === 'present'
               ? currentAttachment.status === 'present' && (attachment.info.version === 1
                 ? currentAttachment.info.version === 1 && matchesLegacyTerminalAttachmentSnapshot(currentAttachment.info, attachment.info)
@@ -3046,7 +3070,54 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         };
 
             // Spawn a new session (sessionId reserved for future Happy session resume; vendor resume uses options.resume).
-                const spawnSession = async (
+        const connectedServiceAuthQuotaFreshnessMs = resolvePositiveIntEnv(
+          process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_QUOTA_FRESHNESS_MS,
+          5 * 60_000,
+          { min: 1_000, max: 60 * 60_000 },
+        );
+        const createLaunchAuthGroupSwitchCoordinator = (sessionId: string) => createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+          resolveProjectedCredentialHealth,
+          resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+            ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+          }),
+          api,
+          consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
+            ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
+            : { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable', error: 'Quota coordinator unavailable' },
+          prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
+          resolveCredentialRevision: (serviceId, profileId) => profileId
+            ? latestConnectedServiceProjectionSnapshot?.resolveCredentialRevision(serviceId, profileId) ?? null
+            : null,
+          resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
+          runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
+          accountUsageStore: providerAccountUsageStore,
+          leases: connectedServiceAuthGroupSwitchLeases,
+          quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
+          nowMs: () => Date.now(),
+          restartSession: async () => {},
+          probeQuotaSnapshotsForGroup: async (input) => {
+            if (!connectedServiceQuotasCoordinator) return {
+              status: 'incomplete' as const,
+              requestedProfileCount: input.profileIds.length,
+              completedProfileCount: 0,
+              completedProfileIds: [],
+              reason: 'probe_unavailable' as const,
+            };
+            return await connectedServiceQuotasCoordinator.probeGroupQuotaSnapshots(input);
+          },
+          emitEvent: (event) => {
+            if (!event.success || event.resultStatus !== 'switched') return;
+            // Pre-turn/preemptive group switch — surface transcript event + notification
+            // through the single choke point. The committer no-ops on an unknown session,
+            // so the materialization-key fallback stays non-fatal when no session id exists.
+            surfaceConnectedServiceAccountSwitchOutcomeForSession({
+              sessionId,
+              event,
+            });
+          },
+        });
+
+                const spawnSessionNow = async (
                   options: SpawnSessionOptions,
                   acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
                 ): Promise<SpawnSessionResult> => {
@@ -3070,6 +3141,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
           }
           const key = computeDaemonSpawnRequestKey(normalizedOptions);
+          let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {
             if (typeof normalizedOptions.accountSettingsVersionHint === 'number') {
               try {
@@ -3082,6 +3154,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }
             }
             const normalizedExistingSessionId = typeof normalizedOptions.existingSessionId === 'string' ? normalizedOptions.existingSessionId.trim() : '';
+            if (normalizedExistingSessionId) {
+              const authorization = normalizedOptions.executionAuthorization;
+              transitionLaunch = observeTransitionTargetSpawn(
+                normalizedExistingSessionId,
+                requestedSpawnNonce,
+                authorization?.provenance === 'user_request' ? authorization.requestId : undefined,
+              );
+            }
             if (!normalizedExistingSessionId && !normalizeSpawnNonceForAck(normalizedOptions.spawnNonce)) {
               normalizedOptions = {
                 ...normalizedOptions,
@@ -3631,50 +3711,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     connectedServiceMaterializationIdentityV1,
                   };
                   try {
-                    const connectedServiceAuthQuotaFreshnessMs = resolvePositiveIntEnv(
-                      process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_QUOTA_FRESHNESS_MS,
-                      5 * 60_000,
-                      { min: 1_000, max: 60 * 60_000 },
-                    );
                     const connectedServiceSpawnQuotaProbeDeadlineAtMs = Date.now()
                       + DEFAULT_CONNECTED_SERVICE_QUOTA_FETCH_TIMEOUT_MS;
-                    const preTurnSwitchCoordinator = createDaemonConnectedServiceAuthGroupSwitchCoordinator({
-                      api,
-                      consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
-                        ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
-                        : { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable', error: 'Quota coordinator unavailable' },
-                      prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
-                      resolveCredentialRevision: (serviceId, profileId) => profileId
-                        ? latestConnectedServiceProjectionSnapshot?.resolveCredentialRevision(serviceId, profileId) ?? null
-                        : null,
-                      resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
-                      runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
-                      accountUsageStore: providerAccountUsageStore,
-                      leases: connectedServiceAuthGroupSwitchLeases,
-                      quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
-                      nowMs: () => Date.now(),
-                      restartSession: async () => {},
-                      probeQuotaSnapshotsForGroup: async (input) => {
-                        if (!connectedServiceQuotasCoordinator) return {
-                          status: 'incomplete' as const,
-                          requestedProfileCount: input.profileIds.length,
-                          completedProfileCount: 0,
-                          completedProfileIds: [],
-                          reason: 'probe_unavailable' as const,
-                        };
-                        return await connectedServiceQuotasCoordinator.probeGroupQuotaSnapshots(input);
-                      },
-                      emitEvent: (event) => {
-                        if (!event.success || event.resultStatus !== 'switched') return;
-                        // Pre-turn/preemptive group switch — surface transcript event + notification
-                        // through the single choke point. The committer no-ops on an unknown session,
-                        // so the materialization-key fallback stays non-fatal when no session id exists.
-                        surfaceConnectedServiceAccountSwitchOutcomeForSession({
-                          sessionId: connectedServiceAuthSessionId ?? materializationKey,
-                          event,
-                        });
-                      },
-                    });
                     const activeAccountSettings = getActiveAccountSettingsSnapshot();
                     // K1 §2: only continuity-gate the spawn when shared-state continuity was requested
                     // for this agent. The gate proves the post-materialization target the vendor reads;
@@ -3690,7 +3728,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       ).stateMode,
                       descriptor: await getConnectedServiceStateSharingDescriptor(catalogAgentId),
                     }) === 'shared';
+                    const admittedAuth = transitionLaunch?.admittedAuth;
                     connectedServiceAuth = await resolveConnectedServiceAuthForSpawn({
+                      ...(admittedAuth && admittedAuth.materializationId === connectedServiceMaterializationIdentityV1.id
+                        ? { admittedAuth: admittedAuth.credentials } : {}),
                       agentId: catalogAgentId,
                       sessionDirectory: resolvedDirectory,
                       connectedServicesBindingsRaw: normalizedOptions.connectedServices,
@@ -3705,7 +3746,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
                       nowMs: () => Date.now(),
                       sessionId: connectedServiceAuthSessionId,
-                      authGroupSwitchCoordinator: preTurnSwitchCoordinator,
+                      authGroupSwitchCoordinator: createLaunchAuthGroupSwitchCoordinator(connectedServiceAuthSessionId ?? materializationKey),
                       quotaProbeDeadlineAtMs: connectedServiceSpawnQuotaProbeDeadlineAtMs,
                       accountSettings: activeAccountSettings?.settings ?? null,
                       processEnv: process.env,
@@ -3713,6 +3754,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       vendorResumeId: effectiveResume || null,
                       existingSessionMetadata: existingSessionPersistedMetadata,
                       resumeReachabilityRequired: spawnSharedStateContinuityRequested,
+                      userInitiated: normalizedOptions.executionAuthorization?.provenance === 'user_request',
                       sessionStateMode: normalizedOptions.handoffStateTransfer,
                       candidatePersistedSessionFile: normalizedOptions.handoffStateTransfer === 'existing'
                         ? null
@@ -3766,10 +3808,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       });
                       return buildSpawnResumeUnreachableErrorResult(error);
                     }
-                    if (error instanceof ConnectedServiceAuthGroupQuotaProbeIncompleteError) {
+                    if (error instanceof ConnectedServiceSpawnAuthGroupAuthorityError && error.kind === 'quota_proof_unavailable') {
                       logger.warn('[DAEMON RUN] Connected-service quota evidence refresh did not complete before spawn; failing closed', {
                         agentId: catalogAgentId,
-                        reason: error.reason ?? 'unknown',
+                        reason: error.kind,
                       });
                       return {
                         type: 'error',
@@ -3798,7 +3840,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       logger.warn('[DAEMON RUN] Connected services credential preflight failed; failing closed before spawn', {
                         agentId: catalogAgentId,
                         code: credentialRefreshErrorResult.errorMessage,
+                        // Which account refused the spawn: the code alone cannot say.
+                        ...readConnectedServiceSpawnFailureLogFields(credentialRefreshErrorResult),
                       });
+                      if (!effectiveResume) transitionLaunch?.credentialRefused();
                       return credentialRefreshErrorResult;
                     }
                     logger.debug('[DAEMON RUN] Connected services resolution failed', error);
@@ -3840,6 +3885,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   logWarn: (message) => logger.warn(message),
                   connectedServiceAuth,
                   existingSessionMetadata: existingSessionPersistedMetadata,
+                  accountSettings: launchAccountSettings,
+                  credentials,
                 });
                 spawnResourceCleanupOnFailure = spawnEnvironment.cleanupOnFailure;
                 spawnResourceCleanupOnExit = spawnEnvironment.cleanupOnExit;
@@ -3861,11 +3908,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   terminal: downgradeLegacyImplicitTmuxRequest ? undefined : normalizedOptions.terminal,
                   environmentVariables: extraEnv,
                 });
-                const selectedHost = terminalRequest.requested === 'tmux'
-                  || terminalRequest.requested === 'zellij'
-                  || terminalRequest.requested === 'herdr'
-                  ? terminalRequest.requested
-                  : null;
+                const selectedHost = isSelectableTerminalHost(terminalRequest.requested) ? terminalRequest.requested : null;
                 const terminalPresentation = selectedHost
                   ? resolveDaemonTerminalPresentation({
                     hooks: daemonSpawnHooks,
@@ -3887,6 +3930,27 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 // Resolve the selected host in the daemon's terminal context, before
                 // provider authentication can replace the child's configuration root.
                 // The same admitted endpoint serves hosted runners and optional clients.
+                // agent-manager publishes no availability capability, so every presentation it would host
+                // is refused here, before a controller or row can start without it. The registry is
+                // probed per spawn so an install or upgrade is admitted without a daemon restart.
+                const agentManagerAdmission = selectedHost === 'agent_manager' && terminalPresentation?.kind !== 'none'
+                  ? resolveTerminalHost({
+                    preference: 'agent_manager',
+                    platform: { os: process.platform, arch: process.arch },
+                    adapters: await createDefaultTerminalHostRegistry({ preference: selectedHost }),
+                    tmuxAvailable: false,
+                    zellijAvailable: false,
+                  })
+                  : null;
+                if (agentManagerAdmission && agentManagerAdmission.status !== 'resolved') {
+                  throw new TerminalHostStartupError({
+                    hostKind: 'agent_manager',
+                    reason: 'installation_unavailable',
+                    message: agentManagerAdmission.message,
+                    launchFailure: { launchDisposition: 'not_started', cleanupIncomplete: false },
+                  });
+                }
+                const admittedAgentManagerAdapter = agentManagerAdmission?.status === 'resolved' ? agentManagerAdmission.adapter : null;
                 const admittedHerdrContext = terminalRequest.requested === 'herdr' && terminalPresentation?.kind !== 'none'
                   ? await prepareHerdrTerminalContext({ sessionName: terminalRequest.herdr.sessionName,
                     existingSessionId: normalizedExistingSessionId || undefined })
@@ -4339,7 +4403,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const waitForHostedRunnerSession = async (params: {
                 pid: number;
                 logLabel: string;
-                terminal: NonNullable<Metadata['terminal']>;
+                /** The daemon hosts runners only in modes it can pass back through `--happy-terminal-mode`. */
+                terminal: NonNullable<Metadata['terminal']> & { mode: TerminalMode };
                 handle?: TerminalHostHandle;
                 disposeUnboundHost?: () => Promise<void>;
               }): Promise<SpawnSessionResult> => {
@@ -4435,7 +4500,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
 
               const launchRunnerInTerminalHost = async (params: Readonly<{
-                host: 'zellij' | 'herdr';
+                host: 'zellij' | 'herdr' | 'agent_manager';
                 sessionName: string;
                 startingMode: 'local' | 'remote';
               }>): Promise<SpawnSessionResult> => {
@@ -4444,8 +4509,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     herdrSessionName: admittedHerdrContext?.herdrSessionName,
                     herdrSocketPath: admittedHerdrContext?.herdrSocketPath,
                   })).herdr
-                  : (await loadTerminalHostAdapters())[params.host];
-                const displayName = params.host === 'zellij' ? 'Zellij' : 'Herdr';
+                  : params.host === 'agent_manager'
+                    ? admittedAgentManagerAdapter
+                    : (await loadTerminalHostAdapters())[params.host];
+                const displayName = { zellij: 'Zellij', herdr: 'Herdr', agent_manager: 'agent-manager' }[params.host];
                 if (!adapter) {
                   cleanupSpawnResources();
                   await cleanupSessionAttachResources(new Error(`${displayName} installation unavailable`));
@@ -4491,11 +4558,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   const liveness = await adapter.evaluateLiveness(handle);
                   if (!liveness.panePid) throw new Error(`${displayName} did not report the launched runner PID`);
                   const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
-                  if (!terminal) throw new Error(`${displayName} did not report a complete terminal attachment`);
+                  if (terminal?.mode !== params.host) throw new Error(`${displayName} did not report a complete terminal attachment`);
                   return await waitForHostedRunnerSession({
                     pid: liveness.panePid,
                     logLabel: displayName,
-                    terminal,
+                    terminal: { ...terminal, mode: params.host },
                     handle,
                     disposeUnboundHost: async () => await adapter.dispose(handle!),
                   });
@@ -4534,9 +4601,45 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }
               };
 
-              if (terminalRequest.requested === 'zellij' && terminalPresentation?.kind === 'runner') {
+              if (selectedHost && terminalPresentation && !isTerminalPresentationHostable(selectedHost, terminalPresentation)) {
+                cleanupSpawnResources();
+                await cleanupSessionAttachResources(new Error('Terminal host cannot present this session'));
+                return {
+                  type: 'error',
+                  errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                  errorMessage: 'Herdr Core hosts only Claude sessions that use the unified terminal. Choose another terminal host for this session, or, for a Claude session, turn on the Claude unified terminal.',
+                };
+              }
+
+              // The runner creates the herdr-core terminal after it starts; without a usable core the
+              // session would fail there, so refuse here with the setup reason instead.
+              if (selectedHost === 'herdr_core' && terminalPresentation?.kind === 'provider') {
+                try {
+                  await admitHerdrCore({
+                    // Resolve from the runner's environment: a session or profile environment can
+                    // name a different core than the daemon's own.
+                    socketPath: resolveHerdrCoreSocketPath({
+                      env: { ...sessionChildProcessEnv, ...extraEnvForChildWithMessage },
+                      cwd: resolvedDirectory,
+                    }),
+                    actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+                  });
+                } catch (error) {
+                  cleanupSpawnResources();
+                  await cleanupSessionAttachResources(error);
+                  return {
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: error instanceof Error ? error.message : 'herdr-core is not available on this machine.',
+                    errorDetail: resolveTerminalHostUnavailableSpawnErrorDetail(error),
+                  };
+                }
+              }
+
+              if ((terminalRequest.requested === 'zellij' || terminalRequest.requested === 'agent_manager')
+                && terminalPresentation?.kind === 'runner') {
                 return await launchRunnerInTerminalHost({
-                  host: 'zellij',
+                  host: terminalRequest.requested,
                   sessionName: `happier-${agentCommand}-${Date.now()}`,
                   startingMode: terminalPresentation.startingMode ?? 'local',
                 });
@@ -4664,24 +4767,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 windowsHide: true,
                 env: childProcessEnv,
               };
-              const cgroupSelfMigratingLaunchSpec =
-                shouldUseSystemdUserSessionResourceGovernor({ platform: process.platform, startupSource })
-                  ? await buildCgroupSelfMigratingHappyCliLaunchSpec({
-                    args,
-                    daemonPid: process.pid,
-                    environment: childProcessEnv,
-                    launchOptions: runnerLaunchOptions,
-                  })
-                  : null;
-              const happyProcess = cgroupSelfMigratingLaunchSpec
+              const scopedLaunchSpec = await resolveSystemdUserSessionLaunchSpec({
+                args,
+                environment: childProcessEnv,
+                launchOptions: runnerLaunchOptions,
+              });
+              const happyProcess = scopedLaunchSpec
                 ? spawnChildProcess(
-                  cgroupSelfMigratingLaunchSpec.filePath,
-                  cgroupSelfMigratingLaunchSpec.args,
+                  scopedLaunchSpec.filePath,
+                  scopedLaunchSpec.args,
                   {
                     ...spawnOptions,
                     env: {
                       ...childProcessEnv,
-                      ...(cgroupSelfMigratingLaunchSpec.env ?? {}),
+                      ...(scopedLaunchSpec.env ?? {}),
                     },
                   },
                 )
@@ -4804,8 +4903,37 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     };
                   }
               });
-          });
+          }).finally(() => transitionLaunch?.finish());
                 };
+
+        // Resume spawns of an existing session read its connected-service binding before their
+        // runner is tracked. An inactive auth switch that persists a new binding meanwhile waits for
+        // these spawns so it can apply the accepted binding to the runner they register.
+        const inFlightResumeSpawnsBySessionId = new Map<string, Set<Promise<SpawnSessionResult>>>();
+        const spawnSession = async (
+          options: SpawnSessionOptions,
+          acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
+        ): Promise<SpawnSessionResult> => {
+          const resumeSessionId = typeof options.existingSessionId === 'string' ? options.existingSessionId.trim() : '';
+          const spawn = spawnSessionNow(options, acceptanceHooks);
+          if (!resumeSessionId) return await spawn;
+          const spawns = inFlightResumeSpawnsBySessionId.get(resumeSessionId) ?? new Set<Promise<SpawnSessionResult>>();
+          spawns.add(spawn);
+          inFlightResumeSpawnsBySessionId.set(resumeSessionId, spawns);
+          try {
+            return await spawn;
+          } finally {
+            spawns.delete(spawn);
+            if (spawns.size === 0 && inFlightResumeSpawnsBySessionId.get(resumeSessionId) === spawns) {
+              inFlightResumeSpawnsBySessionId.delete(resumeSessionId);
+            }
+          }
+        };
+        const settleRacingSessionSpawns = async ({ sessionId }: Readonly<{ sessionId: string }>): Promise<void> => {
+          const spawns = inFlightResumeSpawnsBySessionId.get(sessionId.trim());
+          if (!spawns || spawns.size === 0) return;
+          await Promise.allSettled([...spawns]);
+        };
 
         const temporaryThrottleResumeSnapshotsBySessionId = new Map<string, TrackedSession>();
         const findTemporaryThrottleTrackedSession = (sessionId: string): TrackedSession | null => {
@@ -5131,7 +5259,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         });
 
         const observePlannedRunnerRetirement = (tracked: TrackedSession, sessionId: string): void => {
-          if (tracked.childProcess) return;
+          if (tracked.childProcess?.pid === readTrackedSessionRunner(tracked).pid) return;
           void waitForExistingSessionExitIfStopRequested({
             sessionId,
             pidToTrackedSession,
@@ -5155,6 +5283,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           transcriptEventOwner: ConnectedServiceRestartRequestedTranscriptEventOwner;
           onSignalFailureLogMessage: string;
           awaitPreviousRunnerRetirement?: boolean;
+          /** Signal only at an observed boundary: no deferral, and the activity gate still refuses a live turn. */
+          skipTurnDeferral?: boolean;
         }>): Promise<Readonly<{ signaled: boolean }>> => {
           // K5:gated_restart connected-service restarts route through the generic planned runner
           // restart primitive, preserving deferral, stale-owner checks, PID reservation, and respawn.
@@ -5165,21 +5295,23 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             sessionId: input.sessionId,
             tracked: input.tracked,
             reason: 'connected_service_switch',
-            deferral: {
-              kind: 'connected_service_switch',
-              source: input.source,
-              policy: input.policy,
-              target: input.target,
-              turnDeferralQueue: connectedServiceTurnDeferralQueue,
-            },
+            deferral: input.skipTurnDeferral === true
+              ? { kind: 'none' }
+              : {
+                  kind: 'connected_service_switch',
+                  source: input.source,
+                  policy: input.policy,
+                  target: input.target,
+                  turnDeferralQueue: connectedServiceTurnDeferralQueue,
+                },
             restartRequestedPids: connectedServicesRestartRequestedPids,
             pidToTrackedSession,
             canSignal: () => resolveSessionRunnerActivityDisabledReason(input.sessionId) ?? true,
             isShuttingDown: isDaemonShuttingDown,
-            requestSignal: async ({ shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+            requestSignal: async ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
               // K5:gated_restart raw signal is owned by planned runner restart deferral/reservation.
               await requestConnectedServiceSessionRestartSignal({
-                pid: input.tracked.pid,
+                pid: runnerPid,
                 processGroupPid: resolveConnectedServiceRestartProcessGroupPid(input.tracked),
                 delayMs: input.restartSignalDelayMs,
                 shouldSignal,
@@ -5259,11 +5391,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           pidToTrackedSession,
           canSignal: () => resolveSessionRunnerActivityDisabledReason(input.sessionId) ?? true,
           isShuttingDown: isDaemonShuttingDown,
-          requestSignal: async ({ shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
+          requestSignal: async ({ runnerPid, shouldSignal, onSignalFailure, onProcessAlreadyMissing }) =>
             // K5:gated_restart version refresh uses the planned restart primitive without
             // connected-service deferral/target metadata; this call is only the signal adapter.
             await requestConnectedServiceSessionRestartSignal({
-              pid: input.tracked.pid,
+              pid: runnerPid,
               processGroupPid: resolveConnectedServiceRestartProcessGroupPid(input.tracked),
               delayMs: 0,
               shouldSignal,
@@ -5293,19 +5425,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
          *  - Codex appServer hot-apply IN PLACE when eligible (no respawn, no
          *    ConnectedServiceRestartRequested) + X4 transport invalidation (carried by the
          *    materializer into the hot-apply selection),
-         *  - the configured post-replacement continuation policy, which may enqueue one ordinary
-         *    Pending row only for an interrupted origin. Pending owns all later delivery behavior.
-         * The exact tracked active-turn identity is frozen by the failure owner. Pending performs
-         * the atomic explicit-user-input suppression at enqueue time.
+         * Automatic application is silent. The recovery owner continues after settlement using
+         * its durable origin and current-work admission; Pending owns subsequent delivery.
          */
         const buildConnectedServiceApplyAuthGeneration = (applyParams: Readonly<{
-          interruptedSessionId?: string | null;
-          interruptedOriginId?: string | null;
           commitAccountSwitchEvents: boolean;
           dryRun?: boolean;
-          deferCorrelatedContinuationSettlement?: boolean;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
-        }>) => async (generationInput: Readonly<{
+        }>) => {
+        const applyNow = async (generationInput: Readonly<{
           sessionId: string;
           serviceId: ConnectedServiceId;
           groupId: string | null;
@@ -5315,7 +5443,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           reason: string;
           switchReason: ConnectedServiceSessionAuthSwitchReason;
           fromProfileId?: string | null;
-        }>): Promise<Readonly<{
+        }>, holdUntilTurnEnd: boolean): Promise<Readonly<{
           ok: boolean;
           action?: string;
           errorCode?: string;
@@ -5462,6 +5590,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 tracked: restartTracked,
                 source: 'automatic',
                 policy: 'defer_until_turn_boundary',
+                // The turn already ended (applyConnectedServiceGenerationAtTurnEnd). If a new turn
+                // has started since, the activity gate refuses the signal and the apply is retried
+                // later; it never closes that turn after a forced deadline.
+                skipTurnDeferral: holdUntilTurnEnd,
                 target: normalizeSwitchTarget({
                   serviceId,
                   profileId: activeProfileId,
@@ -5488,50 +5620,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               validateGroupMutationCurrentness: validateConnectedServiceGroupMutationCurrentness,
             }),
             recoverAfterRuntimeAuthSwitch: recoverTrackedSessionConnectedServiceRuntimeAuthSwitch,
-            continueAfterRuntimeAuthSwitch: async (continuationInput) => {
-              if (generationInput.groupId === null || generationInput.generation === null) return;
-              const correlationKey = {
-                sessionId: generationInput.sessionId,
-                serviceId,
-                groupId: generationInput.groupId,
-                profileId: activeProfileId,
-                generation: generationInput.generation,
-              };
-              const settledCorrelation = applyParams.deferCorrelatedContinuationSettlement === true
-                ? false
-                : await connectedServiceContinuationApplicationCorrelation.settle(
-                  correlationKey,
-                  async (correlatedContinuation) => {
-                    await createConnectedServiceContinuationHandler({
-                      credentials,
-                      ...correlatedContinuation,
-                      resolveInterruption: () => 'provider_failed_turn',
-                    })(continuationInput);
-                  },
-                );
-              if (settledCorrelation || applyParams.deferCorrelatedContinuationSettlement === true) {
-                return;
-              }
-              await createConnectedServiceContinuationHandler({
-                credentials,
-                interruptedOriginId: applyParams.interruptedOriginId,
-                resumePromptMode: await resolveContinuationResumePromptMode({
-                  credentials,
-                  serviceId,
-                  groupId: generationInput.groupId,
-                }),
-                customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings ?? null),
-                resolveInterruption: ({ sessionId, action, switchReason }) =>
-                  resolveConnectedServiceContinuationInterruptionForSwitch({
-                    sessionId,
-                    interruptedSessionId: applyParams.interruptedSessionId,
-                    action,
-                    switchReason,
-                    groupSwitchTriggerReason: generationInput.reason,
-                    turnDeferralQueue: connectedServiceTurnDeferralQueue,
-                  }),
-              })(continuationInput);
-            },
             verifyProviderAccountAdoption: verifyConnectedServiceAccountAdoption,
             persistSessionBindings: async ({
               sessionId,
@@ -5640,6 +5728,52 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 errorCode: result.errorCode,
                 ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
               };
+        };
+        return async (
+          generationInput: Parameters<typeof applyNow>[0],
+        ): ReturnType<typeof applyNow> => {
+          const liveTracked = applyParams.dryRun === true
+            ? null
+            : getCurrentChildren().find((child) => child.happySessionId === generationInput.sessionId) ?? null;
+          if (!liveTracked) return await applyNow(generationInput, false);
+          const lifecycleDescriptor = await resolveConnectedServiceCredentialLifecycleDescriptor(
+            resolveTrackedSessionCatalogAgentId(liveTracked),
+          );
+          const outcome = await applyConnectedServiceGenerationAtTurnEnd({
+            deferralQueue: connectedServiceTurnDeferralQueue,
+            sessionId: generationInput.sessionId,
+            target: normalizeSwitchTarget({
+              serviceId: generationInput.serviceId,
+              profileId: generationInput.activeProfileId,
+              groupId: generationInput.groupId,
+              generation: generationInput.generation,
+            }),
+            switchReason: generationInput.switchReason,
+            executionAuthority: applyParams.executionAuthority,
+            runtimeAuthApply: lifecycleDescriptor.runtimeAuthApply,
+            apply: async (holdUntilTurnEnd) => await applyNow(generationInput, holdUntilTurnEnd),
+            onDeferredApplyFailure: (error) => {
+              logger.warn('[DAEMON RUN] Connected-service switch held until turn end failed', {
+                sessionId: generationInput.sessionId,
+                serviceId: generationInput.serviceId,
+                groupId: generationInput.groupId,
+                generation: generationInput.generation,
+                error: serializeAxiosErrorForLog(error),
+              });
+            },
+          });
+          if ('status' in outcome) {
+            logger.debug('[DAEMON RUN] Connected-service switch held until the turn ends', {
+              sessionId: generationInput.sessionId,
+              serviceId: generationInput.serviceId,
+              groupId: generationInput.groupId,
+              generation: generationInput.generation,
+              switchReason: generationInput.switchReason,
+            });
+            return { ok: false, errorCode: CONNECTED_SERVICE_SWITCH_HELD_UNTIL_TURN_END };
+          }
+          return outcome;
+        };
         };
 
             // Handle child process exit
@@ -5771,8 +5905,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }
         };
 
-        const stopSession = async (sessionId: string): Promise<StopSessionResult> => {
+        const stopSession = async (sessionId: string, options: StopSessionOptions = {}): Promise<StopSessionResult> => {
           const normalizedSessionId = String(sessionId ?? '').trim();
+          logger.infoFile('[DAEMON STOP] Received Stop', {
+            event: 'session_stop_received',
+            sessionId: normalizedSessionId,
+            requestSource: options.source ?? null,
+            requestTransport: options.transport ?? 'internal',
+          });
           const existingStop = stopSessionInFlightBySessionId.get(normalizedSessionId);
           if (existingStop) return await existingStop;
 
@@ -5818,7 +5958,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               sessionId: normalizedSessionId,
               elapsedMs: Date.now() - stopStartedAtMs,
             });
-            const trackedStopResult = await stopSessionCore(normalizedSessionId);
+            const trackedStopResult = await stopSessionCore(normalizedSessionId, options);
             logger.infoFile('[DAEMON STOP] Physical stop owner completed', {
               sessionId: normalizedSessionId,
               elapsedMs: Date.now() - stopStartedAtMs,
@@ -5886,7 +6026,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
               },
             });
-            const disconnectedStopResult = await stopDisconnectedHost(normalizedSessionId);
+            const disconnectedStopResult = await stopDisconnectedHost(normalizedSessionId, options);
             if (isTerminalHostPhysicallyRetiredStopResult(disconnectedStopResult)) {
               await retireDisconnectedTerminalHostCandidate({
                 sessionId: normalizedSessionId,
@@ -6062,6 +6202,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             };
           }
           const runtimeFailureAtMs = Date.now();
+          const continuationRecoveryKey = buildRuntimeAuthRecoveryKey({ sessionId: input.sessionId, ...input.classification });
+          const continuationRecovery = runtimeAuthRecoveryScheduler?.readByKeyPassive(continuationRecoveryKey);
+          const runtimeAuthRecovery: RuntimeAuthRecoveryContinuationAdmission | undefined = input.source === 'scheduler_retry' || continuationRecovery
+            ? {
+                armedAtMs: continuationRecovery?.armedAtMs ?? Number.NaN,
+                runtimeIssueFingerprint: input.classification.runtimeIssueFingerprint,
+                isCurrent: () => {
+                  const current = runtimeAuthRecoveryScheduler?.readByKeyPassive(continuationRecoveryKey);
+                  return Boolean(current && (current.attemptId ?? continuationRecoveryKey) === input.interruptedOriginId
+                    && (current.status === 'waiting' || current.status === 'checking' || current.status === 'resumed_awaiting_proof'));
+                },
+                readActiveTurnId: () => getCurrentChildren().find((child) => child.happySessionId === input.sessionId)?.activeTurnId ?? null,
+              }
+            : undefined;
           const interruptedOriginId = resolveConnectedServiceContinuationOriginId({
             source: input.source === 'scheduler_retry' ? 'scheduler_retry' : 'daemon_report',
             activeTurnId: getCurrentChildren()
@@ -6082,6 +6236,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   getActiveAccountSettingsSnapshot()?.settings ?? null,
                 ),
                 recoveryKind: input.classification.kind,
+                runtimeAuthRecovery,
               }
             : null;
           const markRuntimeAuthRecoverySucceeded = async (
@@ -6143,8 +6298,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }));
           };
           const applyConnectedServiceAuthGeneration = buildConnectedServiceApplyAuthGeneration({
-            interruptedSessionId: input.sessionId,
-            interruptedOriginId,
             commitAccountSwitchEvents: true,
             executionAuthority: 'runtime_recovery',
           });
@@ -6154,6 +6307,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             resumePromptMode: interruptedContinuation?.resumePromptMode ?? 'off',
             customResumePrompt: interruptedContinuation?.customResumePrompt ?? null,
             recoveryKind: input.classification.kind,
+            runtimeAuthRecovery,
             resolveInterruption: ({ sessionId, action, switchReason }) =>
               resolveConnectedServiceContinuationInterruptionForSwitch({
                 sessionId,
@@ -6165,6 +6319,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }),
           });
           const switchCoordinator = createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+            resolveProjectedCredentialHealth,
+            resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+              ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+            }),
             api,
             consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
               ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
@@ -6258,8 +6416,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               return await applyConnectedServiceAuthGeneration(generationInput);
             },
             preflightConnectedServiceAuthGeneration: buildConnectedServiceApplyAuthGeneration({
-              interruptedSessionId: input.sessionId,
-              interruptedOriginId,
               commitAccountSwitchEvents: false,
               dryRun: true,
               executionAuthority: 'runtime_recovery',
@@ -6356,27 +6512,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 onSignalFailureLogMessage: '[DAEMON RUN] Failed to restart connected-service runtime-auth-refreshed session',
               });
             },
-            continueAfterRuntimeAuthSwitch: async (continuationInput) => {
-              if (interruptedContinuation && continuationInput.target) {
-                const correlationKey = {
-                  sessionId: continuationInput.sessionId,
-                  ...continuationInput.target,
-                };
-                connectedServiceContinuationApplicationCorrelation.register(correlationKey, interruptedContinuation);
-                await connectedServiceContinuationApplicationCorrelation.settle(
-                  correlationKey,
-                  async (correlatedContinuation) => {
-                    await createConnectedServiceContinuationHandler({
-                      credentials,
-                      ...correlatedContinuation,
-                      resolveInterruption: () => 'provider_failed_turn',
-                    })(continuationInput);
-                  },
-                );
-                return;
-              }
-              await continueAfterRuntimeAuthSwitch(continuationInput);
-            },
+            // Recipient acknowledgements may also deliver this context early.
+            // Pending owns replay deduplication; correlation cannot veto the owner.
+            continueAfterRuntimeAuthSwitch,
             settleSupersedingRuntimeGroupGeneration: async (settlementInput) => {
               const consumer = connectedServiceAuthGroupGenerationConsumer;
               if (!consumer) {
@@ -6385,7 +6523,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   { code: 'connected_service_generation_consumer_unavailable', retryable: true },
                 );
               }
-              await settleSupersedingRuntimeAuthGenerationForSource({
+              const adopted = await settleSupersedingRuntimeAuthGenerationForSource({
                 recovery: { status: 'switch_attempted', result: settlementInput.result },
                 serviceId: settlementInput.serviceId,
                 groupId: settlementInput.groupId,
@@ -6394,6 +6532,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 consumeCommittedAuthGroupGeneration: async (consumeInput) => await consumer.consume(consumeInput),
               });
               supersedingSourceConverged = true;
+              return adopted;
             },
             emitSessionEvent: (sessionId, event) => {
               // Runtime-auth recovery switch — surface transcript event + notification through the
@@ -6471,40 +6610,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           })) {
             return result;
           }
-          if (
-            input.source !== 'scheduler_retry'
-            && input.classification.kind === 'usage_limit'
-            && typeof input.classification.groupId === 'string'
-            && input.classification.groupId.trim().length > 0
-            && typeof input.classification.profileId === 'string'
-            && input.classification.profileId.trim().length > 0
-          ) {
-            const serviceId = ConnectedServiceIdSchema.safeParse(input.classification.serviceId);
-            const quotaCoordinator = connectedServiceQuotasCoordinator;
-            if (serviceId.success && quotaCoordinator) {
-              try {
-                const committedRecovery = resolveCommittedGenerationFromRuntimeAuthRecovery({
-                  serviceId: serviceId.data,
-                  groupId: input.classification.groupId,
-                  recovery: result,
-                });
-                await quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout({
-                  sourceSessionId: input.sessionId,
-                  serviceId: serviceId.data,
-                  groupId: input.classification.groupId,
-                  exhaustedProfileId: input.classification.profileId,
-                  resetAtMs: input.classification.resetsAtMs,
-                  sourceGroupGeneration: input.classification.groupGeneration ?? null,
-                  sourceProviderAccountId: input.classification.sourceProviderAccountId ?? null,
-                  sourceAccountLabel: input.classification.sourceAccountLabel ?? null,
-                  committedGeneration: committedRecovery?.committedGeneration ?? null,
-                  sourceRequiresConvergence:
-                    (committedRecovery?.sourceRequiresConvergence ?? false) && !supersedingSourceConverged,
-                });
-              } catch (error) {
-                logger.debug('[DAEMON RUN] Failed to fan out connected-service runtime usage-limit exhaustion (non-fatal)', error);
-              }
-            }
+          try {
+            await fanoutRuntimeAuthUsageLimitRecovery({
+              sessionId: input.sessionId, classification: input.classification,
+              recovery: result, quotaCoordinator: connectedServiceQuotasCoordinator, supersedingSourceConverged,
+            });
+          } catch (error) {
+            logger.warn('[DAEMON RUN] Failed to fan out connected-service runtime usage-limit exhaustion (non-fatal)', error);
           }
           if (input.classification) {
             logger.debug('[DAEMON RUN] Connected-service reactive runtime-auth switch attempt', buildConnectedServiceRuntimeAuthSwitchAttemptLogContext({
@@ -6539,25 +6651,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           3,
           { min: 2, max: 100 },
         );
-        const runtimeAuthRecoveryLocalServerFailureTimes: number[] = [];
-        const pruneRuntimeAuthRecoveryLocalServerFailures = (nowMs: number): void => {
-          while (
-            runtimeAuthRecoveryLocalServerFailureTimes.length > 0
-            && runtimeAuthRecoveryLocalServerFailureTimes[0]! <= nowMs - runtimeAuthRecoveryStormWindowMs
-          ) {
-            runtimeAuthRecoveryLocalServerFailureTimes.shift();
-          }
-        };
+        const runtimeAuthRecoveryStorm = createLocalServerStormTracker({
+          nowMs: () => Date.now(), windowMs: runtimeAuthRecoveryStormWindowMs, serverUrl: configuration.serverUrl,
+        });
+        localServerStormCleanup = runtimeAuthRecoveryStorm.dispose;
         const runtimeAuthRecoveryJitterMs = (): number => Math.trunc(Math.random() * Math.min(1_000, runtimeAuthRecoveryBaseBackoffMs));
         const recordRuntimeAuthRecoveryDiagnostic = (event: RuntimeAuthRecoveryDiagnostic): void => {
-          const nowMs = Date.now();
-          pruneRuntimeAuthRecoveryLocalServerFailures(nowMs);
-          if (shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure(event.classification)) {
-            runtimeAuthRecoveryLocalServerFailureTimes.push(nowMs);
-          }
-          if (event.event === 'runtime_auth_recovery_success') {
-            runtimeAuthRecoveryLocalServerFailureTimes.length = 0;
-          }
+          runtimeAuthRecoveryStorm.recordRecoveryDiagnostic(event);
           const logPayload = {
             event: event.event,
             sessionId: event.sessionId,
@@ -6577,7 +6677,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 await commitRuntimeAuthRecoveryDiagnosticForDaemon({ credentials, delivery });
               },
               onError: (error) => {
-                logger.debug('[DAEMON RUN] Failed to commit durable runtime-auth recovery session event; retrying (non-fatal)', {
+                logger.warnFile('[DAEMON RUN] Failed to commit durable runtime-auth recovery session event; retrying (non-fatal)', {
                   sessionId: event.sessionId,
                   serviceId: event.serviceId,
                   error: serializeAxiosErrorForLog(error),
@@ -6603,11 +6703,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             5,
             { min: 1, max: 25 },
           ),
-          continueAfterUsageLimitReset: async (intent) => {
+          continueAfterUsageLimitReset: async (intent, options) => {
             const rawSession = await fetchSessionByIdCompat({ token: credentials.token, sessionId: intent.sessionId });
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             const storedMetadata = tryDecryptSessionMetadata({ credentials, rawSession });
-            const project = buildRuntimeAuthUsageLimitRecoveryMetadataUpdater({ intent });
+            const project = buildRuntimeAuthUsageLimitRecoveryMetadataUpdater({ intent, issue: rawSession.lastRuntimeIssue });
             if (!storedMetadata || !project) return { status: 'recovery_superseded', reason: 'usage_limit_recovery_source_unavailable' };
             const metadata = project(storedMetadata);
             const recovery = SessionUsageLimitRecoveryV1Schema.safeParse(metadata.sessionUsageLimitRecoveryV1);
@@ -6649,10 +6749,33 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             const spawnOptions = buildInactiveUsageLimitResumeSpawnOptions({
               sessionId: intent.sessionId, fallbackMachineId: machineId, rawSession, metadata,
             });
+            if (options?.probeBeforeReset) {
+              const agentId = resolveAgentIdFromSessionMetadata(metadata);
+              const affinity = agentId === 'codex' ? readSessionMetadataRuntimeDescriptor(metadata, agentId) : null;
+              // A background profile check must not fall back to the machine's native home.
+              if (!agentId || !affinity || affinity.home !== 'connectedService' || !affinity.homePath
+                || affinity.connectedServiceId !== intent.serviceId || affinity.connectedServiceProfileId !== intent.profileId
+                || affinity.connectedServiceGroupId !== null) {
+                return { status: 'not_ready' };
+              }
+              if (!await isCurrent()) return { status: 'recovery_superseded' };
+              const adapter = await getSessionUsageLimitRecoveryControlAdapter(agentId);
+              const probe = await adapter?.checkNow?.({
+                credentials, token: credentials.token, sessionId: intent.sessionId, rawSession, metadata,
+                currentMachineId: machineId, sessionMachineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
+                cwd: typeof metadata.path === 'string' ? metadata.path : null,
+                ctx: resolveSessionEncryptionContextFromCredentials(credentials, rawSession),
+                mode: resolveSessionStoredContentEncryptionMode(rawSession),
+                resumePromptMode: recovery.data.resumePromptMode,
+              });
+              if (!probe || typeof probe !== 'object' || !('ok' in probe) || probe.ok !== true
+                || !('status' in probe) || probe.status !== 'ready') return { status: 'not_ready' };
+            }
             const result = await continueSessionAfterUsageLimitReset({
               credentials, sessionId: intent.sessionId, rawSession, metadata, recovery: recovery.data,
               customResumePrompt: readContinuationCustomResumePrompt(getActiveAccountSettingsSnapshot()?.settings ?? null),
               nowMs: Date.now(), isCurrent,
+              ...(options?.probeBeforeReset ? { readiness: 'provider_ready' as const } : {}),
               ensureRuntime: async () => Boolean(spawnOptions && (await spawnSession(spawnOptions)).type === 'success'),
             });
             if (result.status === 'continued') return { ok: true, status: 'continuation_enqueued' };
@@ -6663,45 +6786,75 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             return { status: 'recovery_superseded', reason: `usage_limit_continuation_${result.status}` };
           },
           recover: handleConnectedServiceRuntimeAuthRecovery,
-          gate: ({ intent }) => {
-            const nowMs = Date.now();
-            // Daemon-lifecycle gate: while shutting down, defer the recovery WITHOUT counting an
-            // attempt (the gate runs before the attempt increment) and WITHOUT running the handler.
-            // Keep the live-daemon intent waiting at its current retry time; `dispose()` below stops
-            // timers during teardown. A replacement daemon reconstructs the durable state passively.
-            if (shutdownInitiated) {
-              return {
-                status: 'delayed' as const,
-                retryAtMs: intent.nextRetryAtMs ?? nowMs,
-                reason: 'daemon_lifecycle_unavailable',
-              };
-            }
-            pruneRuntimeAuthRecoveryLocalServerFailures(nowMs);
-            if (!shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure(intent.lastErrorClassification)) {
-              return { status: 'open' as const };
-            }
-            const stormCount = runtimeAuthRecoveryLocalServerFailureTimes.length;
-            if (stormCount < runtimeAuthRecoveryStormThreshold) return { status: 'open' as const };
-            const stormBackoffMs = Math.min(
-              runtimeAuthRecoveryMaxBackoffMs,
-              runtimeAuthRecoveryBaseBackoffMs * (2 ** Math.min(6, stormCount - runtimeAuthRecoveryStormThreshold + 1)),
-            );
-            return {
-              status: 'delayed' as const,
-              retryAtMs: nowMs + stormBackoffMs + runtimeAuthRecoveryJitterMs(),
-              reason: 'local_server_storm',
-            };
-          },
+          gate: createRuntimeAuthRecoveryLocalServerGate({
+            nowMs: () => Date.now(), isShuttingDown: () => shutdownInitiated,
+            storm: runtimeAuthRecoveryStorm, threshold: runtimeAuthRecoveryStormThreshold,
+            baseBackoffMs: runtimeAuthRecoveryBaseBackoffMs, maxBackoffMs: runtimeAuthRecoveryMaxBackoffMs,
+            jitterMs: runtimeAuthRecoveryJitterMs,
+          }),
           recordDiagnostic: recordRuntimeAuthRecoveryDiagnostic,
         });
         runtimeAuthRecoveryScheduler = runtimeAuthRecoveryComposition.scheduler;
+        const logEarlyQuotaRecoveryError = (error: unknown) => {
+          logger.warn('[DAEMON RUN] Early quota recovery could not progress', serializeAxiosErrorForLog(error));
+        };
+        onQuotaRecoveryObservation = (previous, snapshot) => {
+          const isAvailable = () => !shutdownInitiated && daemonServerWorkOnline && !connectedServiceQuotaProducersQuiesced;
+          if (!isAvailable()) return;
+          const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+          if (!matchesAllowance) return;
+          void (async () => {
+            if (!await resolveUsageLimitRecoveryFeatureEnabled() || !isAvailable()) return;
+            const provider = resolveAgentIdFromFlavor(snapshot.providerId);
+            await Promise.all([
+              inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matches: (intent, sessionId) => {
+                  if (!provider || !inactiveUsageLimitRecoveryCheckOwner.hasRunner(sessionId)
+                    || intent.runtimeAuthRecoveryAttemptId
+                    || resolveAgentIdFromFlavor(readUsageLimitIssueFingerprintAgentId(intent.issueFingerprint)) !== provider) return false;
+                  const auth = intent.selectedAuth;
+                  if (auth.kind === 'group') return false;
+                  const linked = auth.kind === 'profile' ? providerAccountUsageStore.resolveBySource({
+                    serviceId: auth.serviceId, profileId: auth.profileId, bindingKind: 'profile',
+                  }) : null;
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+              }),
+              runtimeAuthRecoveryScheduler?.wakeMatchingQuotaRecoveries({
+                providerAccountId: snapshot.accountSubject.kind === 'providerSubject'
+                  ? snapshot.recordKey.accountSubjectId : null,
+                providerOrganizationId: snapshot.recordKey.quotaScope === 'organization'
+                  ? snapshot.recordKey.quotaScopeId ?? null : null,
+                fetchedAtMs: snapshot.fetchedAtMs,
+                matchesSource: ({ serviceId, profileId, groupId, groupGeneration }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !groupId || groupGeneration == null) return false;
+                  return providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'group_member', groupId, groupGeneration,
+                  })?.recordId === snapshot.recordId;
+                },
+                matchesProfile: ({ serviceId, profileId }) => {
+                  const service = ConnectedServiceIdSchema.safeParse(serviceId);
+                  if (!service.success || !profileId || !provider
+                    || !AGENTS_CORE[provider].connectedServices?.supportedServiceIds.some(id => id === service.data)) return false;
+                  const linked = providerAccountUsageStore.resolveBySource({
+                    serviceId: service.data, profileId, bindingKind: 'profile',
+                  });
+                  return !linked || linked.recordId === snapshot.recordId;
+                },
+                matchesAllowance,
+              }),
+            ]);
+          })().catch(logEarlyQuotaRecoveryError);
+        };
         runtimeAuthRecoveryScheduler.schedulePendingVisibleEventDrain({
           delayMs: 0,
           deliver: async (delivery) => {
             await commitRuntimeAuthRecoveryDiagnosticForDaemon({ credentials, delivery });
           },
           onError: (error) => {
-            logger.debug('[DAEMON RUN] Failed to drain durable runtime-auth recovery session events; retrying (non-fatal)', {
+            logger.warnFile('[DAEMON RUN] Failed to drain durable runtime-auth recovery session events; retrying (non-fatal)', {
               error: serializeAxiosErrorForLog(error),
             });
           },
@@ -6814,6 +6967,55 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         });
       }
     };
+
+    const resolveRuntimeAuthReportResumePromptMode: NonNullable<
+      Parameters<typeof createRuntimeAuthFailureReportIntake>[0]['resolveConnectedServiceRuntimeAuthResumePromptMode']
+    > = async ({ classification, explicit }) => await resolveContinuationResumePromptMode({
+      credentials,
+      serviceId: ConnectedServiceIdSchema.parse(classification.serviceId),
+      groupId: classification.groupId,
+      explicit,
+    });
+    const sessionRuntimeAuthFailureReportIntake = createRuntimeAuthFailureReportIntake({
+      handleConnectedServiceRuntimeAuthFailure: handleConnectedServiceRuntimeAuthRecovery,
+      authorizeConnectedServiceRuntimeAuthFailure: authorizeRuntimeAuthFailureForSession,
+      resolveConnectedServiceRuntimeAuthResumePromptMode: resolveRuntimeAuthReportResumePromptMode,
+      runtimeAuthRecoveryScheduler: runtimeAuthRecoveryScheduler ?? undefined,
+      isShuttingDown: () => shutdownInitiated || connectedServiceQuotaProducersQuiesced,
+    });
+    const runtimeAuthFailureReportIntake = createExecutionRunRuntimeAuthFailureReportIntake({
+      runtimeRegistry: connectedServiceRuntimeRegistry,
+      sessionIntake: sessionRuntimeAuthFailureReportIntake,
+      resolveResumePromptMode: resolveRuntimeAuthReportResumePromptMode,
+      isShuttingDown: () => shutdownInitiated || connectedServiceQuotaProducersQuiesced,
+      switchCoordinator: createDaemonConnectedServiceAuthGroupSwitchCoordinator({
+        resolveProjectedCredentialHealth,
+        resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+          ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+        }),
+        api,
+        runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
+        accountUsageStore: providerAccountUsageStore,
+        leases: connectedServiceAuthGroupSwitchLeases,
+        quotaFreshnessMs: resolvePositiveIntEnv(
+          process.env.HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_QUOTA_FRESHNESS_MS,
+          5 * 60_000,
+          { min: 1_000, max: 60 * 60_000 },
+        ),
+        nowMs: () => Date.now(),
+        resolveCredentialRevision: (serviceId, profileId) => profileId
+          ? latestConnectedServiceProjectionSnapshot?.resolveCredentialRevision(serviceId, profileId) ?? null
+          : null,
+        resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
+        prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
+        consumeAvailableRecoveryCreditForProfile: async (input) => connectedServiceQuotasCoordinator
+          ? await connectedServiceQuotasCoordinator.consumeAvailableRecoveryCreditForProfile(input)
+          : { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable', error: 'Quota coordinator unavailable' },
+        probeQuotaSnapshotsForGroup: async (input) => await connectedServiceQuotasCoordinator?.probeGroupQuotaSnapshots(input),
+        // A run consumes only the pool decision; its controller owns rematerialization/continuation.
+        restartSession: async () => {},
+      }),
+    });
 
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
@@ -6949,6 +7151,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           core: connectedServiceSessionAuthSwitchCore,
           getChildren: getCurrentChildren,
           emitFromProfileIdByServiceId: manualSwitchPreviousGroupMembers,
+          settleRacingSessionSpawns,
           resolveInactiveSession: async ({ sessionId }) => {
             const inactiveAgentId = resolveCatalogAgentId(
               (CATALOG_AGENT_IDS as readonly string[]).includes(input.agentId)
@@ -6989,6 +7192,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             cwd: inactiveCwd,
             candidatePersistedSessionFile: inactiveCandidatePersistedSessionFile,
             persistedSessionMetadata: inactivePersistedSessionMetadata,
+            failedFirstLaunch,
           }) => {
             const persistedSessionMetadata = tracked
               ? await resolvePersistedConnectedServiceSwitchSessionMetadata({
@@ -7012,6 +7216,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               runtimeAuthSelection,
             });
             return await resolveSessionConnectedServiceSwitchContinuity({
+              failedFirstLaunch,
               sessionId,
               agentId,
               serviceId,
@@ -7173,15 +7378,67 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       },
       handleConnectedServiceRuntimeAuthFailure: handleConnectedServiceRuntimeAuthRecovery,
       authorizeConnectedServiceRuntimeAuthFailure: authorizeRuntimeAuthFailureForSession,
-      resolveConnectedServiceRuntimeAuthResumePromptMode: async ({ classification, explicit }) =>
-        await resolveContinuationResumePromptMode({
-          credentials,
-          serviceId: ConnectedServiceIdSchema.parse(classification.serviceId),
-          groupId: classification.groupId,
-          explicit,
-        }),
+      resolveConnectedServiceRuntimeAuthResumePromptMode: resolveRuntimeAuthReportResumePromptMode,
+      runtimeAuthFailureReportIntake,
       runtimeAuthRecoveryScheduler: runtimeAuthRecoveryScheduler ?? undefined,
       handleConnectedServiceTurnLifecycle: async (input) => {
+        if (input.event === 'provider_identity_observed') {
+          const tracked = getCurrentChildren().find((child) => child.happySessionId === input.sessionId) ?? null;
+          const observation = input.providerIdentity;
+          const agentId = tracked ? resolveTrackedSessionCatalogAgentId(tracked) : null;
+          const sourceSessionId = tracked && agentId
+            ? resolveTrackedConnectedServiceVendorResumeId({ agentId, tracked })
+            : null;
+          const getCurrentProviderSessionId = () => {
+            const current = getCurrentChildren().find((child) => child.happySessionId === input.sessionId);
+            const currentAgentId = current ? resolveTrackedSessionCatalogAgentId(current) : null;
+            return current && currentAgentId
+              ? resolveTrackedConnectedServiceVendorResumeId({ agentId: currentAgentId, tracked: current })
+              : null;
+          };
+          if (tracked && observation && sourceSessionId === observation.sourceSessionId) {
+            await handleProviderObservedSessionAccount({
+              runtimeRegistry: connectedServiceRuntimeRegistry,
+              sessionId: input.sessionId,
+              ...observation,
+              getCurrentProviderSessionId,
+              getGroup: async () => await api.getConnectedServiceAuthGroup({
+                serviceId: observation.serviceId, groupId: observation.groupId,
+              }),
+              resolveProviderAccountIdentity: async (profileId) => {
+                const resolved = await resolveConnectedServiceCredentialsWithRevisions({
+                  credentials, api,
+                  bindings: [{ serviceId: observation.serviceId, profileId }],
+                }).then((byServiceId) => byServiceId.get(observation.serviceId) ?? null);
+                return resolved ? readCredentialAccountIdentity(resolved.record) : null;
+              },
+              publishAccount: async (target) => {
+                const binding = target.activeBindings.find((candidate) => (
+                  candidate.serviceId === observation.serviceId && candidate.groupId === observation.groupId
+                ));
+                if (binding) await persistSessionConnectedServiceBindings({
+                  credentials, sessionId: input.sessionId,
+                  providerObservedAccount: { serviceId: binding.serviceId, groupId: observation.groupId, profileId: binding.profileId },
+                  isCurrent: () => connectedServiceRuntimeRegistry.getBySessionId(input.sessionId) === target
+                    && getCurrentProviderSessionId() === observation.sourceSessionId,
+                });
+              },
+              reconcileGeneration: async (target) => {
+                await enqueueConnectedServiceRuntimeTargetRegistrationReconciliation({
+                  key: { kind: 'session', pid: target.pid }, target,
+                }, true);
+              },
+            });
+          } else {
+            logger.warn('[ConnectedServices] Provider account observation session does not match current runner', {
+              sessionId: input.sessionId, errorCode: 'provider_session_account_observation_source_mismatch',
+            });
+          }
+          return connectedServiceTurnLifecycleContinue({
+            status: tracked ? 'ignored_missing_exact_turn' : 'ignored_session_not_found',
+            activeTurnId: tracked?.activeTurnId ?? null,
+          });
+        }
         const lifecycleObservedAtMs = Date.now();
         // A starting turn must be visible to restart gates before the awaited marker write; turn
         // ends are recorded once the marker is settled, before any slower recovery cleanup, so a
@@ -7351,14 +7608,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         snapshot: input.snapshot,
       }),
       handleConnectedServiceQuotaRecoveryCreditConsume: async (input) => {
-        if (!connectedServiceQuotasCoordinator) {
+        if (!connectedServiceQuotaRuntime) {
           return {
             ok: false as const,
             errorCode: 'connected_service_quota_recovery_credit_unavailable',
             error: 'connected_service_quota_recovery_credit_unavailable',
           };
         }
-        return await connectedServiceQuotasCoordinator.consumeRecoveryCreditForProfile(input);
+        return await connectedServiceQuotaRuntime.consumeRecoveryCreditForProfile(input);
       },
       handleCodexChatGptAuthTokensRefresh: async (input) => {
         if (!connectedServiceRefreshCoordinator) {
@@ -7441,14 +7698,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     // - callers can reach `/ping` even if machine registration is slow/unavailable.
     //
     // Note: the presence of daemon.state.json does NOT imply that machine sync is ready.
-    const daemonStateCliVersion = resolveDaemonSelfRestartExpectedCliVersion({
-      currentCliVersion: packageJson.version,
-    });
     const fileState: DaemonLocallyPersistedState = {
       pid: process.pid,
       httpPort: controlPort,
       startedAt: Date.now(),
-      startedWithCliVersion: daemonStateCliVersion,
+      startedWithCliVersion: packageJson.version,
       startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
       runtimeId,
       ...(selfRestartCorrelationId ? { selfRestartCorrelationId } : {}),
@@ -7478,13 +7732,26 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       logger.debug('[DAEMON RUN] Daemon state written');
     };
     writeDaemonStateOnce();
+    // Restore deadlines only after publication. hydrate() arms the shared scheduler's
+    // timers; it never runs recovery synchronously or replays disk restart markers.
+    runtimeAuthRecoveryScheduler?.hydrate();
+    inactiveUsageLimitRecoveryScheduler.hydrate();
+    void drainRuntimeAuthFailureReportOutboxToDaemon({
+      notify: runtimeAuthFailureReportIntake,
+    }).then((result) => {
+      logger.infoFile('[DAEMON RUN] Drained runtime-auth failure report outbox at startup', result);
+    }).catch((error) => {
+      logger.warn('[DAEMON RUN] Runtime-auth failure report outbox startup drain failed; reports remain pending', {
+        error: serializeAxiosErrorForLog(error),
+      });
+    });
 	        // Prepare initial daemon state
 	        const initialDaemonState: DaemonState = {
           status: 'offline',
           pid: process.pid,
           httpPort: controlPort,
           startedAt: Date.now(),
-          startedWithCliVersion: daemonStateCliVersion,
+          startedWithCliVersion: packageJson.version,
           daemonPendingSessionActivationSupported: true,
         };
 
@@ -7560,7 +7827,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
       const applyRefreshedConnectedServiceAuth = buildConnectedServiceApplyAuthGeneration({
         commitAccountSwitchEvents: false,
-        deferCorrelatedContinuationSettlement: true,
         executionAuthority: 'passive_projection',
       });
       const onAuthUpdated: NonNullable<
@@ -7571,49 +7837,22 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           return { appliedRuntimeIdentityKeys: new Set<string>() };
         }
 
-        const appliedSessionIds = new Set<string>();
-        const appliedRuntimeIdentityKeys = new Set<string>();
-        for (const target of event.affectedTargets) {
-          const sessionId = String(target.sessionId ?? '').trim();
-          if (!sessionId || appliedSessionIds.has(sessionId)) continue;
-          const selection = target.selectionsByServiceId.get(event.binding.serviceId);
-          if (!selection) continue;
-          const activeProfileId = selection.kind === 'profile'
-            ? selection.profileId
-            : selection.activeProfileId;
-          if (activeProfileId !== event.binding.profileId) continue;
+        const { appliedRuntimeIdentityKeys, restartTargets } = await applyRefreshedConnectedServiceAuthToTargets({
+          event,
+          applyAuth: applyRefreshedConnectedServiceAuth,
+        });
 
-          const result = await applyRefreshedConnectedServiceAuth({
-            sessionId,
-            serviceId: event.binding.serviceId,
-            groupId: selection.kind === 'group' ? selection.groupId : null,
-            activeProfileId,
-            generation: selection.kind === 'group' ? selection.generation : null,
-            credentialRevision: event.credentialRevision,
-            reason: event.trigger,
-            switchReason: 'automatic_runtime_failure',
-            fromProfileId: activeProfileId,
-          });
-          if (!result.ok) {
-            if (result.errorCode === 'restart_disallowed_by_execution_policy') continue;
-            throw new Error(`connected_service_refreshed_auth_application_failed:${result.errorCode ?? 'unknown'}`);
-          }
-          if (result.action !== 'hot_applied') continue;
-          appliedSessionIds.add(sessionId);
-          for (const affectedTarget of event.affectedTargets) {
-            if (
-              affectedTarget.sessionId === sessionId
-              && affectedTarget.pid === target.pid
-            ) {
-              appliedRuntimeIdentityKeys.add(affectedTarget.runtimeIdentityKey);
-            }
-          }
-        }
-
-        await restartAfterAuthUpdated(event);
+        await restartAfterAuthUpdated({
+          ...event,
+          affectedTargets: restartTargets.map(({ target }) => target),
+          adapterRestartRequiredPids: new Set(restartTargets
+            .filter(({ reason }) => reason === 'adapter_restart_required')
+            .map(({ target }) => target.pid)),
+        });
         return { appliedRuntimeIdentityKeys };
       };
       const refreshStartup = startConnectedServiceRefreshStartup({
+        resolveProjectedCredentialHealth,
         env: process.env,
         api,
         credentials,
@@ -7689,6 +7928,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         switchReason: ConnectedServiceSessionAuthSwitchReason;
         executionAuthority: ConnectedServiceExecutionAuthorityV1;
       }>) => createQuotaDrivenConnectedServiceAuthGroupSwitchCoordinator({
+        resolveProjectedCredentialHealth,
+        resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+          ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+        }),
         api,
         prepareCandidateForSwitch: prepareAuthGroupCandidateForSwitch,
         runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
@@ -7696,18 +7939,16 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         leases: connectedServiceAuthGroupSwitchLeases,
         quotaFreshnessMs: quotaGroupFreshnessMs,
         nowMs: () => Date.now(),
-        quotaCoordinator: connectedServiceQuotasCoordinator,
+        get quotaCoordinator() { return connectedServiceQuotasCoordinator; },
         switchReasonForApplyGeneration: input.switchReason,
         resolveCurrentCredentialRevision: resolveCurrentConnectedServiceCredentialRevision,
         applyConnectedServiceAuthGeneration: buildConnectedServiceApplyAuthGeneration({
           commitAccountSwitchEvents: false,
-          deferCorrelatedContinuationSettlement: true,
           executionAuthority: input.executionAuthority,
         }),
         preflightConnectedServiceAuthGeneration: buildConnectedServiceApplyAuthGeneration({
           commitAccountSwitchEvents: false,
           dryRun: true,
-          deferCorrelatedContinuationSettlement: true,
           executionAuthority: input.executionAuthority,
         }),
         restartSession: async (restartInput) => {
@@ -7790,14 +8031,23 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             const quotaFetchers = connectedServicesQuotasEnabled ? accountFetchers.quotaFetchers : [];
             const subscriptionFetchers = connectedServicesSubscriptionEnabled ? accountFetchers.subscriptionFetchers : [];
 
-            const quotaActivation = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+            void activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
               enabled: true,
+              serverWorkScheduler: daemonServerWorkScheduler,
+              retry: {
+                signal: connectedServiceQuotaActivationAbort.signal,
+                baseDelayMs: failureBackoffMinMs,
+                maxDelayMs: failureBackoffMaxMs,
+                jitterMs: failureBackoffMinMs * failureBackoffJitterPct,
+              },
               quotaFetchers: [...quotaFetchers, ...subscriptionFetchers],
               awaitReadiness: async () => {
-                const settingsReady = await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
-                if (!settingsReady) {
-                  throw new Error('Connected-service account settings are unavailable during quota startup');
-                }
+                await refreshAccountSettingsForMinimumVersion({
+                  credentials,
+                  // Require an authoritative snapshot; the best-effort null minimum can swallow HTTP failures.
+                  minSettingsVersion: 0,
+                  mode: 'blocking',
+                });
               },
               hydrate: async ({ serviceIds }) => (
                 await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
@@ -7817,6 +8067,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 })
               ).hydration,
               createCoordinator: () => new ConnectedServiceQuotasCoordinator({
+              resolveRequiredModelIdsForGroup: (input) => resolveConnectedServiceAuthGroupRequiredModelIds({
+                ...input, targets: connectedServiceRuntimeRegistry.listTargets(), sessions: getCurrentChildren(),
+              }),
               api,
               credentials,
               runtimeRegistry: connectedServiceRuntimeRegistry,
@@ -7974,9 +8227,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 	                  return { status: 'deferred' as const, reason: 'shutdown' };
 	                }
 	                if (!daemonServerWorkOnline) return { status: 'deferred' as const, reason: 'offline' };
-	                const nowMs = Date.now();
-                pruneRuntimeAuthRecoveryLocalServerFailures(nowMs);
-                const stormCount = runtimeAuthRecoveryLocalServerFailureTimes.length;
+                const stormCount = runtimeAuthRecoveryStorm.failureCount();
                 if (stormCount < runtimeAuthRecoveryStormThreshold) return { status: 'open' as const };
                 return {
                   status: 'deferred' as const,
@@ -7988,6 +8239,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 };
               },
               recordDiagnostic: (event) => {
+                if (event.phase === 'probe_group' && (event.successfulTargetCount ?? 0) > 0) {
+                  runtimeAuthRecoveryStorm.recordSuccess();
+                }
                 logger.infoFile('[DAEMON RUN] Connected-service quota diagnostic', event);
               },
               // RD-QUO-13: produce the (previously consumer-only) quota blocked/recovered
@@ -8031,26 +8285,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     executionAuthority: 'runtime_recovery',
                   });
                   const runProactiveSwitch = async () => {
-                    // O3: switch-attempt trace at the proactive-quota decision point (the
-                    // cmpn4hhdi seam). Captures trigger, ids, generation, hot-apply-vs-restart
-                    // (mode), and the structured result status; deferral state + reachability
-                    // result are emitted by the deferral-queue and restart-diagnostic events
-                    // respectively when a restart-resume is chosen.
-                    const result = await switchCoordinator.switchBeforeTurn(input);
-                    logger.infoFile('[DAEMON RUN] Connected-service proactive quota switch attempt', {
-                      trigger: 'automatic_group_switch',
-                      decision: 'proactive_quota_switch_before_turn',
-                      sessionId,
-                      serviceId: input.serviceId,
-                      groupId: input.groupId,
-                      reason: input.reason,
-                      resultStatus: result.status,
-                      generation: 'generation' in result ? result.generation : null,
-                      mode: 'mode' in result ? result.mode ?? null : null,
-                      errorCode: 'errorCode' in result ? result.errorCode : null,
-                      routedThroughFsm: true,
-                    });
-                    return result;
+                    return await switchCoordinator.switchBeforeTurn(input);
                   };
                   const proactiveSwitchResult = input.deferUntilTurnBoundary === true
                     ? await requestConnectedServiceSwitchBeforeTurnWithDeferral({
@@ -8118,6 +8353,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               now: () => Date.now(),
               randomBytes: (length) => randomBytes(length),
               }),
+              onCoordinatorReady: (coordinator) => { connectedServiceQuotaRuntime = coordinator; },
               startLoop: (coordinator) => {
                 registerCurrentConnectedServiceTrackedSessionTargets();
                 const loopHandle = startConnectedServiceQuotasLoop({
@@ -8139,11 +8375,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   error: serializeAxiosErrorForLog(error),
                 });
               },
-            });
-            if (quotaActivation.status === 'active') {
+            }).then((quotaActivation) => {
+              if (quotaActivation.status !== 'active') return;
               connectedServiceQuotasCoordinator = quotaActivation.coordinator;
               connectedServiceQuotasLoopHandle = quotaActivation.loopHandle;
-            }
+              if (!daemonServerWorkOnline) connectedServiceQuotasLoopHandle.pause();
+            }).catch((error) => {
+              logger.warn('[DAEMON RUN] Connected-service quota activation failed', { error: serializeAxiosErrorForLog(error) });
+            });
           }
 
       const continueAfterExactConnectedServiceGenerationApplication = async (input: Readonly<{
@@ -8242,10 +8481,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         }),
         applySharedGenerationApplication: async (input) => {
           const target = input.committedGeneration.decisionCommittedTarget;
-          const credentialRevision = target.credentialRevision;
-          if (credentialRevision === null) {
-            return { reconciliationDisposition: 'failed', errorCode: 'credential_revision_missing' };
-          }
           const descriptor = await resolveConnectedServiceCredentialLifecycleDescriptor(
             input.applicationOwnerId as CatalogAgentId,
           );
@@ -8256,10 +8491,16 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             credentials,
             api,
             bindings: [{ serviceId: target.serviceId, profileId: target.profileId }],
-          }).then((byServiceId) => byServiceId.get(target.serviceId) ?? null).catch(() => null);
-          if (!resolved || resolved.credentialRevision !== credentialRevision) {
-            return { reconciliationDisposition: 'failed', errorCode: 'credential_revision_superseded' };
+          }).then((byServiceId) => byServiceId.get(target.serviceId) ?? null).catch(() => {
+            logger.warn('[DAEMON RUN] Shared account application credential read failed', {
+              serviceId: target.serviceId, profileId: target.profileId, errorCode: 'credential_revision_read_failed',
+            });
+            return null;
+          });
+          if (!resolved || resolved.credentialRevision === null) {
+            return { reconciliationDisposition: 'failed', errorCode: 'credential_revision_missing' };
           }
+          const credentialRevision = resolved.credentialRevision;
           const proof = await descriptor.applySharedGenerationApplication({
             activeServerDir: configuration.activeServerDir,
             serviceId: target.serviceId,
@@ -8275,7 +8516,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               generation: target.generation,
               credentialRevision,
             }),
-          }).catch(() => ({ status: 'unavailable' as const }));
+          }).catch(() => {
+            logger.warn('[DAEMON RUN] Shared account application failed', {
+              serviceId: target.serviceId, profileId: target.profileId, errorCode: 'shared_generation_application_unavailable',
+            });
+            return { status: 'unavailable' as const };
+          });
           if (proof.status === 'superseded_after_apply') {
             return mapCommittedGenerationApplyResult({
               committedGeneration: input.committedGeneration,
@@ -8295,6 +8541,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             errorCode: null,
             providerAdoptedTarget: {
               ...target,
+              credentialRevision,
               proof: {
                 ...proof,
                 status: 'verified',
@@ -8341,6 +8588,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           if (!settledRuntimeTarget) {
             throw new Error('connected-service exact recipient runtime binding unavailable');
           }
+          await persistSessionConnectedServiceBindings({
+            credentials, sessionId,
+            providerObservedAccount: {
+              serviceId: providerAdoptedTarget.serviceId,
+              groupId: providerAdoptedTarget.groupId,
+              profileId: providerAdoptedTarget.profileId,
+            },
+            isCurrent: () => connectedServiceRuntimeRegistry.getBySessionId(sessionId) === settledRuntimeTarget,
+          });
         },
         continueAfterExactRecipientApplication: async ({ sessionId, providerAdoptedTarget }) => {
           await continueAfterExactConnectedServiceGenerationApplication({
@@ -8366,6 +8622,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             && binding.groupId === desired.groupId
           ));
           if (!currentBinding) return null;
+          const credentialRevision = await resolveCurrentConnectedServiceCredentialRevision(
+            desired.serviceId, desired.profileId,
+          );
+          // Without a current revision, reusing old surface proof cannot establish token
+          // freshness. The apply owner re-reads and materializes the selected account instead.
+          if (credentialRevision === null) return null;
           const registration: ConnectedServiceRuntimeTargetRegistration = {
             key: { kind: 'session', pid: runtimeTarget.pid },
             target: runtimeTarget,
@@ -8374,7 +8636,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             ...currentBinding,
             profileId: desired.profileId,
             generation: desired.generation,
-            credentialRevision: desired.credentialRevision,
+            credentialRevision,
             credentialFingerprint: null,
           };
           const proofs = await resolveRuntimeGenerationApplicationProofs({
@@ -8385,14 +8647,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               && connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration)
               && runtimeTarget.activeBindings.some((candidate) => candidate === currentBinding),
           });
-          return proofs.find((proof) => (
-            proof.serviceId === desired.serviceId
-            && proof.groupId === desired.groupId
-            && proof.profileId === desired.profileId
-            && proof.generation === desired.generation
-            && proof.credentialRevision === desired.credentialRevision
-            && proof.proof.credentialRevision === desired.credentialRevision
-          )) ?? null;
+          return proofs.find((proof) => hasConnectedServiceAccountApplicationProof({
+            target: desired, adopted: proof,
+          })) ?? null;
         },
         resolveGenerationApplicationScope: async (input) => {
           const tracked = getCurrentChildren().find((child) => child.happySessionId === input.sessionId) ?? null;
@@ -8435,6 +8692,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
       // Do machine bootstrap in the background so shutdown requests are not blocked by /v1/machines latency.
       void (async () => {
+        const keptDueAtMs = await readLocalHistoryKeptDueAtMsThroughCatalog().catch(() => {
+          logger.warn('[DAEMON RUN] Could not read the kept-session notice during machine registration');
+          return undefined;
+        });
         let attempts = 0;
         while (!shutdownInitiated) {
           try {
@@ -8442,7 +8703,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               api,
               machineId,
               metadata: metadataForRegistration,
-              daemonState: initialDaemonState,
+              daemonState: { ...initialDaemonState, ...(keptDueAtMs === undefined ? {} : { keptDueAtMs }) },
               timeoutMs: machineRegistrationTimeoutMs,
               caller: 'startDaemon',
             });
@@ -8475,7 +8736,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   startupSource,
                   serviceManaged: isDaemonStartupSourceServiceManaged(startupSource),
                   ...(serviceLabel ? { serviceLabel } : null),
-                });
+                }, keptDueAtMs);
             apiMachine = connectedApiMachine;
             apiMachineForSessions = connectedApiMachine;
             await reconcileSessionMachineAccessBindings();
@@ -8561,7 +8822,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       consumer: connectedServiceAuthGroupGenerationConsumer,
                       listCurrentGroups: async (serviceId) => projectionSnapshot.groups.filter((group) => group.serviceId === serviceId),
                       resolveCredentialRevision: projectionSnapshot.resolveCredentialRevision,
-                      listRuntimeTargets: () => projectionRegistrations.map((registration) => registration.target),
+                      listRuntimeTargets: () => listSessionGenerationRuntimeTargets(projectionRegistrations),
                       isCurrentRuntimeTarget: (target) => projectionRegistrations.some((registration) => (
                         registration.target === target
                         && connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration)
@@ -8594,20 +8855,25 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   // identical replay is a no-op, while rejection leaves both epoch and projection
                   // baseline eligible for retry.
                   for (const registration of projectionRegistrations) {
-                    if (connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration)) {
-                      lastReconciledProjectionEpochByRuntimeTarget.set(
-                        registration.target,
-                        connectedServiceProjectionEpoch,
-                      );
-                    }
+                    stampConnectedServiceRuntimeTargetReconciliationEpoch(
+                      registration,
+                      connectedServiceProjectionEpoch,
+                    );
                   }
                   connectedServiceProjectionReconciliationBaseline = projectionSnapshot;
                 });
                 connectedServiceGenerationReconciliationTail = reconciliation.catch(() => {});
                 return reconciliation;
               });
+              connectedApiMachine.onConnectedServicesProjectionChange(async () => {
+                await providerAccountSettings.refresh();
+              });
               connectedApiMachine.setRPCHandlers({
                 spawnSession,
+                connectedServiceAdmission: { api, credentialRefreshService: connectedServiceRefreshCoordinator,
+                  accountUsageStore: providerAccountUsageStore, runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
+                  quotaFreshnessMs: connectedServiceAuthQuotaFreshnessMs,
+                  createAuthGroupSwitchCoordinator: createLaunchAuthGroupSwitchCoordinator },
                 spawnSessionForHandoff: spawnSession,
                 resolveSpawnSessionByNonce: resolveDaemonSpawnSessionByNonce,
                 abandonSpawnSessionByNonce: async (spawnNonce) => await abandonSpawnedSessionUntilCompleted({
@@ -8847,13 +9113,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       resume: () => automationWorker!.resume(),
                     }]
                     : []),
-                  ...(connectedServiceQuotasLoopHandle
-                    ? [{
-                      name: 'connectedServiceQuotasLoop',
-                      pause: () => connectedServiceQuotasLoopHandle!.pause(),
-                      resume: () => connectedServiceQuotasLoopHandle!.resume(),
-                    }]
-                    : []),
+                  {
+                    name: 'connectedServiceQuotasLoop',
+                    pause: () => connectedServiceQuotasLoopHandle?.pause(),
+                    resume: () => connectedServiceQuotasLoopHandle?.resume(),
+                  },
                   ...(connectedServiceRefreshLoopHandle
                     ? [{
                       name: 'connectedServiceRefreshLoop',
@@ -8867,6 +9131,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               machineConnectionStateCleanup = connectedApiMachine.onConnectionStateChange((state) => {
                 daemonServerWorkOnline = state.phase === 'online';
                 if (daemonServerWorkOnline) {
+                  runtimeAuthRecoveryStorm.recordSuccess();
                   connectedServiceQuotasCoordinator?.notifyQuotaPersistenceConnectivityChanged();
                 }
                 void daemonConnectivityCoordinator!.applyState(state).catch((error) => {
@@ -8909,7 +9174,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   // FIX-1a (incident Jun-11 H-A): keep the account-settings snapshot fresh on
                   // (re)connect. Cheap no-op when a scope-matching snapshot is already active;
                   // populates it when the startup warm-up failed (e.g. started offline).
-                  void warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+                  // A reconnect supersedes any Settings refresh backoff from the outage.
+                  resetAccountSettingsRefreshBackoff();
+                  await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+                  await providerAccountSettings.refresh().catch((error) => {
+                    logger.warn('[DAEMON RUN] Failed to apply provider account settings on reconnect', error);
+                  });
 
                   if (automationWorker) {
                     await automationWorker.refreshAssignments().catch((error) => {
@@ -9028,7 +9298,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       fileState,
       currentCliVersion: configuration.currentCliVersion,
       requestShutdown,
-      isShuttingDown: () => shutdownInitiated,
+      isShuttingDown: () => shutdownInitiated || daemonLockHandle === null,
       requestSelfRestart: async (selfRestartParams) =>
         await requestDaemonSelfRestartWithLockHandoff({
           getCurrentDaemonLockHandle: () => daemonLockHandle,
@@ -9045,6 +9315,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             // Setup signal handlers
                 const cleanupAndShutdown = async (source: 'happier-app' | 'happier-cli' | 'os-signal' | 'exception', errorMessage?: string) => {
           shutdownInitiated = true;
+          connectedServiceQuotaActivationAbort.abort();
           eventLoopStallMonitor.stop();
           connectedServiceTurnDeferralQueue.cancelAll('daemon_shutdown');
           // Lane F: stop exposing turn-in-flight state once the queue is torn down so a tearing-down
@@ -9108,8 +9379,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         connectedServiceMaterializedHomeCleanupLoopHandle.stop();
         connectedServiceMaterializedHomeCleanupLoopHandle = null;
       }
-      connectedServiceQuotasCoordinator?.dispose();
+      connectedServiceQuotaRuntime?.dispose();
+      connectedServiceQuotaRuntime = null;
       connectedServiceQuotasCoordinator = null;
+      providerAccountSettings.stop();
+      localServerStormCleanup?.();
+      localServerStormCleanup = null;
       connectedServiceRuntimeRegistrationCleanup();
       providerAccountUsagePersistence.dispose();
 

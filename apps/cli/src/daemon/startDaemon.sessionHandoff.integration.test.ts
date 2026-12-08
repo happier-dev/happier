@@ -171,6 +171,7 @@ vi.mock('@/backends/catalog', async () => {
     getConnectedServiceStateSharingDescriptor: vi.fn(async () => null),
     getVendorResumeSupport: vi.fn(async () => () => true),
     notifyTerminalAttachmentRetiredThroughCatalog: vi.fn(async () => {}),
+    readLocalHistoryKeptDueAtMsThroughCatalog: vi.fn(async () => null),
     requireCatalogEntry: vi.fn(),
     resolveConnectedServiceCandidatePersistedSessionFile: vi.fn(async () => null),
     resolveConnectedServiceCredentialLifecycleDescriptor: vi.fn(async (providerId: string) => ({
@@ -220,7 +221,8 @@ vi.mock('@/daemon/ownership/daemonServiceInventory', () => ({
     evaluateDaemonStartupServiceConflict: vi.fn(async () => ({ kind: 'none' })),
 }));
 
-vi.mock('./controlServer', () => ({
+vi.mock('./controlServer', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./controlServer')>(),
     startDaemonControlServer: vi.fn(async () => ({
         port: 43210,
         stop: vi.fn(async () => {}),

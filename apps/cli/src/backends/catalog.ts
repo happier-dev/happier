@@ -77,8 +77,12 @@ export const AGENTS: Partial<Record<CatalogAgentId, AgentCatalogEntry>> = {
   agy,
 };
 
-export function requireCatalogEntry(agentId: CatalogAgentId): AgentCatalogEntry {
-  const entry = AGENTS[agentId];
+function isCatalogAgentId(agentId: string): agentId is CatalogAgentId {
+  return Object.prototype.hasOwnProperty.call(AGENTS, agentId);
+}
+
+export function requireCatalogEntry(agentId: string): AgentCatalogEntry {
+  const entry = isCatalogAgentId(agentId) ? AGENTS[agentId] : undefined;
   if (!entry) throw new Error(`Missing catalog agent entry for ${agentId}`);
   return entry;
 }
@@ -205,6 +209,12 @@ export async function getDirectSessionProviderOps(providerId: DirectSessionsProv
     providerId,
     entry.getDirectSessionProviderOps,
   );
+}
+
+export async function readLocalHistoryKeptDueAtMsThroughCatalog(): Promise<number | null> {
+  const providers = Object.values(AGENTS).flatMap((entry) => entry?.readLocalHistoryKeptDueAtMs ? [entry.readLocalHistoryKeptDueAtMs] : []);
+  const dueDates = await Promise.all(providers.map((read) => read()));
+  return dueDates.reduce<number | null>((earliest, value) => value === null ? earliest : Math.min(earliest ?? value, value), null);
 }
 
 export async function getProviderAttachOps(agentId?: AgentId | null): Promise<ProviderAttachOps | null> {

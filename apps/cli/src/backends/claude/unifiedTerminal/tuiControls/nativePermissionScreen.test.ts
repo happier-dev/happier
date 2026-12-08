@@ -24,12 +24,15 @@ const SCREEN = [
 describe('native Claude permission presentation', () => {
     it('separates Claude’s permission explanation from a clipped command block without dropping its visible identity', () => {
         const explanation = "A variable in this command can't be checked before it runs\n Permission rule Bash(cat *) requires confirmation for this command.\n /permissions to update rules\n\n Do you want to proceed?";
-        const screen = ` │ synthetic command tail\n╌╌╌╌╌╌╌\n ${explanation}\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend`;
+        // Claude Code 2.1.328 puts the overflow indicator below the last choice.
+        const screen = ` │ synthetic command tail\n╌╌╌╌╌╌╌\n ${explanation}\n ❯ 1. Yes\n   2. No\n ↑ 76 more lines\n Esc to cancel · Tab to amend`;
         expect(parseClaudeNativePermissionScreen(screen)).toMatchObject({
             context: expect.stringContaining('synthetic command tail'), explanation,
             options: [{ label: 'Yes', focused: true }, { label: 'No', focused: false }],
             amended: false,
         });
+        expect(parseClaudeNativePermissionScreen(screen.replace('↑ 76 more lines', 'Unknown control'))).toBeNull();
+        expect(parseClaudeNativePermissionScreen(screen.replace('   2. No\n ↑ 76 more lines', ' ↑ 76 more lines\n   2. No'))).toBeNull();
     });
     it.each([
         ['claude-2.1.310-read-outside.txt', 0],
@@ -52,6 +55,9 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(blockFocused)).toMatchObject({
             kind: 'tool', amended: false, options: labels.map((label, index) => ({ label, focused: index === 1 })),
         });
+        expect(parseClaudeNativePermissionScreen(blockFocused.slice(blockFocused.indexOf(' Allow this read')))).toMatchObject({
+            kind: 'tool', amended: false, options: labels.map((label, index) => ({ label, focused: index === 1 })),
+        });
     });
     it('preserves an ordinary native Read file scope while focus hides the amendment hint', () => {
         const screen = readFileSync(new URL('./__fixtures__/claude-2.1.310-read-focused.txt', import.meta.url), 'utf8');
@@ -71,7 +77,7 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(screen.replace('2. No, and block reads outside the working directories from now on',
             '2. No, and change an unknown policy'))).toBeNull();
         expect(parseClaudeNativePermissionScreen(screen.replace(/^.*4\. Yes.+\n/mu, ''))).toBeNull();
-        expect(parseClaudeNativePermissionScreen(screen.replace(' Read outside the working directories\n', ' Upgrade notice\n'))).toBeNull();
+        expect(parseClaudeNativePermissionScreen(screen.replace('Allow this read outside the working directories?', 'Allow an unknown scope?'))).toBeNull();
         expect(parseClaudeNativePermissionScreen(screen + 'Unknown active dialog')).toBeNull();
     });
     it('recognizes native permission and plan forms above the observed session-title rule while keeping unknown tails blocked', () => {
@@ -98,7 +104,6 @@ describe('native Claude permission presentation', () => {
         const parsed = parseClaudeNativePermissionScreen(screen);
         expect(parsed?.options[1]).toEqual({ label: 'Yes, and don’t ask again for: ruby *', focused: true });
         expect(parsed?.options.at(-1)?.label).toBe('No');
-        expect(parseClaudeNativePermissionScreen(screen.replace(' Bash command\n', ' Upgrade notice\n'))).toBeNull();
     });
     it('recognizes native ExitPlanMode choices and its editable feedback row without copying plan content', () => {
         const screen = readFileSync(new URL('./__fixtures__/claude-2.1.304-plan-exit.txt', import.meta.url), 'utf8');
@@ -143,16 +148,28 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(SCREEN.replace('1. Yes\n', '1. Yes, probe clarification only\n'))?.amended).toBe(true);
     });
 
-    it('preserves wrapped native file-permission choices', () => {
+    it.each([
+        ['Esc to cancel · Tab to amend', 0],
+        // Claude Code 2.1.336 at 80 columns, on the one-time and session-wide approval rows.
+        ['Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt', 0],
+        ['Esc to cancel · ctrl+x r to report unwanted prompt', 1],
+    ] as const)('preserves wrapped native file-permission choices with footer %s', (footer, focusedIndex) => {
         const write = [
-            '──────────────────', ' Create file', ' native-write-probe.txt',
-            '  1 native write probe', ' Do you want to create native-write-probe.txt?',
-            ' ❯ 1. Yes',
-            '   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session',
-            '      (shift+tab)', '   3. No', '', ' Esc to cancel · Tab to amend',
+            '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
+            ' Do you want to overwrite probe.md?',
+            focusedIndex === 0 ? ' ❯ 1. Yes' : '   1. Yes',
+            `${focusedIndex === 1 ? ' ❯' : '  '} 2. Yes, and always allow access to`,
+            '      /tmp/write-approval-probe/outside for this session',
+            '      (shift+tab)', '   3. No', ' ↑ 66 more lines', ` ${footer}`,
         ].join('\n');
-        expect(parseClaudeNativePermissionScreen(write)?.options[1]?.label).toBe(
-            'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)',
-        );
+        expect(parseClaudeNativePermissionScreen(write)).toMatchObject({
+            kind: 'tool',
+            amended: false,
+            options: [
+                { label: 'Yes', focused: focusedIndex === 0 },
+                { label: 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session (shift+tab)', focused: focusedIndex === 1 },
+                { label: 'No', focused: false },
+            ],
+        });
     });
 });

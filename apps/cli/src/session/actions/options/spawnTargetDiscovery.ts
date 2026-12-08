@@ -1,3 +1,4 @@
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { listDaemonStatusesForAllKnownServers, type DaemonStatusEntry } from '@/daemon/multiDaemon';
 import type { Credentials } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -72,7 +73,7 @@ export async function listRecentSpawnPathItems(params: Readonly<{
   const items: SpawnPathDiscoveryItem[] = [];
   for (const session of result.sessions) {
     const sessionRecord = session as { path?: unknown; host?: unknown; machineId?: unknown };
-    const path = normalizeActionOptionString(sessionRecord.path);
+    const path = readNonBlankDirectory(sessionRecord.path);
     if (!path) continue;
     const host = normalizeActionOptionString(sessionRecord.host);
     const sessionMachineId = normalizeActionOptionString(sessionRecord.machineId);

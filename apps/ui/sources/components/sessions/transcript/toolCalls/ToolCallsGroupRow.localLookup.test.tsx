@@ -75,6 +75,7 @@ describe('ToolCallsGroupRow', () => {
       transcriptStreamingPartialOutputEnabled: true,
       transcriptStreamingSettleDelayMs: 0,
       transcriptStreamingSmoothingEnabled: false,
+      transcriptHideSuggestedRepliesAfterReply: true,
       transcriptMessageSelectionEnabled: true,
       transcriptMessageSendToSessionEnabled: false,
       debugInformationEnabled: false,

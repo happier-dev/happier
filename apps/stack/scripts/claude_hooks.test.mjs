@@ -10,41 +10,55 @@ const repoRoot = resolve(packageRoot, '../..');
 
 function runHook(scriptPath, command, env = {}) {
   return spawnSync('bash', [scriptPath], {
-    input: JSON.stringify({ tool: 'Bash', args: { command } }),
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
     encoding: 'utf8',
     env: { ...process.env, ...env },
   });
 }
 
-test('Claude destructive-git guard blocks destructive git commands', () => {
-  const scriptPath = join(repoRoot, '.claude/hooks/prevent-destructive-git.sh');
-  const result = runHook(scriptPath, 'git reset --hard HEAD');
+const hookScripts = [
+  ['repo root hook', join(repoRoot, '.claude/hooks/prevent-destructive-git.sh')],
+  ['stack hook', join(packageRoot, '.claude/hooks/prevent-destructive-git.sh')],
+];
 
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /destructive git command/i);
-  assert.match(result.stdout, /git reset/);
-});
+for (const [label, scriptPath] of hookScripts) {
+  test(`${label}: destructive-git guard blocks destructive git commands`, () => {
+    const result = runHook(scriptPath, 'git reset --hard HEAD');
 
-test('Claude destructive-git guard blocks branch checkout commands', () => {
-  const scriptPath = join(repoRoot, '.claude/hooks/prevent-destructive-git.sh');
-  const result = runHook(scriptPath, 'git checkout main');
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /destructive git command/i);
+    assert.match(result.stderr, /git reset/);
+  });
 
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /git checkout/);
-});
+  test(`${label}: destructive-git guard blocks branch checkout commands`, () => {
+    const result = runHook(scriptPath, 'git checkout main');
 
-test('Claude destructive-git guard allows safe git inspection commands', () => {
-  const scriptPath = join(repoRoot, '.claude/hooks/prevent-destructive-git.sh');
-  const result = runHook(scriptPath, 'git status --porcelain');
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /git checkout/);
+  });
 
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, '');
-});
+  test(`${label}: destructive-git guard allows safe git inspection commands`, () => {
+    const result = runHook(scriptPath, 'git status --porcelain');
 
-test('Claude destructive-git guard honors explicit override env', () => {
-  const scriptPath = join(repoRoot, '.claude/hooks/prevent-destructive-git.sh');
-  const result = runHook(scriptPath, 'git clean -xfd', { ALLOW_DESTRUCTIVE_GIT: '1' });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+  });
 
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, '');
-});
+  test(`${label}: destructive-git guard ignores non-Bash tools`, () => {
+    const result = spawnSync('bash', [scriptPath], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: 'git reset' } }),
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+  });
+
+  test(`${label}: destructive-git guard honors explicit override env`, () => {
+    const result = runHook(scriptPath, 'git clean -xfd', { ALLOW_DESTRUCTIVE_GIT: '1' });
+
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '');
+  });
+}

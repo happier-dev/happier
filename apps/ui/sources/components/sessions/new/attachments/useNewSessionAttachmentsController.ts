@@ -7,12 +7,13 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
 import { mergeMessageMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from '@/components/sessions/attachments/attachmentFilePickerActions';
+import { openAttachmentFilePickerCamera, openAttachmentFilePickerFiles, openAttachmentFilePickerImages } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { attachRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
 import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt';
 import { useWorkspaceReviewCommentDraftHandlers } from '@/components/sessions/reviews/comments/useWorkspaceReviewCommentDraftHandlers';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
+import { buildAttachmentMessageMeta } from '@/components/sessions/attachments/buildAttachmentMessageMeta';
 import { formatAttachmentsBlock, uploadAttachmentDraftsToSession } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import { blurActiveElementOnWeb, deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
@@ -186,6 +187,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
                 onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
                 onPasteImage: pasteAttachmentImage,
+                onTakePhoto: () => openAttachmentFilePickerCamera(filePickerRef.current),
                 disabled: params.isCreating,
             }));
         }
@@ -228,7 +230,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         const submit = (opts?: HandleCreateSessionOptions) => {
             blurActiveElementOnWeb();
             deferOnWeb(() => {
-                params.handleCreateSession(opts);
+                params.handleCreateSession(options?.afterSend ? { ...opts, afterSend: options.afterSend } : opts);
             });
         };
 
@@ -275,20 +277,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                             applyDraftPatch: applyNewSessionDraftPatch,
                         });
                         attachmentsBlock = formatAttachmentsBlock(uploaded);
-                        attachmentsMetaOverrides = {
-                            happier: {
-                                kind: 'attachments.v1',
-                                payload: {
-                                    attachments: uploaded.map((attachment) => ({
-                                        name: attachment.name,
-                                        path: attachment.path,
-                                        mimeType: attachment.mimeType,
-                                        sizeBytes: attachment.sizeBytes,
-                                        sha256: attachment.sha256,
-                                    })),
-                                },
-                            },
-                        };
+                        attachmentsMetaOverrides = buildAttachmentMessageMeta(uploaded);
                     }
 
                     const reviewCommentDraftsForPrompt = hasReviewCommentDrafts

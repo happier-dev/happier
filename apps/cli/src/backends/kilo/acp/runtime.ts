@@ -18,7 +18,6 @@ export function createKiloAcpRuntime(params: {
   memoryRecallGuidanceEnabled?: boolean;
   getPermissionMode?: () => PermissionMode | null | undefined;
   processEnv?: NodeJS.ProcessEnv;
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }) {
   return createCatalogProviderAcpRuntime({
@@ -37,7 +36,6 @@ export function createKiloAcpRuntime(params: {
     },
     getPermissionMode: params.getPermissionMode,
     processEnv: params.processEnv,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
   });
 }

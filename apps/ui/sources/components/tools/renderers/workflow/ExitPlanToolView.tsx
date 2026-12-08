@@ -6,7 +6,7 @@ import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { knownTools } from '../../catalog';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
-import { sessionAllow, sessionAllowWithPermissionUpdates, sessionDeny } from '@/sync/ops';
+import { sessionAllow, sessionAllowWithPermissionUpdates, sessionDeny, sessionRespondToPermission } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -29,6 +29,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: 16,
         paddingHorizontal: 8,
         justifyContent: 'flex-end',
+    },
+    choiceActions: {
+        flexWrap: 'wrap',
     },
     feedbackContainer: {
         paddingHorizontal: 8,
@@ -139,21 +142,18 @@ export const ExitPlanToolView = React.memo<ToolViewProps>(({ tool, sessionId, in
     const isSendingChangeRequest = isRequestingChanges && isRejecting;
     const session = useSession(sessionId ?? '');
 
-    let plan = t('tools.exitPlanMode.planMissing');
-    const parsed = knownTools.ExitPlanMode.input.safeParse(tool.input);
-    if (parsed.success) {
-        const planText = parsed.data.plan;
-        if (typeof planText === 'string' && planText.trim().length > 0) {
-            plan = planText;
-        }
-    }
-
     const isRunning = tool.state === 'running';
     const canApprovePermissions = interaction?.canApprovePermissions ?? true;
     const permissionRequestId = resolvePermissionRequestId(tool);
     const activeRequest = permissionRequestId ? session?.agentState?.requests?.[permissionRequestId] : null;
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
+    const requestInput = knownTools.ExitPlanMode.input.safeParse(hasActivePlanRequest ? activeRequest?.arguments : undefined);
+    const transcriptInput = knownTools.ExitPlanMode.input.safeParse(tool.input);
+    const choices = requestInput.success ? requestInput.data.choices : undefined;
+    const planText = (choices && requestInput.success ? requestInput.data.plan : undefined)
+        ?? (transcriptInput.success ? transcriptInput.data.plan : undefined);
+    const plan = planText?.trim() ? planText : t('tools.exitPlanMode.planMissing');
     const canInteract = isRunning && !isResponded && sessionId && canApprovePermissions && hasActivePlanRequest;
     const hasLivePlanRequest = React.useCallback(() => {
         if (!sessionId || !permissionRequestId) return false;
@@ -317,6 +317,29 @@ export const ExitPlanToolView = React.memo<ToolViewProps>(({ tool, sessionId, in
         }
     }, [sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText]);
 
+    const handleChoice = async (choice: Readonly<{ id: string; approved: boolean }>) => {
+        if (!sessionId || !permissionRequestId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
+        setIsApproving(true);
+        try {
+            await sessionRespondToPermission({
+                sessionId,
+                request: {
+                    id: permissionRequestId,
+                    occurrenceId: activeRequest?.occurrenceId,
+                    approved: choice.approved,
+                    decision: choice.approved ? 'approved' : 'denied',
+                    optionId: choice.id,
+                },
+            });
+            setIsResponded(true);
+        } catch (error) {
+            console.error('Failed to send plan review choice:', error);
+            Modal.alert(t('common.error'), t('errors.operationFailed'));
+        } finally {
+            setIsApproving(false);
+        }
+    };
+
     return (
         <ToolSectionView>
             <View style={styles.container}>
@@ -334,6 +357,21 @@ export const ExitPlanToolView = React.memo<ToolViewProps>(({ tool, sessionId, in
                         <Text style={styles.respondedText}>
                             {t('tools.exitPlanMode.responded')}
                         </Text>
+                    </View>
+                ) : canInteract && choices ? (
+                    <View style={[styles.actionsContainer, styles.choiceActions]}>
+                        {choices.map((choice) => (
+                            <TouchableOpacity
+                                key={choice.id}
+                                testID={`exit-plan-option-${choice.id}`}
+                                accessibilityRole="button"
+                                style={[choice.approved ? styles.approveButton : styles.rejectButton, isApproving && styles.buttonDisabled]}
+                                onPress={() => handleChoice(choice)}
+                                disabled={isApproving}
+                            >
+                                <Text style={choice.approved ? styles.approveButtonText : styles.rejectButtonText}>{choice.label}</Text>
+                            </TouchableOpacity>
+                        ))}
                     </View>
                 ) : canInteract ? (
                     <>

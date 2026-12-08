@@ -209,3 +209,61 @@ test('build-tauri can reproject an exact immutable production version without ru
   assert.doesNotMatch(raw, /retry_version must match apps\/ui\/package\.json version/);
   assert.match(raw, /inputs\.retry_version != ''[\s\S]*?ui-desktop-v/);
 });
+
+test('desktop preparation overlaps candidate verification and publication consumes its completed assets', async () => {
+  const channel = YAML.parse(await loadWorkflow('release-channel.yml'));
+  const promoter = YAML.parse(await loadWorkflow('promote-ui.yml'));
+  const desktop = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  assert.equal(channel.on.workflow_call.inputs.shared_desktop_prepared.type, 'boolean');
+  const prepare = channel.jobs.prepare_ui;
+  assert.ok(!prepare.needs.includes('verify_candidates'), 'signing/setup must overlap candidate verification');
+  assert.equal(prepare.with.preparation_only, true);
+  assert.match(prepare.with.desktop_mode, /inputs\.shared_desktop_prepared/);
+  const finalize = channel.jobs.finalize_ui;
+  assert.ok(!finalize.needs.includes('verify_candidates'));
+  assert.ok(finalize.needs.includes('publish_cli_binaries'));
+  assert.ok(finalize.needs.includes('prepare_ui'));
+  assert.equal(finalize.with.use_prepared, true);
+  assert.equal(finalize.with.publish_release, false);
+  const deploy = channel.jobs.deploy_ui;
+  assert.ok(deploy.needs.includes('prepare_ui'));
+  assert.ok(deploy.needs.includes('finalize_ui'));
+  assert.ok(deploy.needs.includes('verify_candidates'));
+  assert.match(deploy.if, /needs\.prepare_ui\.result == 'success'/);
+  assert.match(deploy.if, /needs\.verify_candidates\.result == 'success'/);
+  assert.equal(deploy.with.publication_only, "${{ needs.finalize_ui.result == 'success' }}");
+  assert.equal(promoter.jobs.desktop.with.preparation_only, '${{ inputs.preparation_only }}');
+  assert.equal(promoter.jobs.desktop.with.publication_only, '${{ inputs.publication_only }}');
+
+  for (const id of ['publish_hosted', 'promote', 'mobile_native', 'mobile_apk_release']) {
+    if (promoter.jobs[id]) assert.match(promoter.jobs[id].if, /!inputs\.preparation_only/);
+  }
+  for (const id of ['build', 'finalize', 'reuse_finalized', 'desktop_setup']) {
+    assert.match(desktop.jobs[id].if, /!inputs\.publication_only/, `${id} must not repeat during publication`);
+  }
+  const assets = desktop.jobs.prepare_assets;
+  assert.match(assets.if, /inputs\.publication_only/);
+  for (const step of assets.steps) assert.match(step.if, /!inputs\.publication_only/);
+  const stable = desktop.jobs.publish_stable_release;
+  assert.ok(stable.needs.includes('desktop_setup'));
+  assert.match(stable.if, /needs\.desktop_setup\.result == 'success'/);
+  const admit = (publicationOnly, setupResult, assetsResult = 'success') => Function('needs', 'inputs', 'cancelled',
+    `return ${stable.if.slice(3, -2)}`)({
+      resolve_source: { result: 'success', outputs: { retry_version: '' } },
+      prepare_assets: { result: assetsResult }, desktop_setup: { result: setupResult },
+    }, { preparation_only: false, publication_only: publicationOnly, publish_release: true, environment: 'production' }, () => false);
+  assert.equal(admit(false, 'success'), true);
+  assert.equal(admit(false, 'failure'), false);
+  assert.equal(admit(true, 'skipped'), true);
+  assert.equal(admit(true, 'skipped', 'failure'), false);
+});
+
+
+test('stable desktop feed provisions the immutable verifier with the isolated signing closure', async () => {
+  const { jobs } = YAML.parse(await loadWorkflow('build-tauri.yml'));
+  const steps = jobs.promote_stable_feed.steps;
+  const dependencies = steps.findIndex((step) => step.uses === './.github/actions/install-signing-dependencies');
+  const promote = steps.findIndex((step) => /promote-rolling-release\.mjs/.test(step.run ?? ''));
+  assert.ok(dependencies >= 0 && dependencies < promote, 'the spawned immutable verifier needs release-runtime before promotion');
+  assert.ok(!steps.some((step) => /install-yarn-dependencies/.test(step.uses ?? '')), 'the desktop tail needs only the canonical signing dependency closure');
+});

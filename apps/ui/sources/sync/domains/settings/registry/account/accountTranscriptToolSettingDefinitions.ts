@@ -128,7 +128,7 @@ export const ACCOUNT_TRANSCRIPT_TOOL_SETTING_DEFINITIONS = defineSettingDefiniti
     },
     transcriptToolCallsGroupShowBackground: {
         schema: z.boolean(),
-        default: true,
+        default: false,
         description: 'When Tool calls are grouped and rendered in feed mode, show a group background behind the Tool calls',
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
@@ -265,6 +265,13 @@ export const ACCOUNT_TRANSCRIPT_TOOL_SETTING_DEFINITIONS = defineSettingDefiniti
             identityScope: 'person',
             serializeCurrent: serializeBucketCount(200, 350),
         },
+    },
+    transcriptHideSuggestedRepliesAfterReply: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Hide an agent message\'s suggested replies once a later user message is sent',
+        storageScope: 'account',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
     },
     transcriptStreamingSmoothingEnabled: {
         schema: z.boolean(),

@@ -32,37 +32,34 @@ export function formatExecError(error) {
 }
 
 /** @param {unknown} error */
-export function isTransientReleaseTransferError(error) {
+function isTransientReleaseTransportError(error) {
   const raw = formatExecError(error);
-  return (
-    /release not found/i.test(raw)
-    || /404/i.test(raw)
-    || /ETIMEDOUT/i.test(raw)
-    || /ECONNRESET/i.test(raw)
-    || /connection reset by peer/i.test(raw)
-    || /socket hang up/i.test(raw)
-    || /Service Unavailable/i.test(raw)
-    || /\b50[234]\b/.test(raw)
-  );
+  return /ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
+}
+
+/** @param {unknown} error */
+export function isTransientReleaseTransferError(error) {
+  // Preserve upload/resume handling; a read does not retry missing releases.
+  return /release not found|404|\b50[234]\b/i.test(formatExecError(error)) || isTransientReleaseTransportError(error);
 }
 
 /**
  * Retry only read commands, never their caller's upload/publish mutations or
  * integrity checks. Each invocation must replace any incomplete destination.
- * @param {{ name: string; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy>; download: (timeoutMs: number) => void }} input
+ * @template T
+ * @param {{ name: string; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy>; download: (timeoutMs: number) => T | Promise<T> }} input
  */
 export async function downloadReleaseAssetWithRetry({ name, policy = resolveReleaseAssetTransferPolicy(), download }) {
   for (let attempt = 1; attempt <= policy.retries; attempt += 1) {
     try {
-      download(policy.timeoutMs);
-      return;
+      return await download(policy.timeoutMs);
     } catch (error) {
       const detail = formatExecError(error);
       // A malformed gh response is safe to re-read, not proof of a corrupt
       // artifact or permission to retry an ambiguous release mutation.
-      const authorizationFailure = /\(HTTP (?:401|403)\)|HTTP\/\S+\s+(?:401|403)\b/i.test(detail);
-      const retryable = !authorizationFailure && (
-        isTransientReleaseTransferError(error) || /unexpected end of JSON input/i.test(detail)
+      const terminalReadFailure = /\bHTTP(?:\/\S+)?[\s:]+(?:401|403|404)\b|release not found/i.test(detail);
+      const retryable = !terminalReadFailure && (
+        isTransientReleaseTransportError(error) || error instanceof SyntaxError || /unexpected end of JSON input/i.test(detail)
       );
       if (!retryable) throw error;
       if (attempt === policy.retries) {
@@ -72,4 +69,10 @@ export async function downloadReleaseAssetWithRetry({ name, policy = resolveRele
       await new Promise((resolve) => setTimeout(resolve, policy.retryDelayMs));
     }
   }
+}
+
+/** A retried upload whose earlier timed-out attempt already reached GitHub. */
+/** @param {unknown} error */
+export function isAlreadyUploadedReleaseAssetError(error) {
+  return /already exists/i.test(formatExecError(error));
 }

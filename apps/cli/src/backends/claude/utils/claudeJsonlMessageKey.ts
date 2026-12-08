@@ -18,17 +18,17 @@ export type CommittedClaudeJsonlMessageBaseline = Readonly<{
   oldestCoveredAtMs: number | null;
 }>;
 
-function readClaudeJsonlRawId(body: RawJSONLines): string | null {
-  if (body.type === 'summary') {
-    return readNonBlankOpaqueIdentifier((body as Record<string, unknown>).leafUuid);
-  }
-  return readNonBlankOpaqueIdentifier((body as Record<string, unknown>).uuid);
-}
+export type ClaudeJsonlMessageIdentity = Readonly<{
+  type: RawJSONLines['type'];
+  uuid?: unknown;
+  leafUuid?: unknown;
+  sidechainId?: unknown;
+}>;
 
-export function buildClaudeJsonlMessageKey(body: RawJSONLines): string | null {
-  const rawId = readClaudeJsonlRawId(body);
+export function buildClaudeJsonlMessageKey(body: ClaudeJsonlMessageIdentity): string | null {
+  const rawId = readNonBlankOpaqueIdentifier(body.type === 'summary' ? body.leafUuid : body.uuid);
   if (!rawId) return null;
-  const sidechainId = readNonBlankOpaqueIdentifier((body as Record<string, unknown>).sidechainId);
+  const sidechainId = readNonBlankOpaqueIdentifier(body.sidechainId);
   return `${sidechainId ?? 'main'}:${body.type}:${rawId}`;
 }
 

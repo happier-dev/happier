@@ -136,7 +136,7 @@ export const McpServerTestPanel = React.memo(function McpServerTestPanel(props: 
         const binding = selectedBinding ? McpServerBindingV1Schema.parse(selectedBinding) : null;
         const response = await machineMcpServersTest(machineId, {
             t: 'draft',
-            directory: directory.trim() || '/',
+            directory: directory.trim() ? directory : '/',
             server: parsed.data,
             binding,
         });
@@ -153,7 +153,7 @@ export const McpServerTestPanel = React.memo(function McpServerTestPanel(props: 
         const selected = await openMachinePathBrowserModal({
             machineId,
             serverId: selectedMachineServerId,
-            initialPath: directory.trim(),
+            initialPath: directory,
             title: t('settings.mcpServersTestDirectoryTitle'),
         });
         if (typeof selected === 'string') {

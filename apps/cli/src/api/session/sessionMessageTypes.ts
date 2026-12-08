@@ -1,4 +1,5 @@
 import type {
+  SessionEventActionV1,
   SessionRuntimeIssueV1,
   TranscriptRawAgentEventV1,
 } from '@happier-dev/protocol';
@@ -61,7 +62,7 @@ export type ACPProvider = string;
 
 export type SessionEventMessage =
   | (TranscriptEventLifecycle & { type: 'switch'; mode: 'local' | 'remote' })
-  | (TranscriptEventLifecycle & { type: 'message'; message: string })
+  | (TranscriptEventLifecycle & { type: 'message'; message: string; actionV1?: SessionEventActionV1 })
   | (TranscriptEventLifecycle & TerminalComposerDraftBlockedEvent)
   | (TranscriptEventLifecycle & Extract<TranscriptRawAgentEventV1, { type: 'runtime-config-outcome' }>)
   | (TranscriptEventLifecycle & ConnectedServiceRuntimeAuthRecoveryEvent)

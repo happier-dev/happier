@@ -1,4 +1,4 @@
-import { spawn as spawnChildProcess } from 'node:child_process';
+import { execFileSync, spawn as spawnChildProcess } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -108,6 +108,34 @@ function runPhysicalPackageAliasStageBehavior(aliasKind: 'directory' | 'file') {
 }
 
 describe('runPkgrollBuild', () => {
+  it('leaves the managed embeddings runtime out of the CLI bundle', async () => {
+    const dir = createTempDirSync('happier-cli-pkgroll-managed-embeddings-');
+    const outputDir = 'dist.staging.embeddings';
+    const dependencyDir = join(dir, 'node_modules', '@huggingface', 'transformers');
+    try {
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      mkdirSync(dependencyDir, { recursive: true });
+      writeFileSync(join(dir, 'src', 'index.ts'), "export const load = () => import('@huggingface/transformers');\n");
+      writeFileSync(join(dependencyDir, 'package.json'), JSON.stringify({
+        name: '@huggingface/transformers', version: '3.8.1', type: 'module', exports: './index.js',
+      }));
+      writeFileSync(join(dependencyDir, 'index.js'), 'export const pipeline = () => {};\n');
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({
+        name: 'managed-embeddings-fixture', version: '0.0.0', type: 'module', module: './dist/index.mjs',
+        devDependencies: { '@huggingface/transformers': '^3.8.1' },
+      }));
+      await runPkgrollBuild({ packageJsonPath: join(dir, 'package.json'), outputDir });
+      writeFileSync(join(dependencyDir, 'index.js'), "export const runtimeIdentity = 'installed-after-build';\n");
+      const builtUrl = pathToFileURL(join(dir, outputDir, 'index.mjs')).href;
+      const result = execFileSync(process.execPath, ['--input-type=module', '-e',
+        `const built = await import(${JSON.stringify(builtUrl)}); process.stdout.write(String((await built.load()).runtimeIdentity));`,
+      ], { encoding: 'utf8' });
+      expect(result).toBe('installed-after-build');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('uses the physical staging directory for a directory symlink or junction alias', () => {
     runPhysicalPackageAliasStageBehavior('directory');
   });

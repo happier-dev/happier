@@ -347,7 +347,6 @@ describe('SessionProviderInputConsumer drainPending', () => {
         materializeNextPendingMessageSafely,
         waitForPendingEligibilityUpdate: async () => false,
       },
-      pendingDrainMaxPopPerWake: 25,
     });
 
     await expect(consumer.drainPending({ reason: 'two-row-claim-safety-first' })).resolves.toEqual({
@@ -424,7 +423,6 @@ describe('SessionProviderInputConsumer drainPending', () => {
         materializeNextPendingMessageSafely,
         waitForPendingEligibilityUpdate: async () => false,
       },
-      pendingDrainMaxPopPerWake: 25,
     });
 
     const firstDrain = consumer.drainPending({ reason: 'concurrent-drain-first' });
@@ -476,7 +474,6 @@ describe('SessionProviderInputConsumer drainPending', () => {
         materializeNextPendingMessageSafely,
         waitForPendingEligibilityUpdate: async () => false,
       },
-      pendingDrainMaxPopPerWake: 25,
     });
 
     await expect(consumer.drainPending({ reason: 'direct-steer-completed' })).resolves.toEqual({
@@ -624,7 +621,7 @@ describe('SessionProviderInputConsumer drainPending', () => {
     });
 
     expect(consumer.drainPending).toEqual(expect.any(Function));
-    await expect(consumer.drainPending?.({ maxPopPerWake: 5, reason: 'test-safe' })).resolves.toEqual({
+    await expect(consumer.drainPending?.({ reason: 'test-safe' })).resolves.toEqual({
       materialized: 1,
       stoppedReason: 'max_pop_per_wake',
     });
@@ -751,7 +748,7 @@ describe('SessionProviderInputConsumer drainPending', () => {
     });
 
     expect(consumer.drainPending).toEqual(expect.any(Function));
-    await expect(consumer.drainPending?.({ maxPopPerWake: 5, reason: 'test-auth' })).resolves.toEqual({
+    await expect(consumer.drainPending?.({ reason: 'test-auth' })).resolves.toEqual({
       materialized: 0,
       stoppedReason: 'auth_failure',
     });
@@ -1287,7 +1284,7 @@ describe('SessionProviderInputConsumer waitForNextInput', () => {
         waitForPendingEligibilityUpdate: vi.fn(async () => false),
       });
 
-      const drain = consumer.drainPending?.({ maxPopPerWake: 1, reason: 'slow-phase-diagnostic-test' });
+      const drain = consumer.drainPending?.({ reason: 'slow-phase-diagnostic-test' });
       if (!drain) throw new Error('Missing drainPending test seam');
       await vi.advanceTimersByTimeAsync(0);
       expect(materializeNextPendingMessageSafely).toHaveBeenCalledTimes(1);

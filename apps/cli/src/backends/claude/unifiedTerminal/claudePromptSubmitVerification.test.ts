@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { runTerminalPromptSubmission } from '@/integrations/terminalHost/promptSubmitVerification';
 
 import { createClaudePromptSubmitVerificationPolicy } from './claudePromptSubmitVerification';
+import { scrolledCjkPromptText, scrolledCjkScreenText } from './tuiControls/__fixtures__/scrolledCjkComposer';
 
 describe('createClaudePromptSubmitVerificationPolicy', () => {
   it('hands a positively foreign composer back without submitting it, while ambiguous capture still waits', async () => {
@@ -51,6 +54,50 @@ describe('createClaudePromptSubmitVerificationPolicy', () => {
         '',
         '│ > │',
       ].join('\n'),
+    })).toBe(false);
+  });
+
+  it.each(['1.1.5 は配布済み', '21.2 installed', '1. check the build'])(
+    'stages a prompt that starts with digits and a dot in the rule-boxed composer: %s',
+    (prompt) => {
+      const policy = createClaudePromptSubmitVerificationPolicy();
+      const rule = '────────────────────';
+
+      expect(policy.isPromptStagedBeforeSubmit({
+        promptText: prompt,
+        screenText: ['❯ earlier prompt', '', '⏺ Done.', '', rule, `❯ ${prompt}`, rule, '  ? for shortcuts'].join('\n'),
+      })).toBe(true);
+    },
+  );
+
+  it.each([
+    ['plain', '────────── Build check ──────────', '────────────────────────────────'],
+    ['labelled', '────────── Build check ─', '────────── ↓ 4 more ────────────'],
+  ])('submits a numbered draft in a named composer with a %s closing rule', async (_label, top, bottom) => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const promptText = '1. check the build\n2. review the output';
+    let screenText = [top, '❯ 1. check the build', '  2. review the output', bottom].join('\n');
+    const result = await runTerminalPromptSubmission({
+      promptText,
+      verifyStagedBeforeSubmit: async () => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter: async () => {
+        screenText = ['❯ 1. check the build', '  2. review the output', '', top, '❯', bottom].join('\n');
+        return 'success';
+      },
+      verifyAfterSubmit: async () => policy.isPromptStillPendingAfterSubmit({ promptText, screenText }),
+      postSubmitSettleMs: 0,
+      remainingTimeoutMs: () => 0,
+    });
+
+    expect(result).toMatchObject({ success: true });
+  });
+
+  it('does not stage input on a numbered chooser immediately below a divider', () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+
+    expect(policy.isPromptStagedBeforeSubmit({
+      promptText: '1. Yes, reset it\n2. No, go back',
+      screenText: ['Reset cache?', '────────────────────', '❯ 1. Yes, reset it', '  2. No, go back'].join('\n'),
     })).toBe(false);
   });
 
@@ -152,6 +199,125 @@ describe('createClaudePromptSubmitVerificationPolicy', () => {
     expect(() => policy.isPromptStagedBeforeSubmit({
       promptText,
       screenText: screenText.replace('remaining', 'unrelated'),
+    })).toThrow();
+  });
+
+  it('submits a scrolled composer whose prompt marker is above the viewport', async () => {
+    // 2026-11-19 live incident: detached 80x24 tmux. The provider
+    // scrolls the composer itself and replaces its prompt marker with this border.
+    const promptText = 'Review the whole implementation.\n\nExplain whether every fix addresses the cause.\n\nKeep the existing behavior and report any remaining uncertainty.';
+    const screenText = [
+      'Earlier assistant output.',
+      '─── ↑ 2 more ───────────────────────────────────────────────────────────────────',
+      '  Explain whether every fix addresses the cause.',
+      '',
+      '  Keep the existing behavior and report any remaining uncertainty.',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  Opus 5.5',
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n');
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const submitEnter = vi.fn(async () => 'success' as const);
+
+    expect(await runTerminalPromptSubmission({
+      promptText,
+      verifyStagedBeforeSubmit: async () => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter,
+      verifyAfterSubmit: async () => false,
+      remainingTimeoutMs: () => 0,
+      wait: async () => {},
+      postSubmitSettleMs: 0,
+    })).toEqual({ success: true });
+    expect(submitEnter).toHaveBeenCalledOnce();
+    expect(policy.isPromptStillPendingAfterSubmit({ promptText, screenText })).toBe(true);
+    expect(() => policy.isPromptStagedBeforeSubmit({
+      promptText,
+      screenText: screenText.replace('remaining uncertainty', 'a different user draft'),
+    })).toThrow();
+  });
+
+  it('submits the scrolled CJK prompt once and leaves an edited draft unsent', async () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const submitEnter = vi.fn(async () => 'success' as const);
+    const submit = (screenText: string) => runTerminalPromptSubmission({
+      promptText: scrolledCjkPromptText,
+      verifyStagedBeforeSubmit: async ({ promptText }) => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter,
+      verifyAfterSubmit: async () => false,
+      remainingTimeoutMs: () => 0,
+      wait: async () => {},
+      postSubmitSettleMs: 0,
+    });
+
+    expect(await submit(scrolledCjkScreenText)).toEqual({ success: true });
+    expect(await submit(scrolledCjkScreenText.replace('滚动的时候还', '滚动的时候也'))).toMatchObject({
+      success: false,
+      reason: 'verification_failed',
+      phase: 'after_write_before_enter',
+      submitMayHaveReachedPane: false,
+    });
+    expect(submitEnter).toHaveBeenCalledOnce();
+  });
+
+  it('submits a scrolled composer whose top rule also carries the session name (2026-11-24 incident)', async () => {
+    const screenText = readFileSync(
+      new URL('./tuiControls/__fixtures__/claude-2.1.331-scrolled-named-composer.ansi', import.meta.url),
+      'utf8',
+    );
+    const promptText = [
+      '/compact Ich räume jetzt den Kontext auf.',
+      'Danach geht es mit der Schweizer Fassung weiter.',
+      'fr-Kopf gelandet 483d2ec6 und live geprüft. #699 wartet auf Johanna..',
+      'Behalte in der Zusammenfassung: Auftrag, naechster Schritt, Entscheidungen samt Grund, verworfene Wege samt Grund, Artefakt-Kennungen (Pfade, Zweig, PR, CI-IDs, Task- und Subagent-IDs) und offene Nutzerfragen. Verwirf Tool-Ausgaben und abgeschlossene Teilaufgaben ausser deren Ergebnis. Die Fleet-Uebergabe wird nach dem Compact automatisch wieder eingespielt; verweise darauf, statt sie zu wiederholen.',
+    ].join('\n');
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const submitEnter = vi.fn(async () => 'success' as const);
+    const submit = (screenText: string) => runTerminalPromptSubmission({
+      promptText,
+      verifyStagedBeforeSubmit: async ({ promptText }) => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter,
+      verifyAfterSubmit: async () => false,
+      remainingTimeoutMs: () => 0,
+      wait: async () => {},
+      postSubmitSettleMs: 0,
+    });
+
+    expect(await submit(screenText)).toEqual({ success: true });
+    expect(await submit(screenText.replace('wieder eingespielt', 'wieder eingespielX'))).toMatchObject({
+      success: false,
+      phase: 'after_write_before_enter',
+      submitMayHaveReachedPane: false,
+    });
+    expect(submitEnter).toHaveBeenCalledOnce();
+  });
+
+  it.each(['Build status ↑ 2 jobs', 'Build status ↑ 2 more jobs'])(
+    'does not stage transcript text under a rule labelled %s',
+    (label) => {
+      const promptText = 'Check the staged draft before sending.';
+      const screenText = [
+        `─── ${label} ───`,
+        `  ${promptText}`,
+        '─────────────────────────────',
+      ].join('\n');
+
+      const policy = createClaudePromptSubmitVerificationPolicy();
+      expect(policy.isPromptStagedBeforeSubmit({ promptText, screenText })).toBe(false);
+    },
+  );
+
+  it('stages an unscrolled composer whose top rule carries the session name', () => {
+    const screenText = readFileSync(
+      new URL('./tuiControls/__fixtures__/claude-2.1.331-named-composer.ansi', import.meta.url),
+      'utf8',
+    );
+    const sentence = 'Dies ist ein harmloser Absatz fuer den Eingabefeld-Mitschnitt und enthaelt keinen Auftrag.';
+    const promptText = [`${sentence} ${sentence} ${sentence}`, `${sentence} ${sentence} ${sentence}`].join('\n');
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    expect(policy.isPromptStagedBeforeSubmit({ promptText, screenText })).toBe(true);
+    expect(() => policy.isPromptStagedBeforeSubmit({
+      promptText,
+      screenText: screenText.replace('Eingabefeld-Mitschnitt und enthaelt keinen Auftrag. Dies ist ein harmloser', 'Eingabefeld-Mitschnitt und enthaelt keinen Auftrag. Dies ist ein harmlosXr'),
     })).toThrow();
   });
 
@@ -259,6 +425,38 @@ describe('createClaudePromptSubmitVerificationPolicy', () => {
     expect(policy.isPromptStillPendingAfterSubmit({
       promptText, screenText: `❯ ${markers}\n\n│ > │`,
     })).toBe(false);
+  });
+
+  it('submits a native paste that Claude renders as image and text placeholders', async () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const promptText = Array.from({ length: 15 }, (_, index) => `Prompt line ${index + 1}`).join('\n');
+    const images = '[Image #10][Image #11]';
+    const markers = `${images}[Pasted text #12 +8 lines]`;
+    const screen = (composer: string) => [
+      '─'.repeat(80),
+      `❯\u00a0${composer}`,
+      '─'.repeat(80),
+      '  ⏵⏵ bypass permissions on',
+    ].join('\n');
+    let screenText = screen(markers);
+    const submitEnter = vi.fn(async () => {
+      screenText = screen('');
+      return 'success' as const;
+    });
+
+    expect(await runTerminalPromptSubmission({
+      promptText,
+      verifyStagedBeforeSubmit: async () => policy.isPromptStagedBeforeSubmit({ promptText, screenText }),
+      submitEnter,
+      verifyAfterSubmit: async () => policy.isPromptStillPendingAfterSubmit({ promptText, screenText }),
+      remainingTimeoutMs: () => 0,
+      postSubmitSettleMs: 0,
+    })).toEqual({ success: true });
+    expect(submitEnter).toHaveBeenCalledOnce();
+    expect(policy.isPromptStillPendingAfterSubmit({ promptText, screenText: screen(markers) })).toBe(true);
+    for (const otherDraft of [images, `${markers} unrelated draft`, '[Image #x][Pasted text #12 +8 lines]']) {
+      expect(policy.isPromptStillPendingAfterSubmit({ promptText, screenText: screen(otherDraft) })).toBe(false);
+    }
   });
 
   it('uses the canonical composer marker despite new footer content and presentation-only line counts', () => {

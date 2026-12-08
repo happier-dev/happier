@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { createDeferred } from '@/dev/testkit';
 
 import {
     getStorage,
     registerLocalVoiceEngineHarnessHooks,
     setNextRecorderPrepareError,
     setPlatformOs,
+    submitMessage,
 } from './localVoiceEngine.testHarness';
 
 describe('local voice engine recording lifecycle', () => {
@@ -69,6 +72,28 @@ describe('local voice engine recording lifecycle', () => {
 
         expect(getLocalVoiceState().status).toBe('idle');
         expect(getLocalVoiceState().error).toBe('stt_failed');
+    });
+
+    it.each(['succeeds', 'fails'] as const)('ignores recorded transcription that %s after hang-up', async (outcome) => {
+        const requestStarted = createDeferred<void>();
+        const response = createDeferred<Response>();
+        vi.mocked(globalThis.fetch).mockImplementationOnce(() => {
+            requestStarted.resolve();
+            return response.promise;
+        });
+
+        const { toggleLocalVoiceTurn, stopLocalVoiceSession, getLocalVoiceState } = await import('./localVoiceEngine');
+        await toggleLocalVoiceTurn('s1');
+        const finishing = toggleLocalVoiceTurn('s1');
+        await requestStarted.promise;
+        await stopLocalVoiceSession();
+
+        if (outcome === 'succeeds') response.resolve(new Response(JSON.stringify({ text: 'discard this' })));
+        else response.reject(new Error('network down'));
+        await finishing;
+
+        expect(submitMessage).not.toHaveBeenCalled();
+        expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null, error: null });
     });
 
     it('times out STT request and resets to idle', async () => {

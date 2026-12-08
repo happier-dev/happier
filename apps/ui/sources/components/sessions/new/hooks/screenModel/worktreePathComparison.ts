@@ -4,7 +4,7 @@ import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 /**
  * Canonicalize a path for "is this the same worktree?" comparison. Handles:
  *  - tilde expansion against an optional machine home directory (`~/foo` -> `/Users/leeroy/foo`)
- *  - separator normalization (`\\` -> `/`)
+ *  - Windows separator normalization (`\\` -> `/`)
  *  - Windows drive-letter + UNC case-insensitivity
  *  - trailing-separator stripping
  *
@@ -16,7 +16,7 @@ export function canonicalizeWorktreePath(
 ): string | null {
     if (typeof path !== 'string' || path.length === 0) return null;
     const expanded = machineHomeDir ? resolveAbsolutePath(path, machineHomeDir) : path;
-    return normalizeFileSystemPath(expanded);
+    return normalizeFileSystemPath(expanded, { preserveLiteralCharacters: true });
 }
 
 export function pathsAreSameWorktree(

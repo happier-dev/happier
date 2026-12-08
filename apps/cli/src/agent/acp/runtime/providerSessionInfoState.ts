@@ -1,6 +1,7 @@
 import {
   ProviderSessionInfoV1Schema,
   hasSessionTitleInMetadata,
+  isHappierSessionTitleInstructionEchoV1,
   type ProviderSessionInfoV1,
 } from '@happier-dev/protocol';
 
@@ -41,7 +42,8 @@ export function applyProviderSessionInfoUpdate(params: Readonly<{
   const providerTitle = parsed.data.title;
   const shouldInitializeTitle = !hasSessionTitleInMetadata(params.metadata)
     && typeof providerTitle === 'string'
-    && providerTitle.length > 0;
+    && providerTitle.length > 0
+    && !isHappierSessionTitleInstructionEchoV1(providerTitle);
 
   return {
     ...params.metadata,

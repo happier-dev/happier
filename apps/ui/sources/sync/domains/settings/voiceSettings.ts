@@ -142,6 +142,7 @@ const VoiceHandsFreeSchema = z.preprocess(
 
 const VoiceLocalConversationSchema = z.object({
   conversationMode: z.enum(['direct_session', 'agent']).default('direct_session'),
+  transcriptDelivery: z.enum(['send', 'composer']).default('send'),
   stt: VoiceLocalSttSchema.prefault({}),
   tts: VoiceLocalTtsSchema.prefault({}),
   networkTimeoutMs: z.number().int().min(1000).max(60000).default(15000),
