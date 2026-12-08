@@ -86,6 +86,7 @@ export function normalizeUsageQuery(value: unknown): UsageQuery {
   const sessions = query.session === null ? [] : typeof query.session === 'string' ? [query.session] : query.session;
   const normalized: UsageQuery = { ...query,
     population: query.population ?? 'all_personal_history',
+    includeQuotaExactHistory: query.includeQuotaExactHistory === false ? false : undefined,
     agents: sortedSet(query.agents), machines: sortedSet(query.machines), projects: sortedSet(query.projects),
     sources: sortedSet(query.sources), session: sessions.length ? sortedSet(sessions) : null,
     modelIds: sortedSet(query.modelIds), workspaceIds: sortedSet(query.workspaceIds), backendModes: sortedSet(query.backendModes),

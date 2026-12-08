@@ -45,6 +45,19 @@ describe('shared UsageQuery', () => {
     expect(analyticsKeys[0]).toBe(analyticsKeys[1]);
   });
 
+  it('batches default and explicit exact allowance history while retaining daily history', () => {
+    const query = { period: { relative: 'year' as const }, includeQuotaHistory: true };
+    const batch = normalizeUsageQueryBatchInput({ queries: [
+      query,
+      { ...query, includeQuotaExactHistory: true },
+      { ...query, includeQuotaExactHistory: false },
+    ] });
+    expect(batch.queries.map(getUsageQueryKey)).toEqual([
+      getUsageQueryKey(query),
+      getUsageQueryKey({ ...query, includeQuotaExactHistory: false }),
+    ].sort());
+  });
+
   it('serializes admitted query identities once and composes batch keys without reflective JSON walks', () => {
     const queries = [
       normalizeUsageQuery({ period: { endMs: 200, startMs: 0 }, session: Array.from({ length: 3800 }, (_, index) => `session-${index}`) }),

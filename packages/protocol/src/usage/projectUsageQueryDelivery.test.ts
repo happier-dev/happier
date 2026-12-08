@@ -1,6 +1,6 @@
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 import { describe, expect, it } from 'vitest';
-import { normalizeUsageQuery } from '../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../actions/externalActionLimits.js';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
@@ -8,10 +8,29 @@ import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembersh
 import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema } from './resolveUsagePageAggregation.js';
 import { projectUsageQueryDelivery } from './projectUsageQueryDelivery.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
+import { getActionSpec } from '../actions/actionSpecs.js';
 import { composeUsageRecap } from './composeUsageRecap.js';
 import { UsageRecapPrivateComposeInputSchema } from './usageRecap.js';
 
 describe('agent Usage coverage delivery', () => {
+  it('keeps the captured H62 omitted exact-history Slice valid at the public Action JSON boundary', () => {
+    const input = { period: { relative: '7days' as const }, includeQuota: false, includeCoach: false,
+      includeTranscriptEvidence: false, includeSessionEvidence: false, includeWorkEvidence: false };
+    const currentQuery = normalizeUsageQuery(input);
+    // H62 did not materialize this optional host-demand field. Its identity
+    // used the then-current canonical key order over the resulting query.
+    const { includeQuotaExactHistory: _h62Absent, ...h62Query } = currentQuery;
+    const h62Key = JSON.stringify(h62Query, [...Object.keys(h62Query), ...Object.keys(h62Query.period)].sort());
+    const produced = resolveUsagePageAggregation({ queries: [currentQuery] }, bundledUsageModelPriceCatalog);
+    const h62Reply = JSON.parse(JSON.stringify({ ...produced, results: produced.results.map(slice => ({
+      ...slice, key: h62Key, requestedQuery: h62Query, shownQuery: h62Query,
+    })) }));
+
+    expect.soft(getUsageQueryKey(input)).toBe(h62Key);
+    expect.soft(UsageQueryBatchResultSchema.safeParse(h62Reply).success).toBe(true);
+    expect(getActionSpec('usage.query').outputSchema!.safeParse(h62Reply).success).toBe(true);
+  });
+
   it('delivers retained accounting summaries without repeating calendar and repricing operands', () => {
     const endMs = 7 * 86_400_000;
     const tokens = { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
