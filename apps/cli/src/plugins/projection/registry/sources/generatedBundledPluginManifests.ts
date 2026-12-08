@@ -2653,6 +2653,12 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "hasRootCommand": true,
     "secondWords": null
   },
+  "operator": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "community-index"
+    ]
+  },
   "plans": {
     "hasRootCommand": false,
     "secondWords": [
@@ -2978,6 +2984,17 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "inventory"
     ]
   },
+  "store": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "publish",
+      "listing",
+      "withdraw",
+      "use",
+      "creator",
+      "following"
+    ]
+  },
   "tasks": {
     "hasRootCommand": false,
     "secondWords": [
@@ -3054,6 +3071,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "secondWords": [
       "authoring",
       "run",
+      "anomaly",
       "trigger",
       "starters",
       "library",
