@@ -19,6 +19,7 @@ import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShel
 import { useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { isModalRoutePresentation } from '@/components/navigation/root/routeModal/routeModalPresentation';
 
 
 interface HeaderProps {
@@ -271,9 +272,6 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
     );
 });
 
-/** Presentations that sit over the app rather than in it keep their own bar, shell or not. */
-const OVERLAY_PRESENTATIONS: ReadonlySet<string> = new Set(['modal', 'transparentModal', 'containedModal', 'containedTransparentModal', 'fullScreenModal', 'formSheet']);
-
 /**
  * The one rule for stack headers inside the desktop app shell (R1): a page there draws no stack
  * header. It renders its own page header, and the way back is the rail, the column and the title
@@ -282,8 +280,8 @@ const OVERLAY_PRESENTATIONS: ReadonlySet<string> = new Set(['modal', 'transparen
  */
 const AppStackHeader = React.memo(function AppStackHeader(props: NativeStackHeaderProps) {
     const shell = useAppShellColumn();
-    const presentation = (props.options as { presentation?: string }).presentation;
-    const hidden = shell.present && !(presentation && OVERLAY_PRESENTATIONS.has(presentation));
+    // Presentations that sit over the app rather than in it keep their own bar, shell or not.
+    const hidden = shell.present && !isModalRoutePresentation(props.options as { presentation?: string });
     return hidden ? <ShellPageHeaderActions {...props} /> : <NavigationHeaderComponent {...props} />;
 });
 

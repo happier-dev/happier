@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { Stack as ExpoStack } from 'expo-router';
 import { getPathFromState } from 'expo-router/build/fork/getPathFromState';
 import { parseRouteSegments } from 'expo-router/build/getReactNavigationConfig';
+import { RootStackNavigator } from '@/components/navigation/root/routeModal/rootStackNavigator';
 import { WorkspaceRouteHostingContext } from './WorkspaceRouteHostingContext';
 
 type ScreenProps = React.ComponentProps<typeof ExpoStack.Screen>;
@@ -27,8 +28,11 @@ function RootStack(props: React.ComponentProps<typeof ExpoStack>) {
     const ownsHref = React.useContext(WorkspaceRouteHostingContext);
     const children = React.useMemo(() => Platform.OS === 'web' && ownsHref
         ? admitScreens(props.children, ownsHref) : props.children, [ownsHref, props.children]);
-    return <ExpoStack {...props}>{children}</ExpoStack>;
+    return <RootStackNavigator {...props}>{children}</RootStackNavigator>;
 }
 
-/** The root navigator consumes workspace admission before Expo mounts route modals. */
+/**
+ * The root navigator consumes workspace admission before route modals are presented: natively by
+ * Expo's stack, on the web by the app's route-modal presenter (`WebRouteModalStack`).
+ */
 export const WorkspaceRootStack = Object.assign(RootStack, { Screen: ExpoStack.Screen });

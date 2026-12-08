@@ -4493,16 +4493,15 @@ describe('multi-Home Session creation composition', () => {
         const { default: MachinePickerScreen } = await import('@/app/(app)/new/pick/machine');
         const { createRootStackRouteOptions } = await import('@/components/navigation/root/rootStackRouteOptions');
         const { BaseNavigationContainer, createNavigatorFactory, useNavigationBuilder, StackRouter } = await import('@react-navigation/native');
-        const { convertStackStateToNonModalState, findLastNonModalIndex } = await import('expo-router/build/modal/web/utils');
+        const { splitWebRouteModalState } = await import('@/components/navigation/root/routeModal/routeModalPresentation');
         const options = createRootStackRouteOptions('auto');
         let leavePicker: (() => void) | undefined;
         function Navigator(props: Parameters<typeof useNavigationBuilder>[1]) {
             const { state, descriptors, navigation, NavigationContent } = useNavigationBuilder(StackRouter, props);
             leavePicker = () => navigation.navigate('project');
-            // These are Expo's actual web modal partitions. Crossing partitions
+            // These are the web root stack's actual partitions. Crossing partitions
             // unmounts SceneView, which clears dynamically installed options.
-            const cards = convertStackStateToNonModalState(state, descriptors, true).routes;
-            const overlays = state.routes.slice(findLastNonModalIndex(state, descriptors) + 1);
+            const { pageRoutes: cards, modalRoutes: overlays } = splitWebRouteModalState(state, route => descriptors[route.key]!.options);
             return <NavigationContent>
                 <View key="cards">{cards.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>
                 <View key="overlays">{overlays.map(route => <React.Fragment key={route.key}>{descriptors[route.key]!.render()}</React.Fragment>)}</View>

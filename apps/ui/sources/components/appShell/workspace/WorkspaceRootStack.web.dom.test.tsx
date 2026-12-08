@@ -2,13 +2,10 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-import { transform } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceRouteHostingContext } from './WorkspaceRouteHostingContext';
 import { WorkspaceRootStack } from './WorkspaceRootStack';
+import { WebRouteModalPresenter } from '@/components/navigation/root/routeModal/WebRouteModalPresenter';
 
 type DrawerProps = Readonly<{
     routeKey: string;
@@ -31,8 +28,8 @@ vi.mock('expo-router/build/fork/getPathFromState', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const module = createExpoRouterMock().module;
-    // The native navigator is a system boundary. Its declared options drive the real installed
-    // transparent drawer below; workspace admission is consumed through its real context.
+    // The platform navigator is a boundary here. Its declared options drive the app's real web
+    // route-modal presenter below; workspace admission is consumed through its real context.
     return { ...module, Stack: Object.assign((props: { children?: React.ReactNode }) => {
         const screens = React.Children.toArray(props.children);
         boundary.options = {};
@@ -52,17 +49,9 @@ vi.mock('expo-router', async () => {
     }, { Screen: module.Stack.Screen }) };
 });
 
-async function loadInstalledTransparentDrawer() {
-    const require = createRequire(import.meta.url);
-    const path = require.resolve('expo-router/build/modal/web/TransparentModalStackRouteDrawer.js');
-    const { code } = await transform(await readFile(path, 'utf8'), { loader: 'jsx', jsx: 'automatic', format: 'cjs' });
-    const localRequire = createRequire(path);
-    // Published Expo JS is an untyped external boundary; preserve real React, Vaul and Radix.
-    const module: { exports: { TransparentModalStackRouteDrawer?: React.ComponentType<DrawerProps> } } = { exports: {} };
-    new Function('exports', 'require', 'module', '__filename', '__dirname', code)(module.exports,
-        (id: string) => id === './modalStyles' ? {} : localRequire(id), module, path, dirname(path));
-    if (!module.exports.TransparentModalStackRouteDrawer) throw new Error('Missing installed Expo transparent modal');
-    return module.exports.TransparentModalStackRouteDrawer;
+// The app's web route-modal presenter, exactly as the web root stack renders a presented route.
+function PresentedRoute(props: DrawerProps) {
+    return <WebRouteModalPresenter {...props} background="#fff" />;
 }
 
 // Producer-output fixture, supplied through the real context rather than a mocked owner module.
@@ -75,7 +64,7 @@ describe('workspace root-stack modal admission', () => {
     let container: HTMLDivElement;
     beforeEach(async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-        boundary.Drawer = await loadInstalledTransparentDrawer();
+        boundary.Drawer = PresentedRoute;
         boundary.platform = 'web'; boundary.params = {}; boundary.dismissed = 0;
         container = document.createElement('div'); document.body.append(container); root = createRoot(container);
     });
@@ -93,7 +82,7 @@ describe('workspace root-stack modal admission', () => {
         </WorkspaceRouteHostingContext.Provider>;
     };
 
-    it('does not mount an empty Vaul dialog around the workspace-owned scene, including hydration', async () => {
+    it('does not mount an empty route-modal dialog around the workspace-owned scene, including hydration', async () => {
         await act(async () => { root.render(render(true, true)); });
         expect(document.querySelector('[role="dialog"]')).toBeNull();
         expect(document.querySelector('[data-testid="history-mode"]')).toBeNull();
@@ -103,7 +92,7 @@ describe('workspace root-stack modal admission', () => {
         expect(boundary.dismissed).toBe(0);
         expect(boundary.options['new/index'].presentation).toBe('modal');
     });
-    it('keeps an unhosted web route in the real Vaul dialog', async () => {
+    it('keeps an unhosted web route in the route-modal presenter', async () => {
         await act(async () => { root.render(render(false, false)); });
         expect(document.querySelector('[role="dialog"] [data-testid="history-mode"]')).not.toBeNull();
         expect(boundary.options['external/browse'].presentation).toBe('transparentModal');

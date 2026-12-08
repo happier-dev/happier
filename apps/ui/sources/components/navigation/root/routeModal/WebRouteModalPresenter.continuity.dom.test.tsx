@@ -2,37 +2,9 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-import { transform } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type ModalDrawerProps = Readonly<{
-    routeKey: string;
-    options: Readonly<{ title: string; gestureEnabled: boolean }>;
-    renderScreen: () => React.ReactNode;
-    onDismiss: () => void;
-    themeColors: Readonly<{ background: string }>;
-}>;
-
-async function loadInstalledModalDrawer(): Promise<React.ComponentType<ModalDrawerProps>> {
-    const require = createRequire(import.meta.url);
-    const path = require.resolve('expo-router/build/modal/web/ModalStackRouteDrawer.js');
-    // Expo publishes JSX in CommonJS .js files; compile its actual installed owner,
-    // retaining real Vaul, React and Expo's viewport hook rather than mocking them.
-    const source = await readFile(path, 'utf8');
-    const { code } = await transform(source, { loader: 'jsx', jsx: 'automatic', format: 'cjs' });
-    const localRequire = createRequire(path);
-    const module: { exports: { ModalStackRouteDrawer?: React.ComponentType<ModalDrawerProps> } } = { exports: {} };
-    const requireWithCssBoundary = (id: string): unknown => id === './modalStyles'
-        // Metro's CSS-module injection is outside this React state-retention contract.
-        ? {} : localRequire(id);
-    const evaluate = new Function('exports', 'require', 'module', '__filename', '__dirname', code);
-    evaluate(module.exports, requireWithCssBoundary, module, path, dirname(path));
-    if (!module.exports.ModalStackRouteDrawer) throw new Error('Missing installed Expo route modal');
-    return module.exports.ModalStackRouteDrawer;
-}
+import { WebRouteModalPresenter } from './WebRouteModalPresenter';
 
 function installViewportBoundary(initialWidth: number) {
     let width = initialWidth;
@@ -92,13 +64,12 @@ function StatefulRouteScreen() {
     </div>;
 }
 
-describe('installed Expo web route-modal continuity', () => {
+describe('web route-modal continuity', () => {
     let root: ReturnType<typeof createRoot>;
     let container: HTMLDivElement;
     let viewport: ReturnType<typeof installViewportBoundary>;
 
     beforeEach(() => {
-        vi.stubEnv('EXPO_OS', 'web');
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         viewport = installViewportBoundary(1440);
         container = document.createElement('div');
@@ -110,16 +81,14 @@ describe('installed Expo web route-modal continuity', () => {
         container.remove();
         viewport.restore();
         vi.unstubAllGlobals();
-        vi.unstubAllEnvs();
     });
 
     it('keeps the same route screen and local selection across desktop/sheet changes, but resets for a new route', async () => {
-        const ModalDrawer = await loadInstalledModalDrawer();
         const renderScreen = () => <StatefulRouteScreen />;
         const onDismiss = vi.fn();
-        const render = (routeKey: string) => <ModalDrawer routeKey={routeKey}
-            options={{ title: 'New Session', gestureEnabled: true }} renderScreen={renderScreen}
-            onDismiss={onDismiss} themeColors={{ background: '#fff' }} />;
+        const render = (routeKey: string) => <WebRouteModalPresenter routeKey={routeKey}
+            options={{ presentation: 'modal', title: 'New Session', gestureEnabled: true }} renderScreen={renderScreen}
+            onDismiss={onDismiss} background="#fff" />;
         await act(async () => { root.render(render('new-session-route')); });
         const screen = document.querySelector('[data-testid="route-screen"]');
         expect(screen).not.toBeNull();
