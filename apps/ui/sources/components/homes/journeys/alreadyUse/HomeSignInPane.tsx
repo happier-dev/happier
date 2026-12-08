@@ -188,7 +188,9 @@ export function HomeSignInPane(props: Readonly<{
                     <Text style={styles.backText}>{t('homesJourneys.anotherWay')}</Text>
                 </HappierPressable>
             ) : null}
-            {chosen && catalog.state === 'ready' ? (
+            {/* Credential writes refresh the catalog. Keep the admitted flow mounted so that refresh
+                cannot cancel its completion and run the same one-tap action again on arrival. */}
+            {chosen ? (
                 <HomeAuthenticationFlow
                     target={target}
                     actions={[chosen]}
