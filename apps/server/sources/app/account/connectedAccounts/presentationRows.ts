@@ -144,7 +144,7 @@ export async function mutateConnectedPresentationRowInTx(tx: Tx, input: Connecte
         admission: {
             fence: admitted.fence,
             ...(input.content?.t === 'plain' ? {
-                validateStoredEnvelope: (stored: ConnectedPresentationRowMutationV1['content']) =>
+                validateStoredEnvelope: (stored: StoredConnectedPresentationContentV1 | null) =>
                     stored === null || openConnectedPresentationContentV1({ content: stored, mode: 'plain', material: null }).status === 'opened',
             } : {}),
         },
