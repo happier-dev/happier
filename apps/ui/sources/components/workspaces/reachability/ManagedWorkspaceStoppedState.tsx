@@ -7,6 +7,13 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { t } from '@/text';
 
 const StartOfferedBeside = React.createContext(false);
+type WorkspaceRecoveryAction = Readonly<{ label: string; onPress: () => void }>;
+
+export type ManagedWorkspaceStoppedOutcome = Readonly<{
+  kind: 'stopped';
+  message: string | null;
+  openUrl?: string;
+}>;
 
 /**
  * Declares that this subtree sits beside a page that already says its workspace is stopped, with Start (the Code page
@@ -28,6 +35,8 @@ export function ManagedWorkspaceStoppedState(
     reason: string;
     workspaceScope: WorkspaceScopeBase | null;
     onStarted?: () => void;
+    /** A provider recovery link when the workspace has no admitted scope yet. */
+    recoveryAction?: WorkspaceRecoveryAction;
     /** `line` over rows a surface kept (lab project-stopped): the name and Start, without the reason. */
     size?: SurfaceStateSize;
     testID: string;
@@ -39,7 +48,7 @@ export function ManagedWorkspaceStoppedState(
       workspaceScope={props.workspaceScope}
     />
   ) : (
-    <WorkspaceStoppedState {...props} action={null} />
+    <WorkspaceStoppedState {...props} action={props.recoveryAction ?? null} />
   );
 }
 
@@ -106,7 +115,7 @@ function WorkspaceStoppedState(
     reason: string;
     size?: SurfaceStateSize;
     testID: string;
-    action: Readonly<{ label: string; onPress: () => void }> | null;
+    action: WorkspaceRecoveryAction | null;
     failure?: NonNullable<ReturnType<typeof useManagedWorkspaceStart>>['failure'];
   }>,
 ) {

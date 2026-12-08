@@ -11,12 +11,14 @@ import {
   type SetupStep,
 } from '@/components/ui/setupBlocks/SetupSteps';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ManagedWorkspaceStoppedState, type ManagedWorkspaceStoppedOutcome } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import {
   PATH_BROWSER_MODAL_MIN_BODY_HEIGHT_PX,
@@ -32,6 +34,7 @@ export type PreparedManagedWorkspace = Pick<
 export type ManagedWorkspacePreparationOutcome =
   | Readonly<{ kind: 'ready'; workspace: PreparedManagedWorkspace; reused?: boolean }>
   | Readonly<{ kind: 'unsupported_platform' }>
+  | ManagedWorkspaceStoppedOutcome
   | Readonly<{ kind: 'failed'; code: string; message: string | null }>;
 
 /**
@@ -125,6 +128,8 @@ export function ManagedWorkspacePreparation(
   const elapsed = useElapsedTime(attempt.startedAt, running);
   const unsupported = outcome?.kind === 'unsupported_platform';
   const failure = outcome?.kind === 'failed' ? outcome : null;
+  const stopped = outcome?.kind === 'stopped' ? outcome : null;
+  const retryable = failure !== null || stopped !== null;
   const reason = failure
     ? failure.message ||
       resolveActionExecutionErrorMessage(
@@ -142,7 +147,7 @@ export function ManagedWorkspacePreparation(
           display="inverted"
           onPress={props.onCancel}
         />
-        {failure ? (
+        {retryable ? (
           <RoundButton
             testID="path-browser-prepare-retry"
             title={t('common.retry')}
@@ -161,8 +166,8 @@ export function ManagedWorkspacePreparation(
     [
       approval.approvalPending,
       approval.openApproval,
-      failure,
       props.onCancel,
+      retryable,
       running,
     ],
   );
@@ -186,6 +191,24 @@ export function ManagedWorkspacePreparation(
     [footer, props.title, request.name, unsupported],
   );
   useModalCardChrome(props.setChrome, chrome);
+
+  if (stopped) {
+    const url = stopped.openUrl;
+    return (
+      <View style={[styles.body, styles.centered]}>
+        <ManagedWorkspaceStoppedState
+          testID="path-browser-managed-stopped"
+          workspaceName={request.name}
+          workspaceScope={null}
+          reason={stopped.message ?? t('files.pane.managedStoppedReason')}
+          recoveryAction={url ? {
+            label: t('common.open'),
+            onPress: () => { void requestOpenExternalUrl(url, { serverId: request.serverId }); },
+          } : undefined}
+        />
+      </View>
+    );
+  }
 
   if (unsupported) {
     return (

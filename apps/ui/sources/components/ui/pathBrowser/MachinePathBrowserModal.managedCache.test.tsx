@@ -54,6 +54,8 @@ vi.mock('@/text', async () => {
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 const { MachinePathBrowserModal } = await import('./MachinePathBrowserModal');
+const openExternalUrl = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@/utils/url/requestOpenExternalUrl', () => ({ requestOpenExternalUrl: openExternalUrl }));
 
 function ChromeHost(props: Readonly<{ children: React.ReactElement<CustomModalInjectedProps> }>) {
     const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
@@ -84,6 +86,34 @@ describe('MachinePathBrowserModal managed workspace cache & reuse fallback (A1/A
     afterEach(async () => {
         clearCachedMachineFileBrowserEntries({ machineId: managedWorkspace.controller.machineId, workspace: managedWorkspace });
         await standardCleanup();
+    });
+
+    it('shows a stopped workspace with its provider recovery link and can retry preparation', async () => {
+        const url = 'https://coder.example/@alice/demo';
+        const stopped = {
+            kind: 'stopped' as const,
+            message: 'Open in Coder to start the workspace.',
+            openUrl: url,
+        };
+        const prepare = vi.fn(async () => stopped);
+        const screen = await renderScreen(
+            <ChromeHost>
+                <MachinePathBrowserModal
+                    machineId={managedWorkspace.controller.machineId}
+                    serverId={managedWorkspace.serverId}
+                    prepare={{ name: 'demo', serverId: managedWorkspace.serverId, run: prepare }}
+                    onResolve={vi.fn()}
+                    onClose={vi.fn()}
+                />
+            </ChromeHost>,
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('path-browser-managed-stopped')).toBeTruthy());
+        await screen.pressByTestIdAsync('path-browser-managed-stopped-action');
+        expect(openExternalUrl).toHaveBeenCalledWith(url, { serverId: managedWorkspace.serverId });
+        await screen.pressByTestIdAsync('path-browser-prepare-retry');
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(browseDirectoryMock).not.toHaveBeenCalled();
+        await screen.unmount();
     });
 
     it('renders warm cached managed directory entries immediately on reopen and reconciles background refresh', async () => {

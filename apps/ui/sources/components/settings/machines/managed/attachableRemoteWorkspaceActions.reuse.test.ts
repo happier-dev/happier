@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMachinePublicFullV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -63,7 +65,7 @@ describe('attachRemoteWorkspace active attachment reuse (A3)', () => {
         await standardCleanup();
     });
 
-    async function setupAccount(workspaceStatus: 'running' | 'stopped' | 'starting' = 'running') {
+    async function setupAccount(workspaceStatus: 'running' | 'stopped' | 'starting' = 'running', refusal?: PluginError) {
         const homeId = 'srv_reuse_home';
         const serverId = await harness.addHome({
             name: 'Reuse Home',
@@ -97,6 +99,7 @@ describe('attachRemoteWorkspace active attachment reuse (A3)', () => {
             actionId: 'machines.managed.acquire',
             tokenEpoch: 0,
             execute: () => ({ managedId: 'managed-newly-acquired', home: '/home/coder' }),
+            ...(refusal ? { failure: () => ({ errorCode: refusal.code, error: refusal.code, details: readPluginActionError(refusal)?.data }) } : {}),
         });
         harness.answer(serverId, '/v1/machines', { body: [admitted.machine] });
 
@@ -183,6 +186,19 @@ describe('attachRemoteWorkspace active attachment reuse (A3)', () => {
             home: '/home/coder',
         });
         expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
+    });
+
+    it('preserves the provider recovery link when first attachment is refused on power', async () => {
+        const url = 'https://coder.example/@alice/demo';
+        const message = 'Open in Coder to start the workspace.';
+        const account = await setupAccount('stopped', new PluginError({
+            code: 'managed_power_required', message, remediation: { kind: 'openUrl', url },
+        }));
+        const { attachRemoteWorkspace } = await import('./attachableRemoteWorkspaceActions');
+        await expect(attachRemoteWorkspace({
+            account, workspaceId: 'ws-1', signal: new AbortController().signal,
+            onApprovalPending: () => { throw new Error('Unexpected approval'); },
+        })).resolves.toEqual({ kind: 'stopped', message, openUrl: url });
     });
 
     it('falls back to machines.managed.acquire when workspace status is stopped or skipReuse is true', async () => {

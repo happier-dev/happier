@@ -4,6 +4,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedAcceptedV1Schema, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import {
     projectRetainedManagedCredentialSelectionsV1,
     type ManagedControllerV1,
@@ -17,13 +18,14 @@ import { awaitActionApprovalResult, type ActionApprovalRegistration } from '@/co
 import { submitActionOperationTaskAnswer } from '@/components/inbox/actionOperations/useActionOperationTaskQuestion';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { confirmSshHostKey } from '@/components/ssh/SshHostKeyTrustSheet';
+import type { ManagedWorkspaceStoppedOutcome } from '@/components/workspaces/reachability/ManagedWorkspaceStoppedState';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { t } from '@/text';
 import type { ManagedMachineCreationProgress } from './managedMachineCreation';
-import { createManagedProvisionerClient, projectManagedProvisionerFailure } from './managedProvisionerClient';
+import { createManagedProvisionerClient, projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 
 type OptionsInput = ManagedMachineActionInputV1<'machines.provisioners.options'>;
 export type AttachableRemoteWorkspaceRequest = Required<Pick<OptionsInput, 'homeId' | 'controller' | 'contribution' | 'selectors'>>
@@ -68,7 +70,7 @@ export type AttachRemoteWorkspaceOutcome = Readonly<{ kind: 'attached'; managedI
     home?: string;
     /** True when an already-active attached record in the current Account/Home inventory was reused directly. */
     reused?: true }>
-    | Readonly<{ kind: 'unsupported_platform' }> | RemoteWorkspaceFailure;
+    | Readonly<{ kind: 'unsupported_platform' }> | ManagedWorkspaceStoppedOutcome | RemoteWorkspaceFailure;
 
 export type AttachRemoteWorkspaceChoice = Readonly<{
     workspaceId: string;
@@ -157,16 +159,23 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
             };
         }
     }
-    const failed = (code: string, message?: string): Exclude<AttachRemoteWorkspaceOutcome, { kind: 'attached' }> =>
-        code === 'session_holder_unavailable' ? { kind: 'unsupported_platform' }
-            : { kind: 'failed', code, message: message ?? null };
+    const failed = (code: string, failure?: Pick<ManagedProvisionerFailure, 'message' | 'remediation'>):
+        Exclude<AttachRemoteWorkspaceOutcome, { kind: 'attached' }> => {
+        const message = failure?.message ?? null;
+        if (code === 'session_holder_unavailable') return { kind: 'unsupported_platform' };
+        if (code === MANAGED_POWER_REQUIRED) {
+            const remediation = failure?.remediation;
+            return { kind: 'stopped', message, ...(remediation?.kind === 'openUrl' ? { openUrl: remediation.url } : {}) };
+        }
+        return { kind: 'failed', code, message };
+    };
     const client = createManagedProvisionerClient(request.scope, request.homeId);
     const succeed = (value: ManagedAcceptedV1) => ({ kind: 'accepted' as const, value });
     const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, ReturnType<typeof succeed> | ReturnType<typeof failed>>({
         signal: input.signal,
         aborted: () => failed('aborted'),
         succeeded: succeed,
-        failed: (code, failure) => failed(code, projectManagedProvisionerFailure(code, failure?.details).message),
+        failed: (code, failure) => failed(code, projectManagedProvisionerFailure(code, failure?.details)),
         execute: async callbacks => {
             input.onProgress?.({ kind: 'acquiring' });
             const result = await client.execute(MANAGED_ACQUIRE_ACTION_ID_V1, {
@@ -188,10 +197,11 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
             }).catch(() => ({ kind: 'failed', code: 'provider_unavailable', message: undefined } as const));
             if (result.kind === 'approval_pending') return { approvalPending: true };
             if (result.kind === 'admitted') return failed('target_unavailable');
-            return result.kind === 'succeeded' ? succeed(result.value) : failed(result.code, result.message);
+            return result.kind === 'succeeded' ? succeed(result.value) : failed(result.code, result);
         },
     });
     const finishFailure = (failure: ReturnType<typeof failed>) => {
+        if (failure.kind === 'stopped') input.onProgress?.({ kind: 'failed', code: MANAGED_POWER_REQUIRED });
         if (failure.kind === 'failed' && failure.code !== 'aborted') input.onProgress?.({ kind: 'failed', code: failure.code });
         return failure;
     };
@@ -273,7 +283,7 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
         }
         if (!terminal.ok) {
             const code = terminal.errorCode ?? 'action_operation_failed';
-            return finishFailure(failed(code, projectManagedProvisionerFailure(code, terminal.details).message));
+            return finishFailure(failed(code, projectManagedProvisionerFailure(code, terminal.details)));
         }
         const settled = ManagedAcceptedV1Schema.safeParse(terminal.result);
         if (!settled.success) return finishFailure(failed('invalid_action_output'));
