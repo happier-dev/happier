@@ -1158,7 +1158,7 @@ fi
 
   it('materializes retained released 0.2 credential data through the qualified reader', async () => {
     const record = buildConnectedServiceCredentialRecord({ now: 10, serviceId: 'openai-codex', profileId: 'legacy', kind: 'oauth', expiresAt: null, oauth: { accessToken: 'legacy-access', refreshToken: 'legacy-refresh', idToken: 'legacy-id', scope: null, tokenType: null, providerAccountId: 'legacy-account', providerEmail: null } });
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'connected_service_credential', material: credentials.encryption, payload: record, randomBytes: (length) => new Uint8Array(length).fill(4) });
     const legacyRead = vi.fn(async () => { throw new Error('Unexpected legacy credential projection'); });
     const account = { service, accountId: 'legacy' };
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {

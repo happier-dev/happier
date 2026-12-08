@@ -251,7 +251,7 @@ describe('Review Comment structural/sensitive content', () => {
     const extended = { ...payload, future: true, content: { ...payload.content, future: true,
       anchor: { ...payload.content.anchor, future: true } } };
     const envelope = mode === 'plain' ? { t: 'plain' as const, v: extended }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
         randomBytes: (length) => new Uint8Array(length).fill(14) }) };
     expect(openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode, material: mode === 'e2ee' ? MATERIAL : undefined }))
       .toEqual({ status: 'available', comment: source });
@@ -586,6 +586,7 @@ describe('Review Comment event-sensitive binding', () => {
     expect(JSON.parse(createCanonicalJsonSigningInput(requestBinding)))
       .toEqual(requestBinding);
     const sensitive = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_event_sensitive', material: MATERIAL,
       payload: { v: 1, requestBinding, details: source.event, future: true },
       randomBytes: (length) => new Uint8Array(length).fill(14),

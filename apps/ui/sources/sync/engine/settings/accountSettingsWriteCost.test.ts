@@ -30,7 +30,7 @@ async function serveSettings(mode: 'plain' | 'e2ee', raw: Record<string, unknown
     const scope = { serverId, accountId: 'owner' };
     let version = 1;
     const envelope = (): AccountSettingsStoredContentEnvelope => material
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
             material, payload: raw,
             randomBytes: size => new Uint8Array(size).fill(3) }) }
         : { t: 'plain', v: raw };

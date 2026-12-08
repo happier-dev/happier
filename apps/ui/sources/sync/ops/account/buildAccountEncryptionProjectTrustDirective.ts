@@ -17,7 +17,7 @@ export function buildAccountEncryptionProjectTrustDirective(params: Readonly<{
     const value = assertProjectTrustValueBindingV1(schema.parse(row.value), row.project);
     return { project: row.project, expectedRevision: row.revision, ...('purpose' in row ? { purpose: row.purpose } : {}),
       content: target.mode === 'plain' ? { t: 'plain', v: value } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: target.material, payload: value, randomBytes: target.randomBytes }),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: target.material, payload: value, randomBytes: target.randomBytes }),
     } };
   }) });
 }

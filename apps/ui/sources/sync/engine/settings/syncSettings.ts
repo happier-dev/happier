@@ -60,7 +60,7 @@ import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
@@ -637,7 +637,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             sealedRaw = sealed.value;
         }
         const ciphertext = sealAccountScopedBlobCiphertext({
-            ...sealMaterial, kind: 'account_settings', payload: sealedRaw,
+            ...sealMaterial, writeRule: resolveAccountScopedWriteRule(sealMaterial), kind: 'account_settings', payload: sealedRaw,
         });
         return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext, sealedRaw };
     }

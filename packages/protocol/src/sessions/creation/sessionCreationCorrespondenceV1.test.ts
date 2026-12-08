@@ -175,7 +175,7 @@ describe('SessionCreationCorrespondenceV1', () => {
     const ownerMetadata = { v: 1, system: { sessionCreationCorrespondenceV1: retained } };
     for (const accountMode of ['plain', 'e2ee'] as const) {
       const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, payload: ownerMetadata,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material, payload: ownerMetadata,
           randomBytes: length => new Uint8Array(length).fill(7) }) };
       expect(openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: accountMode === 'plain' ? null : material }))
         .toMatchObject({ ok: true, ownerMetadata: { system: { sessionCreationCorrespondenceV1: expected } } });

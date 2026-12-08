@@ -158,7 +158,7 @@ describe('private Profile record', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     // The allocation must exist before a Profile envelope can enter the live path.
     const kind = 'account_profile_record' as AccountScopedBlobKind;
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind, material, payload: record, randomBytes: length => new Uint8Array(length).fill(3) });
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record, randomBytes: length => new Uint8Array(length).fill(3) });
     expect(openAccountScopedBlobCiphertext({ kind, material, ciphertext })?.value).toEqual(record);
     expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext })).toBeNull();
   });
@@ -183,7 +183,7 @@ describe('private Profile record', () => {
       content: { t: 'plain', v: hidden },
     })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(openProfileRecordContentV1({ mode: 'e2ee', material, expectedId: record.id,
-      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_profile_record', material,
+      content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_record', material,
         payload: hidden, randomBytes: length => new Uint8Array(length).fill(3) }) },
     })).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(openProfileRecordContentV1({ mode: 'plain', material: null, expectedId: record.id,

@@ -114,7 +114,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
             if (!plain.success) throw new Error("History fixture payload is not a plain envelope");
             return plain.data;
         }
-        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ kind: "account_settings", material,
+        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_settings", material,
             payload: value, randomBytes: length => tweetnacl.randomBytes(length) }) };
     };
     const readInventory = async (beforeVersion?: number) => {
@@ -254,7 +254,7 @@ export async function exerciseSettingsHistoryMigrationPagingContract(transport: 
     await db.accountSettingsSnapshot.createMany({ data: Array.from({ length: total }, (_, index) => ({
         accountId: account.id, version: index + 1, createdAt: new Date(1_700_000_000_000 + index),
         encryptionMode: "e2ee", contentKind: "encrypted",
-        settingsDbValue: sealAccountScopedBlobCiphertext({ kind: "account_settings", material,
+        settingsDbValue: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_settings", material,
             payload: { futureHistoryValue: index }, randomBytes: length => tweetnacl.randomBytes(length) }),
     })) });
     const before = await db.accountSettingsSnapshot.findMany({ where: { accountId: account.id },

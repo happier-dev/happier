@@ -335,7 +335,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
           secrets: [params.corruptProfileSecret ? { ...secret('profile-secret', 'unused'), encryptedValue: { _isSecretValue: true, encryptedValue: 'invalid' } }
               : secret('profile-secret', 'profile-plaintext')],
         });
-        settingsResponse = { version: params.version, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        settingsResponse = { version: params.version, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
           material: { type: 'legacy', secret: accountSecret }, payload: settings, randomBytes: (length) => new Uint8Array(length).fill(9) }) } };
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false,
           minSettingsVersion: params.version });

@@ -4,6 +4,7 @@ import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionConte
 import {
   createAccountScopedBlobOpener,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
@@ -33,7 +34,7 @@ export function sealSessionOwnerMetadataV1(params: Readonly<{
     material: params.material,
     payload: ownerMetadata,
     randomBytes: params.randomBytes,
-    accountScopedWriteV2At: params.accountScopedWriteV2At,
+    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
   });
 }
 

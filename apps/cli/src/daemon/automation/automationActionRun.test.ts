@@ -43,7 +43,7 @@ describe('claimed Automation Action execution', () => {
     const claimed = { ...base, accountCurrentness: encryptedWitness, run: { ...base.run,
       executionInputEnvelope: JSON.stringify({ v: 1, templateVersion: 1,
       assignmentMachineIds: ['machine-1'], triggerEvidence: null, target: { kind: 'contributedAction', action },
-      template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+      template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
         material: material.material, payload: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { private: 'input' } } },
         randomBytes: length => new Uint8Array(length).fill(3) }) } }) } };
     const daemon = vi.fn(async () => ({ matched: true as const, result: { ok: true as const, result: null } }));

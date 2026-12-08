@@ -48,7 +48,7 @@ it.each([
 
     const settingsContent = {
       t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: material.dataKey,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: material.dataKey,
         payload: { themePreference: 'dark' }, randomBytes: nacl.randomBytes }),
     } as const;
     const start = (startingCredentials: Credentials) => runAddedHostedSession({
@@ -120,7 +120,7 @@ it('reauthenticates the Settings publication after a same Account credential epo
               fetches++;
               return { settingsVersion: 1, settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', material: { type: 'contentRoot', contentRoot: root },
-                accountScopedWriteV2At: 1, payload: { themePreference }, randomBytes: nacl.randomBytes,
+                writeRule: 'current', payload: { themePreference }, randomBytes: nacl.randomBytes,
               }) } };
             },
           },
@@ -161,7 +161,7 @@ it('opens an active personal Saved Secret with current Settings custody after ro
   });
   expect(encryptedValue.t).toBe('enc-v2');
   const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-    kind: 'account_settings', material, accountScopedWriteV2At: 1, randomBytes: nacl.randomBytes,
+    kind: 'account_settings', material, writeRule: 'current', randomBytes: nacl.randomBytes,
     payload: { secrets: [{ id: 'personal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
       encryptedValue: { _isSecretValue: true, encryptedValue } }] },
   }) } as const;
@@ -184,7 +184,7 @@ it('opens an active personal Saved Secret with current Settings custody after ro
       deps: { resolveCachePath: () => 'unused', readCache: async () => null, writeCache: async () => {},
         fetchFromServer: async () => ({ settingsVersion: 2, settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
           kind: 'account_settings', material: { type: 'contentRoot', contentRoot: nextRoot },
-          accountScopedWriteV2At: 1, randomBytes: nacl.randomBytes, payload: {},
+          writeRule: 'current', randomBytes: nacl.randomBytes, payload: {},
         }) } }),
       },
     });

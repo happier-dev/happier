@@ -113,7 +113,7 @@ describe('bootstrapAccountSettingsContext', () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
     const credentials = createCredentialsStub();
-    const settingsContent = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+    const settingsContent = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: {},
       randomBytes: length => new Uint8Array(length).fill(1) }) };
     const observe = (ttlMs: number) => runAddedHostedSession({ environment: {
@@ -323,7 +323,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
       const raw = contents[revision++]!;
       const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
           randomBytes: length => new Uint8Array(length).fill(revision) }) };
       return { status: 200, data: { version: revision, content } };
@@ -501,7 +501,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const credentials = mode === 'plain' ? createTokenOnlyCredentialsStub('bob') : createCredentialsStubWithToken('bob');
     const raw = { actionsSettingsV1: {} };
     const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(7) }) };
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { content, version: 9 } });
@@ -538,6 +538,7 @@ describe('bootstrapAccountSettingsContext', () => {
     agentId: 'codex', contributions: readCurrentContributionRegistry(),
   })?.authorizedPurposes.find((scope) => scope.serviceRefs[0]?.localId === 'openai-codex');
   const sealSettings = (raw: unknown) => sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'account_settings', material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
     payload: raw, randomBytes: length => new Uint8Array(length).fill(7),
   });

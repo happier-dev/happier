@@ -609,6 +609,7 @@ function encryptedStrictEventDefinitionRecipe(params: Readonly<{
         template: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_template_payload",
                 material: params.snapshot.material,
                 payload: { v: 1, prompt: params.prompt },
@@ -2573,6 +2574,7 @@ describe("Automation Event admission", () => {
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
             ...workflow,
             workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'automation_template_payload', material: e2ee.snapshot.material,
                 payload: workflow.workflow.v,
                 randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),

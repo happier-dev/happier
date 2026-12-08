@@ -526,6 +526,7 @@ describe('admitted requester Event publisher', () => {
                     ? {
                         t: 'encrypted',
                         c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind: 'automation_template_payload',
                             material: snapshot.material,
                             payload: { v: 1, prompt: 'contributed settlement e2ee' },

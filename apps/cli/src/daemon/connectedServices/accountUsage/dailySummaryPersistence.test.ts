@@ -34,7 +34,7 @@ describe('key-holding quota summary maintenance', () => {
       const randomBytes = (n: number) => new Uint8Array(n).fill(3);
       const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
       const content = accountMode === 'plain' ? { t: 'plain' as const, v: previous }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_day_summary', material, payload: previous, randomBytes }) };
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material, payload: previous, randomBytes }) };
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const query = JSON.parse(new URL(String(url)).searchParams.get('query')!);
         expect(query).toMatchObject({ includeMissingDays: true, requireClockBounds: true, requireCompact: true });

@@ -88,7 +88,7 @@ async function useE2ee() {
     homes.answer(scope.serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
 }
 function envelope(raw: Record<string, unknown>): AccountSettingsStoredContentEnvelope {
-    return encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+    return encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'dataKey', machineKey }, payload: raw, randomBytes: length => new Uint8Array(length).fill(3) }) }
         : { t: 'plain', v: raw };
 }

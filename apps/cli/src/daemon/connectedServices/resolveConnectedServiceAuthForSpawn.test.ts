@@ -1331,6 +1331,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1465,6 +1466,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1581,6 +1583,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1737,6 +1740,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1833,6 +1837,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2001,6 +2006,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2143,12 +2149,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -2306,12 +2314,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     }
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -2884,6 +2894,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       throw new Error('test fixture expected legacy encryption');
     }
     const primaryCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: primaryRecord,
@@ -3474,12 +3485,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -3697,12 +3710,14 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['backup', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: backupRecord,
@@ -3888,18 +3903,21 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['primary', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: primaryRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['narrow', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['healthy', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: healthyRecord,
@@ -4072,18 +4090,21 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
     const ciphertextByProfileId = new Map([
       ['narrow-one', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowOneRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['narrow-two', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: narrowTwoRecord,
         randomBytes: (length) => randomBytes(length),
       })],
       ['healthy', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: healthyRecord,

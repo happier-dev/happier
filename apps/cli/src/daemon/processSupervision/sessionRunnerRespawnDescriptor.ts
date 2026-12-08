@@ -143,6 +143,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
   return {
     format: 'account_scoped_v1',
     ciphertext: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_respawn_environment',
       material: params.encryptionMaterial,
       payload: params.environmentVariables,

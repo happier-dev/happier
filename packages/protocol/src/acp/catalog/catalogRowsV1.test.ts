@@ -229,6 +229,7 @@ describe('Account ACP catalog rows', () => {
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content })).toEqual({ status: 'opened', record });
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content, admission: 'migration' })).toMatchObject({ status: 'opened', record });
         const retainedExtension = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material, payload: { ...record, futureLabel: 'retained' },
             randomBytes: length => new Uint8Array(length).fill(4),
         }) };

@@ -117,7 +117,7 @@ export async function seedDeployPreview(params: Readonly<{
     name: 'QA preview admission records only', enabled: true, triggers: [], assignments: [{ machineId }], executionRecipe: {
       v: 2, templateVersion: 1, triggerEvidence: null, deploymentEnvironment: {
         serverId, projectSourceId, environmentId: production.environmentId, previewRole: 'preview_admission',
-      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
         material: { type: 'dataKey', machineKey: auth.accountMachineKey }, payload: workflow, randomBytes }) },
     } }));
   const preview = await environment('Preview PR 17 (records only)', 'preview', { templateEnvironmentId: production.environmentId,

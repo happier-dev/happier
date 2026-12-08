@@ -45,10 +45,10 @@ describe('current Account material admission', () => {
         });
         if (!snapshot) throw new Error('Expected authenticated historical material');
         const input = { kind: 'account_settings' as const, payload: { retained: true }, randomBytes: tweetnacl.randomBytes };
-        const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacySnapshot.material, accountScopedWriteV2At: null });
+        const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacySnapshot.material, writeRule: 'predecessor' });
         expect(openAccountScopedBlobCiphertext({ kind: input.kind, ciphertext: stored, material: snapshot.material })?.value)
             .toEqual(input.payload);
-        expect(() => sealAccountScopedBlobCiphertext({ ...input, material: snapshot.material, accountScopedWriteV2At: null }))
+        expect(() => sealAccountScopedBlobCiphertext({ ...input, material: snapshot.material, writeRule: 'predecessor' }))
             .toThrow(expect.objectContaining({ code: 're_link_required' }));
     });
 

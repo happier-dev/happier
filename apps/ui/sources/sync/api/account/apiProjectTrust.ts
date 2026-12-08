@@ -8,7 +8,7 @@ import {
     type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -236,7 +236,7 @@ export function createProjectTrustClientForAccount(account: Account) {
             const content: ProjectTrustContentV1 = context.mode === 'plain' ? { t: 'plain', v: value } : { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1,
                     material: context.material ?? failure('project_trust_encryption_material_unavailable'), payload: value, randomBytes: getRandomBytes,
-                    accountScopedWriteV2At: context.accountScopedWriteV2At }) };
+                    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: context.accountScopedWriteV2At }) }) };
             return mutate(ProjectTrustMutationRequestV1Schema.parse({ project: value.project, expectedRevision: decision.expectedRevision, content }), signal);
         },
         async revoke(input: Readonly<{ project: QualifiedProjectTrustProjectV1; expectedRevision: number; expectedEffectDigest: string }>, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1 | Readonly<{ status: 'notFound' }>> {

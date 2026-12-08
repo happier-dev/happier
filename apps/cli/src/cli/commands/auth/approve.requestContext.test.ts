@@ -245,6 +245,7 @@ describe('auth approve request pairing context', () => {
       const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey);
       const payload = { title: 'Existing encrypted Account content' };
       const ciphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'account_settings', material: account, payload, randomBytes: tweetnacl.randomBytes,
       });
       let started = false;

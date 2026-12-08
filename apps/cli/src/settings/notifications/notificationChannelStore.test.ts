@@ -182,7 +182,7 @@ describe('notification catalog initial signing resource transfer', () => {
     const material = mode === 'plain' ? null : { type: 'legacy' as const, secret };
     const settingsVersion = 7;
     const source: AccountSettingsStoredContentEnvelope = mode === 'plain' ? { t: 'plain', v: raw } : { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: credentials.encryption, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: credentials.encryption, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(6) }) };
     let row = NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'absent' });
     const mutations: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];

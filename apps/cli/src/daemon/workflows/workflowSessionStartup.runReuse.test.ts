@@ -1101,6 +1101,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     const claudeTargetKey = buildBackendTargetKeyV2(claudeTarget);
     const cachePath = resolveAccountSettingsCachePath(credentials);
     const permissiveCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret },
       payload: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'yolo' } },

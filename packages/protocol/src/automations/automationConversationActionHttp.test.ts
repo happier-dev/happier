@@ -512,6 +512,7 @@ describe('Automation conversation admission HTTP contract', () => {
     }>>;
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(11) };
     const seal = (seed: number) => sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material,
       payload: { v: 1, seed },
@@ -594,6 +595,7 @@ describe('Automation conversation admission HTTP contract', () => {
         triggerEvidenceEnvelope: {
           t: 'encrypted',
           c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'automation_run_result',
             material,
             payload: { v: 1, kind: 'text', text: 'not evidence' },

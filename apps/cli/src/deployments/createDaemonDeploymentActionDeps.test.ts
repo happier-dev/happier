@@ -5278,7 +5278,7 @@ describe('installed deployment storage and target composition', () => {
             // boundary above; neither seed nor candidate bypasses its decoder.
             const seededKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const settingsContent = mode === 'plain' ? { t: 'plain' as const, v: {} }
-                : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                     material: { type: 'dataKey', machineKey }, payload: {},
                     randomBytes: length => new Uint8Array(randomBytes(length)) }) };
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)

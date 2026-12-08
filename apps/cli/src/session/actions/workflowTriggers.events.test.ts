@@ -573,6 +573,7 @@ describe('Workflow trigger encrypted Event HTTP authoring', () => {
       sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: snapshot.material,
         randomBytes: getRandomBytes, binding, definition: privateDefinition }), 3,
       { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_template_payload', material: snapshot.material, payload: context, randomBytes: getRandomBytes }) } });
     const actions = createCliWorkflowTriggerActions({ credentials, serverHttpBaseUrl: 'https://source.example', resolveWorkflow: resolveUnusedWorkflow });
     const result = await actions.update({ automationId: binding.automationId, triggerId: binding.triggerId, expectedRevision: 1, patch: { enabled: false } });

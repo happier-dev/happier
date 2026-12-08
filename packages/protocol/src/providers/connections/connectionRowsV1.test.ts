@@ -182,12 +182,14 @@ describe('Provider connection catalog row owner', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(73) };
     const retainedExtension = { ...catalog, futureLabel: 'retained' };
     const extendedContent = mode === 'plain' ? { t: 'plain', v: retainedExtension } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_provider_connections', material, payload: retainedExtension, randomBytes: length => new Uint8Array(length).fill(12),
     }) };
     expect(openProviderConnectionsContentV1({ content: extendedContent, mode, material: mode === 'plain' ? null : material }))
       .toEqual({ status: 'opened', catalog });
     const original = { ...catalog, futureCredentials: { bootstrapCredentialRef: 'secret-unknown' } };
     const content = mode === 'plain' ? { t: 'plain', v: original } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_provider_connections', material, payload: original, randomBytes: length => new Uint8Array(length).fill(11),
     }) };
     const diagnostics = [{ path: 'futureCredentials.bootstrapCredentialRef', reason: 'unclassified_reference' }];

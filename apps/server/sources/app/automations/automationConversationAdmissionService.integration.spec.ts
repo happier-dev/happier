@@ -272,6 +272,7 @@ function encryptedConversationDefinitionRecipe(
         template: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_template_payload",
                 material: snapshot.material,
                 payload: { v: 1, prompt: "Respond to the Conversation message." },

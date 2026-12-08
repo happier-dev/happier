@@ -28,6 +28,7 @@ describe('Automation definition display reader V1', () => {
       const envelope = mode === 'plain'
         ? { t: 'plain' as const, v: workflow }
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'automation_template_payload', material: material.material, payload: workflow,
           randomBytes: length => new Uint8Array(length).fill(5),
         }) };

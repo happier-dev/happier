@@ -109,6 +109,7 @@ describe('approving-Account Project setup trust', () => {
         const reviewedDigest = 'b'.repeat(64);
         const prior = { project, digestsByPath: { [priorPath]: previousDigest } };
         const priorContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'project_setup_trust', material, payload: prior, randomBytes: size => new Uint8Array(size).fill(8),
         }) };
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
@@ -169,7 +170,7 @@ describe('approving-Account Project setup trust', () => {
         expect(post).not.toHaveBeenCalled();
         const current = createProjectSetupTrustClient({ credentials, serverHttpBaseUrl: baseUrl });
         if (custody === 'tagged recovery') {
-            const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material: predecessor,
+            const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_setup_trust', material: predecessor,
                 payload: grant, randomBytes: size => new Uint8Array(size).fill(8) });
             post.mockResolvedValueOnce({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: ciphertext } } });
             await expect(current.read(project)).resolves.toEqual({ status: 'present', revision: 1, value: grant });
@@ -245,14 +246,14 @@ describe('approving-Account Project setup trust', () => {
     it('opens opaque E2EE only for the exact Project and drops stored extras without granting another Project', async () => {
         const secret = new Uint8Array(32).fill(7);
         const material = { type: 'legacy' as const, secret };
-        const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material,
+        const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_setup_trust', material,
             payload: { ...grant, future: true, project: { ...project, future: true } }, randomBytes: (size) => new Uint8Array(size).fill(8) });
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: ciphertext, future: true } } });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: { type: 'legacy', secret } }, serverHttpBaseUrl: baseUrl });
         expect(await client.read(project)).toEqual({ status: 'present', revision: 1, value: grant });
         await expect(client.read({ ...project, projectId: 'project-q' })).rejects.toMatchObject({ code: 'project_trust_identity_mismatch' });
-        const profileCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_profile_record', material,
+        const profileCiphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_profile_record', material,
             payload: grant, randomBytes: size => new Uint8Array(size).fill(9) });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'encrypted', c: profileCiphertext } } });
         await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_content_mode_mismatch' });

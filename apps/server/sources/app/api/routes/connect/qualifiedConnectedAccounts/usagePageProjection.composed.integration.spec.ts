@@ -480,7 +480,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const obsolete = buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, range: input.projection.range,
                 history: { entries: [{ id: accepted.id, observedAtMs: accepted.observedAt.getTime(), snapshot }], nextCursor: null } });
             metadata.pageProjection.content = accountMode === 'plain' ? { t: 'plain', v: obsolete }
-                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection', material,
+                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
                     payload: obsolete, randomBytes: length => new Uint8Array(length).fill(3) }) };
             await db.providerAccountUsageRecord.update({ where, data: { metadata } });
             const retainedRetryOptions = { ...options, projectionDocuments: new Map() };

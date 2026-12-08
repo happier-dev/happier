@@ -209,7 +209,7 @@ describe('account/encryptionMigrate', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(15) };
     const seal = (kind: typeof domains[number][1], marker: string) => ({
       t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind, material, payload: { privateMarker: marker },
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: { privateMarker: marker },
         randomBytes: length => new Uint8Array(length).fill(23) }),
     });
     const directives = Object.fromEntries(domains.map(([field, kind]) => [field, {

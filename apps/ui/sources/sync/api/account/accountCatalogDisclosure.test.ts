@@ -90,6 +90,7 @@ it.each([
             settingsReads++;
             authorityAtFirstSettings ??= authorityReads;
             const payload = { version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'account_settings', material, payload: {}, randomBytes: tweetnacl.randomBytes }) } };
             return new Response(new ReadableStream<Uint8Array>({ start(controller) {
                 requested.resolve(undefined);

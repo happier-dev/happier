@@ -105,7 +105,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { ...material, publicKey } };
   const encodeSettings = (settings: Readonly<Record<string, unknown>>) => mode === 'plain'
     ? { t: 'plain' as const, v: settings }
-    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
       payload: settings, randomBytes: nacl.randomBytes }) };
   let settingsContent = encodeSettings({});
   let settingsVersion = 1;

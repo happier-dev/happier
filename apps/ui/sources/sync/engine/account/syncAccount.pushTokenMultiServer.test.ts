@@ -675,6 +675,7 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         const { sealAccountScopedBlobCiphertext} = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const homeBEncryption = await Encryption.create(secretBytes);
         const homeBSettingsCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: {
                 type: 'dataKey',

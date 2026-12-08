@@ -59,7 +59,7 @@ import { connectRoutes } from "./connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import tweetnacl from "tweetnacl";
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openBoxBundle } from "@happier-dev/protocol";
 import { resolveLegacyServiceAccountTokenIdentityFields } from "./qualifiedConnectedAccounts/identity";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -168,7 +168,7 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         const current = { format: 'account_scoped_v2', ciphertext: sealAccountScopedBlobCiphertext({
             kind: 'connected_service_credential', payload: { fixture: 'credential' },
             material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
-            randomBytes: length => new Uint8Array(length).fill(3), accountScopedWriteV2At: switchedAt.getTime(),
+            randomBytes: length => new Uint8Array(length).fill(3), writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: switchedAt.getTime() }),
         }) };
         const stored = await write(current, credentialRevision);
         expect(stored.statusCode).toBe(200);
@@ -191,6 +191,7 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         const metadata = { kind: 'oauth', providerAccountId: 'provider-account', providerEmail: 'fixture@example.com',
             expiresAt: Date.now() + 3600_000 };
         const legacy = { format: 'account_scoped_v1' as const, ciphertext: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'connected_service_credential', payload: { fixture: 'old' }, material, randomBytes,
         }) };
         const write = (sealed: SealedConnectedServiceCredentialV1, expectedCredentialRevision: string | null) =>
@@ -214,7 +215,7 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         });
 
         const refreshed = { format: 'account_scoped_v2' as const, ciphertext: sealAccountScopedBlobCiphertext({
-            ...policy, kind: 'connected_service_credential', payload: { fixture: 'refreshed' },
+            ...policy, writeRule: resolveAccountScopedWriteRule(policy), kind: 'connected_service_credential', payload: { fixture: 'refreshed' },
         }) };
         expect((await write(refreshed, selected.credentialRevision)).statusCode).toBe(200);
         expect((await write(prepared.sealed, prepared.expectedCredentialRevision)).statusCode).toBe(409);

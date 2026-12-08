@@ -2100,6 +2100,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           sealedEnvironmentVariables: {
             format: 'account_scoped_v1',
             ciphertext: sealAccountScopedBlobCiphertext({
+              writeRule: 'predecessor',
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2195,6 +2196,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           format: 'account_scoped_v1',
           ciphertext:
             sealAccountScopedBlobCiphertext({
+              writeRule: 'predecessor',
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2305,6 +2307,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
           format: 'account_scoped_v1',
           ciphertext:
             sealAccountScopedBlobCiphertext({
+              writeRule: 'predecessor',
               kind: 'session_respawn_environment',
               material: credentials.encryption,
               payload: {
@@ -2374,6 +2377,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       'happier opencode --happy-starting-mode remote --started-by daemon --existing-session session-birth-mismatch';
     const sealedCiphertext =
       sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'session_respawn_environment',
         material: credentials.encryption,
         payload: {
@@ -2496,6 +2500,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     };
     const sealedCiphertext =
       sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'session_respawn_environment',
         material: credentials.encryption,
         payload: {

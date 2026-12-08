@@ -14,7 +14,7 @@ import {
     type ProjectTrustValueV1, type ProjectWorkflowTrustContentV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
@@ -83,7 +83,7 @@ export function createProjectSetupTrustRowCipher(input: Readonly<{
     function sealPayload<T extends ProjectTrustValueV1 | ProjectWorkflowTrustValueV1>(payload: T): { t: 'plain'; v: T } | { t: 'encrypted'; c: string } {
         return input.mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material ?? fail('project_trust_encryption_material_unavailable'),
-            payload, randomBytes: size => new Uint8Array(randomBytes(size)), accountScopedWriteV2At: input.accountScopedWriteV2At,
+            payload, randomBytes: size => new Uint8Array(randomBytes(size)), writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: input.accountScopedWriteV2At }),
         }) };
     }
     return {

@@ -20,6 +20,7 @@ describe('Action operation snapshot push ingress', () => {
             'machine-1', { accountId: 'requester', encryptionMode: 'plain' })).toBeNull();
     });
     const ciphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'action_operation_snapshot',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
         payload: { operationId: 'operation-1' },

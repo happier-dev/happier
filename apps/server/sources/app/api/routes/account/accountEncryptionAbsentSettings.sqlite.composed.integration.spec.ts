@@ -61,7 +61,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             contentPublicKey: Buffer.from(contentPublicKey).toString('base64'), contentPublicKeySig: Buffer.from(contentPublicKeySig).toString('base64'),
             sign: (input: Uint8Array) => Buffer.from(tweetnacl.sign.detached(input, signing.secretKey)).toString('base64') };
         const content = rawSettings === null ? null : fromMode === 'plain' ? storePlainAccountSettingsDbValue({ accountId: 'fixture', content: { t: 'plain', v: rawSettings } })
-            : sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'legacy', secret: seed },
+            : sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: { type: 'legacy', secret: seed },
                 payload: rawSettings, randomBytes: length => new Uint8Array(length).fill(9) });
         const account = await db.account.create({ data: { encryptionMode: fromMode, settings: content,
             publicKey: encodeHex(new Uint8Array(signing.publicKey)), contentPublicKey: new Uint8Array(contentPublicKey),

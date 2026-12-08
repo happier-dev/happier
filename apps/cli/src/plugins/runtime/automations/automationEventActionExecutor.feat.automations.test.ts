@@ -1068,6 +1068,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: { action: 'opened' },
     });
     const encryptedTriggerEvidence = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },
@@ -1195,6 +1196,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: input.payload,
     });
     const triggerEvidence = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },

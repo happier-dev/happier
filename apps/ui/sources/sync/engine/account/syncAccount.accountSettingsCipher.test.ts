@@ -35,6 +35,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },
@@ -103,6 +104,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
         const applySettings = vi.fn();
         const machineKey = new Uint8Array(32).fill(7);
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: { analyticsOptOut: true },
@@ -223,6 +225,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             (length) => new Uint8Array(length).fill(1),
         );
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey },
             payload: {

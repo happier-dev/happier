@@ -222,7 +222,7 @@ export function sealConnectedAccountCatalogMigrationContentV1(input: Readonly<{
     converted = { ...metadata, t: 'plain', v: payload };
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
-    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(key),
+    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(key),
       material: input.material, payload, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
   }
   const content = parseConnectedAccountCatalogMigrationContentV1(converted, key);
@@ -240,7 +240,7 @@ export function sealConnectedAccountCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 

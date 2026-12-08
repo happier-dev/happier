@@ -10237,7 +10237,7 @@ describe("external Action execution authorization", () => {
             const rows = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate',
                 headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
                 payload: { mutations: rowPayloads.map(payload => ({ key: payload.key, expectedRevision: 'absent', content: material
-                    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'project_account_row', payload, material, randomBytes: tweetnacl.randomBytes }) }
+                    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_account_row', payload, material, randomBytes: tweetnacl.randomBytes }) }
                     : { t: 'plain', v: payload } })), expectedRefs: [], topologyChange: true } });
             expect(rows.statusCode, rows.body).toBe(200);
             expect(rows.json()).toMatchObject({ status: 'updated' });

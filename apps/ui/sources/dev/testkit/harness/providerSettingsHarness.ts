@@ -744,6 +744,7 @@ export function createProviderSettingsAccountHarness() {
             };
             const encryption = secret ? await (await import('@/sync/encryption/encryption')).Encryption.create(secret) : null;
             const settingsContent = encryption ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'account_settings', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() }, payload: settings,
                 // Synthetic boundary fixture only; no production keys or private data are used.
                 randomBytes: length => new Uint8Array(length).fill(17),

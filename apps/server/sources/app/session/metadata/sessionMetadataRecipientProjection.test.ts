@@ -228,6 +228,7 @@ describe("projectSessionMetadataForRecipient", () => {
 
     it("classifies retained private-draft ciphertext through its canonical kind and refuses owner disclosure", () => {
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_session_draft_private_payload',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
             payload: { text: 'draft' },

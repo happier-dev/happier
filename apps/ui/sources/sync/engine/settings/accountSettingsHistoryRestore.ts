@@ -6,7 +6,7 @@ import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSe
     type AccountSettingsHistoryNormalizationCheckpointV1,
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { SettingsDeclarationOperationInputV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -531,9 +531,9 @@ async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
                 admitted.assertCurrent();
                 if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
                 return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
-                    material: admitted.material, ...admitted.writePolicy, payload: raw, randomBytes: getRandomBytes }) };
+                    material: admitted.material, ...admitted.writePolicy, writeRule: resolveAccountScopedWriteRule(admitted.writePolicy), payload: raw, randomBytes: getRandomBytes }) };
             }
-            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
                 payload: raw, randomBytes: getRandomBytes }) };
         },

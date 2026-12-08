@@ -1002,6 +1002,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                         when: { kind: 'literal', value: 'after-idle' }, afterMs: { kind: 'literal', value: afterMs } } }] } };
             const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, triggerEvidence: null,
                 workflow: mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
                     payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
                 }) } });

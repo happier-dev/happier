@@ -67,6 +67,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_session_start_request',
         material: material.material,
         payload: { opaqueToServer: true },
@@ -92,6 +93,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind,
         material: material.material,
         payload: input,

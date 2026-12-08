@@ -102,7 +102,7 @@ export function sealProviderConnectionsMigrationContentV1(input: Readonly<{
     converted = { ...metadata, t: 'plain', v: payload };
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
-    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
+    converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
       material: input.material, payload, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
   }
   const result = parseProviderConnectionsMigrationContentV1(converted);
@@ -203,6 +203,6 @@ export function sealProviderConnectionsContentV1(input: Readonly<{
     return { t: 'plain', v: catalog };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }

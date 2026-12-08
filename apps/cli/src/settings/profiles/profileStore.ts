@@ -162,7 +162,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   const sealSettingsCleanup = (source: Awaited<ReturnType<typeof readSourceSnapshot>>, raw: Readonly<Record<string, unknown>>) => ({
     expectedSettingsVersion: source.version,
     nextSettings: source.mode === 'plain' ? { t: 'plain' as const, v: raw } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: source.material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: source.material, payload: raw,
         randomBytes: (length) => new Uint8Array(randomBytes(length)) }) },
   });
   const readCatalog = async () => {

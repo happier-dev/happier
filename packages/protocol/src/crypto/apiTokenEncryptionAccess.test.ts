@@ -130,6 +130,7 @@ describe('API token content-key wrapping V1', () => {
     expect(openApiTokenEncryptionAccessV1({ context: common, wrappingSecret, encryptionAccess: second })).toBeNull();
     expect(openApiTokenEncryptionAccessV1({ context: secondContext, wrappingSecret: secondSecret, encryptionAccess: first })).toBeNull();
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'external_action_transport', material: { type: 'legacy', secret: recoverySecret },
       payload: { direction: 'request', input: { message: 'Account-wide content' } }, randomBytes: () => nonce,
     });

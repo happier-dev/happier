@@ -95,6 +95,7 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
         if (!material) return false;
         for (const snapshot of admitted) {
             if (!await publish({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'action_operation_snapshot', material, payload: outward(snapshot),
                 randomBytes: (length) => new Uint8Array(randomBytes(length)),
             }) })) return false;

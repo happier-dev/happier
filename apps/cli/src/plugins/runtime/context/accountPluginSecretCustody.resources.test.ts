@@ -70,7 +70,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSeed).publicKey;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
         const resourcesWithTeamGrant = new Set<string>();
-        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } } })));
         vi.mocked(axios.get).mockImplementation(async url => {

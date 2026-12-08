@@ -8,7 +8,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { deriveAccountRemoteAlertPolicyV1 } from "@happier-dev/protocol";
 import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { writeAccountSettingsInTx } from "./writeAccountSettingsInTx";
@@ -55,7 +55,7 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         const ciphertext = sealAccountScopedBlobCiphertext({
             kind: 'account_settings', payload: { theme: 'dark' },
             material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
-            accountScopedWriteV2At: switchedAt.getTime(), randomBytes: length => new Uint8Array(length).fill(3),
+            writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: switchedAt.getTime() }), randomBytes: length => new Uint8Array(length).fill(3),
         });
         const writeCurrent = () => inTx((tx) => writeAccountSettingsInTx({
             tx, accountId: account.id, expectedVersion: 3, next: { kind: 'v2', content: { t: 'encrypted', c: ciphertext } },
@@ -86,7 +86,7 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         const switchedAt = new Date('2026-12-05T21:40:00Z');
         const policy = { material, randomBytes, accountScopedWriteV2At: switchedAt.getTime() };
         const nested = { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('stored secret', { material, randomBytes }) };
-        const original = sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, randomBytes,
+        const original = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, randomBytes,
             payload: { retained: { extension: [['settings value']] }, nested } });
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: original, settingsVersion: 3,

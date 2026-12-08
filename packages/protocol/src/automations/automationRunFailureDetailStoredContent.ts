@@ -181,6 +181,7 @@ export function sealAutomationRunFailureDetailStoredEnvelopeV1(params: Readonly<
   return AutomationRunFailureDetailStoredEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_RUN_FAILURE_DETAIL_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,

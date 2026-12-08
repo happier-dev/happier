@@ -316,6 +316,7 @@ describe('ACP captured Account row snapshots', () => {
             }).contentPublicKeyFingerprint) : null;
         // Both canonical credential modes open unrelated retained roots through the tagged Settings envelope.
         const storedSettings = encrypted ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings', material, payload: raw, randomBytes: length => new Uint8Array(length).fill(11),
         }) } : { t: 'plain' as const, v: raw };
         const mutations: string[] = [];

@@ -165,7 +165,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let raw: Readonly<Record<string, unknown>> = originalRaw;
     let version = 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: raw };
     let preparedMaterialAuthorityChecks = 0;
     let unrelatedCatalogPublished = false;
@@ -383,7 +383,7 @@ describe('SavedSecret material-demand legacy import', () => {
     let currentRaw = variant === 'changed-source' ? source('newer-chat-private') : originalRaw;
     let currentVersion = variant === 'changed-source' ? 5 : 4;
     const content = (): AccountSettingsStoredContentEnvelope => material ? { t: 'encrypted',
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: currentRaw,
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: currentRaw,
         randomBytes: length => new Uint8Array(length).fill(11) }) } : { t: 'plain', v: currentRaw };
     // This receipt describes the original carrier, not a synthetic personal SavedSecret record.
     const transferSource = readSavedSecretTransferSourceV1(originalRaw);
@@ -674,7 +674,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const unknownNotificationRecord = { ...notificationRecord, channels: [...notificationRecord.channels,
       { id: 'future-channel', kind: 'future-channel', signingSecretRef: inheritedRef }] };
     const retainedContent = (kind: typeof REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1 | typeof NOTIFICATION_CHANNELS_CIPHER_KIND_V1,
-      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind, material, payload,
+      payload: unknown) => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload,
         randomBytes: length => new Uint8Array(length).fill(11) }) }
       : { t: 'plain' as const, v: payload };
     const remoteHostContent = partialRemoteHost ? retainedContent(REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, unknownRemoteHostRecord)
@@ -729,7 +729,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const storedSettings = (): AccountSettingsStoredContentEnvelope => {
       if (mode === 'plain') return { t: 'plain', v: raw };
       if (!material) throw new Error('missing_fixture_account_encryption_material');
-      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw, randomBytes }) };
+      return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes }) };
     };
     let retained: AccountSettingsStoredContentEnvelope | null = storedSettings();
     const historyMutations: ReturnType<typeof AccountSettingsV2HistoryMutationRequestSchema.parse>[] = [];

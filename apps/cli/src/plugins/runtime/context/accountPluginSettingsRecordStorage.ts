@@ -319,6 +319,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                     : {
                         t: 'encrypted' as const,
                         c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
                             material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
                             payload: values,

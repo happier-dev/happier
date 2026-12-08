@@ -1,6 +1,7 @@
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   usesAccountScopedV2Writes,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
@@ -15,7 +16,7 @@ export function sealConnectedServiceCredentialCiphertext(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy): string {
   return sealAccountScopedBlobCiphertext({
-    ...params,
+    ...params, writeRule: resolveAccountScopedWriteRule(params),
     kind: 'connected_service_credential',
   });
 }

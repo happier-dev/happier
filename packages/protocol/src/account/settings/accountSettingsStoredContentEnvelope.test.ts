@@ -64,7 +64,7 @@ describe('AccountSettingsStoredContentEnvelopeSchema', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7),
       contentRoot: new Uint8Array(32).fill(9) };
     const seal = (bytes: number) => sealAccountScopedBlobCiphertext({
-      kind: 'account_settings', material, accountScopedWriteV2At: 1,
+      kind: 'account_settings', material, writeRule: 'current',
       payload: plainEnvelopeWithDocumentUtf8Bytes(bytes).v,
       randomBytes: length => new Uint8Array(length).fill(3),
     });

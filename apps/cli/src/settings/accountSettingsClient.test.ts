@@ -18,7 +18,7 @@ describe('accountSettingsClient', () => {
     vi.stubEnv('HAPPIER_DEBUG_ACCOUNT_SETTINGS', '0');
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
     const secret = new Uint8Array(32).fill(7);
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: { type: 'legacy', secret },
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: { type: 'legacy', secret },
       payload: { themePreference: 'dark' }, randomBytes: () => new Uint8Array(24).fill(1) });
     try {
       await runAddedHostedSession({ environment: { NODE_ENV: 'test', HAPPIER_DEBUG_ACCOUNT_SETTINGS: '1' },
@@ -35,6 +35,7 @@ describe('accountSettingsClient', () => {
     const secret = new Uint8Array(32).fill(7);
     const settings = { codexBackendMode: 'acp', claudeRemoteAgentSdkEnabled: true };
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret },
       payload: settings,
@@ -53,6 +54,7 @@ describe('accountSettingsClient', () => {
     const machineKey = new Uint8Array(32).fill(9);
     const settings = { codexBackendMode: 'mcp', claudeRemoteSettingSources: 'none' };
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'dataKey', machineKey },
       payload: settings,

@@ -252,7 +252,7 @@ describe('CLI MCP catalog Account publication', () => {
         recipientEnvelopeReadiness: { status: 'available' } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version, content: { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw, randomBytes }) } } };
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes }) } } };
       if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: row };
       if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [],
         nextCursor: null, complete: true, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] } };

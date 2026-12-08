@@ -210,7 +210,7 @@ describe('metadata schema consumer contracts', () => {
     if (!created.ok) throw new Error('Voice provider conversation state rejected');
     const envelope = accountMode === 'plain'
       ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
-      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata',
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
         material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
     expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: metadata } });
@@ -267,6 +267,7 @@ describe('metadata schema consumer contracts', () => {
     expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { voicePreference } } });
     if (!created.ok) throw new Error('Preference rejected');
     const envelope = accountMode === 'plain' ? { t: 'plain', v: created.ownerMetadata } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_owner_metadata', material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -278,6 +279,7 @@ describe('metadata schema consumer contracts', () => {
       sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep notes', memoryDocRef: { kind: 'doc', artifactId: 'legacy-doc' } } };
     const stored = { v: 1, work: privateWork };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: stored } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_owner_metadata', material: material(7), payload: stored, randomBytes: deterministicRandomBytes(3),
     }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
@@ -382,7 +384,7 @@ describe('Bot identity metadata', () => {
 
   it('opens additive encrypted Bot work without losing the private memory baseline', () => {
     const ownerMetadata = { v: 1, work: { bot: { kind: 'bot', future: true }, memoryEnabled: false, future: true } };
-    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata',
+    const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata',
       material: material(7), payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: material(7), envelope });
     expect(opened).toEqual({ ok: true, ownerMetadata: { v: 1, work: { bot: { kind: 'bot' }, memoryEnabled: false } } });
@@ -436,7 +438,7 @@ describe('session role owner metadata', () => {
     const ownerMetadata = { v: 1, work: { authoringOriginV1: { ...authoringOriginV1, future: true,
       workspace: { ...authoringOriginV1.workspace, future: true } } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope,
@@ -460,7 +462,7 @@ describe('session role owner metadata', () => {
     const sessionRolesV1 = { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Keep stored role notes' };
     const ownerMetadata = { v: 1, work: { sessionRolesV1: { ...sessionRolesV1, future: true } } };
     const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : {
-      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7),
+      t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material: material(7),
         payload: ownerMetadata, randomBytes: deterministicRandomBytes(3) }),
     };
     if (accountMode === 'plain') expect(parseSessionOwnerMetadataEnvelopeV1(JSON.stringify(envelope)))
@@ -3905,7 +3907,7 @@ describe('session metadata privacy envelopes v1', () => {
     const ownerMetadata = { v: 1 as const, workspace: { name: 'Private name' } };
     const randomBytes = (length: number) => new Uint8Array(length).fill(4);
     const current = sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: predecessor,
-      payload: ownerMetadata, randomBytes, accountScopedWriteV2At: 1 });
+      payload: ownerMetadata, randomBytes, writeRule: 'current' });
     const envelope = { t: 'encrypted' as const, c: current };
     const open = (input: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: input, material });
     expect(open(envelope)).toEqual({ ok: true, ownerMetadata });
@@ -3950,6 +3952,7 @@ describe('session metadata privacy envelopes v1', () => {
     })).toBeNull();
 
     const wrongDomainCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_first_intent',
       material: oldMaterial,
       payload: ownerMetadata,

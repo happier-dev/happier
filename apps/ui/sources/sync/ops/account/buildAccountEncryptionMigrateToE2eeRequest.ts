@@ -114,6 +114,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
     rawSettings,
   }), rawSettings }), rawSettings });
   const settingsCiphertext = params.rawSettings === null ? null : sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'account_settings',
     material,
     payload: settingsForServer,

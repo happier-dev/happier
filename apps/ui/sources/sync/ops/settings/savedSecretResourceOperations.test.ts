@@ -227,7 +227,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
         if (persistedMode === 'plain') return { t: 'plain', v: raw };
         const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
         if (!material) throw new Error('Expected genuine E2EE Settings material');
-        return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
+        return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
     };
     connection = await restoreServerAccountForTest({ serverUrl: `https://saved-secret-operations-${mode}${home}.test`,
         serverIdentityId: `srv_secret_operations_${mode}${home}`, accountId, credentials,

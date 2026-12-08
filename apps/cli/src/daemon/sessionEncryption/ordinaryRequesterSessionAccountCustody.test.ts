@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -32,7 +32,7 @@ it.each([
     const material = { type: 'contentRoot', contentRoot } as const;
     const policy = { accountScopedWriteV2At: 1, randomBytes };
     const nested = encryptSecretStringForAccount('synthetic-ready', { material, ...policy });
-    const currentSettingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, ...policy,
+    const currentSettingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, ...policy, writeRule: resolveAccountScopedWriteRule(policy),
       payload: { secrets: [{ id: 'terminal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
         encryptedValue: { _isSecretValue: true, encryptedValue: nested } }] } }) } as const;
     let rotatedCurrentness: Readonly<{ signingKeyFingerprint: string; rotatedContentKeyFingerprint: string }> | undefined;

@@ -97,6 +97,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
     const encryptedRequestEnvelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_session_start_request' as never,
         material: material.material,
         // This is intentionally not a Session V2 input. The server must only
@@ -159,6 +160,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
       requestEnvelope: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'automation_session_start_request' as never,
           material: material.material,
           payload: { opaqueToServer: true },

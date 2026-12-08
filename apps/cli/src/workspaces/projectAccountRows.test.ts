@@ -1058,7 +1058,7 @@ describe('Project Account row transport', () => {
 
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const c = sealAccountScopedBlobCiphertext({ kind: 'project_account_row', material: { type: 'legacy', secret },
+    const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_account_row', material: { type: 'legacy', secret },
       payload: { key: { ...key, id: 'ref-b' }, value: { ...ref, id: 'ref-b' } }, randomBytes: n => new Uint8Array(n).fill(3) });
     const post = boundary([{ key, revision: 0, content: { t: 'encrypted', c } }]);
     await expect(readProjectAccountRows({ credentials, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_mode_mismatch' });

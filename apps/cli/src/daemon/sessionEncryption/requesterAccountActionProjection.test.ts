@@ -845,7 +845,7 @@ describe('admitted requester Action projection', () => {
     const secret = nacl.randomBytes(32);
     const credentials: StoredCredentials = { token: 'fx18-test-requester', encryption: { type: 'legacy', secret } };
     const settings = { experiments: true };
-    const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+    const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
       material: { type: 'legacy', secret }, payload: settings, randomBytes: nacl.randomBytes }) };
     const currentness = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'test-signing',
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(

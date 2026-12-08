@@ -250,6 +250,7 @@ describe("Account encryption migration exact replay", () => {
         expect(await mutateSessionDraft({
             accountId: account.id, address, expectedRevision: "absent",
             content: { t: "encrypted", v: 2, c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "account_session_draft_private_payload", material: sessionOwnerMaterial,
                 payload: createSessionDraftPrivatePayloadV2(address, content.v.document),
                 randomBytes: length => new Uint8Array(length).fill(23),

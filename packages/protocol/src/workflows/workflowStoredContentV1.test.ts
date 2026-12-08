@@ -290,6 +290,7 @@ describe('Workflow stored Account content', () => {
   });
   it('refuses pre-cut Account-derived workflow ciphertext without fallback', () => {
     const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'workflow_checkpoint', material, randomBytes,
       payload: { v: 1, binding: checkpointBinding, content: {
         kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'row-1', nextSequence: '1',

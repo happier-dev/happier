@@ -1146,6 +1146,7 @@ describe("Automation Event stored-definition projection", () => {
     it("fails closed before disclosure when Account mode and a stored definition envelope disagree", async () => {
         await seed(1);
         const encrypted = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "automation_trigger_definition",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
             payload: { v: 1 },

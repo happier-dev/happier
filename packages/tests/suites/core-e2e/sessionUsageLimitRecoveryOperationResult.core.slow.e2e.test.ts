@@ -87,6 +87,7 @@ async function createConnectedServiceProfile(params: Readonly<{
   });
   const machineKey = params.fixture.machineKey;
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: machineKey
       ? { type: 'dataKey', machineKey }

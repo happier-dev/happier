@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
-import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { sealConnectedServiceCredentialCiphertext } from "@happier-dev/protocol/connect/connectedServiceCipher";
 import { deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -65,7 +65,7 @@ it("completes the selected re-seal only for the current root and every live sele
                     settingsVersion,
                     settings: sealAccountScopedBlobCiphertext({
                         kind: "account_settings", material, payload: { analyticsOptOut: true },
-                        accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime(),
+                        writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: version === 1 ? null : switchedAt.getTime() }),
                         randomBytes: tweetnacl.randomBytes,
                     }),
                 },

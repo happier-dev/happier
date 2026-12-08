@@ -41,7 +41,7 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
       mode === 'plain' ? null : { type: 'legacy', secret } };
     const sealSettings = (settings: ReturnType<typeof accountSettingsParse>) => mode === 'plain'
       ? { t: 'plain' as const, v: settings }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'legacy', secret }, payload: settings, randomBytes }) };
     let settings = accountSettingsParse({});
     let version = 1;

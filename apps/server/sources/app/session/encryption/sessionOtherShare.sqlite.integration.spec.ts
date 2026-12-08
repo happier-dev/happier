@@ -15,7 +15,7 @@ import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigning
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCipher";
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
@@ -286,10 +286,10 @@ describe("protected Session share", () => {
             for (const kind of kinds) {
                 // The old quota frame has a separate compatibility owner and no current writer.
                 if (kind === "connected_service_quota_snapshot") continue;
-                const current = sealAccountScopedBlobCiphertext({ ...activated, kind, payload });
+                const current = sealAccountScopedBlobCiphertext({ ...activated, writeRule: resolveAccountScopedWriteRule(activated), kind, payload });
                 expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material: currentMaterial }), kind)
                     .toMatchObject({ format: "account_scoped_v2", value: payload });
-                expect(() => sealAccountScopedBlobCiphertext({ ...activated, kind, payload, accountScopedWriteV2At: null }), kind)
+                expect(() => sealAccountScopedBlobCiphertext({ ...activated, kind, payload, writeRule: 'predecessor' }), kind)
                     .toThrow(expect.objectContaining({ code: "re_link_required" }));
             }
             expect(() => sealLegacyQuotaSnapshotAccountScopedCiphertext({ material: rotatedMaterial, payload, randomBytes }))
@@ -455,7 +455,7 @@ describe("protected Session share", () => {
                     operations: [{
                         kind: "put", rowId: address.rowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
                         content: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
-                            ...activated, kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: privatePayload,
+                            ...activated, writeRule: resolveAccountScopedWriteRule(activated), kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: privatePayload,
                         }) },
                         projection: { title: "Current Account row" },
                     }],

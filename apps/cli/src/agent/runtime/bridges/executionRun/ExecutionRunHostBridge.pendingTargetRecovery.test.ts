@@ -492,6 +492,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
     app.get('/v1/auth/ping', async () => ({}));
     app.get('/v2/account/settings', async () => ({ content: cliEntry ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings', material: { type: 'legacy', secret: legacySecret }, payload: {}, randomBytes: size => new Uint8Array(size).fill(7),
     }) } : { t: 'plain', v: {} }, version: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId,

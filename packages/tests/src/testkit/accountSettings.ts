@@ -168,6 +168,7 @@ export async function upsertEncryptedAccountSettingsV2(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'account_settings',
           material: resolveAccountSettingsMaterial(params),
           payload: params.settings,

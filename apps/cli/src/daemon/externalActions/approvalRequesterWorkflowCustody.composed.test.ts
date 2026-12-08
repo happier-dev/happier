@@ -42,7 +42,7 @@ it.each([
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption };
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: {}, encryptionMode: mode });
     if (encryption) {
-      const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+      const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: encryption, payload: {}, randomBytes: nacl.randomBytes }) };
       app.addHook('preSerialization', async (request, _reply, payload) => request.url === '/v2/account/settings'
         ? { content, version: 1 } : payload);

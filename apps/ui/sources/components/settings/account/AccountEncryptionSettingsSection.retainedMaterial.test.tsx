@@ -190,7 +190,7 @@ async function mount(params: Readonly<{
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(contentBinding.contentPublicKey));
     let settingsContent = params.rawSettings === undefined ? null : mode === 'plain'
         ? { t: 'plain' as const, v: params.rawSettings }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
             material: resolveAccountScopedCryptoMaterialFromCredentials(initialCredentials), payload: params.rawSettings,
             randomBytes: length => new Uint8Array(length).fill(8) }) };
     const restored = await restoreServerAccountForTest({ serverUrl: `https://retained-${crypto.randomUUID()}.test`,
@@ -481,7 +481,7 @@ describe('Account encryption historical material custody', () => {
     it('pages retained Settings history once per cursor through the real Settings Action before submitting exact restore content', async () => {
         const raw = { schemaVersion: 1, unknownRetainedRoot: { items: [false, null, 3] }, executionRunsGuidanceEnabled: 'historical' };
         const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
-        const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+        const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(15) }) };
         const createdAt = '2026-10-01T01:02:03.000Z';
         const h = await mount({ initialMode: 'e2ee', settingsHistoryPages: [
@@ -543,7 +543,7 @@ describe('Account encryption historical material custody', () => {
         const d10CatalogRows = Object.fromEntries(D10_CATALOGS.map(({ field, kind, record }) => [field,
             state === 'deleted' ? { status: 'deleted', revision: 7 } : { status: 'present', revision: 7,
                 content: initialMode === 'plain' ? { t: 'plain', v: record }
-                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, material, payload: record,
+                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record,
                         randomBytes: length => new Uint8Array(length).fill(36) }) } }]));
         const h = await mount({ initialMode, d10CatalogRows });
         try {
@@ -574,7 +574,7 @@ describe('Account encryption historical material custody', () => {
         const material = resolveAccountScopedCryptoMaterialFromCredentials({ token: 'fixture-token', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
         const entries: readonly unknown[] = 'hosts' in record ? record.hosts : 'channels' in record ? record.channels : record.entries;
         const h = await mount({ initialMode: 'e2ee', d10CatalogRows: {
-            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, material,
+            [field]: { status: 'present', revision: 7, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material,
                 payload: { ...record, [collection]: [...entries, { malformed: true }] }, randomBytes: length => new Uint8Array(length).fill(36),
             }) } },
         } });

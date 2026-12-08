@@ -90,6 +90,7 @@ function buildPiTokenCredentialApiAndCredentials(): Readonly<{
   }
 
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: { type: 'legacy', secret: credentials.encryption.secret },
     payload: record,

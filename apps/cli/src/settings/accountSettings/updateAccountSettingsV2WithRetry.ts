@@ -16,7 +16,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
   type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
-import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets, resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettings, AccountSettingMutationV1, AccountSettingsMutationResult, AccountSettingsPersistedObject, AccountSettingsStoredContentEnvelope, AccountSettingsV2UpdateResponse } from '@happier-dev/protocol';
 
@@ -204,7 +204,7 @@ export function sealAccountSettingsV2RawContent(params: Readonly<{
   const credentials = requireAccountSettingsEncryptionCredentials(params.credentials);
   return { t: 'encrypted', c: withAccountSettingsEncryptionMaterial(credentials, material => sealAccountScopedBlobCiphertext({
     kind: 'account_settings', material, payload: params.raw, randomBytes: params.randomBytes,
-    accountScopedWriteV2At: params.accountScopedWriteV2At,
+    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
   })) };
 }
 

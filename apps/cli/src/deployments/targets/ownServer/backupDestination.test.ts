@@ -89,6 +89,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         // Home resource material is the external authorization boundary; binding
         // selection, mode parsing, seals and operation attachment stay real.
         const settingsContent = credentials.encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings', material: credentials.encryption, payload: {}, randomBytes: getRandomBytes }) }
             : { t: 'plain', v: {} };
         vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {

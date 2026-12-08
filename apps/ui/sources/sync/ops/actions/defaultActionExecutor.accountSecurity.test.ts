@@ -252,7 +252,7 @@ describe('default Account Security Action transport', () => {
             if (!authorityCredentialWrite) throw new Error('Device storage refused historical material fixture');
         }
         const content = (encrypted: boolean, payload: Record<string, unknown>) => encrypted
-            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload,
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload,
                 randomBytes: length => new Uint8Array(length).fill(4) }) }
             : { t: 'plain', v: payload };
         const currentness = custody === 'active' ? createAccountEncryptionCurrentnessFixtureForCredentials(credentials)

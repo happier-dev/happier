@@ -89,7 +89,7 @@ export function sealRemoteHostCatalogContentV1(input: Readonly<{ record: RemoteH
         return { t: 'plain', v: record };
     }
     if (!input.material) throw new Error('encryption-material-unavailable');
-    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
+    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
         material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 /** This reader has no migration side effect; the admitted Account loader owns the bounded cutover. */

@@ -311,7 +311,7 @@ describe('personal Saved Secret key rotation', () => {
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 0,
                 content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted',
-                    c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: credentials.encryption!, payload: {},
+                    c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: credentials.encryption!, payload: {},
                         randomBytes: length => new Uint8Array(length).fill(11) }) } } };
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,

@@ -285,6 +285,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             template: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload',
                     material: ACCOUNT_MATERIAL,
                     payload: plainRecipe.template.v,
@@ -294,6 +295,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             triggerEvidence: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_trigger_evidence',
                     material: ACCOUNT_MATERIAL,
                     payload: EVENT_EVIDENCE,
@@ -341,6 +343,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             template: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload',
                     material: ACCOUNT_MATERIAL,
                     payload: plainRecipe.template.v,
@@ -350,6 +353,7 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             triggerEvidence: {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_trigger_evidence',
                     material: ACCOUNT_MATERIAL,
                     payload: EVENT_EVIDENCE,

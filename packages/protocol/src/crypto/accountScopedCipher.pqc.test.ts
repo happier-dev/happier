@@ -10,6 +10,7 @@ import {
   readAccountScopedCiphertextKindByte,
   resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
 } from './accountScopedCipher.js';
 import { encodeBase64 } from './base64.js';
 import { ACCOUNT_SCOPED_KIND_BYTE, type AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
@@ -43,15 +44,15 @@ describe('Account-scoped ciphertext dispatch', () => {
     for (const kind of Object.keys(ACCOUNT_SCOPED_KIND_BYTE) as AccountScopedBlobKind[]) {
       if (kind === 'connected_service_quota_snapshot') continue;
       const input = { kind, payload, randomBytes };
-      const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacy, accountScopedWriteV2At: null });
+      const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacy, writeRule: 'predecessor' });
       expect(openAccountScopedBlobCiphertext({ kind, ciphertext: stored, material: rotated })?.value).toEqual(payload);
-      const current = sealAccountScopedBlobCiphertext({ ...input, material: rotated, accountScopedWriteV2At: 1 });
+      const current = sealAccountScopedBlobCiphertext({ ...input, material: rotated, writeRule: 'current' });
       expect(openAccountScopedBlobCiphertext({
         kind, ciphertext: current, material: { type: 'contentRoot', contentRoot },
       })).toMatchObject({ format: 'account_scoped_v2', value: payload });
       expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material })).toBeNull();
       expect.soft(() => sealAccountScopedBlobCiphertext({
-        ...input, material: rotated, accountScopedWriteV2At: null,
+        ...input, material: rotated, writeRule: 'predecessor',
       }), kind).toThrow(expect.objectContaining({ code: 're_link_required' }));
     }
     expect.soft(() => encryptSecretStringForAccount('current', {
@@ -84,11 +85,11 @@ describe('Account-scoped ciphertext dispatch', () => {
   it('seals current Settings with C2-only custody and refuses predecessor writes', () => {
     const currentOnly = { type: 'contentRoot', contentRoot: material.contentRoot } as const;
     const input = { kind: 'account_settings' as const, material: currentOnly, payload, randomBytes };
-    expect(sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 })).toBe(settingsV2);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: 'current' })).toBe(settingsV2);
     expect(openAccountScopedBlobCiphertext({ ...input, ciphertext: settingsV2 })).toMatchObject({ value: payload });
-    expect(() => sealAccountScopedBlobCiphertext(input)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    expect(() => sealAccountScopedBlobCiphertext({ ...input, writeRule: 'predecessor' })).toThrow(expect.objectContaining({ code: 're_link_required' }));
     expect(openAccountScopedBlobCiphertext({
-      ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, material: legacy }),
+      ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, writeRule: 'predecessor', material: legacy }),
     })).toBeNull();
   });
 
@@ -103,7 +104,7 @@ describe('Account-scoped ciphertext dispatch', () => {
       }) },
     };
     const ciphertext = sealAccountScopedBlobCiphertext({
-      kind: 'account_settings', material, payload: previous, randomBytes, accountScopedWriteV2At: 1,
+      kind: 'account_settings', material, payload: previous, randomBytes, writeRule: 'current',
     });
     const selection = {
       snapshot: { version: 5, content: { t: 'encrypted' as const, c: ciphertext } },
@@ -139,11 +140,17 @@ describe('Account-scoped ciphertext dispatch', () => {
       .toMatchObject({ status: 'replace', expectedVersion: 5, document: payload });
   });
 
+  it('refuses an Account-scoped seal that does not state its write rule', () => {
+    const input = { kind: 'account_settings' as const, material, payload, randomBytes };
+    expect(() => sealAccountScopedBlobCiphertext(input as Parameters<typeof sealAccountScopedBlobCiphertext>[0]))
+      .toThrow(TypeError);
+  });
+
   it('keeps the predecessor writer until the Account policy switches', () => {
     const input = { kind: 'account_settings' as const, material, payload, randomBytes };
-    expect(sealAccountScopedBlobCiphertext(input)).not.toMatch(/^pqc2:/);
-    expect(sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 })).toBe(settingsV2);
-    expect(() => sealAccountScopedBlobCiphertext({ ...input, material: legacy, accountScopedWriteV2At: 1 }))
+    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: resolveAccountScopedWriteRule({}) })).not.toMatch(/^pqc2:/);
+    expect(sealAccountScopedBlobCiphertext({ ...input, writeRule: 'current' })).toBe(settingsV2);
+    expect(() => sealAccountScopedBlobCiphertext({ ...input, material: legacy, writeRule: 'current' }))
       .toThrow(expect.objectContaining({ code: 're_link_required' }));
   });
 

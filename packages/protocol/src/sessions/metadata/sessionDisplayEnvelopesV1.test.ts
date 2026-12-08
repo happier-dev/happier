@@ -74,7 +74,7 @@ describe('Session display content envelopes', () => {
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: owner.envelope, material: { type: 'dataKey', machineKey: sharedKey } })).toEqual({ ok: false, reason: 'invalid_ciphertext' });
     if (owner.envelope.t !== 'encrypted') throw new Error('Expected Account ciphertext');
     expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, ciphertext: owner.envelope.c })).toBeNull();
-    const wrongPurpose = sealAccountScopedBlobCiphertext({ kind: 'session_owner_display', material, randomBytes,
+    const wrongPurpose = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_display', material, randomBytes,
       payload: { v: 1, audience: 'shared', purpose: 'session_shared_display', display: ownerDisplay } });
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: { t: 'encrypted', c: wrongPurpose }, material })).toEqual({ ok: false, reason: 'invalid_envelope' });
     const wrongSharedPurpose = cipher.encryptPayload({ v: 1, audience: 'owner', purpose: 'session_owner_display', display: sharedDisplay });
@@ -85,7 +85,7 @@ describe('Session display content envelopes', () => {
     const current = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(10) };
     const accountMode = 'e2ee' as const;
     const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'session_owner_display',
-      material: { ...material, contentRoot: current.contentRoot }, randomBytes, accountScopedWriteV2At: 1,
+      material: { ...material, contentRoot: current.contentRoot }, randomBytes, writeRule: 'current',
       payload: { v: 1, audience: 'owner', purpose: 'session_owner_display', display: ownerDisplay } });
     const envelope = { t: 'encrypted' as const, c: ciphertext };
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode, envelope, material: current })).toEqual({ ok: true, display: ownerDisplay });

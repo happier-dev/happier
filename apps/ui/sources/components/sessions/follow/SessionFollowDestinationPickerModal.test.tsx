@@ -107,7 +107,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === '/v2/account/settings' && options.followDisabled) return Response.json({ version: 1, content: { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                 material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
                 payload: { actionsSettingsV1: { v: 1, actions: { 'follow.set': { enabled: false } } } },
                 randomBytes: length => new Uint8Array(length).fill(6),

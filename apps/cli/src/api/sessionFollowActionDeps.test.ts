@@ -354,7 +354,7 @@ describe('Follow HTTP family adapter', () => {
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode,
       contentKeyFingerprint: material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null }));
     app.get('/v2/account/settings', async () => ({ version: 3, content: encryption
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: encryption, payload: {}, randomBytes }) }
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: {}, randomBytes }) }
       : { t: 'plain', v: {} } }));
     app.get('/v2/account/session-follows', async () => ({ follows: [] }));
     app.get('/v2/account/session-delivery-mutes', async () => ({ scopes: [] }));

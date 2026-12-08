@@ -31,7 +31,7 @@ export function buildAccountEncryptionSettingsHistoryDirective(params: Readonly<
             return { version: row.version, expectedContent: row.content,
                 content: opened.raw === null ? null : target.mode === 'plain'
                     ? { t: 'plain' as const, v: unsealSecretsDeepWithKeysForPlainStorage(opened.raw, readKeys) }
-                    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                    : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                         material: target.material, payload: opened.raw, randomBytes: target.randomBytes }) } };
         }) };
     } catch {

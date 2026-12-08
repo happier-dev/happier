@@ -277,6 +277,7 @@ export function sealProviderAccountUsageSnapshotCiphertext(params: Readonly<{
     randomBytes: (length: number) => Uint8Array;
 }>): string {
     return sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'provider_account_usage_snapshot',
         material: params.material,
         payload: params.payload,

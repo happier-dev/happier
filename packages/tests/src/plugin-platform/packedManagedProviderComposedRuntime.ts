@@ -1275,6 +1275,7 @@ async function seedCredential(params: Readonly<{
     },
   });
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: { type: 'legacy', secret: params.accountSecret },
     payload: record,

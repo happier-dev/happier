@@ -77,7 +77,7 @@ describe('Account encryption Settings history', () => {
 
   it('refuses encrypted history for a Plain source without attempting to create source keys', async () => {
     const settingsHistory = [{ version: 8, createdAt, encryptionMode: 'plain' as const,
-      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
         payload: {}, randomBytes: length => new Uint8Array(length).fill(11) }) } }];
     const sign = vi.fn(keyProof.sign);
     await expect(buildAccountEncryptionMigrateToE2eeRequest({ ...common, credentials,
@@ -92,7 +92,7 @@ describe('Account encryption Settings history', () => {
     const encryptedValue = encryptSecretStringV1('historical-test-value', writeKey, length => new Uint8Array(length).fill(12));
     const raw = { unknownRoot: { secret: { _isSecretValue: true as const, encryptedValue } } };
     const settingsHistory = [{ version: 8, createdAt, encryptionMode: 'e2ee' as const,
-      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+      content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
         payload: raw, randomBytes: length => new Uint8Array(length).fill(13) }) } }];
     const pending = buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, settingsHistory,
       fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead });

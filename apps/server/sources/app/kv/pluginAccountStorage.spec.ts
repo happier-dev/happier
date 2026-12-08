@@ -241,6 +241,7 @@ describe("plugin Account KV storage", () => {
             machineKey: new Uint8Array(32).fill(29),
         };
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_collection_private_payload",
             material,
             payload: { v: 1, values: {} },

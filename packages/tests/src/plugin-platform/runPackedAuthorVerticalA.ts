@@ -179,6 +179,7 @@ async function setPackedAccountPluginSetting(params: Readonly<{
       content: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'plugin_declarative_settings',
           material: { type: 'legacy', secret: params.secret },
           payload: nextValues,

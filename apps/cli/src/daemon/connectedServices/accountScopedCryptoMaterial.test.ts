@@ -13,7 +13,7 @@ it('keeps existing Account identities on the original content key after recovery
     expect(resolveAccountContentSecretKey(material)).toEqual(original);
     expect(material.contentRoot).toEqual(deriveAccountContentRootV2(rotatedSecret));
     expect(() => sealAccountScopedBlobCiphertext({
-        kind: 'connected_service_credential', material, payload: {}, accountScopedWriteV2At: null,
+        kind: 'connected_service_credential', material, payload: {}, writeRule: 'predecessor',
         randomBytes: size => new Uint8Array(size),
     })).toThrow(AccountScopedContentRootRequiredError);
 });

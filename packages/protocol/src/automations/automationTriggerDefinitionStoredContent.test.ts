@@ -188,6 +188,7 @@ describe('Automation trigger-definition stored content', () => {
       'automation_trigger_evidence',
     ] as const) {
       const wrongDomain = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind,
         material,
         payload,

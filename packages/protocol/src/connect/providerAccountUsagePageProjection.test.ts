@@ -256,7 +256,7 @@ describe('B page projection', () => {
     if (packed.t !== 'plain') throw new Error('Expected plain test data');
     for (const malformed of [{ ...packed.v, unexpected: true }, { ...packed.v, observations: [[0, [999], null, [['id', 1, 0, null]]]] }]) {
       const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection', material,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
           randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
       expect(() => open({ ...value, projection: { ...stored, content } })).toThrow();
     }
@@ -276,7 +276,7 @@ describe('B page projection', () => {
   });
   it('rejects unpacked development bodies through the current schema and retains mode and corruption failures', () => {
     const projection = buildProviderAccountUsagePageProjectionV1({ recordId: history.entries[0]!.snapshot.recordId, range, history });
-    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...projection } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -289,7 +289,7 @@ describe('B page projection', () => {
       .toThrow('provider_account_usage_content_mode_mismatch');
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material: { ...material, secret: new Uint8Array(32).fill(8) }, content }))
       .toThrow('provider_account_usage_content_unavailable');
-    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { v: 1, recordId: projection.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: malformed }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
@@ -298,7 +298,7 @@ describe('B page projection', () => {
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));
     const packed = sealProviderAccountUsagePageProjectionV1({ projection, accountMode: 'plain' });
     if (packed.t !== 'plain') throw new Error('Expected plain fixture');
-    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+    const unknownBodyField = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { ...packed.v, unexpected: true } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: unknownBodyField }))
       .toThrowError(expect.objectContaining({ name: '$ZodError' }));

@@ -130,6 +130,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("accepts and rebroadcasts the immutable released 0.2.11 Action operation envelope", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },
@@ -160,6 +161,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
     it("drains pre-release current-dev Action operation ingress into only the released 0.2.11 broadcast", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "action_operation_snapshot",
             material: { type: "legacy", secret: new Uint8Array(32).fill(7) },
             payload: { operationId: "operation-1" },

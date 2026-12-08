@@ -234,6 +234,7 @@ describe('applyAccountSettingsV2Update', () => {
       credentials: accountCredentials,
       update: {
         content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'account_settings',
           material: accountCredentials.encryption,
           payload: { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' },

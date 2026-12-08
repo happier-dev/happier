@@ -2362,7 +2362,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         signingKeyFingerprint: 'fixture-signing', updatedAt: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
         recipientEnvelopeReadiness: { status: 'available' } };
-    const settings = sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: material.material,
+    const settings = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: material.material,
         payload: {}, randomBytes: getRandomBytes });
     const projectRowCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material: material.material, randomBytes: getRandomBytes });
     const graphKey = { kind: 'relationship-graph' as const };

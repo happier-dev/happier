@@ -192,6 +192,7 @@ export function sealAutomationSessionStartRequestEnvelopeV1(params: Readonly<{
   return AutomationSessionStartRequestEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_SESSION_START_REQUEST_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: input,

@@ -1161,6 +1161,7 @@ describe('Automation event V1 contracts', () => {
       },
     } as const;
     const encryptedTriggerEvidenceCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },
@@ -1281,6 +1282,7 @@ describe('Automation event V1 contracts', () => {
 
   it('keeps encrypted private Event evidence canonically encoded and within the stored-envelope bound', () => {
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
       payload: { v: 1 },

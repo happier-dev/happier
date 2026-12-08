@@ -299,7 +299,7 @@ describe('authored Environment creation through protected preparation and the ex
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: mode === 'plain'
-                ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                     material: { type: 'dataKey', machineKey }, payload: {}, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) } } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));

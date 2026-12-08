@@ -51,6 +51,7 @@ describe('current qualified credential resolution of retained 0.2 data', () => {
     const content = mode === 'plain' ? { t: 'plain', v: record } : {
       t: 'encrypted',
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: credentials.encryption,
         payload: record,

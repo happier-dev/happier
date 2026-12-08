@@ -513,7 +513,7 @@ describe('original external Session Action currentness composition', () => {
                 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',
                     document: { text: 'Wait for QA', references: [], attachments: [] } }] });
                 const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
-                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material,
+                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload', material,
                         randomBytes: nacl.randomBytes,
                         payload: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' }, inlineDefinition: definition } }) },
                     triggerEvidence: null });

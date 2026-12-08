@@ -52,6 +52,7 @@ it.each([false, true])('prints a separately held child Ask with --yes --json and
     publishSnapshot: snapshot => {
       const payload = projectActionOperationSnapshotForV1Reader(snapshot);
       const content = accountEncryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'action_operation_snapshot', material: accountEncryption, payload,
         randomBytes: length => new Uint8Array(randomBytes(length)),
       }) } : { t: 'plain', v: payload };

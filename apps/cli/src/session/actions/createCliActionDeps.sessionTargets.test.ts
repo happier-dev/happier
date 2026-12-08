@@ -503,7 +503,7 @@ describe('CLI Session target composition', () => {
       if (record) return { status: 200, data: { session: record } };
       if (String(url).endsWith('/v2/account/settings')) return { status: 200,
         data: AccountSettingsV2GetResponseSchema.parse({ content: encryption
-          ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: encryption, payload: {}, randomBytes: nacl.randomBytes }) }
+          ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: {}, randomBytes: nacl.randomBytes }) }
           : { t: 'plain', v: {} }, version: 1 }) };
       throw new Error(`Unexpected Home read: ${url}`);
     });

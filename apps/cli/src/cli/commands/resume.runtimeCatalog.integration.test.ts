@@ -837,6 +837,7 @@ describe('happier resume', () => {
       },
     });
     const credentialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: credentialRecord,

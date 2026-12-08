@@ -18,6 +18,7 @@ import {
   encryptSecretStringV1,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   type SavedSecret,
   type AccountSettingsStoredContentEnvelope,
   type AccountSettingsV2UpdateResponse,
@@ -93,7 +94,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const preservedSecret = encryptSecretStringForAccount('kept sealed', { material, randomBytes, accountScopedWriteV2At });
     const raw = { analyticsOptOut: false, other: { token: { _isSecretValue: true, encryptedValue: preservedSecret } } };
     const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
-      kind: 'account_settings', material, payload: raw, randomBytes, accountScopedWriteV2At,
+      kind: 'account_settings', material, payload: raw, randomBytes, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }),
     }) };
     await expect(decryptAccountSettingsCiphertext({ credentials, ciphertext: content.c })).resolves.toEqual(raw);
     let stale = false;
@@ -153,6 +154,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       { ...rows[0]!, scope: { kind: 'machine', machineId: 'B' } }] } };
     const seal = (raw: Record<string, unknown>): AccountSettingsStoredContentEnvelope => mode === 'plain'
       ? { t: 'plain', v: raw } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'account_settings', material: credentials.encryption, payload: raw,
         randomBytes: n => new Uint8Array(n).fill(9),
       }) };
@@ -184,6 +186,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const credentials = createLegacyCredentialsStub();
     const raw = { sessionReplayMaxSeedChars: 1024, machineOfflineAlertsV1: { machineIds: ['peer', 'qa-machine'] } };
     let content: AccountSettingsStoredContentEnvelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings', material: credentials.encryption, payload: raw,
       randomBytes: n => new Uint8Array(n).fill(9),
     }) };
@@ -670,6 +673,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('normalizes raw SecretString values before sealing an E2EE settings envelope', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},
@@ -726,6 +730,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const credentials = createLegacyCredentialsStub();
     const initial = { ...accountSettingsParse({ schemaVersion: 2 }), analyticsOptOut: false };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -869,6 +874,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       analyticsOptOut: false,
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -916,6 +922,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       customFutureField: { preserved: true },
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -963,6 +970,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       usageLimitRecoverySettingsV1: 'malformed-but-untouched',
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -1083,6 +1091,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const resolveCachePath = vi.fn((credentials?: StoredCredentials) => `/tmp/server/${credentials?.token ?? 'missing'}/account.settings.cache.json`);
     const credentials = { ...createLegacyCredentialsStub(), token: 'token-account-a' };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: accountSettingsParse({}),
@@ -1155,6 +1164,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('does not durably cache an acknowledged one-shot encrypted write after its commit lifetime retires', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialContent = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},
@@ -1400,6 +1410,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('returns typed invalid tooLarge for an oversized encrypted Account feature map before submitting it', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},

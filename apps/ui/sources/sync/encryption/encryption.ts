@@ -878,6 +878,7 @@ export class Encryption {
             async () => {
                 const machineKey = this.getContentPrivateKey();
                 return sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'automation_template_payload',
                     material: { type: 'dataKey', machineKey },
                     payload: data,

@@ -348,7 +348,7 @@ describe('Account configured ACP catalog (SQLite)', () => {
             })) };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         // Genuine stored JSON can contain additive fields absent from the current ordinary-write grammar.
-        const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_acp_catalog', material,
+        const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_acp_catalog', material,
             payload: rawRecord, randomBytes: tweetnacl.randomBytes }) };
         const plain = { t: 'plain' as const, v: rawRecord };
         const envelopeMetadata = { note: 'Retained envelope', flags: [true, false] };

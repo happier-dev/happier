@@ -60,6 +60,7 @@ export function createAuthoringMemoryRowCipher(input: Readonly<{
       if (input.accountMode === 'plain') return { t: 'plain', v: validated };
       if (!input.material) throw new AuthoringMemoryReadUnavailableError();
       return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
         payload: { key, value: validated }, randomBytes: length => new Uint8Array(randomBytes(length)),
       }) };

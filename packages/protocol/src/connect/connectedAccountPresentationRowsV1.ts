@@ -89,7 +89,7 @@ function sealContent<Record>(input: SealInput<Record>, kind: CipherKind, recordS
         return { t: 'plain' as const, v: record };
     }
     if (!input.material) throw new Error('encryption-material-unavailable');
-    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind, material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 export function sealConnectedPresentationContentV1(input: SealInput<ConnectedPresentationRecordV1>): ConnectedPresentationContentV1 {
     return sealContent(input, CONNECTED_PRESENTATION_ACCOUNT_CIPHER_KIND_V1, ConnectedPresentationRecordV1Schema);

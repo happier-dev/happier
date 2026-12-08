@@ -450,6 +450,7 @@ export function sealReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_sensitive',
       material: params.material,
       payload,
@@ -933,6 +934,7 @@ export function sealReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_event_sensitive',
       material: params.material,
       payload,

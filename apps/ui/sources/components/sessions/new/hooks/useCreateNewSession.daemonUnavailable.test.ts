@@ -2025,6 +2025,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
         const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         return Response.json({ status: 'present', revision: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: WORKSPACE_EXECUTION_CONFIG_ACCOUNT_SCOPED_BLOB_KIND_V1,
           material: { type: 'legacy', secret: new Uint8Array(32).fill(17) },
           payload: { rowId: buildWorkspaceExecutionConfigRowIdV1({ serverId: workspace.serverId, refId: workspace.workspaceId }), value },

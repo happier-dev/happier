@@ -1021,7 +1021,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const content = arm === 'mcp'
             ? sealMcpServerCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial, catalog: { v: 1, servers: [], bindings: [] } })
             : arm === 'providerConnections'
-                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_provider_connections',
+                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
                     material: cryptoMaterial, payload: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, randomBytes: tweetnacl.randomBytes }) }
                 : sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial,
                     record: arm === 'connectedConfigurations'

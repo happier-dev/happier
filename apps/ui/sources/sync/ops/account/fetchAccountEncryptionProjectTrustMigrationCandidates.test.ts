@@ -9,7 +9,7 @@ const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
 const randomBytes = (length: number) => new Uint8Array(length);
 const project = { serverId: 'home', projectId: 'project' };
 const value = { project, reviewedEffectDigest: 'private-effect', approvedAtMs: 1 };
-const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, payload: value, randomBytes }) };
+const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_setup_trust', material, payload: value, randomBytes }) };
 
 describe('Project Trust Account-mode conversion', () => {
   it.each(['plain', 'e2ee'] as const)('opens the captured Home census, ignores tombstones and preserves qualified identity/revision (%s)', async mode => {

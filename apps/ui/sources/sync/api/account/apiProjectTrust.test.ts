@@ -30,7 +30,7 @@ const mutatePath = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
 const randomBytes = (size: number) => new Uint8Array(size).fill(9);
 function encrypted(payload: unknown, kind: 'project_setup_trust' | 'account_profile_record' = 'project_setup_trust') {
-    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind, material, payload, randomBytes }) };
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload, randomBytes }) };
 }
 beforeEach(async () => {
     machineTransport.read.mockReset();

@@ -35,7 +35,7 @@ it.each(['e2ee', 'plain'] as const)('reads canonical %s Settings once without ac
         : createPlainAccountEncryptionCurrentnessFixture();
     const raw = { analyticsOptOut: true };
     const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
             material: { type: 'legacy', secret }, payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) };
     const reads: string[] = [];
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
@@ -66,7 +66,7 @@ it.each(['matching', 'changed'] as const)('admits actual Settings migration at t
     const raw = { secrets: [{ id: 'secret-1', name: 'Legacy secret', kind: 'apiKey', createdAt: 1, updatedAt: 1,
         encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('legacy-value', legacyKey,
             length => new Uint8Array(length).fill(8)) } }] };
-    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'legacy', secret }, payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) };
     let currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
     const requests: string[] = [];

@@ -9,6 +9,7 @@ export { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConne
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   type AccountScopedBlobKind,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
@@ -186,7 +187,7 @@ export function sealQualifiedConnectedAccountContentEnvelope(
     });
   }
   const ciphertext = sealAccountScopedBlobCiphertext({
-    ...params,
+    ...params, writeRule: resolveAccountScopedWriteRule(params),
     kind: accountScopedBlobKindByContent[params.kind],
   });
   return StoredJsonContentEnvelopeSchema.parse({

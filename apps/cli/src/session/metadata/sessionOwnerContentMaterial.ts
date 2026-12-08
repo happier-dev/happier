@@ -1,17 +1,17 @@
-import { usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountScopedWriteRule, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy, type AccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 
 import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 
 type SessionOwnerContentMode = 'plain' | 'e2ee';
-type SessionOwnerContentScope = 'plain' | 'predecessor' | 'current';
+type SessionOwnerContentScope = 'plain' | AccountScopedWriteRule;
 
 export function resolveSessionOwnerContentWriteScope(
   mode: SessionOwnerContentMode,
   policy: AccountScopedWritePolicy,
 ): SessionOwnerContentScope {
-  return mode === 'plain' ? 'plain' : usesAccountScopedV2Writes(policy) ? 'current' : 'predecessor';
+  return mode === 'plain' ? 'plain' : resolveAccountScopedWriteRule(policy);
 }
 
 export function resolveSessionOwnerContentReadScope(

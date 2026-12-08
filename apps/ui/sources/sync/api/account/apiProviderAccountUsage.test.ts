@@ -1042,7 +1042,7 @@ describe('apiProviderAccountUsage', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const malformed = { v: 1, recordId: snapshot.recordId, encoding: 'meter_readings_runs_v1' };
         const content = accountMode === 'plain' ? { t: 'plain', v: malformed } : { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection', material,
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection', material,
                 randomBytes: length => new Uint8Array(length).fill(9), payload: malformed }) };
         const sealed = sealProviderAccountUsageSnapshot({ snapshot, material, randomBytes: length => new Uint8Array(length).fill(9) });
         let writes = 0;

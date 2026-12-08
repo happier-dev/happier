@@ -1570,6 +1570,7 @@ describe('Plugin Account Collection contracts', () => {
     }, 'e2ee')).toEqual({ t: 'encrypted', c: ciphertext });
 
     const settingsCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'plugin_declarative_settings',
       material,
       payload,

@@ -7,6 +7,7 @@ import {
   openAccountScopedBlobCiphertext,
   openAccountScopedPredecessorCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   usesAccountScopedV2Writes,
   type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
@@ -117,7 +118,7 @@ export function prepareAccountSettingsReseal(params: Readonly<{
     status: 'replace',
     expectedVersion: version,
     document: inner.value,
-    content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind: 'account_settings', payload: inner.value }) },
+    content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: resolveAccountScopedWriteRule(params), kind: 'account_settings', payload: inner.value }) },
   };
 }
 

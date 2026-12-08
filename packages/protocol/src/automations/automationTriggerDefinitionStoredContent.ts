@@ -230,6 +230,7 @@ export function sealAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload,

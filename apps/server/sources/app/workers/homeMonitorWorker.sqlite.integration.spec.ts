@@ -213,6 +213,7 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and admits one durable Run pe
         executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
             target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
             template: encryptionMode === 'e2ee' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'automation_template_payload', material,
                 payload: template, randomBytes,
             }) } : { t: 'plain', v: template } },

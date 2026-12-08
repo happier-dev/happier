@@ -1,4 +1,4 @@
-import { createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND,
   SessionOwnerDisplayEnvelopeV1Schema, SessionOwnerDisplayPayloadV1Schema,
@@ -112,7 +112,7 @@ export function sealSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   try {
     return { ok: true, envelope: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
       kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, payload, material: params.material, randomBytes: params.randomBytes,
-      accountScopedWriteV2At: params.accountScopedWriteV2At,
+      writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
     }) } };
   } catch { return { ok: false, reason: 'invalid_ciphertext' }; }
 }

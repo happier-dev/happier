@@ -208,7 +208,7 @@ describe('Saved Secret native responsibility review through its real delete owne
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
                 settingsVersion: approved ? 5 : 4, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: targetMaterial, payload: source, randomBytes: tweetnacl.randomBytes }) }, version: approved ? 5 : 4 });
+                c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: targetMaterial, payload: source, randomBytes: tweetnacl.randomBytes }) }, version: approved ? 5 : 4 });
             if (url.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [], complete: true,
                 nextCursor: null, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] });
             if (url.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });

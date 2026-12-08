@@ -937,7 +937,7 @@ describe('native connected-service Action adapter', () => {
       contentKeyFingerprint: mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint), updatedAt: 1 }));
     server.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     server.get('/v2/account/settings', async () => ({ version: 1, content: mode === 'plain' ? { t: 'plain', v: {} }
-      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: {}, randomBytes: nacl.randomBytes }) } }));
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: {}, randomBytes: nacl.randomBytes }) } }));
     server.get('/v2/account/settings/history', async () => ({ snapshots: [] }));
     server.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'present', revision: writes + 1,
       content: sealConnectedAccountCatalogContentV1({ ...storage, record: { key: 'purposes', value: stored } }) }));

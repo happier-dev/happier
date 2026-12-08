@@ -346,6 +346,7 @@ export function sealPluginCollectionPrivatePayloadV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     payload: PluginCollectionPrivatePayloadV1Schema.parse(params.payload),

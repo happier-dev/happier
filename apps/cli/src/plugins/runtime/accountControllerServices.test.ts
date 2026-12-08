@@ -42,7 +42,7 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
                 accountEncryptionMode: 'e2ee', material: accountMaterial, dataKeyPublicKey: accountMaterial.publicKey }).contentPublicKeyFingerprint), updatedAt: 1 }));
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: mode === 'plain' ? { t: 'plain', v: rawSettings }
-        : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: accountMaterial, payload: rawSettings,
+        : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: accountMaterial, payload: rawSettings,
             randomBytes: length => new Uint8Array(length).fill(15) }) }, version: 1 }));
     app.get('/v1/account/saved-secrets/resources/materials', async () => resources);
     await app.ready();

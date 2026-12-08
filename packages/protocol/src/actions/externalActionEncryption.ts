@@ -176,7 +176,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...discussionOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind, payload }) },
+    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: 'predecessor', kind, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
@@ -343,7 +343,7 @@ export function prepareExternalActionResponseV2(params: SealOptions & Readonly<{
     requestPayloadDigest: computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [params.request.payload.c]),
     execution: projected.response.execution });
   const response: ExternalActionResponseEnvelopeV2 = { v: 2, actionId: payload.actionId, requestId: payload.requestId,
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, kind, payload }) } };
+    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: 'predecessor', kind, payload }) } };
   const body = JSON.stringify(response);
   return { response, body, byteLength: new TextEncoder().encode(body).byteLength };
 }

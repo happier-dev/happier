@@ -489,6 +489,7 @@ async function writeAccountRecord(input: Readonly<{
             : {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'plugin_declarative_settings',
                     material: { type: 'dataKey' as const, machineKey: context.encryption!.getContentPrivateKey() },
                     payload: values.data,

@@ -119,7 +119,7 @@ describe("SQLite read snapshots", () => {
             accountId: account.id, version: 7, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: "history-ciphertext",
         } });
         const profileId = "snapshot-profile";
-        const profileCiphertext = sealAccountScopedBlobCiphertext({ kind: "account_profile_record",
+        const profileCiphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_profile_record",
             material: { type: "legacy", secret: tweetnacl.randomBytes(32) }, payload: { id: profileId }, randomBytes: tweetnacl.randomBytes });
         await db.userKVStore.create({ data: { accountId: account.id, key: buildProfilePhysicalKey(profileId), version: 1,
             value: Buffer.from(JSON.stringify({ t: "encrypted", c: profileCiphertext })),

@@ -31,7 +31,7 @@ function fixture(encryption: AvailableAutomationAccountEncryptionV1 = plain) {
       visibleTeamId,
       ...(managed ? { inlineDefinition: managedDefinition } : {}) };
     const workflow = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
         material: encryption.material.material, payload, randomBytes }) }
       : { t: 'plain', v: payload };
     const metadata = known ? { managedTarget: managed ? target : null } : {};

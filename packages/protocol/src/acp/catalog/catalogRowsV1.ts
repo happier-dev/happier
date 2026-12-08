@@ -152,7 +152,7 @@ export function sealAcpCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: record };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 
@@ -175,6 +175,7 @@ export function sealAcpCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };

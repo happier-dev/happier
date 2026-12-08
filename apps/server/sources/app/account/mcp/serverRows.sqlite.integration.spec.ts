@@ -172,7 +172,7 @@ describe('MCP catalog Account row (SQLite)', () => {
             env: { PUBLIC_CONFIG: { t: 'literal', v: 'retained', literalMetadata: { note: 'Retained' } } },
         }], bindings: [] };
         const envelopeMetadata = { note: 'Retained envelope', flags: [true, false] };
-        const source = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_mcp_catalog',
+        const source = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_mcp_catalog',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(43) }, payload: rawCatalog,
             randomBytes: tweetnacl.randomBytes }), envelopeMetadata };
         const content = { t: 'plain', v: rawCatalog, envelopeMetadata };
@@ -211,7 +211,7 @@ describe('MCP catalog Account row (SQLite)', () => {
         const account = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const content = mode === 'plain' ? catalog : { t: 'encrypted' as const,
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_mcp_catalog',
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_mcp_catalog',
                 material: { type: 'legacy', secret: new Uint8Array(32).fill(43) }, payload: catalog.v, randomBytes: tweetnacl.randomBytes }) };
         const retained = { ...content,
             futureEnvelopeCredential: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:future' } };

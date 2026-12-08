@@ -66,6 +66,7 @@ export function sealAutomationStoredActionDefinitionTemplateV1(params: Readonly<
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_template_payload',
       material: params.encryption.material.material,
       payload: template,

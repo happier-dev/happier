@@ -33,7 +33,7 @@ async function createCleanupAccount(mismatchedBinding = false) {
     const posted: AccountSettingsCleanupV1[] = [];
     const raw = { favoriteProfiles: ['removed-profile'], profileEnabledById: { 'azure-openai': false },
         acpCatalogSettingsV1: { v: 2, backends: [] }, unrelated: { retained: true } };
-    const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+    const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material, payload: raw, randomBytes: length => new Uint8Array(length).fill(7) }) };
     homes.answer(serverId, '/v1/account/encryption/currentness', { select: () => {
         if (baselineReads > 0) finalCurrentnessReads++;

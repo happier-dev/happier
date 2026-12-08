@@ -165,6 +165,7 @@ function encodePluginEventTriggerDefinitionEnvelope(params: Readonly<{
 
 function sealOwnerMetadata(marker: string): string {
     return sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: "session_owner_metadata",
         material: SESSION_OWNER_MATERIAL,
         payload: { v: 1, marker },

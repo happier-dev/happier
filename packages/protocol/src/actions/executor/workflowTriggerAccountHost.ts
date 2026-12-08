@@ -157,7 +157,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   }
   const current = await params.resolveEncryption();
   const workflow = isAvailableE2eeAutomationAccountEncryptionV1(current)
-    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
       material: current.material.material, payload, randomBytes: params.randomBytes }) }
     : { t: 'plain' as const, v: payload };
   const managed = payload.inlineDefinition && readManagedMachineTriggerAction({ kind: 'inline', definition: payload.inlineDefinition });

@@ -93,7 +93,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: encryption
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: encryption, payload: settings,
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material: encryption, payload: settings,
         randomBytes: length => new Uint8Array(length).fill(29) }) } : { t: 'plain', v: settings }, version: 1 } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };

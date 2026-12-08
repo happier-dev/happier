@@ -79,7 +79,7 @@ describe('Automation Run failure detail sealing', () => {
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     } : null;
     const definitionEnvelope = material && uninstalled
-      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
         material: material.material, payload: definitionContent, randomBytes: length => new Uint8Array(length).fill(7) }) }
       : { t: 'plain', v: definitionContent };
     await executeClaimedRun({

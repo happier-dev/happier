@@ -910,7 +910,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const contentKeyFingerprint = encryption ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: encryption.machineKey },
         dataKeyPublicKey: encryption.publicKey }).contentPublicKeyFingerprint) : null;
-    const settingsContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
+    const settingsContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material,
       payload: {}, randomBytes: length => new Uint8Array(length).fill(5) }) } : { t: 'plain', v: {} };
     let folderRevision = 1;
     let folders: PromptLibraryRecordV1 = { key: 'folders', value: { v: 1, folders: [{ id: 'folder', name: 'Folder' }] } };

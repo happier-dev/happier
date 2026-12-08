@@ -1236,6 +1236,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 await db.userKVStore.create({ data: {
                     accountId, key: "@happier/account/authoring-memory/v1/lastUsedProfile",
                     value: new TextEncoder().encode(JSON.stringify({ t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                        writeRule: 'predecessor',
                         kind: "authoring_memory", material: { type: "legacy", secret: new Uint8Array(32).fill(31) },
                         payload: { key: "lastUsedProfile", value: "profile-a" },
                         randomBytes: (length) => new Uint8Array(length),

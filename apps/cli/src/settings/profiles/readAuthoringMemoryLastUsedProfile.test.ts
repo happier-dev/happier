@@ -25,7 +25,7 @@ describe('CLI authoring-memory profile read', () => {
   });
   it('authenticates encrypted row identity and rejects a transplanted sibling payload', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const seal = (key: string) => sealAccountScopedBlobCiphertext({ kind: 'authoring_memory', material: { type: 'legacy', secret },
+    const seal = (key: string) => sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material: { type: 'legacy', secret },
       payload: { key, value: 'profile-a', futurePayloadField: true }, randomBytes: (length) => new Uint8Array(length).fill(8) });
     const get = vi.spyOn(axios, 'get');
     get.mockResolvedValueOnce({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } })
@@ -56,6 +56,7 @@ describe('CLI authoring-memory profile read', () => {
     const secret = new Uint8Array(32).fill(7);
     const credentials = mode === 'plain' ? { token: 't', encryption: null } : { token: 't', encryption: { type: 'legacy' as const, secret } };
     const content = mode === 'plain' ? { t: 'plain', v: 'profile-a' } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'authoring_memory', material: { type: 'legacy', secret }, payload: { key: 'lastUsedProfile', value: 'profile-a' },
       randomBytes: length => new Uint8Array(length).fill(8),
     }) };

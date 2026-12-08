@@ -1908,6 +1908,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const definition = serializeAutomationStoredDefinitionExecutionRecipeV1({
             v: 1, templateVersion: 1,
             template: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_template_payload", material: snapshot.material,
                 payload: { v: 1, prompt: "Respond to the incoming message" }, randomBytes,
             }) },

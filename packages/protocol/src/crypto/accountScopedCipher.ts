@@ -56,6 +56,13 @@ export function usesAccountScopedV2Writes(policy: AccountScopedWritePolicy): boo
   return true;
 }
 
+/** How one Account-scoped write is sealed: the predecessor (v1) frame or the current (v2) frame. */
+export type AccountScopedWriteRule = 'predecessor' | 'current';
+
+export function resolveAccountScopedWriteRule(policy: AccountScopedWritePolicy): AccountScopedWriteRule {
+  return usesAccountScopedV2Writes(policy) ? 'current' : 'predecessor';
+}
+
 export class AccountScopedContentRootRequiredError extends Error {
   readonly code = 're_link_required';
 
@@ -462,11 +469,12 @@ export function sealAccountScopedBlobCiphertext(params: {
   material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
-} & AccountScopedWritePolicy): string {
+  writeRule: AccountScopedWriteRule;
+}): string {
   if (LEGACY_READ_ONLY_ACCOUNT_SCOPED_BLOB_KINDS.has(params.kind)) {
     throw new Error(`Account-scoped blob kind ${params.kind} is legacy read-only and cannot be sealed`);
   }
-  if (usesAccountScopedV2Writes(params)) {
+  if (params.writeRule === 'current') {
     return sealAccountScopedJsonFrameV2({
       kind: params.kind,
       key: resolveAccountScopedCipherKeyV2(params.material, params.kind),
@@ -474,6 +482,7 @@ export function sealAccountScopedBlobCiphertext(params: {
       randomBytes: params.randomBytes,
     });
   }
+  if (params.writeRule !== 'predecessor') throw new TypeError('An Account-scoped write rule is required');
   return sealAccountScopedV1(params);
 }
 

@@ -390,7 +390,7 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
     targetType: null, existingSessionId: null, templateVersion: 1, workflowDefinitionId: workflowId,
     executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
       workflow: current.witness.mode === 'e2ee' && 'material' in current
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
           material: current.material.material, payload: workflowContext, randomBytes: length => new Uint8Array(length).fill(2) }) }
         : { t: 'plain', v: workflowContext }, triggerEvidence: null, visibleTeamId: null, managedTarget: null }),
     scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],

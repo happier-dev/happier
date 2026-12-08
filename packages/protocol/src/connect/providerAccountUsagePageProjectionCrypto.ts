@@ -12,7 +12,7 @@ export function sealProviderAccountUsagePageProjectionV1(input: Readonly<{ proje
   const projection = packProviderAccountUsagePageProjectionV1(input.projection);
   if (input.accountMode === 'plain') return { t: 'plain', v: projection };
   if (!input.material || !input.randomBytes) throw new Error('provider_account_usage_content_unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_page_projection',
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
     material: input.material, randomBytes: input.randomBytes, payload: projection }) };
 }
 

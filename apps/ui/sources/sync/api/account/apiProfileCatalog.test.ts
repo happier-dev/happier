@@ -425,7 +425,7 @@ describe('Profile catalog captured Account transport', () => {
         const contentKeyFingerprint = material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
             createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint) : null;
         const rawEnvelope = () => !material ? { t: 'plain', v: sourceRaw } : { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: sourceRaw,
+            c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: sourceRaw,
                 randomBytes: length => new Uint8Array(length).fill(11) }) };
         const committed: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
         setRuntimeFetch(async (url, init) => {

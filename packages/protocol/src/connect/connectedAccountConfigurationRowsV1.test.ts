@@ -57,7 +57,7 @@ describe('Connected Account private catalogs', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) };
     for (const mode of ['plain', 'e2ee'] as const) {
       const content = mode === 'plain' ? plain : { t: 'encrypted' as const, retainedEnvelope: plain.retainedEnvelope,
-        c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(record.key), material, payload,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material, payload,
           randomBytes: length => new Uint8Array(length).fill(9) }) };
       const input = { key: record.key, mode, material: mode === 'plain' ? null : material, content, admission: 'migration' as const };
       const opened = openConnectedAccountCatalogContentV1(input);
@@ -185,7 +185,7 @@ describe('Connected Account private catalogs', () => {
       const diagnostics = [{ path: 'entries[1].secretRefs.token', reason: 'invalid-stored-content' }];
       for (const mode of ['plain', 'e2ee'] as const) {
         const content = mode === 'plain' ? { t: 'plain' as const, v: record } : { t: 'encrypted' as const,
-          c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1('configurations'), material, payload: record,
+          c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1('configurations'), material, payload: record,
             randomBytes: length => new Uint8Array(length).fill(9) }) };
         expect(openConnectedAccountCatalogContentV1({ key: 'configurations', mode, material: mode === 'plain' ? null : material, content }))
           .toEqual({ status: 'partial', record, diagnostics });

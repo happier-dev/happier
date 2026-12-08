@@ -126,6 +126,7 @@ describe('Account plugin Settings record storage', () => {
         };
         const payload = { v: 1, values: { theme: 'dark', authorData: { retained: true } }, retired: true };
         const content = mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material: e2eeMaterial, payload,
             randomBytes: length => new Uint8Array(length).fill(3),
         }) };
@@ -191,6 +192,7 @@ describe('Account plugin Settings record storage', () => {
                     : { status: 200, data: { status: 'present', revision: 4, content: mode === 'plain'
                         ? { t: 'plain', v: values }
                         : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
                             material: e2eeMaterial, payload: values, randomBytes: (size) => new Uint8Array(size).fill(9),
                         }) } } },

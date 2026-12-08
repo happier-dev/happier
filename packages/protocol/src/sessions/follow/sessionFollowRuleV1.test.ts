@@ -42,7 +42,7 @@ describe('private Follow rule content', () => {
     expect(opened.definition.filter).toEqual(future.filter);
     expect(matchSessionListFilterV1(opened.definition.filter, { serverId: 'home', kind: 'session', startedBy: 'you' }, 'daemonRule')).toBe('unavailable');
     expect(SessionFollowRuleDefinitionV1Schema.safeParse(future).success).toBe(false);
-    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
+    const encrypted = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
       material, payload: { ruleId: 'future', receiver, definition: future }, randomBytes: length => new Uint8Array(length).fill(7) }) };
     expect(openSessionFollowRuleContentV1({ ruleId: 'future', receiver, content: encrypted, mode: 'e2ee', material }))
       .toEqual({ status: 'opened', definition: future });

@@ -63,7 +63,7 @@ describe('CLI Project last-opened memory', () => {
 
   it('fails closed on invalid stored values, mode mismatch and encrypted Project identity rebinding', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const cipher = sealAccountScopedBlobCiphertext({ kind: 'authoring_memory', material: { type: 'legacy', secret },
+    const cipher = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'authoring_memory', material: { type: 'legacy', secret },
       payload: { key: buildProjectLastOpenedMemoryKeyV1({ ...anchor, serverId: 'other-home' }), value: 10 },
       randomBytes: length => new Uint8Array(length).fill(8) });
     const get = vi.spyOn(axios, 'get');

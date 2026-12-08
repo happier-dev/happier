@@ -119,6 +119,7 @@ const ENCRYPTED_ADMIT_BODY = {
         triggerEvidenceEnvelope: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_trigger_evidence",
                 material: SEALED_ARM_MATERIAL,
                 payload: { v: 1, seed: 1 },
@@ -128,6 +129,7 @@ const ENCRYPTED_ADMIT_BODY = {
         executionTriggerEvidenceEnvelope: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: "automation_trigger_evidence",
                 material: SEALED_ARM_MATERIAL,
                 payload: { v: 1, seed: 9 },

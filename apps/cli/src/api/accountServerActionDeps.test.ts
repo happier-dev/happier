@@ -1536,12 +1536,13 @@ describe('Account API token HTTP adapter', () => {
     const display = { t: 'plain' as const, v: { name: 'Research' } };
     const tagDisplay = { t: 'plain' as const, v: { label: 'Research' } };
     const encrypted = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'session_organization_display', material, payload: display.v, randomBytes: tweetnacl.randomBytes,
     }) };
     const folder = { folderId: 'folder-1', folderKey: 'folder-key', parentFolderId: null,
       parentFolderKey: null, sortKey: 'a0', display: encrypted, archivedAt: null, createdAt: 1, updatedAt: 1 };
     const tag = { tagId: 'tag-1', tagKey: 'tag-key', sortKey: null, display: {
-      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+      t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_organization_display',
         material, payload: tagDisplay.v, randomBytes: tweetnacl.randomBytes }),
     },
       archivedAt: null, createdAt: 1, updatedAt: 1 };

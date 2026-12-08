@@ -186,6 +186,7 @@ describe("plugin declarative settings storage", () => {
     it("accepts an E2EE Settings ciphertext only in the declarative Settings cipher domain", async () => {
         const { sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_declarative_settings",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(41) },
             payload: { v: 1, values: { theme: "dark" } },
@@ -207,6 +208,7 @@ describe("plugin declarative settings storage", () => {
             sealAccountScopedBlobCiphertext,
         } = await import("@happier-dev/protocol");
         const seedCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_declarative_settings",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(51) },
             payload: { v: 1, values: {} },
@@ -237,6 +239,7 @@ describe("plugin declarative settings storage", () => {
     it("rejects an Account-KV ciphertext before an E2EE Settings candidate can mutate storage", async () => {
         const { sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_account_kv_private_payload",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(43) },
             payload: { v: 1, values: {} },
@@ -306,6 +309,7 @@ describe("plugin declarative settings storage", () => {
         const { sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
         const { buildPluginDeclarativeSettingsPhysicalKey } = await import("./accountScopedKv");
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_collection_private_payload",
             material: { type: "dataKey", machineKey: new Uint8Array(32).fill(45) },
             payload: { v: 1, values: {} },
@@ -331,12 +335,14 @@ describe("plugin declarative settings storage", () => {
         const { buildPluginDeclarativeSettingsPhysicalKey } = await import("./accountScopedKv");
         const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(47) };
         const existingCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "account_settings",
             material,
             payload: { schemaVersion: 1 },
             randomBytes: (length) => new Uint8Array(length).fill(48),
         });
         const candidateCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: "plugin_declarative_settings",
             material,
             payload: { v: 1, values: { theme: "dark" } },

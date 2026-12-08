@@ -32,7 +32,7 @@ describe('Plugin Account KV v1', () => {
       theme: { version: 3, retired: true, value: { arbitrary: { retained: true } } },
       removed: { version: 4, deleted: true, retired: true },
     } };
-    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'plugin_account_kv_private_payload', material,
+    const ciphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'plugin_account_kv_private_payload', material,
       payload, randomBytes: length => new Uint8Array(length).fill(3) });
     expect(openPluginAccountStoragePrivatePayloadV1({ material, ciphertext })).toEqual({ v: 1, values: {
       theme: { version: 3, value: { arbitrary: { retained: true } } }, removed: { version: 4, deleted: true },
@@ -167,6 +167,7 @@ describe('Plugin Account KV v1', () => {
     }, 'e2ee')).toEqual({ t: 'encrypted', c: ciphertext });
 
     const collectionCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'plugin_collection_private_payload',
       material,
       payload,

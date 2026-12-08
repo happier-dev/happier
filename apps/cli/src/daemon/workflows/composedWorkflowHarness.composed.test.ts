@@ -4142,7 +4142,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(savedSource ? {} : { inlineDefinition: definition }),
         workspace: { directory }, executionTarget: { kind: 'session' } });
       const definitionEnvelope = JSON.stringify(material
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload',
           material: material.material, payload, randomBytes: (length: number) => new Uint8Array(length).fill(5) }) }
         : { t: 'plain', v: payload });
       let parentAttempt = 1;

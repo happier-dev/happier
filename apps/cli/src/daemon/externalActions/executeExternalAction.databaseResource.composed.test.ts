@@ -60,6 +60,7 @@ it.each([
             mode: requester || !foreign ? mode : 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1,
             content: mode === 'plain' || (foreign && !requester) ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: tweetnacl.randomBytes }) } } };
         throw new Error(`Unexpected requester HTTP read: ${url}`);
     });

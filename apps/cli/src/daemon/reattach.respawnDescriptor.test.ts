@@ -382,6 +382,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
         sealedEnvironmentVariables: {
           format: 'account_scoped_v1',
           ciphertext: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'session_respawn_environment',
             material: credentials.encryption,
             payload: {

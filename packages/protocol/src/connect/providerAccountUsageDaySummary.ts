@@ -100,7 +100,7 @@ export const ProviderAccountUsageDaySummaryWriteV1Schema = lazyZodSchema(() => z
 }));
 
 export function sealProviderAccountUsageDaySummaryV1(input: Readonly<{ summary: ProviderAccountUsageDaySummaryV1; material: AccountScopedCryptoMaterial; randomBytes: (length: number) => Uint8Array }>) {
-  return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_day_summary', material: input.material,
+  return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_day_summary', material: input.material,
     payload: packProviderAccountUsageDaySummaryV1(ProviderAccountUsageDaySummaryV1Schema.parse(input.summary)), randomBytes: input.randomBytes }) };
 }
 export function openProviderAccountUsageDaySummaryV1(input: Readonly<{ recordId: string; dayStartAtMs: number; accountMode: 'plain' | 'e2ee';

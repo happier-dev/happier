@@ -219,6 +219,7 @@ export function sealMcpServerCatalogMigrationContentV1(input: Readonly<{
   } else {
     if (!input.material) throw new Error('encryption-material-unavailable');
     converted = { ...metadata, t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, material: input.material, payload,
       randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
     }) };
@@ -238,7 +239,7 @@ export function sealMcpServerCatalogContentV1(input: Readonly<{
     return { t: 'plain', v: catalog };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
     material: input.material, payload: catalog, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 

@@ -90,6 +90,7 @@ const e2eeRequest: SessionServerStartDispatchRequestV1 = {
             // Deliberately not a Session V2 payload. The server may inspect
             // only its outer mode/purpose tag before exact target forwarding.
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'automation_session_start_request',
                 material: e2eeMaterial.material,
                 payload: { opaqueToServer: true },
@@ -157,6 +158,7 @@ function e2eeIngressRecipe(machineId = 'machine-2'): string {
         template: {
             t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'automation_template_payload',
                 material: e2eeMaterial.material,
                 payload: { v: 1, prompt: 'start encrypted' },
@@ -753,6 +755,7 @@ describe("Session server-start Automation ingress", () => {
                     requestEnvelope: {
                         t: 'encrypted',
                         c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind,
                             material: e2eeMaterial.material,
                             payload: { opaqueToServer: true },

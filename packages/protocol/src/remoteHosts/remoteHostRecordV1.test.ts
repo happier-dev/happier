@@ -34,7 +34,7 @@ describe('Remote host catalog admission', () => {
     it.each(['plain', 'e2ee'] as const)('refuses a whole-row census that would discard a catalog-level credential carrier but permits harmless extras (%s)', mode => {
         const material = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         const content = (record: unknown) => material === null ? { t: 'plain' as const, v: record }
-            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_remote_host_catalog', material, payload: record,
+            : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_remote_host_catalog', material, payload: record,
                 randomBytes: length => new Uint8Array(length).fill(9) }) };
         for (const extra of [
             { secretRef: formatSharedSavedSecretRefV1('catalog-resource') },

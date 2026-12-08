@@ -358,6 +358,7 @@ describe('capabilities.invoke connected-service preflight', () => {
     });
     if (credentials.encryption.type !== 'legacy') throw new Error('test expects legacy credentials');
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: targetId === 'kimi' ? QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: {

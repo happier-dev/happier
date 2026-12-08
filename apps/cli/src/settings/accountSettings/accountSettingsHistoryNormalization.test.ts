@@ -99,6 +99,7 @@ describe('captured CLI Account Settings history normalization', () => {
       ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot,
     } };
     const retained = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings', material, randomBytes: tweetnacl.randomBytes,
       payload: { profiles: [{ id: 'moved' }], futurePreference: { keep: true } },
     }) };

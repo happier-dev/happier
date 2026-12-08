@@ -38,6 +38,7 @@ export function createProjectAccountRowCipherV1(options: Readonly<{
                 return { t: 'plain', v: payload };
             }
             return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: PROJECT_ACCOUNT_ROW_BLOB_KIND_V1, material: material(), payload, randomBytes: options.randomBytes,
             }) };
         },

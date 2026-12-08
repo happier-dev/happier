@@ -139,12 +139,14 @@ export function sealAccountPetPackageV1(
     };
   }
   const content = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: ACCOUNT_PET_METADATA_BLOB_KIND_V1,
     material: input.material,
     payload: metadata,
     randomBytes: input.randomBytes,
   });
   const spritesheet = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: ACCOUNT_PET_SPRITESHEET_BLOB_KIND_V1,
     material: input.material,
     payload: encodeBase64(spritesheetBytes),

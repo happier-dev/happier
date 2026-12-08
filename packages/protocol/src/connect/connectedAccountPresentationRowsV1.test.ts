@@ -73,7 +73,7 @@ describe('connected Account presentation and acknowledgement authority', () => {
         ]) {
             expect(domain.schema.safeParse({ v: 1, entries: [], futureDisplay: { color: 'warm' } }).success).toBe(true);
             expect(domain.schema.safeParse(payload).success).toBe(false);
-            const c = sealAccountScopedBlobCiphertext({ kind: domain.kind, material, payload,
+            const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: domain.kind, material, payload,
                 randomBytes: length => new Uint8Array(length).fill(1) });
             expect(domain.open({ mode: 'e2ee', material, content: { t: 'encrypted', c } }))
                 .toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
