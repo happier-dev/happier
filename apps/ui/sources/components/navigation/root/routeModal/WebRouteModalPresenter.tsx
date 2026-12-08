@@ -188,8 +188,11 @@ const bodyStyle: CSSProperties = {
 };
 
 function resolveAccessibilityTitle(options: WebRouteModalOptions): string {
-  if (typeof options.title === 'string') return options.title;
-  return typeof options.headerTitle === 'string' ? options.headerTitle : '';
+  // Match the header's named option; custom header renderers supply their text in `title`.
+  if (typeof options.headerTitle === 'string' && options.headerTitle.trim()) {
+    return options.headerTitle;
+  }
+  return typeof options.title === 'string' ? options.title : '';
 }
 
 function readSheetSnapPoints(
@@ -274,7 +277,7 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
           }
         />
         <Drawer.Content
-          aria-describedby="modal-description"
+          aria-describedby={undefined}
           className="happier-route-modal-content"
           style={
             isSheet && fitToContents
@@ -291,10 +294,9 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
               ...frameStyle,
             }}
           >
-            <Drawer.Title about="" aria-describedby="" className="happier-route-modal-hidden">
+            <Drawer.Title className="happier-route-modal-hidden">
               {resolveAccessibilityTitle(options)}
             </Drawer.Title>
-            <Drawer.Description about="" className="happier-route-modal-hidden" />
             <div className="happier-route-modal-body" style={bodyStyle}>{props.renderScreen()}</div>
           </div>
         </Drawer.Content>
@@ -316,9 +318,10 @@ function WebRouteModalTransparentLayer(props: WebRouteModalPresenterProps) {
       }}
     >
       <Drawer.Portal>
-        <Drawer.Content className="happier-route-modal-transparent">
-          <Drawer.Title about="" aria-describedby="" className="happier-route-modal-hidden" />
-          <Drawer.Description about="" className="happier-route-modal-hidden" />
+        <Drawer.Content aria-describedby={undefined} className="happier-route-modal-transparent">
+          <Drawer.Title className="happier-route-modal-hidden">
+            {resolveAccessibilityTitle(props.options)}
+          </Drawer.Title>
           <div className="happier-route-modal-body">{props.renderScreen()}</div>
         </Drawer.Content>
       </Drawer.Portal>

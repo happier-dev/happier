@@ -5,7 +5,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // React Native is the platform boundary: the real web adapter renders below it.
-vi.mock('react-native', async () => await vi.importActual('react-native-web'));
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock();
+});
 vi.mock(
   '@react-navigation/native',
   async () => await vi.importActual('@react-navigation/native'),
@@ -35,10 +38,40 @@ const {
   DefaultTheme,
   createNavigationContainerRef,
   usePreventRemove,
+  useNavigation,
 } = await import('@react-navigation/native');
 const { createWebRouteModalStackNavigator } =
   await import('./WebRouteModalStackNavigator');
 const Stack = createWebRouteModalStackNavigator();
+const { createRootStackRouteOptions } = await import('../rootStackRouteOptions');
+const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
+const { t } = await import('@/text');
+
+function MachinePickerRoute() {
+  const navigation = useNavigation();
+  const noop = React.useCallback(() => {}, []);
+  const options = useMachinePickerRouteOptions({
+    title: t('newSession.selectMachineTitle'), cancelTestID: 'cancel',
+    onBack: noop, onRefresh: noop, isRefreshing: false,
+  });
+  React.useLayoutEffect(() => { navigation.setOptions(options); }, [navigation, options]);
+  return <input aria-label={t('newSession.selectMachineTitle')} />;
+}
+
+function expectNamedDialogWithValidReferences(expectedName: string) {
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog).not.toBeNull();
+  const titleId = dialog!.getAttribute('aria-labelledby');
+  expect(titleId ? document.getElementById(titleId)?.textContent?.trim() : null).toBe(expectedName);
+  expect(expectedName.trim()).not.toBe('');
+  for (const element of [dialog!, ...dialog!.querySelectorAll('[aria-labelledby], [aria-describedby]')]) {
+    for (const attribute of ['aria-labelledby', 'aria-describedby']) {
+      for (const id of element.getAttribute(attribute)?.split(/\s+/).filter(Boolean) ?? []) {
+        expect(document.getElementById(id), `${attribute}=${id}`).not.toBeNull();
+      }
+    }
+  }
+}
 
 type Routes = { home: undefined; picker: undefined; browse: undefined };
 
@@ -121,6 +154,7 @@ describe('web route-modal stack', () => {
               options={{
                 presentation: 'transparentModal',
                 gestureEnabled: true,
+                headerTitle: t('externalSessions.browseTitle'),
               }}
             >
               {() => <div data-testid="browse-scene" />}
@@ -193,6 +227,35 @@ describe('web route-modal stack', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('names the real machine picker from its mounted route options and keeps aria references valid', async () => {
+    installViewport(1440);
+    const routes = createRootStackRouteOptions('auto');
+    const pickerNavigation = createNavigationContainerRef<{ home: undefined; 'new/pick/machine': undefined }>();
+    await act(async () => {
+      root.render(
+        <BaseNavigationContainer ref={pickerNavigation} theme={DefaultTheme}>
+          <Stack.Navigator initialRouteName="home">
+            <Stack.Screen name="home">{() => <button data-testid="real-picker" onClick={() => pickerNavigation.navigate('new/pick/machine')}>Open</button>}</Stack.Screen>
+            <Stack.Screen name="new/pick/machine" options={routes['new/pick/machine']} component={MachinePickerRoute} />
+          </Stack.Navigator>
+        </BaseNavigationContainer>,
+      );
+    });
+    await open('real-picker');
+    expectNamedDialogWithValidReferences(t('newSession.selectMachineTitle'));
+  });
+
+  it.each(['modal', 'transparentModal'])('uses the declared header name when title is empty (%s)', async (presentation) => {
+    installViewport(1440);
+    const { WebRouteModalPresenter } = await import('./WebRouteModalPresenter');
+    const options = createRootStackRouteOptions('auto')['zen/new'];
+    await act(async () => {
+      root.render(<WebRouteModalPresenter routeKey="zen-new" options={{ ...options, title: '', presentation }}
+        background="white" onDismiss={() => {}} renderScreen={() => <button>Content</button>} />);
+    });
+    expectNamedDialogWithValidReferences(t('navigation.zenNewTask'));
+  });
+
   it('presents the same route as a bottom sheet on a phone-width window', async () => {
     installViewport(390);
     await mount();
@@ -228,6 +291,7 @@ describe('web route-modal stack', () => {
       dialog?.querySelector('[data-testid="browse-scene"]'),
     ).not.toBeNull();
     expect(dialog?.querySelector('[data-presentation]')).toBeNull();
+    expectNamedDialogWithValidReferences(t('externalSessions.browseTitle'));
     await pressEscape();
     expect(navigation.getCurrentRoute()?.name).toBe('home');
   });
