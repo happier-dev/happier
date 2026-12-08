@@ -74,13 +74,15 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
     operation: 'dismiss'; reportId: string; reason: string;
 }>) {
     return inTx(async tx => {
-        const lookup = input.operation === 'dismiss' ? await tx.communityIndexReport.findUnique({
-            where: { id: input.reportId }, select: { listingId: true },
-        }) : await tx.communityIndexListing.findUnique({ where: { slug: input.slug }, select: { id: true } });
-        const listingId = lookup && ('listingId' in lookup ? lookup.listingId : lookup.id);
-        const listing = listingId ? await tx.communityIndexListing.findUnique({
-            where: { id: listingId }, select: { id: true, slug: true, publisherAccountId: true },
-        }) : null;
+        const listing = input.operation === 'dismiss'
+            ? (await tx.communityIndexReport.findUnique({
+                where: { id: input.reportId },
+                select: { listing: { select: { id: true, slug: true, publisherAccountId: true } } },
+            }))?.listing ?? null
+            : await tx.communityIndexListing.findUnique({
+                where: { slug: input.slug },
+                select: { id: true, slug: true, publisherAccountId: true },
+            });
         await acquireHomeGovernanceAdmissionInTx(tx, {
             accountIds: [actorAccountId, ...(listing?.publisherAccountId ? [listing.publisherAccountId] : [])], intent: 'exclusive',
         });

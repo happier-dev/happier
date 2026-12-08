@@ -1,7 +1,9 @@
 import type { Prisma } from '@prisma/client';
 import {
     HAPPIER_COMMUNITY_SOURCE_ID,
+    readRegistryAssetMemberBytesV1,
     type HappierCatalogV1,
+    type RegistryAssetMemberBytesV1,
     type RegistryAssetPackListingV1,
     type RegistryAssetPackPayloadV1,
     type RegistryItemPayloadV1,
@@ -158,4 +160,83 @@ export async function readPublishedCommunityAssetPackInTx(
     if (!version || version.version !== input.version) return null;
     const payload = decodeVersionPayload(version.payloadBytes);
     return payload.kind === 'asset' ? payload : null;
+}
+
+type PublishedAssetMemberMeta = Readonly<{
+    mediaType: RegistryAssetMemberBytesV1['mediaType'];
+    etag: string;
+}>;
+const MAX_PUBLISHED_ASSET_PACK_META_ENTRIES = 512;
+const publishedAssetPackMemberMeta = new Map<string, ReadonlyMap<string, PublishedAssetMemberMeta>>();
+
+function rememberPublishedAssetPackMemberMeta(versionId: string, pack: RegistryAssetPackPayloadV1): ReadonlyMap<string, PublishedAssetMemberMeta> {
+    const existing = publishedAssetPackMemberMeta.get(versionId);
+    if (existing) return existing;
+    const members = new Map<string, PublishedAssetMemberMeta>();
+    for (const item of pack.items) {
+        const member = readRegistryAssetMemberBytesV1({ ...pack, items: [item] }, { version: pack.version, assetId: item.id });
+        if (member) {
+            members.set(item.id, { mediaType: member.mediaType, etag: makeHttpEntityTag(member.bytes) });
+        }
+    }
+    if (publishedAssetPackMemberMeta.size >= MAX_PUBLISHED_ASSET_PACK_META_ENTRIES) {
+        const oldest = publishedAssetPackMemberMeta.keys().next().value;
+        if (oldest !== undefined) publishedAssetPackMemberMeta.delete(oldest);
+    }
+    publishedAssetPackMemberMeta.set(versionId, members);
+    return members;
+}
+
+export type PublishedCommunityAssetMemberReadResult =
+    | Readonly<{ status: 'unavailable' }>
+    | Readonly<{ status: 'not_modified'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType'] }>
+    | Readonly<{ status: 'ready'; etag: string; mediaType: RegistryAssetMemberBytesV1['mediaType']; bytes: Uint8Array }>;
+
+export async function readPublishedCommunityAssetMemberInTx(
+    tx: Tx,
+    input: Readonly<{ packId: string; version: string; assetId: string; allowRetained: boolean; ifNoneMatch?: IfNoneMatch }>,
+): Promise<PublishedCommunityAssetMemberReadResult> {
+    const eagerPayload = input.ifNoneMatch === undefined;
+    const listing = await tx.communityIndexListing.findUnique({
+        where: { slug: input.packId },
+        select: {
+            id: true, slug: true, kind: true, status: true, restrictionReason: true,
+            versions: {
+                where: { version: input.version },
+                select: eagerPayload
+                    ? { id: true, version: true, payloadBytes: true }
+                    : { id: true, version: true },
+                take: 1,
+            },
+        },
+    });
+    if (!listing || listing.slug !== input.packId || listing.kind !== 'asset' || availability(listing, input.allowRetained)) {
+        return { status: 'unavailable' };
+    }
+    const version = listing.versions[0];
+    if (!version || version.version !== input.version) return { status: 'unavailable' };
+    if (!eagerPayload) {
+        const cachedMembers = publishedAssetPackMemberMeta.get(version.id);
+        if (cachedMembers) {
+            const meta = cachedMembers.get(input.assetId);
+            if (!meta) return { status: 'unavailable' };
+            if (matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
+                return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
+            }
+        }
+    }
+    const payloadBytes = 'payloadBytes' in version
+        ? version.payloadBytes
+        : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: version.id }, select: { payloadBytes: true } })).payloadBytes;
+    const payload = decodeVersionPayload(payloadBytes);
+    if (payload.kind !== 'asset') return { status: 'unavailable' };
+    const members = rememberPublishedAssetPackMemberMeta(version.id, payload);
+    const meta = members.get(input.assetId);
+    if (!meta) return { status: 'unavailable' };
+    if (!eagerPayload && matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
+        return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
+    }
+    const member = readRegistryAssetMemberBytesV1(payload, { version: input.version, assetId: input.assetId });
+    if (!member) return { status: 'unavailable' };
+    return { status: 'ready', etag: meta.etag, mediaType: member.mediaType, bytes: member.bytes };
 }

@@ -46,7 +46,7 @@ import {
 } from '@/app/communityIndex/publish';
 import {
     readCommunityIndexCatalog, readCommunityIndexListing, readCommunityIndexVersion,
-    readFollowedCommunityIndexListings, readPublishedCommunityAssetPackInTx,
+    readFollowedCommunityIndexListings, readPublishedCommunityAssetMemberInTx,
 } from '@/app/communityIndex/read';
 import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -110,7 +110,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         schema: { params: CommunityIndexVersionParamsV1Schema, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
         await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'])));
-    registerExactAssetReadRoutes(app, readPublishedCommunityAssetPackInTx);
+    registerExactAssetReadRoutes(app, readPublishedCommunityAssetMemberInTx);
 
     app.post(homeDomainActionPathForMethod(action.publish, 'POST'), { ...publisher, schema: {
         body: CommunityIndexPublishInputV1Schema, response: { 201: CommunityIndexPublishReceiptV1Schema },
