@@ -34,12 +34,21 @@ export type PlanetGlyphOptions = Readonly<{
     /** How much of the Happier mark the body's outline is: 1 the mark (the Loading mark), 0 or absent the disc. */
     mark?: number;
     tone?: GlyphTone;
+    /** The body turning away, 0..1: it narrows about its centre as a coin turns (the first-open opening's turn). */
+    turn?: number;
+    /** The body looked at cell by cell (re-shaded every frame while set); see `GlyphCellLook`. */
+    cells?: GlyphCellLook;
 }>;
-export type MarkGlyphOptions = Readonly<{
-    centre: GlyphPoint; size: number; ink: 'sunrise'; retypeS?: number; dissolve?: number; turn?: number; fill?: number;
-    /** The opening's exact cells, packed as x, y, lock seconds and departure seconds. */
-    cellTimeline?: Float32Array;
-}>;
+/**
+ * One body cell's look, called for every cell within the body's reach with its offset from the body's centre in radii
+ * (before any turn). It may set `colour` (0 the layer's tone, 1 the brand's colour; a layer without a tone is already
+ * colour), `presence` (0 the cell has left: no wash, dots or glyph) and `wash` (the body's fill alone, 0..1). Fields it
+ * leaves alone keep the layer's own. The frame's `body` is its last planet layer's: a body that gives way to another
+ * fades its `wash` out first.
+ */
+export type GlyphCellLook = (fx: number, fy: number, look: { colour: number; presence: number; wash: number }) => void;
+/** What a moment carrying the Loading mark on may do to it: turn it and look at it cell by cell. */
+export type LoadingMarkPose = Readonly<{ turn?: number; cells?: GlyphCellLook }>;
 export type TravellerGlyphOptions = Readonly<{
     particles: Float32Array; ink: 'sunrise' | GlyphInk; small?: boolean;
     /** The planet's own digits at its glyph size: quieter in flight, each settles on the planet's cell holding its endpoint. */
@@ -73,7 +82,6 @@ export type FrontGlyphOptions = Readonly<{
     tone?: GlyphTone;
 }>;
 export type PlanetGlyphLayer = PlanetGlyphOptions & Readonly<{ kind: 'planet'; intensity: PlanetIntensity }>;
-export type MarkGlyphLayer = MarkGlyphOptions & { kind: 'mark' };
 export type TravellerGlyphLayer = TravellerGlyphOptions & { kind: 'traveller' };
 export type FrontGlyphLayer = FrontGlyphOptions & { kind: 'front' };
 export type GlyphFieldMode = 'animated' | 'still' | 'off';
@@ -93,7 +101,7 @@ export type FieldDotOptions = Readonly<{
 }>;
 export type FieldDotLayer = FieldDotOptions & { kind: 'field' };
 export type PlacedGlyphLayer = Readonly<{ kind: 'placed'; cells: Float32Array }>;
-export type GlyphLayer = PlanetGlyphLayer | MarkGlyphLayer | TravellerGlyphLayer | FrontGlyphLayer | FieldDotLayer | PlacedGlyphLayer;
+export type GlyphLayer = PlanetGlyphLayer | TravellerGlyphLayer | FrontGlyphLayer | FieldDotLayer | PlacedGlyphLayer;
 type GlyphSprites = Readonly<{ at: Uint16Array; glyph: Uint8Array; rgba: Uint8Array }>;
 export type GlyphScene = Readonly<{
     view: Readonly<{ w: number; h: number }>;
@@ -131,8 +139,6 @@ export type GlyphFrame = Readonly<{
     }> | null;
 }>;
 export function planetGlyphLayer(options: PlanetGlyphOptions): PlanetGlyphLayer;
-export function markGlyphLayer(options: MarkGlyphOptions): MarkGlyphLayer;
-export function markGlyphTone(layer: Pick<MarkGlyphOptions, 'centre' | 'size'>, x: number, y: number): number;
 export function travellerGlyphLayer(options: TravellerGlyphOptions): TravellerGlyphLayer;
 export const loadingMarkSize: number;
 /** The Loading mark's resting radius in its box (the disc's radius it spans). */
@@ -148,6 +154,8 @@ export const loadingMarkDecodeS: number;
 /** The Loading mark's breath period and depth. */
 export const loadingMarkBreathS: number;
 export const loadingMarkBreathCells: number;
+/** The Loading mark's radius `since` its clock started: `origin.R` grown by the breath. */
+export function loadingMarkRadiusAt(origin: Pick<GlyphPlanetGeometry, 'R'>, since: number): number;
 /** How many digits gather into the Loading mark. */
 export const loadingGatheringDigits: number;
 export type LoadingGatheringFlight = Readonly<{
@@ -164,7 +172,7 @@ export function loadingGatheringFlight(index: number, cycle: number, origin?: Pi
  */
 export function createLoadingMarkScene(): (
     seconds: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, digitOpacity?: number, decodeFromS?: number,
-    tone?: GlyphTone,
+    tone?: GlyphTone, pose?: LoadingMarkPose,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];
 export function frontGlyphLayer(options: FrontGlyphOptions): FrontGlyphLayer;
 /** Pre-positioned cells packed as CSS x, CSS y, atlas index, R, G, B, and opacity. */
@@ -183,11 +191,12 @@ export function glyphFieldPhase(seconds: number): number;
 export const glyphDotRadii: readonly number[];
 /** Height of the small traveller digit relative to a regular digit's cell. */
 export const glyphSmallDigitHeight: number;
-/** The light ramp's glyphs, dimmest first; atlas tiles from `glyphRampFirstTile`. */
+/**
+ * The light ramp's glyphs, dimmest first; atlas tiles from `glyphRampFirstTile` at the planet's size. Every glyph that
+ * flies or floats is drawn from it too: the regular tiles 0–9 and small tiles 10–19 hold the same ramp.
+ */
 export const glyphRampChars: string;
 export const glyphRampFirstTile: number;
-/** The planet's digits at the ramp's size, `glyphPlanetDigitFirstTile + digit`. */
-export const glyphPlanetDigitFirstTile: number;
 /** The planet's lattice dot tile and its radius in css px. */
 export const glyphLatticeTile: number;
 export const glyphLatticeRadius: number;

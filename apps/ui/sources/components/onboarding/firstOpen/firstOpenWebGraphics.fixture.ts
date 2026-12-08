@@ -18,7 +18,7 @@ export function installFirstOpenWebGraphics(width: number, height: number, onDra
         deleteProgram: noop, deleteShader: noop, deleteTexture: noop, deleteVertexArray: noop,
         drawArrays: onDraw, drawArraysInstanced: onDraw, enable: noop, enableVertexAttribArray: noop,
         linkProgram: noop, shaderSource: noop, texImage2D: noop, texParameteri: noop,
-        texSubImage2D: noop, uniform1i: noop, uniform2f: noop, uniform3f: noop, useProgram: noop,
+        texSubImage2D: noop, uniform1i: noop, uniform2f: noop, uniform3f: noop, uniform4f: noop, useProgram: noop,
         vertexAttribDivisor: noop, vertexAttribPointer: noop, viewport: noop,
     };
     const context2d = {

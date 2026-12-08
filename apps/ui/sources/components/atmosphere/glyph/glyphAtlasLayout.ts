@@ -1,13 +1,12 @@
 import { glyphDotRadii, glyphLatticeRadius, glyphLatticeTile, glyphRampChars, glyphRampFirstTile, type GlyphGrid } from '@happier-dev/brand/glyph-scene';
 import type { AtmosphereGlyphAtlas } from '@happier-dev/brand/atmosphere';
 
-export const glyphAtlasChars = '0123456789';
-/** Tiles: digits, small digits, a block, the field's dots, the planet's light ramp, its digits and its lattice dot (Brand's vocabulary). */
+/** Every flying and floating glyph is one of Brand's ramp characters, never a digit: the regular and small tiles hold the ramp. */
+export const glyphAtlasChars = glyphRampChars;
+/** Tiles: the ramp, the small ramp, a block, the field's dots, the planet's light ramp and its lattice dot (Brand's vocabulary). */
 export const glyphAtlasColumns = glyphLatticeTile + 1;
-/** The planet's ramp and digits are set smaller than the other digits, inside their cell (the first-open lab's glyph planet). */
+/** The planet's ramp is set smaller than the regular glyphs, inside its cell (the first-open lab's glyph planet). */
 export const glyphRampHeight = 0.72 / 0.94;
-/** The planet atlas's characters, in tile order from `glyphRampFirstTile`: Brand's light ramp, then the digits. */
-export const glyphPlanetChars = `${glyphRampChars}0123456789`;
 
 /** White coverage tiles. Painters tint and composite them with the frame's sprite colours. */
 export function packGlyphAtlas(grid: GlyphGrid, regular: AtmosphereGlyphAtlas, small: AtmosphereGlyphAtlas, ramp: AtmosphereGlyphAtlas, dpr: number) {

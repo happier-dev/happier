@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { PixelRatio, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { createLoadingMarkScene, loadingMarkSize, fieldDotLayer, frontGlyphLayer, markGlyphLayer, planetGlyphLayer, travellerGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, loadingMarkSize, fieldDotLayer, frontGlyphLayer, planetGlyphLayer, travellerGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { createThemeHorizonGlyphSampler, themeHorizonGlyphCell } from '@happier-dev/brand/planet-moments';
 
@@ -17,8 +17,9 @@ const centre = { x: 195, y: 108 };
 const travellers = new Float32Array([195, 108, 310, 390, 0, 1, 30, 0.7]);
 const scene = [
     fieldDotLayer({ mode: 'still' }),
+    // The Loading mark's Still frame (the first-open opening's mark), before the planet whose body the frame keeps.
+    createLoadingMarkScene()(0, { cx: centre.x, cy: centre.y, R: 49 })[0],
     planetGlyphLayer({ geometry: horizonPlanetGeometry(pane, { phone: true }), intensity: 'quiet', digits: true }),
-    markGlyphLayer({ centre, size: 108, ink: 'sunrise' }),
     travellerGlyphLayer({ particles: travellers, ink: 'sunrise', small: true }),
     frontGlyphLayer({ shape: 'roundRect', rect: { x: 20, y: 260, width: 350, height: 140 },
         front: 0.6, band: 0.16, ragged: 0.2, alpha: 0.6, ink: 'sunrise', mode: 'decode' }),

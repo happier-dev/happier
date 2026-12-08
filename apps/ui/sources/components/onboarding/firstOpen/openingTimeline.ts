@@ -1,6 +1,6 @@
 import {
-    fieldDotLayer, glyphFrame, glyphPlanetDigitFirstTile, markGlyphLayer, markGlyphTone, planetGlyphLayer, travellerGlyphLayer,
-    type GlyphLayer, type GlyphPoint, type GlyphRect,
+    createLoadingMarkScene, fieldDotLayer, glyphFrame, glyphRampChars, glyphRampFirstTile, loadingMarkRadiusAt, planetGlyphLayer,
+    travellerGlyphLayer, type GlyphCellLook, type GlyphLayer, type GlyphPoint, type GlyphRect, type LoadingMarkInk,
 } from '@happier-dev/brand/glyph-scene';
 import { welcomePlanetPose, type WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
@@ -16,10 +16,30 @@ const fallEnd = 2.8;
 const cell = [8, 16] as const;
 const particleStride = 8;
 const greyFloatInk = [126, 120, 134, 125] as const;
+/** The mark's cells have all left by here (the last departs `turnStart + 0.7`). */
+const markGoneS = turnStart + 0.7;
+/** When the first flyers land and colour starts to spread from them (the earliest cell arrival). */
+const firstLandingS = 0.5;
+/** How far colour spreads from a landed flyer (css px) and how long it takes. */
+const spreadPx = [6, 26] as const;
+const spreadS = 0.3;
+/** The Loading mark's body stands `markFit` of its radius each way (the kernel's mark fit). */
+const markFit = 1.1;
+/** On a slow boot, how long the curtain's mark takes to grow from where the curtain shows it into the opening's place. */
+export const openingContinueSeconds = 0.45;
 
 type OpeningFrame = Readonly<{ width: number; height: number; windowRect?: GlyphRect }>;
+/**
+ * A slow boot's launch curtain already shows the Loading mark: the opening carries that very mark on. `sinceS` is how
+ * long the curtain's mark has been decoding (its scene clock) at the opening's 0 s, `origin` where it stands.
+ */
+export type OpeningContinuation = Readonly<{ sinceS: number; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
+
 type OpeningGeometry = OpeningFrame & Readonly<{
     theme: 'dark' | 'light';
+    /** The theme's ink the Loading mark stands grey in until the flyers colour it (`loadingMarkInk`); colour without. */
+    ink?: LoadingMarkInk;
+    continueFrom?: OpeningContinuation;
     cursor?: GlyphPoint;
     destinationPose?: WelcomePlanetState;
     /** In-app, the Welcome's own surface draws the planet under its text (`createOpeningPlanet`). */
@@ -33,6 +53,7 @@ function progress(time: number, from: number, to: number): number {
 const mix = (a: number, b: number, k: number): number => a + (b - a) * k;
 const sine = (k: number): number => (1 - Math.cos(Math.PI * k)) / 2;
 const cubicOut = (k: number): number => 1 - (1 - k) ** 3;
+const smooth = (k: number): number => { const c = Math.max(0, Math.min(1, k)); return c * c * (3 - 2 * c); };
 const damped = (k: number): number => (1 - (1 + 6 * k) * Math.exp(-6 * k)) / (1 - 7 * Math.exp(-6));
 
 function variation(index: number, salt: number): number {
@@ -95,42 +116,63 @@ export function createOpeningPlanet(frame: OpeningFrame, destinationPose: Welcom
     return openingPlacement(frame, destinationPose).planetAt;
 }
 
-/** Builds the start tables once. Every sample uses the same clock for the mark, travellers and planet. */
-export function createOpeningTimeline({ width, height, theme, windowRect, cursor, planet = true, destinationPose = 'welcome' }: OpeningGeometry):
+/** Where along the brand's run a mark point is, for the flyer that lands on it (warm top-left to blue bottom-right). */
+function runTone(centre: GlyphPoint, half: number, x: number, y: number): number {
+    return Math.min(1, Math.max(0, 0.08 + ((y - centre.y) / half + 1) * 0.42 - (x - centre.x) / half * 0.1));
+}
+
+/**
+ * Builds the start tables once. Every sample uses the same clock for the mark, travellers and planet.
+ *
+ * The opening's mark IS the Loading mark (owner, 2026-12-08): `createLoadingMarkScene`, the launch curtain's own scene,
+ * decoding in from 0 s exactly as the loader does (or, on a slow boot, the curtain's very mark carried on), grey in the
+ * theme's ink. The flyers keep their paths and timing; each lands on one of the mark's cells as that cell's character,
+ * and colour spreads from where it landed. Then the same mark turns and dissolves cell by cell as the planet falls.
+ */
+export function createOpeningTimeline({ width, height, theme, ink, continueFrom, windowRect, cursor, planet = true, destinationPose = 'welcome' }: OpeningGeometry):
     (seconds: number) => readonly GlyphLayer[] {
     const { phone, centre, radius, end, fallAt, planetAt } = openingPlacement({ width, height, windowRect }, destinationPose);
-    const mark = markGlyphLayer({ centre, size: 2 * radius / 1.05, ink: 'sunrise', retypeS: 1.2 });
-    // Source cells come from the real brand sampler so the opening never traces a second mark.
-    const raster = glyphFrame({ view: { w: width, h: height }, cell, dpr: 1, theme, layers: [mark] });
-    // One source per mark cell: its digit sprite (its wash and lattice dots are drawn with the cell).
+    // The mark stands as wide as the opening's mark always has (`radius / 1.05` each way) when the flyers land.
+    const markRadius = radius / 1.05 / markFit;
+    const sinceAtZero = continueFrom ? continueFrom.sinceS : 0;
+    const landingSince = sinceAtZero + (firstLandingS + 0.25);
+    const breathAt = (since: number) => loadingMarkRadiusAt({ R: 0 }, since);
+    const markBase = markRadius - breathAt(landingSince);
+    const loadingMark = createLoadingMarkScene();
+    // Source cells come from the Loading mark itself, as it stands when the flyers land, so the opening never traces a
+    // second mark: one source per body cell, with that cell's character.
+    const landing = glyphFrame({ view: { w: width, h: height }, cell, dpr: 1, theme,
+        layers: [loadingMark(landingSince, { cx: centre.x, cy: centre.y, R: markBase })[0]] }, { time: landingSince });
     const markCells: number[] = [];
-    raster.sprites.glyph.forEach((glyph, index) => {
-        if (glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10) markCells.push(index);
+    landing.sprites.glyph.forEach((glyph, index) => {
+        if (glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + glyphRampChars.length) markCells.push(index);
     });
-    const cellTimeline = new Float32Array(markCells.length * 4);
     const occupied = new Set<number>();
-    const columns = raster.grid.cols;
+    const columns = landing.grid.cols;
     const cellIndex = (x: number, y: number) => Math.floor(y / cell[1]) * columns + Math.floor(x / cell[0]);
     for (const sprite of markCells) {
-        occupied.add(cellIndex(raster.sprites.at[2 * sprite], raster.sprites.at[2 * sprite + 1]));
+        occupied.add(cellIndex(landing.sprites.at[2 * sprite], landing.sprites.at[2 * sprite + 1]));
     }
+    // Every cell of the mark leaves at its own time over the turn, the halo's cells too.
+    const departureOf = (position: number) => turnStart + 0.7 * variation(position, 31);
+    const landed: Array<Readonly<{ x: number; y: number; arrival: number }>> = [];
     const sources: Array<Readonly<{ point: GlyphPoint; tone: number; departure: number }>> = [];
     const travels: Travel[] = [];
     const launch = cursor ?? (phone ? { x: width / 2, y: height + 12 } : undefined);
     // The traveller layer accepts the brand's packed start/end/emit/duration/arc/tone tuples.
     for (let index = 0; index < markCells.length; index++) {
         const sprite = markCells[index];
-        const point = { x: raster.sprites.at[2 * sprite], y: raster.sprites.at[2 * sprite + 1] };
+        const point = { x: landing.sprites.at[2 * sprite], y: landing.sprites.at[2 * sprite + 1] };
         const nx = (point.x - centre.x) / radius;
         const ny = (point.y - centre.y) / radius;
         const position = cellIndex(point.x, point.y);
         const outline = [position - 1, position + 1, position - columns, position + columns]
             .some(neighbour => !occupied.has(neighbour));
-        const tone = markGlyphTone(mark, point.x, point.y);
-        const departure = turnStart + 0.7 * variation(position, 31);
+        const tone = runTone(centre, radius / 1.05, point.x, point.y);
+        const departure = departureOf(position);
         const lock = variation(position, 11);
-        const arrival = outline ? 0.5 + 0.25 * lock : 0.65 + 0.33 * lock ** 0.9;
-        cellTimeline.set([point.x, point.y, arrival, departure], index * 4);
+        const arrival = outline ? firstLandingS + 0.25 * lock : 0.65 + 0.33 * lock ** 0.9;
+        landed.push({ x: point.x, y: point.y, arrival });
         sources.push({ point, tone, departure });
         const stream = variation(position, 13) < 0.25;
         for (let copy = 0; copy < 2; copy++) {
@@ -233,9 +275,44 @@ export function createOpeningTimeline({ width, height, theme, windowRect, cursor
         out[at++] = tone;
         bucket.offset = at;
     };
-    const ridingCells = new Float32Array(cellTimeline.length);
     const keepOut = (x: number, y: number) => 1 - progress(Math.max(Math.abs(x - centre.x), Math.abs(y - centre.y)) / radius, 1.02, 1.22);
     const impact = [{ ...end, at: contact }];
+    // Colour spreads from each landing over the mark's own frame as it stands when the flyers land: a coarse map of how
+    // much colour each point holds, stamped once per frame from the cells landed so far.
+    const lastArrival = landed.reduce((latest, cell) => Math.max(latest, cell.arrival), firstLandingS);
+    const pitch = 4;
+    const span = 2.4 * markRadius + spreadPx[1];
+    const mapLeft = centre.x - span, mapTop = centre.y - span, mapSize = Math.ceil(2 * span / pitch) + 1;
+    const colourMap = new Float32Array(mapSize * mapSize);
+    const stampColour = (seconds: number) => {
+        colourMap.fill(0);
+        for (const cell of landed) {
+            if (cell.arrival > seconds) continue;
+            const reach = mix(spreadPx[0], spreadPx[1], smooth(progress(seconds, cell.arrival, cell.arrival + spreadS)));
+            const i0 = Math.max(0, Math.floor((cell.x - reach - mapLeft) / pitch)), i1 = Math.min(mapSize - 1, Math.ceil((cell.x + reach - mapLeft) / pitch));
+            const j0 = Math.max(0, Math.floor((cell.y - reach - mapTop) / pitch)), j1 = Math.min(mapSize - 1, Math.ceil((cell.y + reach - mapTop) / pitch));
+            for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+                const value = Math.min(1, Math.max(0, (reach - Math.hypot(mapLeft + i * pitch - cell.x, mapTop + j * pitch - cell.y)) / pitch + 0.5));
+                if (value > colourMap[j * mapSize + i]) colourMap[j * mapSize + i] = value;
+            }
+        }
+    };
+    const colourAt = (x: number, y: number) => {
+        const i = Math.round((x - mapLeft) / pitch), j = Math.round((y - mapTop) / pitch);
+        return i < 0 || j < 0 || i >= mapSize || j >= mapSize ? 0 : colourMap[j * mapSize + i];
+    };
+    let lookAt = 0;
+    const look: GlyphCellLook = (fx, fy, cellLook) => {
+        // The body point in the mark's landing frame, whatever the breath, growth or fall has done to it since.
+        const x = centre.x + fx * markRadius, y = centre.y + fy * markRadius;
+        if (lookAt < turnStart) {
+            cellLook.colour = colourAt(x, y);
+            return;
+        }
+        cellLook.presence = lookAt < departureOf(cellIndex(x, y)) ? 1 : 0;
+        // The fill fades over the turn's first part, before the planet it falls into takes the frame's body.
+        cellLook.wash = 1 - smooth(progress(lookAt, turnStart, 1.55));
+    };
     return (seconds) => {
         const layers: GlyphLayer[] = [];
         if (windowRect && seconds > 0 && seconds < openingSceneSeconds) {
@@ -244,19 +321,24 @@ export function createOpeningTimeline({ width, height, theme, windowRect, cursor
             layers.push(fieldDotLayer({ mode: 'animated', strength: 0.85 * fadeIn * fadeOut, ripples: impact }));
         }
         const { cx, cy, R } = fallAt(seconds);
-        if (seconds >= 0.5 && seconds < 1.92) {
-            // The dissolving mark is drawn in the falling planet's frame, so it falls and widens with it.
+        if (seconds >= 0 && seconds < markGoneS) {
+            // The Loading mark rides the falling planet's frame, so it falls and widens with it.
             const scale = R / radius;
-            for (let at = 0; at < cellTimeline.length; at += 4) {
-                ridingCells[at] = cx + (cellTimeline[at] - centre.x) * scale;
-                ridingCells[at + 1] = cy + (cellTimeline[at + 1] - centre.y) * scale;
-                ridingCells[at + 2] = cellTimeline[at + 2];
-                ridingCells[at + 3] = cellTimeline[at + 3];
+            let origin = { cx, cy, R: markBase * scale };
+            let gathering = 1 - smooth(progress(seconds, turnStart, turnEnd - 0.2));
+            if (continueFrom && seconds < openingContinueSeconds) {
+                // The very mark the curtain shows grows from where it stands into place.
+                const k = sine(seconds / openingContinueSeconds), from = continueFrom.origin;
+                origin = { cx: mix(from.cx, cx, k), cy: mix(from.cy, cy, k), R: mix(from.R, markBase, k) };
+                gathering = 1;
             }
-            layers.push({
-                ...mark, centre: { x: cx, y: cy }, size: mark.size * scale, cellTimeline: ridingCells,
-                turn: sine(progress(seconds, turnStart, turnEnd)),
-            });
+            const colour = seconds >= turnStart ? 1 : smooth(progress(seconds, lastArrival - 0.15, lastArrival + spreadS));
+            const looked = seconds >= firstLandingS && colour < 1;
+            if (looked) stampColour(seconds);
+            lookAt = seconds;
+            const pose = seconds >= turnStart ? { turn: sine(progress(seconds, turnStart, turnEnd)), cells: look }
+                : looked && ink ? { cells: look } : undefined;
+            layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, 0, ink && { ink, colour }, pose));
         }
         const planetLayer = planet ? planetAt(seconds) : null;
         if (planetLayer) layers.push(planetLayer);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { glyphFrame, markOutlineDepth, glyphLatticeTile, glyphPlanetDigitFirstTile, glyphRampFirstTile, planetGlyphLayer, travellerGlyphLayer, frontGlyphLayer, markGlyphLayer } from './glyph-scene.mjs';
+import { glyphFrame, markOutlineDepth, glyphLatticeTile, glyphRampChars, glyphRampFirstTile, planetGlyphLayer, travellerGlyphLayer, frontGlyphLayer } from './glyph-scene.mjs';
 import { horizonPlanetGeometry, welcomePlanetPose } from './planet-placement.mjs';
 
 const view = { w: 390, h: 844 };
@@ -78,11 +78,17 @@ test('phone lattice dots just outside the limb retain the sparse halo density', 
 
 // The Loading mark's own grid, as the launch surface and the poster draw it.
 const loadingView = (size) => ({ w: size, h: size });
-const loadingDraw = (layers, size, time, theme = 'light') => glyphFrame({ view: loadingView(size), dpr: 1, theme, layers }, { time });
-const isRampInk = (tile) => tile >= glyphRampFirstTile && tile < glyphPlanetDigitFirstTile;
-/** The gathering digits are the planet's own digits, set at its glyph size (the body draws none at rest). */
-const isGatheringDigit = (tile) => tile >= glyphPlanetDigitFirstTile && tile < glyphPlanetDigitFirstTile + 10;
-const spritesOf = (frame, keep) => [...frame.sprites.glyph].flatMap((tile, index) => keep(tile)
+/** A Loading mark frame, knowing where its gathering glyphs start: they are sampled last, after the body and its front. */
+const loadingDraw = (layers, size, time, theme = 'light') => {
+    const frame = glyphFrame({ view: loadingView(size), dpr: 1, theme, layers }, { time });
+    const gatheringFrom = glyphFrame({ view: loadingView(size), dpr: 1, theme, layers: layers.filter((layer) => layer.kind !== 'traveller') }, { time }).sprites.glyph.length;
+    return Object.assign(frame, { gatheringFrom });
+};
+const isRamp = (tile) => tile >= glyphRampFirstTile && tile < glyphRampFirstTile + glyphRampChars.length;
+const isRampInk = (tile, index, frame) => isRamp(tile) && index < (frame.gatheringFrom ?? Infinity);
+/** The gathering glyphs are the body's own characters, set at its glyph size (the body draws none at rest). */
+const isGatheringDigit = (tile, index, frame) => index >= (frame.gatheringFrom ?? Infinity) && isRamp(tile);
+const spritesOf = (frame, keep) => [...frame.sprites.glyph].flatMap((tile, index) => keep(tile, index, frame)
     ? [{ x: frame.sprites.at[index * 2], y: frame.sprites.at[index * 2 + 1], tile, alpha: frame.sprites.rgba[index * 4 + 3],
         rgb: [...frame.sprites.rgba.subarray(index * 4, index * 4 + 3)] }] : []);
 /** How far inside the Loading mark's outline a point is, in radii (negative outside), for a mark of radius `origin.R`. */
@@ -162,7 +168,15 @@ test('the Loading mark decodes in once, then stays whole while digits keep gathe
     const whole = markCoverage(loadingDraw(createLoadingMarkScene()(0, origin), size, 0), origin);
     const early = at(loadingMarkDecodeS * 0.3);
     assert.ok(markCoverage(early, origin) < whole * 0.5, 'the mark is still decoding behind its front');
-    assert.ok(spritesOf(early, (tile) => tile < 10).length > 0, 'the front scrambles digits');
+    // The band past the body shows the ramp's light end (regular tiles, characters `:-=`), never a digit.
+    const band = spritesOf(early, (tile) => tile < 20);
+    assert.ok(band.length > 0 && band.every(({ tile }) => tile < 10), 'the front draws regular ramp characters');
+    // Over a cell the body has drawn it shows that cell's own character; past the body, the light end.
+    const drawn = new Map(spritesOf(early, isRampInk).map(({ x, y, tile }) => [`${Math.floor(x / 8)}:${Math.floor(y / 16)}`, tile - glyphRampFirstTile]));
+    for (const { x, y, tile } of band) {
+        const own = drawn.get(`${Math.floor(x / 8)}:${Math.floor(y / 16)}`);
+        assert.ok(own === undefined ? tile >= 2 && tile <= 4 : tile === own, `band glyph ${tile} at ${x}, ${y} (cell ${own})`);
+    }
     let near = 0, far = 0;
     for (let t = loadingMarkDecodeS; t < 60; t += 0.37) {
         const frame = at(t);
@@ -210,10 +224,13 @@ test('gathering digits are the mark\'s own characters: its glyph size, quieter i
         // The body's glyph in that cell gives way: one character holds the cell.
         const shared = spritesOf(landing, isRampInk).filter(({ x, y, alpha }) => x === cell.x && y === cell.y && alpha > 12);
         assert.deepEqual(shared, [], `digit ${index} cycle ${cycle} shares its cell with a body glyph`);
-        // Landed, it holds its character while it settles (another digit may arrive in the same cell meanwhile).
-        const settling = spritesOf(draw((flight.landS + flight.emitS + flight.durationS) / 2), isGatheringDigit)
-            .filter(({ x, y }) => x === cell.x && y === cell.y);
-        assert.ok(settling.some(({ tile }) => tile === landed.tile), `digit ${index} cycle ${cycle} keeps its character`);
+        // Landed, it is the cell's own character while it settles (another glyph may arrive in the same cell meanwhile):
+        // one character, so nothing swaps when the body's glyph returns.
+        const settleFrame = draw((flight.landS + flight.emitS + flight.durationS) / 2);
+        const settling = spritesOf(settleFrame, isGatheringDigit).filter(({ x, y }) => x === cell.x && y === cell.y);
+        const body = spritesOf(settleFrame, isRampInk).find(({ x, y }) => x === cell.x && y === cell.y);
+        assert.ok(body && settling.some(({ tile }) => tile === body.tile), `digit ${index} cycle ${cycle} is its cell's character`);
+        assert.equal(landed.tile, spritesOf(landing, isRampInk).find(({ x, y }) => x === cell.x && y === cell.y)?.tile, `digit ${index} cycle ${cycle} lands as its cell's character`);
         // In the body's glyph ink: dark lifts each colour to full value.
         assert.ok(Math.max(...landed.rgb) > 240, `digit ${index} cycle ${cycle} ink ${landed.rgb}`);
         const R = scene(flight.landS, origin)[0].geometry.R;
@@ -296,7 +313,7 @@ test('the Loading mark\'s body retypes calmly: a few cells at a time, each to a 
         const out = new Map();
         for (let n = 0; n < frame.sprites.glyph.length; n++) {
             const tile = frame.sprites.glyph[n];
-            if (!isRampInk(tile) || tile >= glyphRampFirstTile + 10) continue;
+            if (!isRamp(tile) || tile >= glyphRampFirstTile + 10) continue;
             out.set(`${frame.sprites.at[n * 2]}:${frame.sprites.at[n * 2 + 1]}`, { tile, rgba: [...frame.sprites.rgba.subarray(n * 4, n * 4 + 4)] });
         }
         return out;
@@ -371,25 +388,6 @@ test('the opening band is a sparse row behind its front that thins away, across 
     assert.ok(meanAlpha(290, 390) < meanAlpha(190, 290), 'it thins away behind the front');
 });
 
-test('opening mark cells lock and depart on the same times their travellers are authored against', () => {
-    const layer = markGlyphLayer({ centre: { x: 120, y: 120 }, size: 108, ink: 'sunrise',
-        cellTimeline: new Float32Array([120, 126, 0.5, 1.25, 144, 148, 0.75, 1.5]) });
-    const isDigit = (glyph) => glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10;
-    const digits = (frame) => Array.from(frame.sprites.glyph).flatMap((glyph, n) => isDigit(glyph) ? [frame.sprites.at[2 * n], frame.sprites.at[2 * n + 1]] : []);
-    assert.deepEqual(digits(render([layer], 0.49)), []);
-    assert.deepEqual(digits(render([layer], 0.5)), [180, 189]);
-    assert.deepEqual(digits(render([layer], 0.75)), [180, 189, 216, 222]);
-    assert.deepEqual(digits(render([layer], 1.25)), [216, 222]);
-    assert.deepEqual(digits(render([layer], 1.5)), []);
-    const turned = digits(render([{ ...layer, turn: 1 }], 1.25));
-    assert.ok(turned[0] < 216 && turned[0] > 180);
-    assert.equal(turned[1], 222);
-    // Each locked cell reads as a filled cell: a wash and lattice dots surround its digit (the lab's silhouette).
-    const held = render([layer], 0.5);
-    const dots = Array.from(held.sprites.glyph).filter((glyph) => glyph === glyphLatticeTile).length;
-    assert.ok(dots >= 4, `lattice dots under the mark cell: ${dots}`);
-});
-
 test('the dot field keeps its stipple as its mask calms, and keeps copy clear', async () => {
     const { fieldDotLayer, glyphFieldDurationS } = await import('./glyph-scene.mjs');
     const options = { mode: 'animated', quiet: [{ x: 0, y: 0, width: 390, height: 200, level: 0.1, feather: 30 }], seed: 23 };
@@ -416,8 +414,8 @@ test('expired pointer and click ink leave the settled mask and its texture alone
     assert.deepEqual(settled, fieldAt(10, {}));
 });
 
-test('the Home planet is the glyph planet: light-ramp cells over a faint wash, sparse ink digits, intensity as opacity', async () => {
-    const { glyphRampFirstTile, glyphRampChars, glyphPlanetDigitFirstTile } = await import('./glyph-scene.mjs');
+test('the Home planet is the glyph planet: light-ramp cells over a faint wash, sparse ink glyphs, intensity as opacity', async () => {
+    const { glyphRampFirstTile, glyphRampChars } = await import('./glyph-scene.mjs');
     const { PLANET_PALETTES } = await import('./planet.mjs');
     const pane = { width: 1056, height: 852 };
     const geometry = horizonPlanetGeometry(pane, { composerTop: 386 });
@@ -426,15 +424,18 @@ test('the Home planet is the glyph planet: light-ramp cells over a faint wash, s
     const isRamp = (g) => g >= glyphRampFirstTile && g < glyphRampFirstTile + glyphRampChars.length;
     const full = frameAt('full');
     const glyphs = [...full.sprites.glyph];
-    const isDigit = (g) => g >= glyphPlanetDigitFirstTile && g < glyphPlanetDigitFirstTile + 10;
-    const ramp = glyphs.filter(isRamp).length, digits = glyphs.filter(isDigit).length;
+    // Its in-body glyphs follow the body's own sprites: ramp characters a step around their cell's density, never digits.
+    const bodyCount = frameAt('full', false).sprites.glyph.length;
+    const isDigit = (_g, i) => i >= bodyCount;
+    const ramp = glyphs.slice(0, bodyCount).filter(isRamp).length, digits = glyphs.length - bodyCount;
+    assert.ok(glyphs.slice(bodyCount).every((g) => isRamp(g) && g - glyphRampFirstTile >= 3), 'in-body glyphs are dense ramp characters');
     let disc = 0;
     for (let y = 8; y < 600; y += 16) for (let x = 4; x < pane.width; x += 8) if (Math.hypot(x - geometry.cx, y - geometry.cy) < geometry.R) disc++;
     assert.ok(ramp > 0.4 * disc, `ramp cells ${ramp} of ${disc} disc cells`);
     assert.ok(digits > 0.2 * ramp && digits < 0.6 * ramp, `digits ${digits} for ${ramp} ramp cells`);
     const background = PLANET_PALETTES.light.background;
     for (let i = 0; i < full.sprites.glyph.length; i++) {
-        if (!isDigit(full.sprites.glyph[i])) continue;
+        if (!isDigit(full.sprites.glyph[i], i)) continue;
         const rgb = [...full.sprites.rgba.subarray(i * 4, i * 4 + 3)];
         assert.notDeepEqual(rgb, [...background], 'Home digits are ink, not cut-outs');
     }
@@ -448,19 +449,23 @@ test('the Home planet is the glyph planet: light-ramp cells over a faint wash, s
     let q = 0, f = 0;
     for (const [key, alpha] of alphas(full)) if (quietAlpha.has(key)) { q += quietAlpha.get(key); f += alpha; }
     assert.ok(f > 0 && Math.abs(q / f - 0.42) < 0.03, `Quiet/Full opacity ${q / f}`);
-    assert.equal([...frameAt('full', false).sprites.glyph].filter(isDigit).length, 0);
+    assert.ok([...frameAt('full', false).sprites.glyph].every((g) => isRamp(g) || g === glyphLatticeTile));
 });
 
 test('a travelling field or ripple uses its own elapsed time while the planet digits hold their step', async () => {
-    const { glyphPlanetDigitFirstTile, fieldDotLayer } = await import('./glyph-scene.mjs');
+    const { fieldDotLayer } = await import('./glyph-scene.mjs');
     const pane = { width: 880, height: 690 };
     const geometry = horizonPlanetGeometry(pane, { composerTop: 350 });
     const sample = (time, digitTimeS) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark', layers: [
         fieldDotLayer({ mode: 'animated' }),
         planetGlyphLayer({ geometry, intensity: 'quiet', digits: true, ring: { progress: 0.2 }, digitTimeS }),
     ] }, { time });
-    const digits = ({ sprites }) => Array.from(sprites.glyph, (glyph, i) => [sprites.at[i * 2], sprites.at[i * 2 + 1], glyph])
-        .filter(([, , glyph]) => glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10);
+    // The in-body glyphs are written after the body's own sprites and before the ring's.
+    const bodyOnly = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark', layers: [
+        planetGlyphLayer({ geometry, intensity: 'quiet', digits: false })] }).sprites.glyph.length;
+    const isRingTile = (glyph) => glyph < 20;
+    const digits = ({ sprites }) => Array.from(sprites.glyph, (glyph, i) => [sprites.at[i * 2], sprites.at[i * 2 + 1], glyph, i])
+        .filter(([, , glyph, i]) => i >= bodyOnly && !isRingTile(glyph)).map(([x, y, glyph]) => [x, y, glyph]);
     const held = sample(0, 6);
     const moved = sample(3, 6);
     assert.notDeepEqual(held.field.mask.rgba, moved.field.mask.rgba);
@@ -474,15 +479,16 @@ test('Welcome and Approve keep body digits inside the limb and draw the halo onl
     for (const state of ['welcome', 'deep']) {
         const geometry = welcomePlanetPose(state, pane);
         for (const time of [0, 2]) {
-            const { sprites } = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 2, theme: 'dark',
-                layers: [planetGlyphLayer({ geometry, intensity: 'quiet', digits: true })] }, { time });
+            const draw = (digits) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 2, theme: 'dark',
+                layers: [planetGlyphLayer({ geometry, intensity: 'quiet', digits })] }, { time }).sprites;
+            const sprites = draw(true), bodyOnly = draw(false).glyph.length;
             const haloTiles = new Set();
             let digits = 0;
             for (const [index, glyph] of sprites.glyph.entries()) {
                 const x = sprites.at[index * 2] / 2;
                 const y = sprites.at[index * 2 + 1] / 2;
                 if (Math.hypot(x - geometry.cx, y - geometry.cy) >= geometry.R) haloTiles.add(glyph);
-                else if (glyph >= glyphPlanetDigitFirstTile && glyph < glyphPlanetDigitFirstTile + 10) digits++;
+                else if (index >= bodyOnly) digits++;
             }
             assert.ok(digits > 0, `${state} keeps digits in the planet body`);
             assert.deepEqual([...haloTiles].sort((a, b) => a - b), [glyphLatticeTile], `${state} halo tiles at ${time}s`);
@@ -575,4 +581,76 @@ test('in light the grey mark\'s body is the primary ink deepened toward black an
     assert.ok(draw('dark', 0).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'dark keeps its wash');
     const half = meanOf(draw('light', 0.5).map(({ alpha }) => alpha));
     assert.ok(half < Math.round(255 * 0.24) && half > Math.round(255 * 0.19), `the wash eases back as colour flows in: ${half}`);
+});
+
+const greyInk = { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 18, 18] };
+const cellKey = ({ x, y }) => `${x}:${y}`;
+
+test('a Loading mark looked at cell by cell takes colour where its cells say so and stays grey elsewhere', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const t = 1.3;
+    const draw = (colour, pose) => loadingDraw(createLoadingMarkScene()(t, undefined, 1, undefined, { ink: greyInk, colour }, pose).slice(0, 1), loadingMarkSize, t, 'dark');
+    const grey = draw(0), colour = draw(1);
+    const half = draw(0, { cells: (fx, _fy, look) => { look.colour = fx < 0 ? 1 : 0; } });
+    const inkAt = (frame) => new Map(spritesOf(frame, isRampInk).map((sprite) => [cellKey(sprite), sprite.rgb.join()]));
+    const greyInkAt = inkAt(grey), colourInkAt = inkAt(colour);
+    let left = 0, right = 0;
+    for (const sprite of spritesOf(half, isRampInk)) {
+        const fx = sprite.x - loadingMarkSize / 2;
+        if (Math.abs(fx) < 12) continue;
+        if (fx < 0) { assert.equal(sprite.rgb.join(), colourInkAt.get(cellKey(sprite)), `coloured at ${cellKey(sprite)}`); left++; }
+        else { assert.equal(sprite.rgb.join(), greyInkAt.get(cellKey(sprite)), `grey at ${cellKey(sprite)}`); right++; }
+    }
+    assert.ok(left > 40 && right > 40, `${left} coloured, ${right} grey`);
+    // Unlooked, nothing changes: the hook is the only difference.
+    assert.deepEqual(draw(0, { cells: () => {} }).sprites.rgba, grey.sprites.rgba);
+});
+
+test('a Loading mark dissolves from its own cells: a cell that has left draws no wash, dot or glyph', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const centre = loadingMarkSize / 2;
+    const frame = loadingDraw(createLoadingMarkScene()(1.3, undefined, 1, undefined, undefined,
+        { cells: (fx, _fy, look) => { look.presence = fx > 0 ? 0 : 1; } }).slice(0, 1), loadingMarkSize, 1.3, 'dark');
+    const [cw] = frame.grid.cell;
+    assert.ok(spritesOf(frame, () => true).every(({ x }) => x < centre + cw), 'nothing right of the centre');
+    assert.ok(spritesOf(frame, isRampInk).length > 40, 'the left half stays');
+    for (let j = 0; j < frame.body.rows; j++) for (let i = 0; i < frame.body.cols; i++) {
+        if ((i + 0.5) * cw > centre + cw) assert.equal(frame.body.rgba[(j * frame.body.cols + i) * 4 + 3], 0, `wash at ${i}, ${j}`);
+    }
+});
+
+test('a turning Loading mark narrows about its centre, its silhouette with it', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const draw = (turn) => loadingDraw(createLoadingMarkScene()(1.3, undefined, 1, undefined, undefined, { turn }).slice(0, 1), loadingMarkSize, 1.3, 'dark');
+    const width = (frame) => { const xs = spritesOf(frame, isRampInk).map(({ x }) => x); return Math.max(...xs) - Math.min(...xs); };
+    const flat = draw(0), turned = draw(1);
+    const ratio = width(turned) / width(flat);
+    assert.ok(Math.abs(ratio - Math.cos(0.9)) < 0.08, `narrowed to ${ratio.toFixed(2)}`);
+    assert.ok(Math.abs(turned.body.clip.rect.width / flat.body.clip.rect.width - Math.cos(0.9)) < 1e-9);
+    assert.equal(turned.body.clip.rect.x + turned.body.clip.rect.width / 2, flat.body.clip.rect.x + flat.body.clip.rect.width / 2);
+    assert.equal(turned.body.clip.rect.height, flat.body.clip.rect.height);
+});
+
+test('flying and floating glyphs are ramp characters: dense in open space, the body cell\'s own over the body', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    // In open space a loose glyph retypes through the ramp's dense half `=+*%#@` (regular tiles 4–9, small 14–19).
+    const loose = [];
+    for (let n = 0; n < 40; n++) loose.push(n * 9, 8, n * 9, 8, 0, 2, 0, 0.5);
+    const free = glyphFrame({ view: { w: 400, h: 40 }, dpr: 1, theme: 'dark', layers: [
+        travellerGlyphLayer({ particles: new Float32Array(loose), ink: [200, 100, 50, 255] }),
+    ] }, { time: 1 });
+    assert.ok([...free.sprites.glyph].every((tile) => tile >= 4 && tile <= 9), [...free.sprites.glyph].join());
+    const step = glyphFrame({ view: { w: 400, h: 40 }, dpr: 1, theme: 'dark', layers: [
+        travellerGlyphLayer({ particles: new Float32Array(loose), ink: [200, 100, 50, 255], small: true, stepMorphProgress: 0.5 }),
+    ] }, { time: 1 });
+    assert.ok(step.sprites.glyph.length > 0 && [...step.sprites.glyph].every((tile) => tile >= 14 && tile <= 19));
+    // Over the body, a flying glyph is the character the body drew in that cell.
+    const t = 1.3;
+    const [body] = createLoadingMarkScene()(t);
+    const cells = spritesOf(loadingDraw([body], loadingMarkSize, t, 'dark'), isRampInk).filter((_, n) => n % 7 === 0);
+    const over = new Float32Array(cells.flatMap(({ x, y }) => [x, y, x, y, 0, 3, 0, 0.5]));
+    const frame = loadingDraw([body, travellerGlyphLayer({ particles: over, ink: [200, 100, 50, 255] })], loadingMarkSize, t, 'dark');
+    const flying = spritesOf(frame, (_tile, index) => index >= frame.gatheringFrom);
+    assert.equal(flying.length, cells.length);
+    flying.forEach((sprite, n) => assert.equal(sprite.tile, cells[n].tile - glyphRampFirstTile, `glyph ${n}`));
 });

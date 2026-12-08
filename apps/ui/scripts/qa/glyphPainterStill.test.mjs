@@ -11,7 +11,7 @@ test('Still blits the ordered glyph frame once and keeps field coverage and the 
         absWorkingDir: root,
         stdin: {
             contents: `export { paintWebStill } from './sources/components/atmosphere/glyph/glyphPainter.web';
-                export { packGlyphAtlas, glyphAtlasChars, glyphPlanetChars } from './sources/components/atmosphere/glyph/glyphAtlasLayout';
+                export { packGlyphAtlas, glyphAtlasChars } from './sources/components/atmosphere/glyph/glyphAtlasLayout';
                 export { glyphFrame, fieldDotLayer, planetGlyphLayer } from '../../packages/brand/glyph-scene.mjs';
                 export { horizonPlanetGeometry } from '../../packages/brand/planet-placement.mjs';`,
             resolveDir: root,
@@ -45,7 +45,7 @@ test('Still blits the ordered glyph frame once and keeps field coverage and the 
                 const raster = chars => ({ chars, cw, ch, masks: new Uint8Array(cw * ch * chars.length) });
                 const digits = raster(glyphs.glyphAtlasChars);
                 digits.masks[1 * cw + 1] = 255;
-                return glyphs.packGlyphAtlas(grid, digits, digits, raster(glyphs.glyphPlanetChars), 1);
+                return glyphs.packGlyphAtlas(grid, digits, digits, raster(glyphs.glyphAtlasChars), 1);
             };
             function paint(frame) {
                 target = document.createElement('canvas');

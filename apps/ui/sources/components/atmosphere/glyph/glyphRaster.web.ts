@@ -9,7 +9,6 @@ import { releaseCanvasBackingStore } from '@/components/ui/media/releaseCanvasBa
 
 import {
   glyphAtlasChars,
-  glyphPlanetChars,
   glyphRampHeight,
   packGlyphAtlas,
 } from './glyphAtlasLayout';
@@ -56,7 +55,7 @@ export async function rasterGlyphAtlas(
   return { cw, ch, chars: spec.chars, masks };
 }
 
-/** The glyph planet's atlas for `grid` (device pixels): digits, small digits and the light ramp, set in `font`. */
+/** The glyph planet's atlas for `grid` (device pixels): the ramp, the small ramp and the planet's light ramp, set in `font`. */
 export async function warmGlyphAtlas(
   grid: GlyphGrid,
   dpr: number,
@@ -79,7 +78,7 @@ export async function warmGlyphAtlas(
       font,
     ),
     rasterGlyphAtlas(
-      { w: w / dpr, h: (h * glyphRampHeight) / dpr, chars: glyphPlanetChars },
+      { w: w / dpr, h: (h * glyphRampHeight) / dpr, chars: glyphAtlasChars },
       dpr,
       font,
     ),

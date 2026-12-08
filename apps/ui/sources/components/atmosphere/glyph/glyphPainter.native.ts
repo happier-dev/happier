@@ -3,7 +3,7 @@ import type { SkCanvas, SkColor, SkImage, SkRSXform, SkRect } from '@shopify/rea
 import { glyphSmallDigitHeight, type GlyphFrame, type GlyphGrid } from '@happier-dev/brand/glyph-scene';
 
 import { glyphAtlas } from './glyphAtlas.native';
-import { glyphAtlasChars, glyphAtlasColumns, glyphPlanetChars, glyphRampHeight, packGlyphAtlas } from './glyphAtlasLayout';
+import { glyphAtlasChars, glyphAtlasColumns, glyphRampHeight, packGlyphAtlas } from './glyphAtlasLayout';
 
 function makeImage(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray) {
     const data = Skia.Data.fromBytes(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength));
@@ -17,7 +17,7 @@ export async function warmNativeGlyphAtlas(grid: GlyphGrid, dpr: number) {
     const [regular, small, ramp] = await Promise.all([
         glyphAtlas({ w: w / dpr, h: h / dpr, chars: glyphAtlasChars }, dpr),
         glyphAtlas({ w: w * 0.75 / dpr, h: h * glyphSmallDigitHeight / dpr, chars: glyphAtlasChars }, dpr),
-        glyphAtlas({ w: w / dpr, h: h * glyphRampHeight / dpr, chars: glyphPlanetChars }, dpr),
+        glyphAtlas({ w: w / dpr, h: h * glyphRampHeight / dpr, chars: glyphAtlasChars }, dpr),
     ]);
     return packGlyphAtlas(grid, regular, small, ramp, dpr);
 }

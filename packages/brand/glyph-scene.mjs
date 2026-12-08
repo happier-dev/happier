@@ -24,7 +24,6 @@ const glyphPitch = [8, 16];
 export const glyphDigitStepS = 2;
 
 export const planetGlyphLayer = (options) => ({ kind: 'planet', ...options, intensity: options.intensity ?? 'full' });
-export const markGlyphLayer = (options) => ({ kind: 'mark', ...options });
 export const travellerGlyphLayer = (options) => ({ kind: 'traveller', ...options });
 export const frontGlyphLayer = (options) => ({ kind: 'front', ...options });
 export const placedGlyphLayer = (cells) => ({ kind: 'placed', cells });
@@ -84,7 +83,7 @@ export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin)
 }
 
 /** The Loading mark's radius `since` its clock started: its resting radius, grown by the breath. */
-function loadingMarkRadiusAt(origin, since) {
+export function loadingMarkRadiusAt(origin, since) {
     return origin.R + loadingMarkBreathRadius * planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
 }
 
@@ -95,12 +94,13 @@ function loadingMarkRadiusAt(origin, since) {
  * clock. Its first moment is the Still frame (the launch poster, reduced motion): the whole mark at rest, no
  * digit in flight. A mark that was not on screen before passes `decodeFromS`, the clock time at which it
  * decodes in through the shared front over `loadingMarkDecodeS`. `tone` greys it in the theme's ink while loading
- * and carries the brand's colour into it on ready; without one it is the colour mark.
+ * and carries the brand's colour into it on ready; without one it is the colour mark. `pose` lets a moment that carries
+ * the mark on (the first-open opening) turn it and look at it cell by cell (`PlanetGlyphOptions.turn` and `.cells`).
  */
 export function createLoadingMarkScene() {
     const particles = new Float32Array(loadingGatheringDigits * 8);
     const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', planet: true, alpha: 0.9, fade: true });
-    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS, tone) => {
+    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS, tone, pose) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
@@ -122,6 +122,7 @@ export function createLoadingMarkScene() {
         const decoding = decodeFromS !== undefined && since < loadingMarkDecodeS;
         const toned = tone ? { tone } : {};
         const planet = planetGlyphLayer({ geometry, mark: 1, digits: false, retypeTimeS: since, ...toned,
+            ...pose?.turn ? { turn: pose.turn } : {}, ...pose?.cells ? { cells: pose.cells } : {},
             ...decoding ? { assemble: { startS: start, durationS: loadingMarkDecodeS, from: 'centre' } } : {} });
         const digits = { ...gathering, ...toned, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
         if (!decoding) return [planet, digits];
@@ -195,6 +196,9 @@ function planetPresentation(layer, time) {
         assembly: layer.assemble ? clamp((time - (layer.assemble.startS ?? 0)) / layer.assemble.durationS) : 1,
         radial: layer.assemble?.from === 'centre',
         mark: clamp(layer.mark ?? 0),
+        // The turn narrows the body about its centre, as a coin turning away (the first-open opening's turn).
+        squeeze: Math.cos(clamp(layer.turn ?? 0) * 0.9),
+        cells: layer.cells,
     };
 }
 
@@ -218,9 +222,9 @@ function outlineDepth(fx, fy, mark) {
     return mark === 1 ? depth : mix(disc, depth, mark);
 }
 /** The mark's silhouette as the body's clip: its coverage mask, placed over the trace's square at this centre and radius. */
-function markClip(cx, cy, R) {
+function markClip(cx, cy, R, squeeze = 1) {
     const half = markTraceExtent * markFit * R;
-    return { mask: markCoverageMask(), rect: { x: cx - half, y: cy - half, width: half * 2, height: half * 2 } };
+    return { mask: markCoverageMask(), rect: { x: cx - half * squeeze, y: cy - half, width: half * 2 * squeeze, height: half * 2 } };
 }
 /** How far inside the Loading mark's outline a point is (its offset from the mark's centre in the disc's radii), in radii. */
 export const markOutlineDepth = (fx, fy) => outlineDepth(fx, fy, 1);
@@ -248,10 +252,8 @@ function spherePoint(fx, fy, depth, mark, out) {
 export const glyphRampChars = '.\u00b7:-=+*%#@';
 export const glyphRampFirstTile = 21 + glyphDotRadii.length;
 export const glyphSmallDigitHeight = 0.625;
-/** The planet's own digits, set at the ramp's size: tiles after the ramp. */
-export const glyphPlanetDigitFirstTile = glyphRampFirstTile + glyphRampChars.length;
-/** The planet's dot lattice under its glyphs: one dot tile after the planet digits, radius in css px. */
-export const glyphLatticeTile = glyphPlanetDigitFirstTile + 10;
+/** The planet's dot lattice under its glyphs: one dot tile after the ramp, radius in css px. */
+export const glyphLatticeTile = glyphRampFirstTile + glyphRampChars.length;
 export const glyphLatticeRadius = 1.44;
 const latticePitch = 4;
 const glyphWash = 0.16;
@@ -263,6 +265,27 @@ const markBodyLift = { dark: 0.2, light: 0 };
 const markWashLift = { dark: 0.08, light: 0 };
 const haloReach = 1.8;
 const glyphFieldInk = { light: [140, 135, 143], dark: [107, 105, 120] };
+
+// Every glyph that flies or floats is one of the brand's ramp characters (owner, 2026-12-08), never a digit: the regular
+// and small tiles 0–9 and 10–19 hold the ramp, as the planet's ramp tiles do at its size. A glyph over a body cell takes
+// that cell's own character, so it lands as the very character there; in open space it retypes through the ramp's
+// dense half, as the digits it replaces retyped; a decoding band keeps to the ramp's light end.
+/** A loose glyph's ramp level (0 '.' … 9 '@') from its retyping digit: the dense half `=+*%#@`. */
+const looseLevel = (digit) => 4 + (digit % 6);
+/** A decoding band's ramp level past the body: the light end `:-=`. */
+const bandLevel = (digit) => 2 + (digit % 3);
+/** Home's in-body glyph: a step around the cell's own density, so it still reads as the body retyping. */
+const bodyLevel = (amount, digit) => Math.max(3, Math.min(9, Math.round(amount * 9) + (digit % 3) - 1));
+/** The ramp level the body drew this frame in the cell under (x, y) device px, or -1. */
+function cellLevel(out, grid, x, y) {
+    if (!out.rampCell) return -1;
+    const i = Math.floor(x / grid.cell[0]), j = Math.floor(y / grid.cell[1]);
+    if (i < 0 || j < 0 || i >= grid.cols || j >= grid.rows) return -1;
+    const at = out.rampCell[j * grid.cols + i];
+    if (at < 0) return -1;
+    const level = out.glyph[at] - glyphRampFirstTile;
+    return level >= 0 && level < rampLevels ? level : -1;
+}
 
 // While the app loads, the Loading mark is grey: the Happier mark as the logo prints, drawn from the theme's ink roles
 // (the app passes them in; this package does not know the theme). When the app is ready the brand's colour flows into
@@ -343,12 +366,17 @@ function planetBody(out, grid, planet, fade, palette, previous, theme, soft) {
     return { ...shaded, opacity, body: { ...shaded.body } };
 }
 
+/** One body cell's look from a layer's `cells`: reset before each call, so an unset field keeps the layer's own. */
+const cellLook = { colour: 0, presence: 1, wash: 1 };
+const reach = (mark) => mark > 0 ? 2.4 : haloReach + 0.1;
+
 function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, soft) {
-    const { cx, cy, R, spin, rotate, light, reveal, glow, assembly, radial, halo, mark } = planet;
+    const { cx, cy, R, spin, rotate, light, reveal, glow, assembly, radial, halo, mark, squeeze, cells: look, colourPalette } = planet;
     const { dpr } = out;
     const { cols, rows, cell } = grid;
-    const key = [cols, rows, ...cell, cx, cy, R, spin, rotate, ...light, reveal, glow, assembly, radial, mark, palette, fade?.from, fade?.to, dpr, out.height, theme, soft];
-    if (previous && key.every((value, index) => previous.key[index] === value)) return previous;
+    const key = [cols, rows, ...cell, cx, cy, R, spin, rotate, ...light, reveal, glow, assembly, radial, mark, squeeze, palette, fade?.from, fade?.to, dpr, out.height, theme, soft];
+    // A body looked at cell by cell changes with its moment on every frame: it is shaded afresh.
+    if (previous && !look && key.every((value, index) => previous.key[index] === value)) return previous;
     const size = cols * rows;
     const reuse = previous?.body.rgba.length === size * 4;
     const rgba = reuse ? previous.body.rgba : new Uint8Array(size * 4);
@@ -362,8 +390,22 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     cells.ramp = 0;
     const sine = Math.sin(-rotate), cosine = Math.cos(-rotate);
     const sample = { palette, light, reveal, spin, glow, breath: 0, reach: 7, bandStrength: 0.35, detail: 1.4 };
+    const coloured = look ? { ...sample, palette: colourPalette } : null;
     const edge = Math.hypot(...cell) / (R * dpr);
-    const shadeAt = (x, y, i, j) => shadePlanetDot(x * cosine - y * sine, x * sine + y * cosine, i, j, sample);
+    // A cell's colour (`cells`): 0 the layer's own palette, 1 the brand's colour, between the two mixed.
+    let colour = 0;
+    const mixedShade = { rgb: [0, 0, 0], light: 0 };
+    const shadeAt = (x, y, i, j) => {
+        const rx = x * cosine - y * sine, ry = x * sine + y * cosine;
+        if (colour <= 0) return shadePlanetDot(rx, ry, i, j, sample);
+        if (colour >= 1) return shadePlanetDot(rx, ry, i, j, coloured);
+        const grey = shadePlanetDot(rx, ry, i, j, sample), full = shadePlanetDot(rx, ry, i, j, coloured);
+        for (let c = 0; c < 3; c++) mixedShade.rgb[c] = Math.round(mix(grey.rgb[c], full.rgb[c], colour));
+        mixedShade.light = grey.light;
+        return mixedShade;
+    };
+    const greyWash = palette.markWash ?? markBodyWash;
+    const background = [0, 0, 0];
     const sideLight = (x, y, distance) => distance < 1 ? 1
         : ((x < 0 ? halo.left : halo.right) * x * x + (y < 0 ? halo.top : halo.bottom) * y * y) / (distance * distance);
     const latticeInk = (rgb) => {
@@ -385,17 +427,33 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         cells.rampRgba.set(colour, r * 4);
         cells.rampRgba[r * 4 + 3] = alpha;
     };
-    const lower = Math.min(rows, Math.ceil((fade?.to ?? out.height / dpr) * dpr / cell[1]));
-    for (let j = 0; j < lower; j++) {
+    // Only the cells within the halo's reach of the body are shaded (`haloReach` past the disc, the mark's halo past its
+    // outline); the rest of the grid stays empty, so a body in a large surface costs what it does in its own box.
+    const span = reach(mark) * R;
+    const pitchX = cell[0] / dpr, pitchY = cell[1] / dpr;
+    const lower = Math.min(rows, Math.ceil((fade?.to ?? out.height / dpr) * dpr / cell[1]), Math.ceil((cy + span) / pitchY) + 1);
+    const firstCol = Math.max(0, Math.floor((cx - span) / pitchX) - 1), endCol = Math.min(cols, Math.ceil((cx + span) / pitchX) + 1);
+    for (let j = Math.max(0, Math.floor((cy - span) / pitchY) - 1); j < lower; j++) {
         const y = (j + 0.5) * cell[1] / dpr;
         const fy = (y - cy) / R;
         const foot = fade ? 1 - fadeBetween(y, fade.from, fade.to) : 1;
-        for (let i = 0; i < cols; i++) {
+        for (let i = firstCol; i < endCol; i++) {
             const x = (i + 0.5) * cell[0] / dpr;
-            const depth = outlineDepth((x - cx) / R, fy, mark);
-            const [sx, sy] = spherePoint((x - cx) / R, fy, depth, mark, at);
+            const fx = (x - cx) / (R * squeeze);
+            const depth = outlineDepth(fx, fy, mark);
+            const [sx, sy] = spherePoint(fx, fy, depth, mark, at);
             const distance = Math.hypot(sx, sy);
             if (distance > haloReach) continue;
+            let presence = 1;
+            if (look) {
+                cellLook.colour = palette === colourPalette ? 1 : 0;
+                cellLook.presence = 1;
+                cellLook.wash = 1;
+                look(fx, fy, cellLook);
+                colour = clamp(cellLook.colour);
+                presence = clamp(cellLook.presence);
+                if (presence <= 0) continue;
+            }
             const shade = shadeAt(sx, sy, i, j);
             const appearance = assembly === 1 ? 1 : radial
                 // Behind a front leaving the centre: a cell resolves as the front passes it, the halo with the limb.
@@ -417,14 +475,14 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 }
                 if (washLift > 0) bodyRgb = bodyRgb.map((channel) => Math.round(mix(channel, 255, washLift)));
                 rgba.set(bodyRgb, n * 4);
-                cells.wash[n] = mix(glyphWash, palette.markWash ?? markBodyWash, mark) * appearance;
+                cells.wash[n] = mix(glyphWash, mix(greyWash, markBodyWash, colour), mark) * appearance * presence * (look ? clamp(cellLook.wash) : 1);
             }
             const amount = shade.light * sideLight(sx, sy, distance);
             // A phone cell crossing the circle, or any cell crossing the mark's outline, contains surface and halo
             // dots. Sample them at their own positions so the density transition follows the outline at the lattice pitch.
             const crossesLimb = (soft || mark > 0) && Math.abs(depth) <= edge / 2;
             if (amount < 0.04 && !crossesLimb) continue;
-            const base = appearance * foot;
+            const base = appearance * foot * presence;
             latticeInk(shade.rgb);
             const left = i * cell[0] / dpr, top = j * cell[1] / dpr;
             const dotAlpha = Math.round(255 * clamp(base * faint));
@@ -436,7 +494,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         const threshold = BAYER[(dy & 3) * 4 + (dx & 3)] + 0.02;
                         let within = inside;
                         if (crossesLimb) {
-                            const dotFx = (dotX - cx) / R, dotFy = (dotY - cy) / R;
+                            const dotFx = (dotX - cx) / (R * squeeze), dotFy = (dotY - cy) / R;
                             const dotDepth = outlineDepth(dotFx, dotFy, mark);
                             const [x, y] = spherePoint(dotFx, dotFy, dotDepth, mark, at);
                             const sample = shadeAt(x, y, dx, dy);
@@ -452,7 +510,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
             // A mark's glyphs stand clear of its outline, so its clipped body draws the edge; the disc's sit on its limb.
             if (depth <= mark * edge / 8 || amount < 0.04) continue;
-            glyphInk(shade.rgb, theme, palette.background, ink);
+            for (let c = 0; c < 3; c++) background[c] = colour > 0 ? Math.round(mix(palette.background[c], colourPalette.background[c], colour)) : palette.background[c];
+            glyphInk(shade.rgb, theme, background, ink);
             cells.light[n] = amount;
             cells.base[n] = base;
             cells.ink.set(ink, n * 3);
@@ -478,7 +537,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         opacity: NaN,
         // A mark's clip circle holds the whole mark; the mark clips its body to its own silhouette, as crisp as the disc.
         body: { rgba, cols, rows, disc: { cx: cx * dpr, cy: cy * dpr, R: R * mix(1, markCorner + 0.2, mark) * dpr }, fade: fade && { from: fade.from * dpr, to: fade.to * dpr }, fadeMask,
-            clip: mark === 1 ? markClip(cx * dpr, cy * dpr, R * dpr) : null },
+            clip: mark === 1 ? markClip(cx * dpr, cy * dpr, R * dpr, squeeze) : null },
     };
 }
 
@@ -492,6 +551,7 @@ function makeFadeMask(out, fade) {
 
 function samplePlanet(out, grid, layer, time, theme, palette, previous) {
     const planet = planetPresentation(layer, time);
+    if (planet.cells) planet.colourPalette = PLANET_PALETTES[theme];
     const body = planetBody(out, grid, planet, layer.fade, palette, previous, theme, layer.soft === true);
     const { cells, opacity } = body;
     const retypeS = layer.retypeTimeS;
@@ -529,7 +589,7 @@ function samplePlanet(out, grid, layer, time, theme, palette, previous) {
         const digit = Math.floor(cellHash(i + local * 7 + 3, j - local * 13) * 10);
         const alpha = fadeBetween(amount, 0.05, 0.35) * 0.55 * cells.base[n] * opacity;
         ink[0] = cells.ink[n * 3]; ink[1] = cells.ink[n * 3 + 1]; ink[2] = cells.ink[n * 3 + 2];
-        if (alpha >= 0.012) writeSprite(out, (i + 0.5) * cell[0], (j + 0.5) * cell[1], glyphPlanetDigitFirstTile + digit, ink, alpha);
+        if (alpha >= 0.012) writeSprite(out, (i + 0.5) * cell[0], (j + 0.5) * cell[1], glyphRampFirstTile + bodyLevel(amount, digit), ink, alpha);
     }
     return body;
 }
@@ -551,83 +611,15 @@ function samplePlanetRing(out, grid, planet, palette, foot) {
             if (depth <= 0 || depth >= band || cellHash(i + 93, j) > 0.78) continue;
             const profile = Math.sin(Math.PI * Math.pow(1 - depth / band, 0.7));
             const ink = gradient(palette.body, 0.55 + 0.3 * cellHash(i + 95, j), out.ink);
-            writeSprite(out, x, y, digitOf(i, j, step), ink, profile * fade * 0.95 * footFade);
+            writeSprite(out, x, y, looseLevel(digitOf(i, j, step)), ink, profile * fade * 0.95 * footFade);
         }
     }
 }
 
-export function markGlyphTone({ centre, size }, x, y) {
-    return clamp(0.08 + ((y - centre.y) / (size / 2) + 1) * 0.42 - (x - centre.x) / (size / 2) * 0.1);
-}
-
-// A mark cell reads as the lab's mark: a wash of the cell's colour, its dot lattice and a planet-size digit in the
-// planet's glyph ink, so the silhouette stays solid between digits. The wash fills only cells wholly inside the
-// mark and each lattice dot is kept only inside it, so the rounded corners and the smile follow the outline at the
-// lattice's pitch rather than the cell grid. The turn narrows every cell about the mark's centre.
-const markBlockTile = 20;
-const markWash = 0.22;
-const markLatticeAlpha = 0.45;
-const markInk = [0, 0, 0], markDot = [0, 0, 0];
-function writeMarkCell(out, grid, layer, mx, my, flip, digit, colour, theme, palette) {
-    const { dpr } = out;
-    const { centre } = layer;
-    const radius = layer.size / 2;
-    const cellW = grid.cell[0] / dpr, cellH = grid.cell[1] / dpr;
-    const screenX = (x) => (centre.x + (x - centre.x) * flip) * dpr;
-    const inside = (x, y) => markSdfAt((x - centre.x) / radius, (y - centre.y) / radius);
-    if (inside(mx, my) > Math.hypot(cellW, cellH) / 2 / radius) writeSprite(out, screenX(mx), my * dpr, markBlockTile, colour, markWash * flip);
-    const peak = Math.max(colour[0], colour[1], colour[2]);
-    for (let c = 0; c < 3; c++) markDot[c] = theme === 'light' ? Math.round(clamp(peak - (peak - colour[c]) * 1.4, 0, 255)) : colour[c];
-    for (let dy = latticePitch / 2 - cellH / 2; dy < cellH / 2; dy += latticePitch) {
-        for (let dx = latticePitch / 2 - cellW / 2; dx < cellW / 2; dx += latticePitch) {
-            if (inside(mx + dx, my + dy) > 0) writeSprite(out, screenX(mx + dx), (my + dy) * dpr, glyphLatticeTile, markDot, markLatticeAlpha);
-        }
-    }
-    writeSprite(out, screenX(mx), my * dpr, glyphPlanetDigitFirstTile + digit, glyphInk(colour, theme, palette.background, markInk), 1);
-}
-
-/** Sprites one mark cell writes at most: its wash, its lattice dots and its digit. */
-function markCellSprites(grid, dpr) {
-    return 2 + Math.ceil(grid.cell[0] / dpr / latticePitch) * Math.ceil(grid.cell[1] / dpr / latticePitch);
-}
-
-function sampleMark(out, grid, layer, time, theme, palette) {
-    const { centre, size, retypeS = 1.2, dissolve = 0, turn = 0, fill = 1, cellTimeline } = layer;
-    const [cellW, cellH] = grid.cell;
-    const radius = size / 2;
-    const step = Math.floor(time / retypeS);
-    const flip = Math.cos(clamp(turn) * 0.9);
-    if (cellTimeline) {
-        for (let at = 0; at < cellTimeline.length; at += 4) {
-            if (time < cellTimeline[at + 2] || time >= cellTimeline[at + 3]) continue;
-            const x = cellTimeline[at], y = cellTimeline[at + 1];
-            const colour = gradient(palette.body, markGlyphTone(layer, x, y), out.ink);
-            writeMarkCell(out, grid, layer, x, y, flip,
-                digitOf(Math.floor(x * out.dpr / cellW), Math.floor(y * out.dpr / cellH), step), colour, theme, palette);
-        }
-        return;
-    }
-    for (let j = 0; j < grid.rows; j++) {
-        const y = (j + 0.5) * cellH;
-        const fy = (y / out.dpr - centre.y) / radius;
-        if (Math.abs(fy) > 1.08) continue;
-        for (let i = 0; i < grid.cols; i++) {
-            const x = (i + 0.5) * cellW;
-            const fx = (x / out.dpr - centre.x) / (radius * flip);
-            const distance = markSdfAt(fx, fy);
-            if (distance <= 0 || cellHash(i + 33, j) < dissolve) continue;
-            const arrival = distance < 0.05 ? 0.5 * cellHash(i, j + 11) : 0.3 + 0.7 * cellHash(i, j + 11);
-            if (fill < arrival) continue;
-            const color = gradient(palette.body, markGlyphTone(layer, centre.x + fx * radius, y / out.dpr), out.ink);
-            writeMarkCell(out, grid, layer, centre.x + fx * radius, y / out.dpr, flip, digitOf(i, j, step), color, theme, palette);
-        }
-    }
-}
-
-// A planet traveller is one of the planet's own digits, set at its glyph size in its glyph ink: quieter while it
+// A planet traveller is one of the planet's own characters, set at its glyph size in its glyph ink: quieter while it
 // travels, it reaches the planet's cell holding its endpoint at `planetTravellerLanding` of its flight and settles
-// there into the body. The body's glyph in that cell gives way as it arrives and returns as it settles, so one
-// character holds the cell at a time.
+// there into the body as that cell's own character. The body's glyph in that cell gives way as it arrives and returns
+// as it settles, so one character holds the cell at a time.
 function sampleTravellers(out, grid, layer, time, theme, palette) {
     if (layer.stepMorphProgress !== undefined) {
         sampleStepTravellers(out, layer, time, palette);
@@ -635,7 +627,7 @@ function sampleTravellers(out, grid, layer, time, theme, palette) {
     }
     const { particles, ink, small, planet, alpha = 1, fade } = layer;
     const [cellW, cellH] = grid.cell;
-    const tileBase = planet ? glyphPlanetDigitFirstTile : small ? 10 : 0;
+    const tileBase = planet ? glyphRampFirstTile : small ? 10 : 0;
     for (let i = 0; i < particles.length; i += 8) {
         const emit = particles[i + 4], duration = particles[i + 5];
         if (time < emit || time > emit + duration) continue;
@@ -656,9 +648,11 @@ function sampleTravellers(out, grid, layer, time, theme, palette) {
         const tone = particles[i + 7];
         const color = ink === 'sunrise' ? gradient(palette.body, tone, out.ink) : ink;
         const opacity = alpha * envelope * (color[3] ?? 255) / 255;
-        // It retypes as it travels and holds its character once it lands.
+        // It retypes as it travels and holds its character once it lands: a planet traveller its landing cell's, any
+        // other the character of the body cell it is over.
         const typed = planet && flown >= 1 ? emit + duration * planetTravellerLanding : time;
-        writeSprite(out, x * out.dpr, y * out.dpr, digitOf(i, 0, Math.floor(typed * 6)) + tileBase,
+        const own = planet ? cellLevel(out, grid, toX * out.dpr, toY * out.dpr) : cellLevel(out, grid, x * out.dpr, y * out.dpr);
+        writeSprite(out, x * out.dpr, y * out.dpr, (own >= 0 ? own : looseLevel(digitOf(i, 0, Math.floor(typed * 6)))) + tileBase,
             planet ? glyphInk(color, theme, palette.background, out.ink) : color, opacity);
         const held = planet && out.rampCell && toX * out.dpr < out.width && toY * out.dpr < out.height
             ? out.rampCell[Math.floor(toY * out.dpr / cellH) * grid.cols + Math.floor(toX * out.dpr / cellW)] : -1;
@@ -695,7 +689,7 @@ function sampleStepTravellers(out, layer, time, palette) {
         const length = Math.hypot(dx, dy) || 1;
         const bow = (seed - 0.5) * Math.min(80, length * 0.25) / length;
         const lift = particles[i + 6];
-        const glyph = digitOf(Math.round(left), Math.round(top), tick) + 10;
+        const glyph = looseLevel(digitOf(Math.round(left), Math.round(top), tick)) + 10;
         if (small && p > 0.04 && p < 0.96) {
             writeStepTraveller(out, Math.max(0, p - 0.07), glyph, color, alpha * 0.45, left, top, dx, dy, bow, lift);
             writeStepTraveller(out, Math.max(0, p - 0.14), glyph, color, alpha * 0.2, left, top, dx, dy, bow, lift);
@@ -731,7 +725,7 @@ function sampleFront(out, grid, layer, time, palette) {
                     const rise = (y + 80) * (0.55 + 0.45 * seed) * travel ** 1.4;
                     const color = ink === 'sunrise' ? gradient(palette.body, y / (out.height / out.dpr), out.ink) : ink;
                     writeSprite(out, (x + (seed - 0.5) * 6 * travel) * out.dpr, (y - rise) * out.dpr,
-                        digitOf(i, j, step), color, 0.32 * Math.sin(Math.PI * travel) * (0.6 + 0.4 * seed) * inkWeight);
+                        looseLevel(digitOf(i, j, step)), color, 0.32 * Math.sin(Math.PI * travel) * (0.6 + 0.4 * seed) * inkWeight);
                 }
             }
             if (sparse) {
@@ -741,7 +735,7 @@ function sampleFront(out, grid, layer, time, palette) {
                 if (into <= 0 || into >= 2.4 || cellHash(i + 5, j + 9) >= 0.45 || cellHash(i + 77, j + 13) >= clamp(into) ** 0.7) continue;
                 const color = ink === 'sunrise' ? gradient(palette.body, y / (out.height / out.dpr), out.ink) : ink;
                 const fade = smooth(into / 0.6) * (1 - smooth((into - 1.2) / 1.2)) * mix(1, 0.65, smooth(into - 0.35));
-                writeSprite(out, x * out.dpr, y * out.dpr, digitOf(i, j, step), color,
+                writeSprite(out, x * out.dpr, y * out.dpr, looseLevel(digitOf(i, j, step)), color,
                     alpha * fade * mix(0.72, 1.3, cellHash(i + 7, j + 29)) * inkWeight);
                 continue;
             }
@@ -749,7 +743,9 @@ function sampleFront(out, grid, layer, time, palette) {
             if (frontAmount <= 0) continue;
             const color = ink === 'sunrise' ? gradient(palette.body, y / (out.height / out.dpr), out.ink) : ink;
             const amount = alpha * (climbProgress === undefined ? frontAmount : frontAmount ** 2 * (3 - 2 * frontAmount)) * inkWeight;
-            writeSprite(out, x * out.dpr, y * out.dpr, digitOf(i, j, step), color, amount);
+            // A decoding band over a body cell shows the character it is resolving; past the body, the ramp's light end.
+            const own = mode === 'decode' ? cellLevel(out, grid, x * out.dpr, y * out.dpr) : -1;
+            writeSprite(out, x * out.dpr, y * out.dpr, own >= 0 ? own : mode === 'decode' ? bandLevel(digitOf(i, j, step)) : looseLevel(digitOf(i, j, step)), color, amount);
         }
     }
 }
@@ -795,7 +791,8 @@ export function createGlyphFrameSampler() {
     // The planet's ramp sprite in each cell this frame, so a landing traveller can take its cell over.
     let rampCell = new Int32Array(0);
     const ink = [0, 0, 0];
-    let previousBody;
+    // Each planet layer of a frame (a dissolving mark over the planet it falls into) keeps its own shading between frames.
+    const previousBodies = [];
     const sampleField = createGlyphFieldSampler();
     return function sample(scene, { time = 0 } = {}) {
         const { dpr, theme, view, layers } = scene;
@@ -807,7 +804,6 @@ export function createGlyphFrameSampler() {
             if (layer.kind === 'field') return sum;
             if (layer.kind === 'placed') return sum + layer.cells.length / 7;
             if (layer.kind === 'traveller') return sum + layer.particles.length / 8 * (layer.small && layer.stepMorphProgress !== undefined ? 3 : 1);
-            if (layer.kind === 'mark') return sum + (layer.cellTimeline ? layer.cellTimeline.length / 4 : cols * rows) * markCellSprites(grid, dpr);
             if (layer.kind === 'planet') return sum + cols * rows * ((layer.ring ? 3 : 2) + Math.ceil(cell[0] / dpr / latticePitch) * Math.ceil(cell[1] / dpr / latticePitch));
             return sum + cols * rows * (layer.kind === 'front' && (layer.cover || layer.climbProgress !== undefined) ? 2 : 1);
         }, 0);
@@ -817,6 +813,7 @@ export function createGlyphFrameSampler() {
         const paletteOf = (layer) => layer.tone ? tonedPalette(theme, layer.tone) : palette;
         let body;
         let field;
+        let planets = 0;
         for (const layer of layers) {
             if (layer.kind === 'field') field = layer;
             if (layer.kind === 'placed') {
@@ -827,17 +824,18 @@ export function createGlyphFrameSampler() {
                 }
             }
             if (layer.kind === 'planet') {
-                if (layers.some((other) => other.kind === 'traveller' && other.planet)) {
+                // Glyphs flying over or decoding into a body take its cells' characters (`cellLevel`).
+                if (layers.some((other) => other.kind === 'traveller' || (other.kind === 'front' && other.mode === 'decode'))) {
                     if (rampCell.length < cols * rows) rampCell = new Int32Array(cols * rows);
                     out.rampCell = rampCell.fill(-1, 0, cols * rows);
                 }
-                body = samplePlanet(out, grid, layer, time, theme, paletteOf(layer), previousBody);
+                body = previousBodies[planets] = samplePlanet(out, grid, layer, time, theme, paletteOf(layer), previousBodies[planets]);
+                planets++;
             }
-            if (layer.kind === 'mark') sampleMark(out, grid, layer, time, theme, palette);
             if (layer.kind === 'traveller') sampleTravellers(out, grid, layer, layer.presentationTimeS ?? time, theme, paletteOf(layer));
             if (layer.kind === 'front') sampleFront(out, grid, layer, time, paletteOf(layer));
         }
-        previousBody = body;
+        previousBodies.length = planets;
         const { count, at, rgba, glyph } = out;
         return { width, height, grid, sprites: { at: at.subarray(0, count * 2), rgba: rgba.subarray(0, count * 4), glyph: glyph.subarray(0, count) }, body: body?.body ?? null, field: sampleField(field, time, width, height, dpr, theme, palette) };
     };
