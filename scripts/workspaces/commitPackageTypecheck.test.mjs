@@ -702,9 +702,9 @@ test('rolling CLI leaves controller replay available while retaining one verifie
   await t.test('a legacy manual replay cannot block rolling startup', async () => {
     await withWorkspaceBundleLock(() => {
       const result = run('--rolling');
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stderr, /starting at HEAD/u);
-      assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-INCOMPLETE scope=packages .*head=${head} .*worker-unavailable`));
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /batch starting/u);
+      assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=INCOMPLETE .*head=${head} .*worker-`));
       assert.ok(readFileSync(calls, 'utf8').trim().split('\n').every(arg => arg === '--execution-workers-with-memory-floor=compilation'));
       assert.equal(existsSync(join(state, 'worktree')), false, 'rolling must leave controller worktree preparation to replay');
     }, { lockPath: join(state, 'worktree.lock') });
@@ -727,7 +727,8 @@ test('rolling CLI leaves controller replay available while retaining one verifie
   });
 
   await t.test('an up-to-date verifier explains its successful exit', async () => {
-    await writeFile(join(state, 'rolling-head'), head + '\n');
+    await appendFile(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-HEAD status=GREEN base=${head} head=${head}\n`);
+    execFileSync('git', ['update-ref', 'refs/happier/verified/v0.3', head], { cwd: repo });
     const before = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
     const result = run('--rolling');
     assert.equal(result.status, 0, result.stderr);
@@ -1909,7 +1910,7 @@ if (project !== 'tsconfig.json') {
   return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog, script, result };
 }
 
-test('a live rolling follower releases superseded SSH work and judges the latest HEAD', { skip: process.platform === 'win32' }, async t => {
+test('a live rolling follower completes its worker turn and then batches the latest HEAD', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   for (const app of ['ui', 'server']) {
     await write(`apps/${app}/package.json`, JSON.stringify({ name: `@x/${app}`, scripts: { typecheck: 'tsc' } }), 0o644);
@@ -1972,24 +1973,22 @@ else {
   try {
     await Promise.race([oldWorkerReady, done.then(() => assert.fail(stderr))]);
     const marker = 'packages/leaf/src/index.ts';
+    const landed = [];
     for (const value of [2, 3]) {
       await write(marker, `export const value = ${value};\n`);
       git('add', '--', marker);
       git('commit', '--quiet', '-m', `leaf ${value}`);
+      landed.push(git('rev-parse', 'HEAD'));
     }
     const latest = git('rev-parse', 'HEAD');
     assert.equal((await done)[0], 0, stderr);
-    assert.equal((await readFile(outcome, 'utf8')), 'released', stderr);
+    assert.equal((await readFile(outcome, 'utf8')), 'finished', stderr);
     const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
-    assert.doesNotMatch(ledger, new RegExp(`ROLLING-BASELINE scope=packages .*head=${sha}\\b`, 'u'));
-    const rounds = ledger.split('\n').filter(line => line.includes(' ROLLING-APP-ROUND '));
-    const judged = rounds.map(line => /head=(\w+) status=CLEAN/u.exec(line)?.[1]);
-    assert.equal(judged[0], sha, stderr);
-    assert.equal(judged.at(-1), latest, stderr);
-    assert.ok(judged.every(Boolean) && new Set(judged).size === judged.length, stderr);
-    for (const suffix of ['', '-apps__server', '-apps__cli', '-apps__ui']) {
-      assert.equal((await readFile(join(state, `rolling-head${suffix}`), 'utf8')).trim(), latest);
-    }
+    const rounds = ledger.split('\n').filter(line => line.includes(' ROLLING-HEAD status=GREEN '));
+    assert.deepEqual(rounds.map(line => /head=(\w+)/u.exec(line)?.[1]), [sha, latest], stderr);
+    assert.ok(rounds[1].includes(`base=${sha} head=${latest}`));
+    assert.ok(!rounds.some(line => line.includes(landed[0])));
+    assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), latest);
   } finally {
     await watched.return();
     await done;
@@ -3310,4 +3309,111 @@ test('a rolling app round pins all app verdicts and reports their combined diagn
   assert.match(posts[1], /INCOMPLETE/u);
   assert.equal(posts[1].match(/TS7056/g)?.length, 1);
   assert.match(posts[1], /packages\/protocol\/src\/discussions\/actions\.ts:411/u);
+});
+
+test('rolling HEAD publishes only complete green batches and catches up to the newest landed tree', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-head-batch-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
+  const first = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+  const treeOf = sha => git('rev-parse', sha + '^{tree}');
+  let middle;
+  let newest;
+  const seen = new Map();
+  const posts = [];
+  const run = (remoteForScope, options) => runRollingHeadBatches({
+    repo, env, remoteForScope, post: text => posts.push(text), log: () => {}, ...options,
+  });
+  const incomplete = () => async (_tree, dirs) => new Map(dirs.map(dir => [dir, null]));
+
+  assert.equal(await run(incomplete), 2);
+  assert.equal(verified(), '');
+  const overdue = { now: () => Date.now() + 31 * 60 * 1000 };
+  assert.equal(await run(incomplete, overdue), 2);
+  assert.equal(await run(incomplete, overdue), 2);
+  assert.equal(posts.filter(text => text.includes('30 minutes without a verdict')).length, 1);
+
+  // Give the retry a new, unambiguous exact tree.
+  const retry = await commit('packages/leaf/src/index.ts', 'export const value = 3;');
+  assert.equal(await run(scope => async (tree, dirs) => {
+    if (scope === 'packages' && tree === treeOf(retry)) {
+      middle = await commit('packages/leaf/src/index.ts', 'export const value = 4;');
+      newest = await commit('apps/cli/src/index.ts', 'export const value = 5;');
+    }
+    const selected = seen.get(tree) ?? [];
+    selected.push(...dirs);
+    seen.set(tree, selected);
+    return new Map(dirs.map(dir => [dir, []]));
+  }), 0);
+  assert.equal(verified(), newest);
+  assert.ok(seen.get(treeOf(newest)).includes('packages/leaf'));
+  assert.ok(seen.get(treeOf(newest)).includes('apps/cli'));
+  assert.ok(!seen.has(treeOf(middle)));
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=GREEN base=${retry} head=${newest}`, 'u'));
+  assert.ok(posts.some(text => text.includes(first) && text.includes('INCOMPLETE')));
+});
+
+test('rolling HEAD records a red batch before bounded attribution and leaves the verified ref at green', async t => {
+  const { runRollingHeadBatches, attributeRollingRange } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-red-batch-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const baseline = git('rev-parse', 'HEAD');
+  const posts = [];
+  const post = text => posts.push(text);
+  const log = () => {};
+  const green = async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]));
+  assert.equal(await runRollingHeadBatches({ repo, env, post, log, remoteForScope: () => green }), 0);
+
+  const first = await commit('README.md', 'First batch member');
+  const culprit = await commit('packages/leaf/src/index.ts', 'export const value = "red";', 'own leaf regression\n\nLane: LEAF-OWNER');
+  const head = await commit('README.md', 'Third batch member');
+  const treeOf = sha => git('rev-parse', sha + '^{tree}');
+  const calls = [];
+  const leaf = { file: 'packages/leaf/src/index.ts', line: 1, column: 7, code: 2322, text: 'wrong leaf type' };
+  const remote = async (tree, dirs) => {
+    calls.push(tree);
+    return new Map(dirs.map(dir => [dir, dir === 'packages/leaf' && [head, culprit].map(treeOf).includes(tree) ? [leaf] : []]));
+  };
+  assert.equal(await runRollingHeadBatches({ repo, env, post, log, remoteForScope: () => remote }), 10);
+  assert.deepEqual(calls, [treeOf(head)]);
+  assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
+  assert.ok(!posts.some(text => text.includes('LEAF-OWNER')));
+
+  await attributeRollingRange({ repo, env, post, log, remote });
+  assert.ok(calls.slice(1).length > 0);
+  assert.ok(calls.slice(1).every(tree => [first, culprit].map(treeOf).includes(tree)));
+  assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /LEAF-OWNER .* — ASK — .*fix forward/iu);
+});
+
+test('the first combined rolling verdict covers the outstanding legacy package and app batches', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-legacy-batch-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const packages = await commit('README.md', 'Last completed package pass');
+  const apps = await commit('README.md', 'Last completed app pass');
+  const head = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+  const ledger = join(state, 'verdicts.log');
+  await writeFile(ledger, [
+    `2026-12-08T03:12:11.219Z ROLLING-RED scope=packages base=${git('rev-parse', `${packages}^`)} head=${packages} packages=packages/leaf`,
+    `2026-12-08T06:44:06.139Z ROLLING-APP-ROUND head=${apps} status=RED`,
+    `2026-12-08T15:20:12.737Z ROLLING-INCOMPLETE scope=packages base=${packages} head=${head} packages=packages/leaf`,
+    `2026-12-08T15:28:43.609Z ROLLING-APP-ROUND head=${head} status=INCOMPLETE`,
+    '',
+  ].join('\n'));
+  const remote = async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]));
+
+  assert.equal(await runRollingHeadBatches({ repo, env, post: () => {}, log: () => {}, remoteForScope: () => remote }), 0);
+  assert.match(await readFile(ledger, 'utf8'), new RegExp(`ROLLING-HEAD status=GREEN base=${packages} head=${head}`, 'u'));
+  assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), head);
 });
