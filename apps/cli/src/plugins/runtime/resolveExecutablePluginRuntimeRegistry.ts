@@ -229,6 +229,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
+import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -6208,6 +6209,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
         input: ManagedProviderInvocationPreparation,
         preparation?: 'bootstrapOnly',
     ): Promise<ResolvedManagedProviderRuntimeInvocationServices | ResolvedManagedProviderRuntimeInvocationServices['bootstrap'] | null> {
+        const refuse = (predicate: ManagedProviderRefusalPredicate<'runtime_invocation_preparation'>): null => {
+            if (!input.retained && input.operationClaim?.kind === 'sessionDemand') {
+                throw createManagedProviderAuthorityError('runtime_invocation_preparation', predicate);
+            }
+            return null;
+        };
         const target = input.retained
             ? null
             : resolveExactActivationTarget(input.identity.pluginId);
@@ -6219,7 +6226,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 implementationIdentity: input.identity,
                 definition: { ...targetProvider, managedRuntime: targetProvider.managedRuntime },
             }) : null);
-        if (!declaration || input.signal.aborted) return null;
+        if (!declaration) return refuse('managed_declaration');
+        if (input.signal.aborted) return refuse('initial_abort');
         if (input.sharedGateway) {
             const binding = input.sharedGateway;
             const [origin, credentials] = await Promise.all([
@@ -6231,30 +6239,28 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const sessionClaim = input.operationClaim?.kind === 'sessionDemand'
                 ? input.operationClaim
                 : null;
-            if (
-                !origin
-                || !credentials
-                || input.signal.aborted
-                || !input.isCurrent()
-                || origin.serverIdentityId !== binding.homeId
-                || origin.machineId !== binding.machineId
-                || readAccountIdFromToken(credentials.token) !== binding.accountId
-                || Object.values(binding).some((value) => (
-                    value.length === 0 || value.trim() !== value
-                ))
-                || (sessionClaim && (
-                    sessionClaim.sessionId !== binding.consumerId
-                    || sessionClaim.runtimeBindingBasis.connectionId
-                        !== binding.connectionId
-                ))
-            ) return null;
+            if (!origin) return refuse('gateway_origin_unavailable');
+            if (!credentials) return refuse('gateway_account_authority_unavailable');
+            if (input.signal.aborted) return refuse('gateway_abort');
+            if (!input.isCurrent()) return refuse('gateway_session_currentness');
+            if (origin.serverIdentityId !== binding.homeId) return refuse('gateway_home_mismatch');
+            if (origin.machineId !== binding.machineId) return refuse('gateway_machine_mismatch');
+            if (readAccountIdFromToken(credentials.token) !== binding.accountId) return refuse('gateway_account_mismatch');
+            if (Object.values(binding).some((value) => value.length === 0 || value.trim() !== value)) {
+                return refuse('gateway_binding_shape');
+            }
+            if (sessionClaim && sessionClaim.sessionId !== binding.consumerId) return refuse('gateway_consumer_mismatch');
+            if (sessionClaim && sessionClaim.runtimeBindingBasis.connectionId !== binding.connectionId) {
+                return refuse('gateway_connection_mismatch');
+            }
         }
         const purposeBindings = input.retained
             ? input.purposeBindings
             : QualifiedConnectedAccountPurposeBindingsV1Schema.parse(input.purposeBindings);
         if (!input.retained && input.operationClaim?.kind === 'sessionDemand') {
             const basis = ProviderRuntimeBindingBasisV1Schema.safeParse(input.operationClaim.runtimeBindingBasis);
-            if (!basis.success || basis.data.deployment.kind !== 'managedLocal') return null;
+            if (!basis.success) return refuse('session_binding_schema');
+            if (basis.data.deployment.kind !== 'managedLocal') return refuse('session_binding_deployment');
             const deployment = basis.data.deployment;
             const endpoint = targetProvider?.endpointTemplates.find(candidate => candidate.id === basis.data.endpoint.endpointTemplateId);
             if (createProviderManagedRuntimeBindingEqualityKeyV1(deployment)
@@ -6262,9 +6268,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     implementationIdentity: input.identity,
                     managedRuntime: declaration,
                     purposeBindings,
-                })
-                || !declaration.endpointTemplateIds.includes(basis.data.endpoint.endpointTemplateId)
-                || endpoint?.protocol !== basis.data.endpoint.protocol) return null;
+                })) return refuse('session_binding_equality');
+            if (!declaration.endpointTemplateIds.includes(basis.data.endpoint.endpointTemplateId)) return refuse('session_endpoint_id');
+            if (endpoint?.protocol !== basis.data.endpoint.protocol) return refuse('session_endpoint_protocol');
         }
         const declarationsByPurpose = new Map(
             declaration.connectedAccounts.map((entry) => [
@@ -6286,7 +6292,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 || entry.service.pluginId !== targetService.pluginId
                 || entry.service.localId !== targetService.localId
                 || bindingPurposeKeys.has(purposeKey)
-            ) return null;
+            ) return refuse('purpose_binding_identity_or_duplicate');
             bindingPurposeKeys.add(purposeKey);
         }
         if (declaration.connectedAccounts.some((entry) => (
@@ -6294,7 +6300,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             && !purposeBindings.bindings.some((binding) => (
                 binding.purpose.purpose === entry.purpose
             ))
-        ))) return null;
+        ))) return refuse('required_purpose_binding');
         const purposes = Object.freeze(
             declaration.connectedAccounts.map((entry) => Object.freeze({
                 consumer: Object.freeze({
@@ -6314,7 +6320,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             : null;
         if (declaredSharingEligible && (!activeRuntime || (
             input.retained && !pluginSourceCustodyEqual(activeRuntime.sourceCustody, input.retained.sourceCustody)
-        ))) return null;
+        ))) return refuse('shared_runtime_source');
         const runtime = activeRuntime ?? (input.retained
             ? Object.freeze({
                 activationOccurrenceId: input.retained.occurrenceId,
@@ -6322,7 +6328,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 isCurrent: input.isCurrent,
             })
             : null);
-        if (!runtime) return null;
+        if (!runtime) return refuse('managed_runtime');
         const activeProviderRegistration = input.retained
             ? null
             : activatedRegistry.targetRegistrations.find((entry) => (
@@ -6331,12 +6337,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 && entry.registration.family === 'providers'
                 && entry.registration.localId === input.identity.localId
             ));
-        if (!input.retained && !activeProviderRegistration) return null;
+        if (!input.retained && !activeProviderRegistration) return refuse('active_provider_registration');
         const manifestAuthority = input.retained?.manifestAuthority
             ?? activatedManifestAuthorityByPluginId.get(
                 input.identity.pluginId,
             );
-        if (!manifestAuthority) return null;
+        if (!manifestAuthority) return refuse('manifest_authority');
         const readsInvocationCurrent = (): boolean => {
             try {
                 return !input.signal.aborted
@@ -6349,7 +6355,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return false;
             }
         };
-        if (!readsInvocationCurrent()) return null;
+        if (!readsInvocationCurrent()) return refuse('invocation_currentness');
         const operationClaimId = input.retained?.operationClaimId ?? (() => {
             if (!input.operationClaim) {
                 return `managed-provider-bounded:${randomUUID()}`;
@@ -6387,17 +6393,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ])).digest('hex')}`
                 : null;
         })();
-        if (!operationClaimId) return null;
+        if (!operationClaimId) return refuse('operation_claim_id');
         const bootstrapOccurrenceId = input.retained?.occurrenceId
             ?? readCurrentPluginOccurrenceId(input.identity.pluginId);
         const bootstrapSourceCustody = input.retained?.sourceCustody
             ?? readCurrentPluginSourceCustody(input.identity.pluginId);
-        if (!bootstrapOccurrenceId || !bootstrapSourceCustody) return null;
+        if (!bootstrapOccurrenceId) return refuse('bootstrap_occurrence');
+        if (!bootstrapSourceCustody) return refuse('bootstrap_source');
         if (preparation === 'bootstrapOnly') {
             // A peer attests its current source, but borrows execution and
             // request-auth custody from the hub. Development source admission
             // is valid here too; retained reconstruction has its own attestation.
-            if (!readsInvocationCurrent()) return null;
+            if (!readsInvocationCurrent()) return refuse('bootstrap_currentness');
             return Object.freeze({
                 identity: Object.freeze({ ...input.identity }),
                 occurrenceId: bootstrapOccurrenceId,
@@ -6422,7 +6429,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const authority = input.accountAuthority?.operationAuthority ?? params?.managedProviderOperationAuthority;
             if (!authority) {
                 lifetime.complete();
-                return null;
+                return refuse('operation_authority');
             }
             try {
                 operationAuthority =
@@ -6451,7 +6458,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (sharingEligible && !sharedGateway && input.operationClaim?.kind !== 'providerBroker') {
             lifetime.complete();
             await operationAuthority?.cleanup().catch(() => undefined);
-            return null;
+            return refuse('shared_gateway_binding');
         }
         const readsPhysicalOccurrenceCurrent = (): boolean => {
             try {
@@ -6538,7 +6545,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (!services) {
             lifetime.complete();
             await operationAuthority?.cleanup().catch(() => undefined);
-            return null;
+            return refuse('invocation_service_availability');
         }
         let cleaned = false;
         let cleanupPromise: Promise<void> | null = null;
@@ -6635,7 +6642,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         } catch {
             await Promise.resolve(invocation.cleanup())
                 .catch(() => undefined);
-            return null;
+            throw createManagedProviderAuthorityError('runtime_invocation_preparation', 'session_custody');
         }
         let cleaned = false;
         let cleanupPromise: Promise<void> | null = null;
@@ -6691,15 +6698,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
     async function prepareManagedProviderSessionBootstrap(
         input: ManagedProviderSessionBootstrapPreparation,
     ): Promise<ResolvedManagedProviderRuntimeInvocationServices['bootstrap'] | null> {
-        if (input.sessionId.trim() !== input.sessionId || !input.sessionId
-            || input.signal.aborted || !input.isCurrent()) return null;
+        const refuse = (predicate: ManagedProviderRefusalPredicate<'peer_bootstrap'>): null => {
+            if (!input.retainedScope) throw createManagedProviderAuthorityError('peer_bootstrap', predicate);
+            return null;
+        };
+        if (input.sessionId.trim() !== input.sessionId || !input.sessionId) return refuse('session_id');
+        if (input.signal.aborted) return refuse('initial_abort');
+        if (!input.isCurrent()) return refuse('session_currentness');
         const basis = input.retainedScope
             ? input.runtimeBindingBasis
             : ProviderRuntimeBindingBasisV1Schema.safeParse(input.runtimeBindingBasis).data;
-        if (!basis || basis.deployment.kind !== 'managedLocal') return null;
+        if (!basis) return refuse('session_binding_schema');
+        if (basis.deployment.kind !== 'managedLocal') return refuse('session_binding_deployment');
         const deployment = basis.deployment;
         const current = await acquireManagedProviderRuntime(deployment.implementationIdentity);
-        if (!current || !current.isCurrent()) return null;
+        if (!current) return refuse('managed_runtime');
+        if (!current.isCurrent()) return refuse('runtime_currentness');
         let retained: ManagedProviderInvocationPreparation['retained'];
         if (input.retainedScope) {
             const scope = input.retainedScope;
@@ -6739,7 +6753,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             signal: input.signal,
             isCurrent: () => input.isCurrent() && current.isCurrent(),
         }, 'bootstrapOnly');
-        return !input.signal.aborted && input.isCurrent() && current.isCurrent() ? bootstrap : null;
+        if (input.signal.aborted) return refuse('final_abort');
+        if (!input.isCurrent()) return refuse('final_session_currentness');
+        if (!current.isCurrent()) return refuse('final_runtime_currentness');
+        return bootstrap;
     }
 
     async function createRetainedManagedProviderRuntimeInvocationServices(

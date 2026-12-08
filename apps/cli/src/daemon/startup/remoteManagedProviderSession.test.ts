@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest';
 import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Schema, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RunnerDaemonManagedProviderBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createRunnerDaemonPluginServicesPreparationError, projectRunnerDaemonPluginServicesFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createRemoteManagedProviderSessionProjection } from './remoteManagedProviderSession';
@@ -86,9 +89,34 @@ it('attests the current development Gateway source for a peer without acquiring 
       expect(admissionChecks).toBe(1);
       expect(currentnessReads).toBe(4);
       expect(cleanups).toBe(1);
-      // A missing broker binding is a wiring defect even with current source.
-      await expect(createRemoteManagedProviderSessionProjection({ ...input, openBroker: undefined }))
-        .rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
+      async function launchCause(preparation: Promise<unknown>) {
+        const error = await preparation.then(() => null, (failure: unknown) => failure);
+        if (!error) return;
+        const wrapped = createRunnerDaemonPluginServicesPreparationError(error, 'managed_provider');
+        const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({
+          ok: false, error: projectRunnerDaemonPluginServicesFailure(wrapped),
+        });
+        if (!response.ok) return projectSessionRuntimeFailureCause(response.error, 'client_start');
+      }
+      const authorityCode = 'plugin_services_managed_provider_authority_unavailable';
+      expect.soft(await launchCause(createRemoteManagedProviderSessionProjection({ ...input, openBroker: undefined })))
+        .toMatchObject({ code: authorityCode, phase: 'client_start', actionCause: {
+          errorCode: authorityCode, phase: 'plugin_services.managed_provider.peer_projection.broker_owner',
+        } });
+      expect.soft(await launchCause(createRemoteManagedProviderSessionProjection({ ...input, isBootstrapCurrent: () => false })))
+        .toMatchObject({ code: authorityCode, phase: 'client_start', actionCause: {
+          errorCode: authorityCode, phase: 'plugin_services.managed_provider.peer_bootstrap.session_currentness',
+        } });
+      const createInvocation = fixture.registry.createManagedProviderRuntimeInvocationServices;
+      if (!createInvocation || basis.deployment.kind !== 'managedLocal') throw new Error('Expected the managed Provider owner');
+      expect.soft(await launchCause(createInvocation({ identity, purposeBindings: basis.deployment.purposeBindings,
+        sharedGateway: { homeId: 'home', accountId: 'account', connectionId: basis.connectionId, machineId: 'hub', consumerId: input.sessionId },
+        operationClaim: { kind: 'sessionDemand', sessionId: input.sessionId, runtimeBindingBasis: basis,
+          bindSessionCustody: async () => { throw new Error('Unexpected custody effect without gateway origin'); } },
+        signal: input.signal, isCurrent: runtime.isCurrent,
+      }))).toMatchObject({ code: authorityCode, phase: 'client_start', actionCause: {
+        errorCode: authorityCode, phase: 'plugin_services.managed_provider.runtime_invocation_preparation.gateway_origin_unavailable',
+      } });
       await fixture.dispose();
       expect(await projection.isCurrent()).toBe(false);
       await expect(createRemoteManagedProviderSessionProjection(input))

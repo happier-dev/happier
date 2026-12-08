@@ -1065,11 +1065,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
             // Shared custody cannot borrow the authorization basis of another
             // connection or Session. The normal registry/admission path is real;
             // bindSessionCustody is the external persistent-runner transport.
-            for (const mismatch of [
-                { connectionId: 'pc_other' },
-                { consumerId: 'session-other' },
-                { machineId: 'machine-other' },
-            ]) {
+            for (const [mismatch, predicate] of [
+                [{ connectionId: 'pc_other' }, 'gateway_connection_mismatch'],
+                [{ consumerId: 'session-other' }, 'gateway_consumer_mismatch'],
+                [{ machineId: 'machine-other' }, 'gateway_machine_mismatch'],
+            ] as const) {
                 await expect(createManagedProviderRuntimeInvocationServices({
                     identity: sessionDeployment.implementationIdentity,
                     purposeBindings: { v: 1, bindings: [] },
@@ -1095,7 +1095,10 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                     },
                     signal: new AbortController().signal,
                     isCurrent: () => true,
-                })).resolves.toBeNull();
+                })).rejects.toMatchObject({
+                    code: 'plugin_services_managed_provider_authority_unavailable',
+                    data: { failureCause: { phase: `plugin_services.managed_provider.runtime_invocation_preparation.${predicate}` } },
+                });
             }
             const bindSessionCustody = vi.fn(async (
                 _scope: unknown,
@@ -1248,7 +1251,10 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 },
                 signal: new AbortController().signal,
                 isCurrent: () => true,
-            })).resolves.toBeNull();
+            })).rejects.toMatchObject({
+                code: 'plugin_services_managed_provider_authority_unavailable',
+                data: { failureCause: { phase: 'plugin_services.managed_provider.runtime_invocation_preparation.session_binding_equality' } },
+            });
             expect(bindSessionCustody.mock.calls.length).toBe(
                 custodyCallsBeforeMismatch,
             );

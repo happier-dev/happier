@@ -383,9 +383,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           ) => {
             const origin = requesterOrigin ?? await params.resolveCurrentMachineExecutionOriginContext?.(signal);
             const accountId = providerRequester ? providerRequester.bootstrap.attribution.accountId : params.externalActionAccountId;
-            if (!origin || origin.machineId !== params.machineId || !accountId) {
-              throw createManagedProviderAuthorityError('gateway_execution_identity');
+            if (!origin) throw createManagedProviderAuthorityError('gateway_execution_identity', 'execution_origin');
+            if (origin.machineId !== params.machineId) {
+              throw createManagedProviderAuthorityError('gateway_execution_identity', 'machine_identity');
             }
+            if (!accountId) throw createManagedProviderAuthorityError('gateway_execution_identity', 'account_identity');
             return Object.freeze({
               homeId: origin.serverIdentityId,
               accountId,
@@ -892,22 +894,17 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             managedProviderCleanup.current = () =>
               createdManagedProviderInvocation.cleanup();
             const bootstrap = createdManagedProviderInvocation.bootstrap;
-            if (
-              bootstrap.identity.pluginId !== identity.pluginId ||
-              bootstrap.identity.localId !== identity.localId ||
-              (await readCurrentPluginHardRevocationRevision({
-                paths: storePaths,
-                pluginId: identity.pluginId,
-              })) !== providerPluginHardRevocationRevisionAtAdmission ||
-              (bootstrap.sourceCustody.kind === 'managed' &&
-                !(await readCurrentPluginImmutableGenerationIntegrityCurrentness({
-                  paths: storePaths,
-                  pluginId: identity.pluginId,
-                  immutableGenerationId:
-                    bootstrap.sourceCustody.immutableGenerationId,
-                })))
-            ) {
-              throw createManagedProviderAuthorityError('runtime_authority_changed');
+            if (bootstrap.identity.pluginId !== identity.pluginId || bootstrap.identity.localId !== identity.localId) {
+              throw createManagedProviderAuthorityError('runtime_authority_changed', 'bootstrap_identity');
+            }
+            if (await readCurrentPluginHardRevocationRevision({ paths: storePaths, pluginId: identity.pluginId })
+                !== providerPluginHardRevocationRevisionAtAdmission) {
+              throw createManagedProviderAuthorityError('runtime_authority_changed', 'hard_revocation_revision');
+            }
+            if (bootstrap.sourceCustody.kind === 'managed' && !await readCurrentPluginImmutableGenerationIntegrityCurrentness({
+              paths: storePaths, pluginId: identity.pluginId, immutableGenerationId: bootstrap.sourceCustody.immutableGenerationId,
+            })) {
+              throw createManagedProviderAuthorityError('runtime_authority_changed', 'source_integrity');
             }
             const managedRuntimeDeclaration =
               lease.registry.contributes.providers?.find(

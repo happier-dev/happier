@@ -34,15 +34,16 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   isCapturedAgentRegistrationCurrent(): boolean;
 }>) {
   const { basis, signal } = input;
-  const unavailable = (message: string) => new PluginError({ code: 'plugin_services_managed_provider_authority_unavailable', message });
-  if (basis.deployment.kind !== 'managedLocal'
-    || basis.deployment.managedRuntime.sharing !== 'connectionMachine'
-    || !isRemoteProviderGatewayPlacement(basis.deployment.gatewayPlacement, input.machineId)
-    || !input.openBroker || !input.registry.prepareManagedProviderSessionBootstrap) {
-    throw unavailable('Remote managed gateway authority is unavailable');
-  }
   const deployment = basis.deployment;
-  const targetMachineId = basis.deployment.gatewayPlacement.machineId;
+  if (deployment.kind !== 'managedLocal') throw createManagedProviderAuthorityError('peer_projection', 'deployment');
+  if (deployment.managedRuntime.sharing !== 'connectionMachine') throw createManagedProviderAuthorityError('peer_projection', 'sharing');
+  if (!isRemoteProviderGatewayPlacement(deployment.gatewayPlacement, input.machineId)) {
+    throw createManagedProviderAuthorityError('peer_projection', 'placement');
+  }
+  const { openBroker } = input;
+  if (!openBroker) throw createManagedProviderAuthorityError('peer_projection', 'broker_owner');
+  if (!input.registry.prepareManagedProviderSessionBootstrap) throw createManagedProviderAuthorityError('peer_projection', 'bootstrap_owner');
+  const targetMachineId = deployment.gatewayPlacement.machineId;
   const bootstrap = await input.registry.prepareManagedProviderSessionBootstrap({
     sessionId: input.sessionId, runtimeBindingBasis: basis,
     ...(input.retainedScope ? { retainedScope: input.retainedScope } : {}),
@@ -50,7 +51,7 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   });
   if (!bootstrap) {
     throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
-      : unavailable('Remote managed gateway source attestation is unavailable');
+      : createManagedProviderAuthorityError('peer_projection', 'bootstrap_refused');
   }
   const scope: RunnerManagedProviderCustodyScopeV1 = Object.freeze({
     v: 1, sessionId: input.sessionId, runtimeBindingBasis: basis,
@@ -66,9 +67,9 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
     startPromise ??= (async () => {
       if (!await input.revalidateAdmission(scope)) {
         throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
-          : unavailable('Remote managed gateway selection is not current');
+          : createManagedProviderAuthorityError('peer_projection', 'admission_currentness');
       }
-      opened = await input.openBroker!({ connectionId: basis.connectionId, targetMachineId,
+      opened = await openBroker({ connectionId: basis.connectionId, targetMachineId,
         expectedConnectionSecurityFingerprint: basis.credentialAuthorization.connectionSecurityFingerprint,
         expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
           implementationIdentity: deployment.implementationIdentity,
@@ -83,8 +84,8 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
     requestSignal?.throwIfAborted();
     await start();
     if (!opened || !opened.isCurrent() || !await isCurrent()) {
-      await input.cleanup();
-      throw unavailable('Remote managed gateway consumer is unavailable');
+      await input.cleanup().catch(() => undefined);
+      throw createManagedProviderAuthorityError('peer_projection', 'consumer_currentness');
     }
     let access: Awaited<ReturnType<typeof opened.readHttpBinding>>;
     try { access = await opened.readHttpBinding(); }

@@ -14,6 +14,8 @@ const refusalMessages = {
     runtime_invocation_services: "Managed Provider runtime invocation services are unavailable",
     runtime_invocation_preparation: "Managed Provider runtime invocation authority could not be prepared",
     runtime_authority_changed: "Managed Provider runtime authority changed while preparing the Runner invocation",
+    peer_projection: "Remote managed Gateway authority is unavailable",
+    peer_bootstrap: "Remote managed Gateway source attestation is unavailable",
     public_runtime_declaration: "Managed Provider public runtime declaration is unavailable",
     host_initial_currentness: "Runner managed Provider PluginServices authority is unavailable",
     host_invocation_currentness: "Runner managed Provider PluginServices authority is unavailable",
@@ -26,22 +28,44 @@ const refusalMessages = {
 
 type RefusalSite = keyof typeof refusalMessages;
 
-export function createManagedProviderAuthorityError(
-    refusalSite: RefusalSite,
-    options: Pick<ConstructorParameters<typeof PluginError>[0], 'failureCause'> = {},
+type RefusalPredicates = {
+    gateway_execution_identity: 'execution_origin' | 'machine_identity' | 'account_identity';
+    runtime_authority_changed: 'bootstrap_identity' | 'hard_revocation_revision' | 'source_integrity';
+    runtime_invocation_preparation:
+        | 'managed_declaration' | 'initial_abort' | 'gateway_origin_unavailable' | 'gateway_account_authority_unavailable'
+        | 'gateway_abort' | 'gateway_session_currentness' | 'gateway_home_mismatch' | 'gateway_machine_mismatch'
+        | 'gateway_account_mismatch' | 'gateway_binding_shape' | 'gateway_consumer_mismatch' | 'gateway_connection_mismatch'
+        | 'session_binding_schema' | 'session_binding_deployment' | 'session_binding_equality' | 'session_endpoint_id'
+        | 'session_endpoint_protocol' | 'purpose_binding_identity_or_duplicate' | 'required_purpose_binding'
+        | 'shared_runtime_source' | 'managed_runtime' | 'active_provider_registration' | 'manifest_authority'
+        | 'invocation_currentness' | 'operation_claim_id' | 'bootstrap_occurrence' | 'bootstrap_source'
+        | 'bootstrap_currentness' | 'operation_authority' | 'shared_gateway_binding'
+        | 'invocation_service_availability' | 'session_custody';
+    peer_projection:
+        | 'deployment' | 'sharing' | 'placement' | 'broker_owner' | 'bootstrap_owner'
+        | 'bootstrap_refused' | 'admission_currentness' | 'consumer_currentness';
+    peer_bootstrap:
+        | 'session_id' | 'initial_abort' | 'session_currentness' | 'session_binding_schema' | 'session_binding_deployment'
+        | 'managed_runtime' | 'runtime_currentness' | 'final_abort' | 'final_session_currentness' | 'final_runtime_currentness';
+};
+
+export type ManagedProviderRefusalPredicate<Site extends keyof RefusalPredicates> = RefusalPredicates[Site];
+
+export function createManagedProviderAuthorityError<Site extends RefusalSite>(
+    refusalSite: Site,
+    predicate?: RefusalPredicates[Extract<NoInfer<Site>, keyof RefusalPredicates>],
 ): PluginError {
     const retainedRefusal = refusalSite === 'retained_hard_revocation' || refusalSite === 'retained_reauthorization';
     const brokerCode = 'resource_unavailable';
+    const code = 'plugin_services_managed_provider_authority_unavailable';
+    const phase = retainedRefusal ? `plugin_services.${refusalSite}`
+        : predicate === undefined ? `plugin_services.managed_provider.${refusalSite}`
+            : `plugin_services.managed_provider.${refusalSite}.${predicate}`;
     return new PluginError({
-        code: 'plugin_services_managed_provider_authority_unavailable',
+        code,
         message: refusalMessages[refusalSite],
-        ...(retainedRefusal ? {
-            retryable: false,
-            failureCause: {
-                phase: `plugin_services.${refusalSite}`, errorClass: 'Error', errorCode: brokerCode, httpStatus: null,
-            },
-        } : {}),
-        ...options,
+        ...(retainedRefusal ? { retryable: false } : {}),
+        failureCause: { phase, errorClass: 'Error', errorCode: retainedRefusal ? brokerCode : code, httpStatus: null },
         details: {
             refusalSite,
             ...(retainedRefusal ? { cause: { code: brokerCode, stage: 'managed_provider' } } : {}),

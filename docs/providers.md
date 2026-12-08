@@ -2580,6 +2580,9 @@ Session gateway startup selects and admits the Provider model once. The start
 uses the captured binding and checks its current grant and hard revocation
 before opening the gateway. Terminal managed Provider authority and runtime
 refusals use the existing HTTP 403 response and retain the typed cause.
+On fresh Session launch, the existing `client_start` failure carries the
+managed Provider preparation phase and the first refusing predicate in its
+nested Action cause. The phase uses fixed host-authored identifiers.
 When the runner's managed Gateway proxy returns `broker_unavailable`, the
 affected turn reports `provider_endpoint_unavailable` and preserves the broker
 code in its failure cause.
