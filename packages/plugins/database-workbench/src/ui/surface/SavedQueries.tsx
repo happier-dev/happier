@@ -7,6 +7,7 @@ import {
   Action,
   Button,
   Field,
+  HAPPIER_PAGE_METRICS,
   ModalCardFooterActions,
   ModalHeader,
   Popover,
@@ -51,6 +52,9 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
+
+/** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
+const FLOW_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center' } as const;
 
 /** The trust word, said the same way on the rail, in the catalogue and beside the Console title. */
 export function savedQueryBadgeWord(
@@ -183,7 +187,9 @@ export function SaveQueryFlow(
     );
   }
   const nextRevision = saved && own ? saved.revision + 1 : 1;
-  const blocked = !single
+  const blocked = layout.length === 0
+    ? t('plugins.database.savedQuery.noStatement', 'Write a read statement to save it.')
+    : !single
     ? t(
         'plugins.database.savedQuery.oneStatement',
         'Save one statement at a time.',
@@ -192,7 +198,7 @@ export function SaveQueryFlow(
       ? undefined
       : null;
   return (
-    <Stack gap="medium">
+    <Stack gap="medium" style={FLOW_STYLE}>
       <ModalHeader
         presentation="question"
         title={t('plugins.database.savedQuery.saveTitle', 'Save this query')}
@@ -202,12 +208,14 @@ export function SaveQueryFlow(
         )}
         onClose={props.onClose}
       />
-      <TextField
-        label={t('plugins.database.savedQuery.name', 'Name')}
-        value={label}
-        onChange={setLabel}
-        required
-      />
+      <Field label={t('plugins.database.savedQuery.name', 'Name')} required>
+        <TextField
+          label={t('plugins.database.savedQuery.name', 'Name')}
+          value={label}
+          onChange={setLabel}
+          required
+        />
+      </Field>
       {parameters.length > 0 ? (
         <Field
           label={t('plugins.database.savedQuery.parameters', 'Parameters')}
@@ -222,6 +230,7 @@ export function SaveQueryFlow(
           />
         </Field>
       ) : null}
+      <Field label={t('plugins.database.savedQuery.audience', 'Who can use it')}>
       <Select
         presentation="field"
         label={t('plugins.database.savedQuery.audience', 'Who can use it')}
@@ -247,6 +256,7 @@ export function SaveQueryFlow(
           setAudience(typeof value === 'string' ? value : ONLY_YOU)
         }
       />
+      </Field>
       {team ? (
         <Text
           variant="meta"
@@ -333,7 +343,7 @@ export function ShareSavedQuery(
       })
     : null;
   return (
-    <Stack gap="medium">
+    <Stack gap="medium" style={FLOW_STYLE}>
       <ModalHeader
         presentation="question"
         title={t('plugins.database.savedQuery.shareTitle', 'Share {name}', {
@@ -350,6 +360,7 @@ export function ShareSavedQuery(
         onClose={props.onCancel}
       />
       {props.team ? null : (
+        <Field label={t('plugins.database.savedQuery.team', 'Team')}>
         <Select
           presentation="field"
           label={t('plugins.database.savedQuery.team', 'Team')}
@@ -367,6 +378,7 @@ export function ShareSavedQuery(
             setChosen(typeof value === 'string' ? value : undefined)
           }
         />
+        </Field>
       )}
       {teams === 'unavailable' && !props.team ? (
         <Text
