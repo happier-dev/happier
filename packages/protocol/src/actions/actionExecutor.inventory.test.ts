@@ -7,16 +7,21 @@ import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler
 
 import { createActionExecutor as createRawActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema, type ActionDefinitionV1 } from './actionDefinitionV1.js';
+import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { reviewStartExecutionRunCompletion } from './specs/executionRunCompletion.js';
 import { ActionIdSchema, WorkflowActionIdV1Schema } from './actionIds.js';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import type { MachinesAgentsListInput } from '../capabilities/machineAgentInventory.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { ActionOperationActionIdV1Schema } from './specs/actionOperations.js';
 import { WidgetInstanceActionIdV1Schema } from '../widgets/actionIdsV1.js';
 import { WidgetDefinitionActionIdV1Schema } from '../widgets/definitionActionIdsV1.js';
 import { WidgetLayoutFragmentActionIdV1Schema } from '../widgets/fragmentActionIdsV1.js';
 import { ReviewCommentActionIdV1Schema } from '../reviews/comments/actions.js';
+import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { PluginPermissionGrantActionIdV1Schema } from '../plugins/permissions/actions.js';
 import { AutomationEventActionIdV1Schema, AutomationConversationActionIdV1Schema } from '../automations/automationActionSpecsV1.js';
 import { ArtifactAccessActionIdV1Schema } from '../artifacts/artifactAccessV1.js';
@@ -39,6 +44,7 @@ import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDire
 import { ExecutionRunLaunchOriginSchema } from '../execution/runs/startRequest.js';
 import { getUsageQueryKey, normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { readUsagePeriodOptions } from '../inputs/usageQuery.js';
+import { inputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { createWorkflowDefinitionActions } from './executor/workflowDefinitions.js';
 import { WorkflowActionInputSchemasV1 } from '../workflows/actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from '../workflows/builtins/catalog.js';
@@ -47,7 +53,7 @@ import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescripto
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { UsageQueryBatchResultSchema } from '../usage/resolveUsagePageAggregation.js';
 import { AgentStartSessionCallerV1Schema, type AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
-import { readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import { buildBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from './specs/sessionCapabilities.js';
 import {
   ExecutionRunTransportErrorCodeSchema,
@@ -70,7 +76,7 @@ function createDeps(): ActionExecutorDeps {
     sessionSpawnNew: vi.fn(async () => ({})),
 
     pathsListRecent: vi.fn(async () => ({ items: [] })),
-    projectsList: vi.fn(async () => ({ items: [] })),
+    projectsList: vi.fn(async () => ({ items: [], truncated: false, coverage: 'complete' })),
     machinesList: vi.fn(async () => ({ items: [] })),
     serversList: vi.fn(async () => ({ items: [] })),
     reviewEnginesList: vi.fn(async () => ({ items: [] })),
@@ -98,6 +104,82 @@ function createDeps(): ActionExecutorDeps {
     teleportVoiceAgentToSessionRoot: vi.fn(async () => ({ ok: true })),
   };
 }
+
+it('keeps a deliberately complete discovery read beyond the ordinary search limit', async () => {
+  const base = actionSpecToActionDefinitionV1(getActionSpec('action.spec.search'));
+  const declarations = Array.from({ length: 201 }, (_, index): ActionDefinitionV1 => ({
+    ...base, id: `test.complete/actions/choice-${index}`, title: `Complete fixture ${index}`,
+    inputSchema: {}, outputSchema: undefined,
+  }));
+  // These declarations substitute the external plugin contribution boundary.
+  const executor = createRawActionExecutor({ ...createDeps(), listContributedActionDefinitions: () => declarations });
+  const result = await executor.execute('action.spec.search', { query: 'test.complete', limit: null },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  expect(result).toMatchObject({ ok: true });
+  if (!result.ok) return;
+  const found = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs;
+  expect(found.map(row => row.id).sort()).toEqual(declarations.map(row => row.id).sort());
+});
+
+it('discovers the complete automation choice set through one admitted UI read', async () => {
+  const executor = createRawActionExecutor(createDeps());
+  const context = { surface: 'ui' as const, authority: 'present_user' as const,
+    actionCaller: { kind: 'host' as const }, actionsSettings: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'machines.command.run': { enabled: false } },
+    }) };
+  const result = await executor.execute('action.spec.search', { purpose: 'automation', limit: null }, context);
+  expect(result).toMatchObject({ ok: true });
+  if (!result.ok) return;
+  const found = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs;
+  expect(found.find(row => row.id === 'workspace.tabs.open')).toMatchObject({
+    executionPlacement: 'client', automation: { before: true, after: true, workflowStep: false },
+  });
+  expect(found.find(row => row.id === 'wait')).toMatchObject({
+    automation: { before: false, after: false, workflowStep: true },
+  });
+  expect(found.find(row => row.id === 'transcript.unfollow')).toMatchObject({
+    automation: { before: true, after: true, workflowStep: false },
+  });
+  expect(found.some(row => row.id === 'machines.command.run')).toBe(false);
+  const ordinary = await executor.execute('action.spec.search', { query: 'wait', limit: null }, context);
+  expect(ordinary).toMatchObject({ ok: true });
+  if (ordinary.ok) expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(ordinary.result).actionSpecs.some(row => row.id === 'wait')).toBe(false);
+});
+
+it('discovers agent-only Workflow steps through the UI read without offering disabled Actions', async () => {
+  const executor = createRawActionExecutor(createDeps());
+  const context = { surface: 'ui' as const, authority: 'present_user' as const,
+    actionCaller: { kind: 'host' as const }, actionsSettings: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'machines.command.run': { enabled: false } },
+    }) };
+  const wait = await executor.execute('action.spec.search', { purpose: 'workflow_step', query: 'wait', limit: 100 }, context);
+  expect(wait).toMatchObject({ ok: true });
+  if (!wait.ok) return;
+  expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(wait.result).actionSpecs.some(row => row.id === 'wait')).toBe(true);
+  const command = await executor.execute('action.spec.search', { purpose: 'workflow_step', query: 'machines.command.run' }, context);
+  expect(command).toMatchObject({ ok: true });
+  if (!command.ok) return;
+  expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(command.result).actionSpecs.some(row => row.id === 'machines.command.run')).toBe(false);
+});
+
+it('discovers static MCP suggestions through the existing Action option reader without external reads', async () => {
+  const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Static options cannot fetch vendor data'));
+  try {
+    const executor = createRawActionExecutor(createDeps());
+    const discovered = await executor.execute('action.options.resolve', {
+      actionId: 'mcp.servers.create', fieldPath: 'suggestionId',
+    }, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } });
+    expect(discovered).toMatchObject({ ok: true });
+    if (!discovered.ok) return;
+    const { options } = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(discovered.result);
+    expect(options.map(option => [option.value, option.label])).toEqual([
+      ['cloudflare-api', 'Cloudflare API'], ['cloudflare-docs', 'Cloudflare Docs'],
+      ['cloudflare-browser', 'Cloudflare Browser Run'], ['cloudflare-containers', 'Cloudflare Containers'],
+    ]);
+    expect(options.every(option => typeof option.description === 'string' && option.description.length > 0)).toBe(true);
+    expect(network).not.toHaveBeenCalled();
+  } finally { network.mockRestore(); }
+});
 
 it('discovers Run intent purpose and allowed combinations consistently for native, UI and CLI callers', async () => {
   const executor = createRawActionExecutor(createDeps());
@@ -175,6 +257,12 @@ describe('machine Agent inventory execution', () => {
       expect(await executor.execute('projects.sources.create', input, { surface, authority: 'account_automation', bypassApprovals: true }))
         .toEqual(refusal);
     }
+  });
+  it('refuses an unavailable Project organization Action without confusing it with a successful write', async () => {
+    const executor = createActionExecutor(createDeps());
+    expect(await executor.execute('projects.organization.update', {
+      projectRef: { serverId: 'home', projectKey: 'project' }, expectedRevision: 'absent', label: 'Project',
+    })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
   it('returns the same acknowledged Project context and stale conflict through UI, Agent, MCP, Voice and CLI', async () => {
     let row: ProjectAccountOrganizationV1 = { hidden: true, pinned: true };
@@ -297,6 +385,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
             tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 }, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }] }],
           breakdowns: { machine: [{ key: 'machine-a', eventCount: 1,
             tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 }, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }],
+            source: [{ key: 'runtime', eventCount: 1,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 }, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }],
             project: [{ key: 'project-a', label: 'Project A', eventCount: 1,
             tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 }, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }] } },
         sources: [{ source: 'accounting', status: 'available' as const }], pending: false })) }) };
@@ -305,7 +395,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor({ ...createDeps(), usageActions, widgetAccountScope: () => ({ serverId: 'home', accountId: 'viewer' }),
       machinesList: async () => ({ items: [{ id: 'machine-a', label: 'Personal laptop' }, { id: 'unused', label: 'Other computer' }] }) });
     for (const [fieldPath, expected] of [['agents', { value: 'claude', label: 'claude' }],
-      ['machines', { value: 'machine-a', label: 'Personal laptop' }], ['projects', { value: 'project-a', label: 'Project A' }]] as const) {
+      ['machines', { value: 'machine-a', label: 'Personal laptop' }], ['projects', { value: 'project-a', label: 'Project A' }],
+      ['sources', { value: 'runtime', label: 'runtime' }]] as const) {
       const result = await executor.execute('action.options.resolve', { consumer: { kind: 'widget', surface,
         definition: { kind: 'builtin', id: 'usage_daily' } }, fieldPath, draftInput: { [fieldPath]: ['retained'] } }, { serverId: 'home' });
       expect(result.ok ? null : result).toBeNull();
@@ -350,6 +441,30 @@ describe('createActionExecutor (inventory/discovery)', () => {
       surface: { ...surface, accountId: 'other' } } }, { serverId: 'home' })).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
     expect(await executor.execute('action.options.resolve', request, { serverId: 'other-home' })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
   });
+  it('resolves standalone host Machine choices without admitting plugin Resources or ungranted credential discovery', async () => {
+    const reads: unknown[] = [];
+    const executor = createActionExecutor({ ...createDeps(), machinesList: async input => {
+      reads.push(input);
+      return { items: [{ serverId: 'home', machineId: 'chosen', label: 'Build box', presence: 'online' }] };
+    } });
+    const request = { optionsSourceId: inputTypeOptionsSourceId({ hostType: 'machine' }) };
+    const native = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home' };
+    expect(await executor.execute('action.options.resolve', {
+      optionsSourceId: inputTypeOptionsSourceId({ pluginId: 'com.acme.inputs', localId: 'repository' }),
+    }, native)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    const restricted = { ...native, surface: 'api' as const, authority: 'account_automation' as const,
+      externalActionCredential: { accountId: 'account', principalId: 'principal', credentialId: 'credential', grant: {
+        v: 1 as const, actions: { families: [], ids: ['paths.list_recent'] }, targets: null,
+        approve: false, origins: [], models: null, permissionModes: null, create: null,
+      } } };
+    expect(await executor.execute('action.options.resolve', request, restricted))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(reads).toEqual([]);
+    expect(await executor.execute('action.options.resolve', request, native)).toMatchObject({ ok: true, result: {
+      options: [{ value: { serverId: 'home', machineId: 'chosen' }, label: 'Build box' }],
+    } });
+    expect(reads).toEqual([{ serverId: 'home', purpose: 'input' }]);
+  });
   it('discovers every Home machine including offline choices, available ones first, through the typed widget input', async () => {
     const surface = { serverId: 'home', accountId: 'viewer', owner: { kind: 'home' as const } };
     const machines = Array.from({ length: 251 }, (_, index) => ({ serverId: 'home', machineId: `m-${index}`, label: `Machine ${index}`, active: index !== 0 }));
@@ -365,10 +480,40 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(options[0]).toEqual({ value: { serverId: 'home', machineId: 'm-1' }, label: 'Machine 1', description: 'Online' });
     expect(options.at(-1)).toEqual({ value: { serverId: 'home', machineId: 'm-0' }, label: 'Machine 0', description: 'Offline' });
   });
+  it('offers a Machine picker its named, current Machines with the ones that can answer now first', async () => {
+    const machinesList = vi.fn(async () => ({ items: [
+      { serverId: 'home', machineId: 'old', label: 'Build box · 3ca2', presence: 'online', replacedByMachineId: 'new' },
+      { serverId: 'home', machineId: 'gone', label: 'Build box · 9f10', presence: 'online', revokedAt: 5 },
+      { serverId: 'home', machineId: 'away', label: 'Laptop', presence: 'offline' },
+      { serverId: 'home', machineId: 'new', label: 'Build box · 7be4', presence: 'online' },
+    ] }));
+    const executor = createActionExecutor({ ...createDeps(), machinesList });
+    const result = await executor.execute('action.options.resolve', { actionId: 'browser.extensions.install',
+      fieldPath: 'machineId', optionsSourceId: 'sessions.spawn.machines.available', draftInput: {} }, { serverId: 'home' });
+    expect(machinesList).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'input' }), expect.any(Object));
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: 'new', label: 'Build box · 7be4', description: 'Online' },
+      { value: 'away', label: 'Laptop', description: 'Offline' },
+    ] } });
+  });
+  it('offers an agent the installed Machine reference that a deployment Link accepts', async () => {
+    const executor = createActionExecutor({ ...createDeps(), machinesList: async () => ({ items: [
+      { serverId: 'home', machineId: 'selected', installationId: 'current-installation', label: 'Build box', presence: 'online' },
+      { serverId: 'home', machineId: 'pending', label: 'Installing', presence: 'online' },
+      { serverId: 'home', machineId: 'replaced', installationId: 'old-installation', replacedByMachineId: 'selected' },
+    ] }) });
+    const context = { surface: 'agent' as const, serverId: 'home' };
+    const result = await executor.execute('action.options.resolve', {
+      actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, fieldPath: 'machines',
+    }, context);
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: [{ machineId: 'selected', installationId: 'current-installation' }], label: 'Build box' },
+    ] } });
+  });
   it('offers the Account checkouts as stable complete refs, named with their machine, through the typed Checkout input', async () => {
     const surface = { serverId: 'home', accountId: 'viewer', owner: { kind: 'home' as const } };
     const ref = (id: string, machineId: string, rootPath: string, extra: Record<string, unknown> = {}) =>
-      ({ id, serverId: 'home', machineId, rootPath, label: null, createdAtMs: 1, lastOpenedAtMs: 99, ...extra });
+      ({ id, serverId: 'home', machineId, rootPath, label: null, createdAtMs: 1, lastOpenedAtMs: 99, projectKey: undefined, ...extra });
     const executor = createActionExecutor({ ...createDeps(),
       projectWorkspaceRefs: async () => ({ workspaceRefs: [ref('ws-1', 'm1', '/work/happier'), ref('ws-2', 'm2', '/srv/happier', { label: 'Happier (server)' })] }),
       machinesList: async () => ({ items: [{ serverId: 'home', machineId: 'm1', label: 'Laptop', active: true }, { serverId: 'home', machineId: 'm2', label: 'Dev box', active: true }] }),
@@ -381,6 +526,26 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result).options).toEqual([
       { value: { id: 'ws-1', serverId: 'home', machineId: 'm1', rootPath: '/work/happier', label: null, createdAtMs: 1 }, label: 'happier', description: 'Laptop · /work/happier' },
       { value: { id: 'ws-2', serverId: 'home', machineId: 'm2', rootPath: '/srv/happier', label: 'Happier (server)', createdAtMs: 1 }, label: 'Happier (server)', description: 'Dev box · /srv/happier' },
+    ]);
+  });
+  it('retains checkout paths when the host has no Machine label catalog', async () => {
+    const surface = { serverId: 'home', accountId: 'viewer', owner: { kind: 'home' as const } };
+    const executor = createActionExecutor({
+      projectWorkspaceRefs: async () => ({ workspaceRefs: [
+        { id: 'ws-1', serverId: 'home', machineId: 'm1', rootPath: '/work/happier', label: null, createdAtMs: 1, lastOpenedAtMs: 99 },
+        { id: 'ws-2', serverId: 'home', machineId: 'm2', rootPath: '/srv/happier', label: null, createdAtMs: 1, lastOpenedAtMs: 99 },
+      ] }),
+      widgetAccountScope: () => ({ serverId: 'home', accountId: 'viewer' }),
+    });
+    const result = await executor.execute('action.options.resolve', {
+      consumer: { kind: 'widget', surface, definition: { kind: 'builtin', id: 'project_checkouts' } },
+      fieldPath: 'checkout',
+    }, { serverId: 'home' });
+    expect(result).toMatchObject({ ok: true, result: { optionsSourceId: 'host-input:workspace' } });
+    if (!result.ok) return;
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result).options).toEqual([
+      { value: { id: 'ws-1', serverId: 'home', machineId: 'm1', rootPath: '/work/happier', label: null, createdAtMs: 1 }, label: 'happier', description: '/work/happier' },
+      { value: { id: 'ws-2', serverId: 'home', machineId: 'm2', rootPath: '/srv/happier', label: null, createdAtMs: 1 }, label: 'happier', description: '/srv/happier' },
     ]);
   });
   it('names a checkout whose machine is not a named listed machine with the host\'s unlisted word, never a placeholder label', async () => {
@@ -482,22 +647,29 @@ describe('createActionExecutor (inventory/discovery)', () => {
       inputSchema: { type: 'object', properties: { repository: { type: 'string' } }, additionalProperties: false },
     };
     const reads: unknown[] = [];
+    const emptyAction = { label: 'Connect a repository', destination: { pluginId: 'com.acme.inputs', localId: 'settings/repositories' } };
     const deps = { ...createDeps(), listContributedActionDefinitions: () => [definition],
       resolveInputType: async () => ({ identity: inputType, occurrenceId: 'serving-1',
         definition: { id: 'repository', title: 'Repository', semantic: 'com.acme.repository',
           valueSchema: { type: 'string', minLength: 1 }, options: { resource: 'repositories' } } }),
       readInputTypeResource: async (request: unknown) => {
         reads.push(request);
-        return [{ value: 'repo-one', label: 'One' }];
+        const query = request as { query?: { query?: string } };
+        if (query.query?.query === 'empty') return { options: [], emptyAction };
+        if (query.query?.query === 'malformed') return { options: [], emptyAction: { ...emptyAction, destination: '/repositories' } };
+        return { options: [{ value: 'repo-one', label: 'One' }], nextCursor: 'provider-next' };
       },
     };
     const executor = createActionExecutor(deps);
     await expect(executor.execute('action.options.resolve', {
-      actionId: definition.id, fieldPath: 'repository',
+      actionId: definition.id, fieldPath: 'repository', query: 'One', cursor: 'provider-page',
+      draftInput: { credentialRef: { kind: 'saved', id: 'credential-one' }, account: 'team-one', product: 'pages' },
     }, { surface: 'agent', authority: 'account_automation' })).resolves.toMatchObject({
-      ok: true, result: { options: [{ value: 'repo-one', label: 'One' }] },
+      ok: true, result: { options: [{ value: 'repo-one', label: 'One' }], nextCursor: 'provider-next' },
     });
     expect(reads).toHaveLength(1);
+    expect(reads[0]).toMatchObject({ query: { fieldPath: 'repository', query: 'One', cursor: 'provider-page',
+      draftInput: { credentialRef: { kind: 'saved', id: 'credential-one' }, account: 'team-one', product: 'pages' } } });
     const surface = { serverId: 'home', accountId: 'account', owner: { kind: 'home' as const } };
     const widgetDefinition = { kind: 'installed' as const, surface: { pluginId: inputType.pluginId, localId: 'repository-widget' } };
     const workflow = 'plugin:com.acme.inputs/review';
@@ -531,6 +703,13 @@ describe('createActionExecutor (inventory/discovery)', () => {
         .resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     }
     expect(reads).toHaveLength(4);
+    const emptyRequest = { actionId: definition.id, fieldPath: 'repository', query: 'empty' };
+    const result = await executor.execute('action.options.resolve', emptyRequest, grantedContext);
+    expect(result).toMatchObject({ ok: true, result: { options: [], emptyAction } });
+    if (!result.ok) throw new Error(result.errorCode);
+    expect(getActionSpec('action.options.resolve').outputSchema!.parse(result.result)).toMatchObject({ options: [], emptyAction });
+    await expect(executor.execute('action.options.resolve', { ...emptyRequest, query: 'malformed' }, grantedContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'input_type_options_invalid' });
   });
   it('discovers type-only Workflow Period choices through the same owner as an explicit Action source, including a saved range', async () => {
     const workflow = 'plugin:com.acme.inputs/period';
@@ -698,13 +877,27 @@ describe('createActionExecutor (inventory/discovery)', () => {
       {
         resourceId: 'resource-1',
         teamMembershipId: 'membership-1',
-        label: 'CI runner',
+        keyId: '123e4567-e89b-42d3-a456-426614174000',
+        label: { content: { t: 'plain', v: 'CI runner' }, recipients: [] },
         expiresAt: null,
       },
       { surface: 'api' },
     )).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
     expect(homeDomainAction).not.toHaveBeenCalled();
   });
+
+  it.each(['deployments.prepare', 'deployments.deploy', 'template.draft',
+    'template.release', 'template.instantiate', 'template.updates.apply', 'session.bot.set'] as const)(
+    'removes disabled new-work Action %s from discovery and admission', async actionId => {
+      const executor = createActionExecutor({ ...createDeps(),
+        isActionEnabled: id => getActionRequiredServerFeatureId(id) === null });
+      await expect(executor.execute('action.spec.get', { id: actionId }, { surface: 'api' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      await expect(executor.execute(actionId, {}, { surface: 'api' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      await expect(executor.execute('action.spec.get', { id: 'deployments.teardown' }, { surface: 'api' }))
+        .resolves.toMatchObject({ ok: true });
+    });
 
   it('selects the nearest non-escalating delegate permission when permissionMode is omitted', async () => {
     const deps = createDeps();
@@ -818,7 +1011,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
           backendTargetKey: 'agent:claude',
         }),
       }),
-      { authority: 'present_user', surface: 'ui' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
   });
 
@@ -861,7 +1054,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
           }),
         }),
       }),
-      { authority: 'present_user', surface: 'ui' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
     const claudeCall = vi.mocked(deps.executionRunStart).mock.calls
       .find(([, request]) => readBackendTargetKeyV2(request.backendTarget) === 'agent:happier.agent.claude/claude');
@@ -872,7 +1065,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
         v: 2,
       },
     });
-    expect(claudeCall?.[2]).toEqual({ authority: 'present_user', surface: 'ui' });
+    expect(claudeCall?.[2]).toMatchObject({ authority: 'present_user', surface: 'ui' });
   });
 
   it('treats successful execution-run service envelopes as successful fanout results', async () => {
@@ -943,7 +1136,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
           backendTargetKey: 'backend:codex',
         }),
       }),
-      { authority: 'present_user', surface: 'ui' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
     expect(deps.executionRunStart).toHaveBeenNthCalledWith(
       2,
@@ -957,12 +1150,14 @@ describe('createActionExecutor (inventory/discovery)', () => {
           backendTargetKey: 'backend:review-bot:configured:review-bot',
         }),
       }),
-      { authority: 'present_user', surface: 'ui' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
   });
 
   it.each(['returned', 'thrown', 'unknown', 'malformed', 'contradictory'] as const)('preserves native launch creation evidence for %s fanout failures', async (failureKind) => {
     const deps = createDeps();
+    const records = createInMemoryReviewRecordPortV1();
+    deps.reviewRecords = () => records;
     deps.reviewEnginesList = vi.fn(async () => ({
       items: [{ value: 'coderabbit', label: 'CodeRabbit' }],
     }));
@@ -973,7 +1168,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     };
     deps.executionRunStart = vi.fn(async () => {
       if (failureKind === 'thrown') {
-        throw Object.assign(new Error(message), { code: 'execution_run_not_allowed', details });
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'execution_run_not_allowed', error: message, details });
       }
       return {
         ok: false,
@@ -987,20 +1182,24 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const res = await executor.execute('review.start', {
       sessionId: 'session_1',
-      engineIds: ['coderabbit'],
+      reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
+      comparisonId: 'c'.repeat(64),
+      source: { kind: 'branch', head: 'HEAD', base: 'main' },
+      cwd: '/repo',
       instructions: 'Review this task.',
       changeType: 'committed',
       base: { kind: 'none' },
-    });
+    }, { defaultSessionId: 'session_1', defaultSessionMachineId: 'machine-1' });
 
     expect(res).toEqual({
       ok: true,
       result: {
         intent: 'review',
         sessionId: 'session_1',
+        reviewRound: { reviewId: expect.any(String), roundOrdinal: 1 },
         results: [
           {
-            key: 'coderabbit',
+            key: 'step-1-reviewer-1',
             ok: false,
             errorCode: 'execution_run_not_allowed',
             error: 'Unable to resolve a default base branch for CodeRabbit review.',
@@ -1010,9 +1209,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
       },
     });
     if (!res.ok) throw new Error('Review Action did not dispatch');
-    expect(getActionSpec('review.start').completion?.launched(res.result)).toEqual({
+    expect(reviewStartExecutionRunCompletion.launched(res.result)).toEqual({
       runs: [],
-      failed: [{ key: 'coderabbit', errorCode: 'execution_run_not_allowed',
+      failed: [{ key: 'step-1-reviewer-1', errorCode: 'execution_run_not_allowed',
         runCreation: failureKind === 'returned' || failureKind === 'thrown' ? 'noRunCreated' : 'outcomeUnknown' }],
     });
   });
@@ -1072,7 +1271,17 @@ describe('createActionExecutor (inventory/discovery)', () => {
         message: 'Continue and summarize what changed.',
         delivery: 'steer_if_supported',
       },
-      { authority: 'present_user', surface: 'ui' },
+      {
+        authority: 'present_user',
+        surface: 'ui',
+        runtimeAccountContext: {
+          authority: 'present_user',
+          surface: 'ui',
+          hostReviewedChild: undefined,
+          sessionApprovalConsents: null,
+          executeHostReviewedChildAction: expect.any(Function),
+        },
+      },
     );
   });
 
@@ -1107,9 +1316,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
   it('preserves protocol-owned spawn error codes thrown by action dependencies', async () => {
     const deps = createDeps();
     deps.sessionSpawnNew = vi.fn(async () => {
-      const error = new Error('Provider preflight failed before spawning.');
-      (error as Error & { code: string }).code = SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED;
-      throw error;
+      throw createActionExecuteFailureError({ ok: false,
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        error: 'Provider preflight failed before spawning.' });
     });
     const executor = createActionExecutor(deps);
 
@@ -1119,10 +1328,25 @@ describe('createActionExecutor (inventory/discovery)', () => {
       ok: false,
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       error: 'Provider preflight failed before spawning.',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, httpStatus: null },
     });
   });
 
-  it('prefers protocol-owned errorCode over generic thrown code fields', async () => {
+  it.each(['cli', 'mcp'] as const)('keeps terminal %s Session creation distinct from negotiated UI observation', async surface => {
+    const deps = createDeps();
+    deps.sessionSpawnNew = vi.fn(async () => ({ type: 'error', code: 'spawn_failed', retryable: false }));
+    const executor = createActionExecutor(deps);
+    const observed = { ...canonicalSessionSpawnInput, observeSessionCommit: true };
+    expect(await executor.execute('session.spawn_new', observed, { surface, authority: 'present_user' }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(deps.sessionSpawnNew).not.toHaveBeenCalled();
+    expect(await executor.execute('session.spawn_new', observed, { surface: 'ui', authority: 'present_user' }))
+      .toMatchObject({ ok: false, errorCode: 'spawn_failed',
+        details: { type: 'error', code: 'spawn_failed', retryable: false } });
+    expect(deps.sessionSpawnNew).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the first declared producer code when an exception also carries an errorCode', async () => {
     const deps = createDeps();
     deps.sessionSpawnNew = vi.fn(async () => {
       const error = new Error('Provider preflight failed before spawning.');
@@ -1136,8 +1360,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     expect(res).toEqual({
       ok: false,
-      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorCode: 'ERR_BAD_RESPONSE',
       error: 'Provider preflight failed before spawning.',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ERR_BAD_RESPONSE', httpStatus: null },
     });
   });
 
@@ -1249,7 +1474,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const res = await executor.execute('machines.list', { limit: 20 });
     expect(res.ok).toBe(true);
-    expect(deps.machinesList).toHaveBeenCalledWith({ limit: 20 });
+    expect(deps.machinesList).toHaveBeenCalledWith({ limit: 20 }, expect.any(Object));
   });
 
   it('refreshes the UI machine inventory without admitting a public privacy-projection operand', async () => {
@@ -1257,10 +1482,10 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor(deps);
     const ui = await executor.execute('machines.list', { refresh: true }, { surface: 'ui' });
     expect(ui).toMatchObject({ ok: true });
-    expect(deps.machinesList).toHaveBeenLastCalledWith({ refresh: true, purpose: 'input' });
+    expect(deps.machinesList).toHaveBeenLastCalledWith({ refresh: true, purpose: 'input' }, expect.objectContaining({ surface: 'ui' }));
     const agent = await executor.execute('machines.list', { refresh: true }, { surface: 'agent' });
     expect(agent).toMatchObject({ ok: true });
-    expect(deps.machinesList).toHaveBeenLastCalledWith({ refresh: true });
+    expect(deps.machinesList).toHaveBeenLastCalledWith({ refresh: true }, expect.objectContaining({ surface: 'agent' }));
     expect(getActionSpec('machines.list').inputSchema.safeParse({ refresh: true, purpose: 'input' }).success).toBe(false);
   });
 
@@ -1335,8 +1560,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
   it('routes detached review discovery to the Machine while retaining Session discovery placement', () => {
     const spec = getActionSpec('review.engines.list');
-    expect(resolveActionExecutionPlacementForInput(spec, { sessionId: null, machineId: 'machine-review' })).toBe('machine');
-    expect(resolveActionExecutionPlacementForInput(spec, { sessionId: 'session-review' })).toBe('session');
+    expect(resolveActionExecutionPlacementForInput(spec, { sessionId: null, machineId: 'machine-review' }, undefined, 'ui')).toBe('machine');
+    expect(resolveActionExecutionPlacementForInput(spec, { sessionId: 'session-review' }, undefined, 'ui')).toBe('session');
   });
 
   it('resolves detached review engine picker options on the captured Machine', async () => {
@@ -1344,10 +1569,26 @@ describe('createActionExecutor (inventory/discovery)', () => {
     deps.reviewEnginesList = vi.fn(async () => ({ items: [{ value: 'codex', label: 'Codex' }] }));
     const executor = createActionExecutor(deps);
     expect(await executor.execute('action.options.resolve', {
-      actionId: 'review.start', fieldPath: 'engineIds',
+      actionId: 'review.start', fieldPath: 'reviewers',
       draftInput: { sessionId: null, machineId: 'machine-review' },
     }, { defaultSessionId: 'session-active' })).toMatchObject({ ok: true, result: { options: [{ value: 'codex' }] } });
-    expect(deps.reviewEnginesList).toHaveBeenCalledWith({ sessionId: null, machineId: 'machine-review' });
+    expect(deps.reviewEnginesList).toHaveBeenCalledWith({ sessionId: null, machineId: 'machine-review', scope: 'worktree' });
+  });
+
+  it.each(['discovery', 'picker'])('retains repository-only reviewers through repository-scoped %s', async surface => {
+    const deps = createDeps();
+    const engine = { engineId: 'deepsec', value: 'deepsec', label: 'DeepSec', reviewScopes: ['repository'] };
+    // The daemon inventory transport owns the returned eligibility facts.
+    deps.reviewEnginesList = async args => ({ items: args.scope === 'repository' ? [engine] : [] });
+    const executor = createActionExecutor(deps);
+    if (surface === 'discovery') {
+      const result = await executor.execute('review.engines.list', { sessionId: 's1', scope: 'repository' });
+      expect(result).toMatchObject({ ok: true, result: { items: [engine] } });
+    } else {
+      const result = await executor.execute('action.options.resolve', { actionId: 'review.start', fieldPath: 'reviewers',
+        draftInput: { sessionId: 's1', scope: 'repository' } });
+      expect(result).toMatchObject({ ok: true, result: { options: [{ value: 'deepsec' }] } });
+    }
   });
 
   it('keeps execution-run list scope out of the transport request', async () => {
@@ -1367,7 +1608,17 @@ describe('createActionExecutor (inventory/discovery)', () => {
         status: 'running',
         limit: 5,
       }),
-      { authority: 'present_user', surface: 'ui' },
+      {
+        authority: 'present_user',
+        surface: 'ui',
+        runtimeAccountContext: {
+          authority: 'present_user',
+          surface: 'ui',
+          hostReviewedChild: undefined,
+          sessionApprovalConsents: null,
+          executeHostReviewedChildAction: expect.any(Function),
+        },
+      },
     );
     expect((deps.executionRunList as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]).not.toHaveProperty('sessionId');
   });
@@ -1399,7 +1650,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
         launchOrigin: presentUserActionLaunchOrigin,
         instructions: 'Start the voice agent run.',
       }),
-      { authority: 'present_user', surface: 'ui' },
+      expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
   });
 
@@ -1412,13 +1663,49 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.agentsBackendsList).toHaveBeenCalledWith({ includeDisabled: false, limit: 2, machineId: 'm1' });
   });
 
+  it('marks Agent backends by the Machine readiness the shared picker uses, composed with connected defaults', async () => {
+    const fact = (agentId: string, overrides: Record<string, unknown>) => ({
+      agentId, title: agentId, installed: true, version: '1', latestVersion: null,
+      update: { supported: false, command: null },
+      signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+      platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+      dependencies: [], ...overrides,
+    });
+    const machinesAgentsList = vi.fn(async () => ({ items: [
+      fact('claude', { signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }),
+      fact('codex', { installed: false }),
+      fact('gemini', { signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }),
+    ] }));
+    const agentsConnectedDefaultRoutesRead = vi.fn(async () => ({ claude: 'connected' as const, codex: 'native' as const, gemini: 'native' as const }));
+    const deps = { ...createDeps(), machinesAgentsList, agentsConnectedDefaultRoutesRead };
+    (deps.agentsBackendsList as any).mockResolvedValue({ items: [
+      { targetKey: 'backend:claude', label: 'Claude', enabled: true },
+      { targetKey: 'backend:codex', label: 'Codex', enabled: true },
+      { targetKey: 'backend:gemini', label: 'Gemini', enabled: true },
+      { targetKey: 'backend:opencode', label: 'OpenCode', enabled: true },
+    ] });
+    const executor = createActionExecutor(deps);
+
+    const listed = await executor.execute('agents.backends.list', { machineId: 'm1' });
+    expect((listed as any).result.items.map((item: any) => [item.targetKey, item.readiness])).toEqual([
+      ['backend:claude', 'ready'], ['backend:codex', 'notInstalled'], ['backend:gemini', 'needsSignIn'], ['backend:opencode', undefined],
+    ]);
+
+    const options = await executor.execute('action.options.resolve', {
+      actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys', sessionId: 's1', machineId: 'm1',
+    });
+    const byLabel = Object.fromEntries((options as any).result.options.map((option: any) => [option.label, option.disabled === true]));
+    expect(byLabel).toEqual({ Claude: false, Codex: true, Gemini: true, OpenCode: false });
+    expect(agentsConnectedDefaultRoutesRead.mock.calls[0]?.[0]).toMatchObject({ agentIds: ['claude', 'codex', 'gemini'] });
+  });
+
   it('routes agents.models.list to deps.agentsModelsList', async () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
     const res = await executor.execute('agents.models.list', { agentId: 'claude', machineId: 'm1', limit: 3 });
     expect(res.ok).toBe(true);
-    expect(deps.agentsModelsList).toHaveBeenCalledWith({ agentId: 'claude', machineId: 'm1', limit: 3 }, { surface: 'ui', authority: 'present_user' });
+    expect(deps.agentsModelsList).toHaveBeenCalledWith({ agentId: 'claude', machineId: 'm1', limit: 3 }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('routes agents.config_options.list to deps.agentsConfigOptionsList', async () => {
@@ -1446,7 +1733,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       serverId: 'local',
       modelId: 'claude-opus-4-8',
       limit: 5,
-    }, { authority: 'present_user', surface: 'ui', serverId: 'local' });
+    }, expect.objectContaining({ authority: 'present_user', surface: 'ui', serverId: 'local' }));
     expect((res as any).result.items).toEqual([
       { id: 'reasoning_effort', label: 'Thinking', type: 'select' },
     ]);
@@ -1515,6 +1802,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
     }],
   ] as const;
 
+  it.each(['agents.models.list', 'agents.config_options.list'] as const)(
+    'admits exact draft config scope through %s before native discovery', async (actionId) => {
+      const deps = createDeps();
+      const executor = createActionExecutor(deps);
+      const probe = { configOptionOverrides: { ' native/provider= ': ' connected account ', empty: '', space: ' ', enabled: true, count: 2, unset: null } };
+      const input = { agentId: 'claude', machineId: 'm1', probe };
+      expect(getActionSpec(actionId).inputSchema.parse(input)).toEqual(input);
+      expect(await executor.execute(actionId, input, { surface: 'ui' })).toMatchObject({ ok: true });
+      const discover = actionId === 'agents.models.list' ? deps.agentsModelsList : deps.agentsConfigOptionsList;
+      // This dependency is the selected Machine's native discovery boundary.
+      expect(discover).toHaveBeenCalledWith(expect.objectContaining({ probe }), expect.any(Object));
+      expect(getActionSpec(actionId).inputSchema.safeParse({ ...input, probe: { configOptionOverrides: { ' ': 'invalid-id' } } }).success).toBe(false);
+      expect(getActionSpec(actionId).inputSchema.safeParse({ ...input, probe: { ...probe, untrustedAuthority: true } }).success).toBe(false);
+    },
+  );
+
   it.each([
     ['session.spawn_new', 'configuration', {}, ['draftInput', 'agentTarget']],
     ['execution.run.start', 'configOptions', {}, ['draftInput', 'backendTargetKey']],
@@ -1557,9 +1860,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
       expect(result.ok).toBe(true);
       const expectedInput = expect.objectContaining({ serverId: 'host-stamped' });
       if (dependencyName === 'spawnConnectedServicesList' || dependencyName === 'agentsModelsList' || dependencyName === 'agentsConfigOptionsList') {
-        expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput, {
+        expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput, expect.objectContaining({
           authority: 'present_user', surface: 'ui', serverId: 'host-stamped',
-        });
+        }));
       } else {
         expect(deps[dependencyName]).toHaveBeenCalledWith(expectedInput);
       }
@@ -1635,7 +1938,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       agentId: 'codex',
       backendTargetKey: 'backend:codex',
       includeUnavailable: true,
-    }, { authority: 'present_user', surface: 'ui' });
+    }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
 
     await expect(executor.execute('sessions.spawn.mcp_servers.preview' as any, {
       agentId: 'codex',
@@ -1646,7 +1949,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       agentId: 'codex',
       machineId: 'm1',
       directory: '/repo',
-    }, { authority: 'present_user', surface: 'ui' });
+    }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
   });
 
   it('rejects undeclared fields for the closed agents.models.list input before reading inventory', async () => {
@@ -1679,7 +1982,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       backendTargetKey: 'acpBackend:review-bot',
       machineId: 'm1',
       limit: 2,
-    }, { surface: 'ui', authority: 'present_user' });
+    }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('does not forward legacy configured ACP agentId carriers when backendTargetKey is configured', async () => {
@@ -1698,7 +2001,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       backendTargetKey: 'backend:review-bot:configured:review-bot',
       machineId: 'm1',
       limit: 2,
-    }, { surface: 'ui', authority: 'present_user' });
+    }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('routes canonical plugin backendTargetKey plus runtime carrier through agents.models.list', async () => {
@@ -1718,7 +2021,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       backendTargetKey: 'backend:plugin-review-bot',
       machineId: 'm1',
       limit: 2,
-    }, { surface: 'ui', authority: 'present_user' });
+    }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('rejects ambiguous customAcp agentId for agents.models.list without backendTargetKey', async () => {
@@ -1761,7 +2064,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.resolveSessionReference).toHaveBeenCalledWith(expect.objectContaining({
       sessionTitle: 'Target Session',
     }));
-    expect(deps.sessionOpen).toHaveBeenCalledWith({ sessionId: 's2', serverId: 'server-b' }, { surface: 'ui', authority: 'present_user' });
+    expect(deps.sessionOpen).toHaveBeenCalledWith({ sessionId: 's2', serverId: 'server-b' }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('delegates deep title resolution once without imposing the former pagination cap', async () => {
@@ -1780,7 +2083,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionOpen).toHaveBeenCalledWith({
       sessionId: 'after-2000',
       serverId: 'server-deep',
-    }, { surface: 'ui', authority: 'present_user' });
+    }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
   it('passes the resolved server scope when opening a session', async () => {
@@ -1802,7 +2105,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       serverId: 'server-a',
       signal,
       actionRequestId: 'plugin-call-1',
-    }, { surface: 'ui', authority: 'present_user', serverId: 'server-a', signal, actionRequestId: 'plugin-call-1' });
+    }, expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-a', signal, actionRequestId: 'plugin-call-1' }));
   });
 
   it('does not open a session when the requested title is ambiguous', async () => {
@@ -1998,7 +2301,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionUserActionAnswer).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'req_1',
-      context: { surface: 'ui', authority: 'present_user' },
+      context: expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
       answers: [{
         question: 'Where should this run?',
         values: ['Washington, D.C.', 'Virginia', 'A custom, exact answer'],
@@ -2020,7 +2323,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionUserActionAnswer).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'req_legacy',
-      context: { surface: 'ui', authority: 'present_user' },
+      context: expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
       answers: [{ question: 'What next?', values: ['Proceed'] }],
     });
   });
@@ -2040,7 +2343,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionUserActionAnswer).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'req_1',
-      context: { surface: 'ui', authority: 'present_user' },
+      context: expect.objectContaining({ surface: 'ui', authority: 'present_user' }),
       decision: 'request_changes',
       reason: 'Revise the plan before exiting plan mode.',
       answers: [],
@@ -2068,7 +2371,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     }
   });
 
-  it.each(['agent', 'mcp', 'cli', 'api'] as const)('keeps %s Browser discovery summaries usable while explicit detail retains its schema', async surface => {
+  it.each(['agent', 'mcp', 'cli', 'voice', 'api'] as const)('keeps %s Browser discovery summaries usable while explicit detail retains its schema', async surface => {
     const executor = createActionExecutor(createDeps());
     const search = await executor.execute('action.spec.search', { query: 'browser', limit: 50 }, { surface });
     expect(search.ok ? null : search).toBeNull();
@@ -2084,11 +2387,81 @@ describe('createActionExecutor (inventory/discovery)', () => {
     if (!detail.ok) throw new Error('Explicit Action detail failed');
     const definition = ActionDiscoveryDefinitionV1Schema.parse(detail.result.actionSpec);
     expect(definition.inputSchema).toMatchObject({ type: 'object' });
-    if (surface === 'api') expect(definition.outputSchema).toBeDefined();
-    else expect(Object.hasOwn(definition, 'outputSchema')).toBe(false);
+    expect(definition.outputSchema).toBeDefined();
     const fullDetail = await executor.execute('action.spec.get', { id: 'action.spec.get', includeOutputSchema: true }, { surface });
     if (!fullDetail.ok) throw new Error('Full Action detail failed');
     expect(ActionDiscoveryDefinitionV1Schema.parse(fullDetail.result.actionSpec).outputSchema).toBeDefined();
+  });
+
+  it('returns only discovery descriptors for the real Voice spawn search, with schemas available on demand', async () => {
+    const executor = createActionExecutor(createDeps());
+    const search = await executor.execute('action.spec.search', { query: 'muse contributor model selection' }, { surface: 'voice' });
+    if (!search.ok) throw new Error('Voice discovery failed');
+    const descriptors = search.result.actionSpecs;
+    expect(descriptors.length).toBeGreaterThan(0);
+    expect(descriptors).toHaveLength(20);
+    expect(descriptors.some(spec => spec.id === 'session.spawn_new')).toBe(true);
+    for (const descriptor of descriptors) {
+      expect(descriptor).not.toHaveProperty('inputSchema');
+      expect(descriptor).not.toHaveProperty('outputSchema');
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify({ type: 'client_tool_result',
+      tool_call_id: 'chatcmpl-tool-8db299df89f6584d',
+      result: JSON.stringify({ ok: true, ...search.result }), is_error: false })).byteLength;
+    expect(bytes).toBeLessThan(64000);
+    console.info(JSON.stringify({ voiceSpawnSearch: { descriptors: descriptors.length, bytes } }));
+    const detail = await executor.execute('action.spec.get', { id: 'session.spawn_new' }, { surface: 'voice' });
+    if (!detail.ok) throw new Error('Voice schema discovery failed');
+    expect(detail.result.actionSpec.inputSchema).toBeDefined();
+    expect(detail.result.actionSpec.inputHints?.fields.length).toBeGreaterThan(0);
+    expect(detail.result.schemaSections?.length).toBeGreaterThan(0);
+  });
+
+  it('reports an unavailable contributed catalog without disabling built-in Actions or confusing a settled empty catalog', async () => {
+    let unavailable = true;
+    const listContributedActionDefinitions = vi.fn(() => {
+      if (unavailable) throw new Error('private catalog failure');
+      return [];
+    });
+    const executor = createActionExecutor({ ...createDeps(), listContributedActionDefinitions });
+
+    await expect(executor.execute('action.spec.get', { id: 'paths.list_recent', includeOutputSchema: false }, { surface: 'api' }))
+      .resolves.toMatchObject({ ok: true, result: { actionSpec: { id: 'paths.list_recent' } } });
+    await expect(executor.execute('paths.list_recent', {}, { surface: 'api' })).resolves.toMatchObject({ ok: true });
+    expect(listContributedActionDefinitions).not.toHaveBeenCalled();
+
+    for (const [actionId, input] of [
+      ['action.spec.search', { query: 'acme.triage/actions/refresh-issue' }],
+      ['action.spec.get', { id: 'acme.triage/actions/refresh-issue' }],
+      ['action.options.resolve', { actionId: 'acme.triage/actions/refresh-issue', fieldPath: 'depth' }],
+    ] as const) {
+      await expect(executor.execute(actionId, input, { surface: 'api' })).resolves.toEqual({
+        ok: false, errorCode: 'catalog_unavailable', error: 'catalog_unavailable',
+        failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'catalog_unavailable', httpStatus: null },
+      });
+    }
+    expect(listContributedActionDefinitions).toHaveBeenCalledTimes(3);
+    unavailable = false;
+    // A settled empty catalog means this exact Action is absent. Reading that
+    // fact does not need a scan or schema projection of every built-in Action.
+    await expect(executor.execute('action.spec.get', { id: 'acme.triage/actions/refresh-issue' }, { surface: 'api' }))
+      .resolves.toEqual({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
+        details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
+    expect(listContributedActionDefinitions).toHaveBeenCalledTimes(4);
+  });
+
+  it('applies built-in settings consistently to search, detail and execution', async () => {
+    const executor = createActionExecutor(createDeps());
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'machines.list': { enabled: false } } });
+    const context = { surface: 'api' as const, actionsSettings };
+    const search = await executor.execute('action.spec.search', { query: 'machines.list' }, context);
+    expect(search).toMatchObject({ ok: true });
+    if (!search.ok) throw new Error('Action search failed');
+    expect(search.result.actionSpecs.some(definition => definition.id === 'machines.list')).toBe(false);
+    await expect(executor.execute('action.spec.get', { id: 'machines.list' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    await expect(executor.execute('machines.list', {}, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
   });
 
   it('discovers current contributed Action definitions through the shared catalog operations', async () => {
@@ -2197,7 +2570,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
       { surface: 'api', actionsSettings: approvalRequiredSettings },
     )).resolves.toEqual({
       ok: true,
-      result: { actionSpec: contributedAction },
+      result: { actionSpec: { ...contributedAction, automation: {
+        before: true, after: true, workflowStep: false, subjectKinds: ['approvalProfile'],
+      } } },
     });
     expect(readContributedActionSchemas).toHaveBeenCalledWith(contributedAction.id, undefined);
     const inputOnly = await executor.execute('action.spec.get', {
@@ -2361,7 +2736,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       items: [{ path: '/repo', label: 'Repo' }],
     });
     deps.machinesList.mockResolvedValueOnce({
-      items: [{ id: 'm1', label: 'Laptop' }],
+      items: [{ id: 'm1', label: 'Laptop', presence: 'online' }],
     });
     deps.serversList.mockResolvedValueOnce({
       items: [{ id: 'local', label: 'Local' }],
@@ -2408,7 +2783,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
         { value: '{"kind":"managed"}', label: 'No folder' },
         { value: '{"kind":"path","path":"/repo"}', label: 'Repo' },
       ]],
-      ['sessions.spawn.machines.available', 'executionTarget.machineId', [{ value: 'm1', label: 'Laptop' }]],
+      ['sessions.spawn.machines.available', 'executionTarget.machineId', [{ value: 'm1', label: 'Laptop', description: 'Online' }]],
       ['sessions.spawn.servers.available', 'executionTarget.serverId', [{ value: 'local', label: 'Local' }]],
       ['sessions.spawn.profiles.available', 'profileId', [{ value: 'profile-default', label: 'Default profile' }]],
       ['sessions.spawn.connected_services.available', 'connectedServices', [{ value: 'openai:work', label: 'OpenAI work' }]],
@@ -2581,7 +2956,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(spawnCapabilitiesPreview).toHaveBeenCalledWith({
       agentId: 'claude', machineId: 'm1',
       ...(expectedPath === undefined ? {} : { directory: expectedPath }),
-    }, { authority: 'present_user', surface: 'ui', serverId: 'local' });
+    }, expect.objectContaining({ authority: 'present_user', surface: 'ui', serverId: 'local' }));
   });
 
   it('retains the declared flat directory context for direct MCP preview options', async () => {
@@ -2591,7 +2966,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       optionsSourceId: 'sessions.spawn.mcp_servers.preview',
       draftInput: { agentId: 'claude', directory: '/repo' },
     })).resolves.toMatchObject({ ok: true });
-    expect(spawnMcpServersPreview).toHaveBeenCalledWith({ agentId: 'claude', directory: '/repo' }, { authority: 'present_user', surface: 'ui' });
+    expect(spawnMcpServersPreview).toHaveBeenCalledWith({ agentId: 'claude', directory: '/repo' }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
   });
 
   it('resolves dependent ergonomic-run options from the canonical draftInput target', async () => {
@@ -2617,16 +2992,16 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.agentsModelsList).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'pi',
       backendTargetKey: 'agent:pi',
-    }), { authority: 'present_user', surface: 'ui' });
+    }), expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
     expect(deps.agentsConfigOptionsList).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'pi',
       backendTargetKey: 'agent:pi',
       modelId: 'zai/glm-5.3-flash',
-    }), { authority: 'present_user', surface: 'ui' });
+    }), expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
     expect(deps.spawnConnectedServicesList).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'pi',
       backendTargetKey: 'agent:pi',
-    }), { authority: 'present_user', surface: 'ui' });
+    }), expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
   });
 
   it('returns a typed missing dependency for ergonomic-run options without a selected target', async () => {
@@ -2695,18 +3070,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
       actionId: null,
       fieldPath: null,
       optionsSourceId: 'execution.backends.enabled',
-      options: [{ value: 'agent:claude', label: 'Claude' }],
+      options: [{ value: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), label: 'Claude' }],
     });
   });
 
   it('preserves unlimited dynamic choices through the public result parser and honors an explicit limit', async () => {
-    const items = Array.from({ length: 257 }, (_, index) => ({ id: `agent${index}`, title: `Agent ${index}` }));
+    const items = Array.from({ length: 257 }, (_, index) => ({ id: `agent${index}`, title: `Agent ${index}`,
+      targetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'example.agents', localId: `agent${index}` } }),
+    }));
     const executor = createActionExecutor({ ...createDeps(), agentsBackendsList: async () => ({ items }) });
     const request = { optionsSourceId: 'execution.backends.enabled' };
     const unlimited = await executor.execute('action.options.resolve', request);
     if (!unlimited.ok) throw new Error(unlimited.error);
     expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(unlimited.result).options)
-      .toEqual(items.map(item => ({ value: `agent:${item.id}`, label: item.title })));
+      .toEqual(items.map(item => ({ value: item.targetKey, label: item.title })));
     const limited = await executor.execute('action.options.resolve', { ...request, query: 'Agent', limit: 200 });
     if (!limited.ok) throw new Error(limited.error);
     expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(limited.result).options).toHaveLength(200);
@@ -2884,7 +3261,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(validate({ ...canonicalSessionSpawnInput, executionTarget: { serverId: 's'.repeat(191), machineId: 'machine-1' } })).toBe(true);
     for (const [count, accepted] of [[500, true], [501, false]] as const) {
       expect(validate({ ...canonicalSessionSpawnInput, organizationPlacement: {
-        folderId: null,
+        sectionId: null,
         tagIds: Array.from({ length: count }, (_, index) => `tag-${index}`),
       } })).toBe(accepted);
     }
@@ -3013,6 +3390,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       ok: false,
       errorCode: 'session_not_found',
       error: 'Session was not found.',
+      failureCause: { phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'session_not_found', httpStatus: null },
     });
   });
 });

@@ -2,6 +2,7 @@
 import {
   VoiceRealtimeJsonValueSchema,
   type VoiceClientAuthArtifact,
+  type VoiceRealtimeJsonValue,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import {
@@ -19,7 +20,7 @@ import {
 
 const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const AudienceSchema = z.strictObject({
+const SessionSettingsSchema = z.strictObject({
   model: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   voice: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   // The host composes tool guidance and prompt-stack blocks with the user's
@@ -53,18 +54,12 @@ function parseExpiryMs(value: unknown, now: number): number | null {
   return milliseconds > now + OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS ? milliseconds : null;
 }
 
-function buildClientAuthRequest(audienceValue: string): Readonly<{
-  body: string;
-}> {
-  let rawAudience: unknown;
-  try { rawAudience = JSON.parse(audienceValue); } catch { throw providerError('invalid_parameters'); }
-  const audience = AudienceSchema.safeParse(rawAudience);
-  if (!audience.success) throw providerError('invalid_parameters');
+export function createOpenAiRealtimeSessionSettings(input: z.infer<typeof SessionSettingsSchema>) {
   const settings = OpenAiRealtimeSettingsV1Schema.parse({
-    model: { kind: 'pinned', id: audience.data.model },
-    voice: audience.data.voice,
-    turnDetection: audience.data.turnDetection ?? 'server_vad',
-    inputTranscriptionModel: audience.data.inputTranscriptionModel ?? null,
+    model: { kind: 'pinned', id: input.model },
+    voice: input.voice,
+    turnDetection: input.turnDetection ?? 'server_vad',
+    inputTranscriptionModel: input.inputTranscriptionModel ?? null,
   });
   const audioInput: Record<string, unknown> = {
     turn_detection: settings.turnDetection === 'manual'
@@ -90,14 +85,21 @@ function buildClientAuthRequest(audienceValue: string): Readonly<{
     input: audioInput,
     output: { voice: settings.voice },
   };
-  const session: Record<string, unknown> = {
+  return {
     type: 'realtime',
     model: settings.model.id,
     audio,
-    ...(audience.data.instructions ? { instructions: audience.data.instructions } : {}),
+    ...(input.instructions ? { instructions: input.instructions } : {}),
   };
+}
+
+function buildClientAuthRequest(audienceValue: string): VoiceRealtimeJsonValue {
+  let rawAudience: unknown;
+  try { rawAudience = JSON.parse(audienceValue); } catch { throw providerError('invalid_parameters'); }
+  const audience = SessionSettingsSchema.safeParse(rawAudience);
+  if (!audience.success) throw providerError('invalid_parameters');
   return Object.freeze({
-    body: JSON.stringify({ session }),
+    session: VoiceRealtimeJsonValueSchema.parse(createOpenAiRealtimeSessionSettings(audience.data)),
   });
 }
 
@@ -138,7 +140,7 @@ export function createOpenAiRealtimeCredentialOperations(input: Readonly<{
       const response = await params.accountOperations.request({
         operationId: 'client-auth',
         parameters: Object.freeze({
-          body: VoiceRealtimeJsonValueSchema.parse(JSON.parse(request.body)),
+          body: request,
         }),
         signal: params.signal,
       });

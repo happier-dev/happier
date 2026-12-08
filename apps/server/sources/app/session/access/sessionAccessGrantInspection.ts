@@ -1,21 +1,20 @@
+import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { projectSessionAccessGrantTransitionsV1, type SessionAccessGrantRowV1, type SessionAccessGrantsListResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from "@/app/account/profile/accountDisplayProfile";
 import { listSessionTeamCredentialBindingConsequencesInTx } from "@/app/teams/credentials/sessionBinding";
-import { readSnapshotWithCurrentAdmission } from "@/storage/readSnapshotWithCurrentAdmission";
+import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { projectSessionEffectiveAccessV1, resolveSessionAccessForOperation } from "./sessionAccess";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import { classifySubjectsExternalToTeamInTx, enforceTeamExternalSharingPolicyInTx } from "./sessionAccessExternalSharingPolicy";
-import { resolveSessionAccessGrantSubjectsInTx } from "./sessionAccessGrantEligibility";
+import { resolveShareSubjectsInTx } from "@/app/teams/shareEligibility";
 import { teamsPolicyStillRequireGrants } from "./sessionAccessGrantService";
+import { projectTeamGroupNameForRecipient } from "@/app/teams/groups/privateLabels";
 
 /** What the grant inspector answers: the roster projection, or a typed refusal. */
 type SessionAccessGrantInspectionResult =
     | { ok: true; value: SessionAccessGrantsListResponseV1 }
-    | { ok: false; error:
-        | "session_access_forbidden"
-        | "session_access_authentication_required"
-        | "session_access_authentication_unavailable"
-    };
+    | { ok: false; error: "session_access_forbidden" | "session_access_authentication_unavailable" }
+    | { ok: false; error: "session_access_authentication_required"; signInTeamId?: string };
 
 /** Inspect explicit grants only after admission, keeping roster topology private to access managers. */
 export async function inspectSessionAccessGrants(params: Readonly<{
@@ -24,14 +23,19 @@ export async function inspectSessionAccessGrants(params: Readonly<{
     recipientAccountId?: string;
     authentication: SessionAccessAuthentication;
 }>): Promise<SessionAccessGrantInspectionResult> {
-    return await readSnapshotWithCurrentAdmission<SessionAccessGrantInspectionResult>(async (tx): Promise<SessionAccessGrantInspectionResult> => {
+    return await captureReadSnapshot<SessionAccessGrantInspectionResult>(async (tx): Promise<SessionAccessGrantInspectionResult> => {
         const admission = await resolveSessionAccessForOperation(tx, {
             accountId: params.actorAccountId,
             sessionId: params.sessionId,
             authentication: params.authentication,
         });
         if (admission.status === "authentication_required") {
-            return { ok: false, error: "session_access_authentication_required" };
+            return {
+                ok: false,
+                error: "session_access_authentication_required",
+                // Only the current member's own list read carries its recovery.
+                ...(params.recipientAccountId === undefined ? { signInTeamId: admission.signInTeamId } : {}),
+            };
         }
         if (admission.status === "authentication_unavailable") {
             return { ok: false, error: "session_access_authentication_unavailable" };
@@ -57,23 +61,28 @@ export async function inspectSessionAccessGrants(params: Readonly<{
         const roster = await tx.session.findUniqueOrThrow({
             where: { id: params.sessionId },
             select: {
-                shares: { select: { accessLevel: true, canApprovePermissions: true, sharedWithUser: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } }, orderBy: { sharedWithUserId: "asc" } },
-                teamGrants: { select: { accessLevel: true, canApprovePermissions: true, requiredByTeamPolicy: true, team: { select: { id: true, name: true } } }, orderBy: { teamId: "asc" } },
-                groupGrants: { select: { accessLevel: true, canApprovePermissions: true, teamGroup: { select: { id: true, name: true, teamId: true, team: { select: { name: true } } } } }, orderBy: { teamGroupId: "asc" } },
+                grants: { select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true,
+                    accessLevel: true, canApprovePermissions: true, requiredByTeamPolicy: true,
+                    account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT }, team: { select: { id: true, name: true } },
+                    teamGroup: { select: { id: true, name: true, teamId: true, team: { select: { name: true } } } } },
+                    orderBy: [{ principalKind: 'asc' }, { accountId: 'asc' }, { teamId: 'asc' }, { teamGroupId: 'asc' }] },
             },
         });
+        const grantArms = projectResourceGrantRows(roster.grants);
         const facts: Omit<SessionAccessGrantRowV1, "allowedTransitions">[] = [
-            ...roster.shares.map((row) => ({
-                grant: { subject: { kind: "account" as const, accountId: row.sharedWithUser.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions },
-                principal: { kind: "account" as const, accountId: row.sharedWithUser.id, ...projectAccountDisplayProfileV1(row.sharedWithUser) },
+            ...grantArms.accountGrants.map((row) => ({
+                grant: { subject: { kind: "account" as const, accountId: row.account.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions },
+                principal: { kind: "account" as const, accountId: row.account.id, ...projectAccountDisplayProfileV1(row.account) },
             })),
-            ...roster.teamGrants.map((row) => ({
+            ...grantArms.teamGrants.map((row) => ({
                 grant: { subject: { kind: "team" as const, teamId: row.team.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions, requiredByTeamPolicy: row.requiredByTeamPolicy },
                 principal: { kind: "team" as const, teamId: row.team.id, name: row.team.name },
             })),
-            ...roster.groupGrants.map((row) => ({
+            ...grantArms.groupGrants.map((row) => ({
                 grant: { subject: { kind: "group" as const, teamId: row.teamGroup.teamId, groupId: row.teamGroup.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions },
-                principal: { kind: "group" as const, teamId: row.teamGroup.teamId, groupId: row.teamGroup.id, name: row.teamGroup.name, teamName: row.teamGroup.team.name },
+                principal: { kind: "group" as const, teamId: row.teamGroup.teamId, groupId: row.teamGroup.id,
+                    name: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: params.actorAccountId }),
+                    teamName: row.teamGroup.team.name },
             })),
         ];
         // Transcript shareability is a disclosure rule owned by the access decision,
@@ -86,8 +95,8 @@ export async function inspectSessionAccessGrants(params: Readonly<{
             actorAccountId: params.actorAccountId, primaryTeamId, authentication: params.authentication,
         });
         const subjects = facts.map((row) => row.grant.subject);
-        const eligibilityBySubject = await resolveSessionAccessGrantSubjectsInTx(tx, {
-            actorAccountId: params.actorAccountId, sessionOwnerAccountId: session.accountId,
+        const eligibilityBySubject = await resolveShareSubjectsInTx(tx, {
+            actorAccountId: params.actorAccountId, resourceOwnerAccountId: session.accountId,
             subjects, hasExistingGrant: true,
         });
         const requiredTeamIds = await teamsPolicyStillRequireGrants(tx, facts.flatMap((row) =>
@@ -109,8 +118,9 @@ export async function inspectSessionAccessGrants(params: Readonly<{
                 current: { accessLevel: row.grant.accessLevel, canApprovePermissions: row.grant.canApprovePermissions },
                 canDelegate: admission.access.capabilities.managePermissionDelegation,
                 requiredByTeamPolicy: required,
-                ...(eligibility.ok ? {} : { ineligible: eligibility.error }),
-                ...(removalEligibility.ok ? {} : { removalIneligible: removalEligibility.error }),
+                // Session wire codes keep their released `session_access_` prefix over the shared verdict.
+                ...(eligibility.ok ? {} : { ineligible: `session_access_${eligibility.error}` as const }),
+                ...(removalEligibility.ok ? {} : { removalIneligible: `session_access_${removalEligibility.error}` as const }),
                 ...(external && externalSharing !== null ? { externalSharing } : {}),
             }) });
         }
@@ -119,37 +129,24 @@ export async function inspectSessionAccessGrants(params: Readonly<{
         // same editor can move away.
         const credentialBindingConsequences = await listSessionTeamCredentialBindingConsequencesInTx(tx, {
             sessionId: params.sessionId,
+            actorAccountId: params.actorAccountId,
             teamIds: [...new Set([
-                ...roster.teamGrants.map((row) => row.team.id),
+                ...grantArms.teamGrants.map((row) => row.team.id),
                 ...(primaryTeamId === null ? [] : [primaryTeamId]),
             ])],
         });
-        return { ok: true, value: { ...base, visibility: "complete", grants, credentialBindingConsequences: [...credentialBindingConsequences] } };
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const current = await resolveSessionAccessForOperation(tx, {
-            accountId: params.actorAccountId, sessionId: params.sessionId, authentication: params.authentication,
-            capability: captured.value.visibility === "complete" ? "manageAccess" : "readTranscript",
-        });
-        if (current.status === "authentication_required") return { ok: false, error: "session_access_authentication_required" };
-        if (current.status === "authentication_unavailable") return { ok: false, error: "session_access_authentication_unavailable" };
-        if (current.status !== "allowed"
-            || (captured.value.effectiveAccess.capabilities.managePermissionDelegation
-                && !current.access.capabilities.managePermissionDelegation)) return { ok: false, error: "session_access_forbidden" };
-        const value = { ...captured.value, effectiveAccess: projectSessionEffectiveAccessV1(current.access) };
-        if (params.recipientAccountId === undefined) return { ok: true, value };
-        if (value.visibility !== "complete") return { ok: false, error: "session_access_forbidden" };
-        // This host-only preview has no verified credential evidence from the
-        // recipient. The current access owner must qualify their grants itself;
-        // the manager's authentication cannot stand in for the recipient's.
-        const recipient = await resolveSessionAccessForOperation(tx, {
+        // This is a separate subject's admission, captured alongside the
+        // manager's roster; the manager's credentials cannot stand in for it.
+        const recipient = params.recipientAccountId === undefined ? undefined : await resolveSessionAccessForOperation(tx, {
             accountId: params.recipientAccountId,
             sessionId: params.sessionId,
             authentication: backgroundDeliveryAuthentication(),
         });
-        return { ok: true, value: { ...value, recipientAccess: {
-            accountId: params.recipientAccountId,
-            effectiveAccess: recipient.status === "allowed" ? projectSessionEffectiveAccessV1(recipient.access) : null,
-        } } };
+        return { ok: true, value: { ...base, visibility: "complete", grants, credentialBindingConsequences: [...credentialBindingConsequences],
+            ...(params.recipientAccountId === undefined ? {} : { recipientAccess: {
+                accountId: params.recipientAccountId,
+                effectiveAccess: recipient?.status === "allowed" ? projectSessionEffectiveAccessV1(recipient.access) : null,
+            } }),
+        } };
     });
 }

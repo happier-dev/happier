@@ -1,3 +1,5 @@
+import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
+import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
@@ -6,19 +8,28 @@ import {
   defineProtocolString,
   defineProtocolUnion,
   defineProtocolUtf8String,
+  ProtocolDeploymentReceiptOperationV1Schema,
+  ProtocolDeploymentControllerAvailabilityV1Schema,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
   TriageConfiguredSourceCredentialInstanceV1Schema as TriageConfiguredSourceInstanceV1Schema,
   TriageSourceEntryLocalRefV1Schema,
   TriageSourceFailureV1Schema,
+  TriagePullRequestStatusV1Schema,
+  TriagePreparedMergeMessageResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
   GITHUB_DETAIL_BOUNDS_V1,
   GITHUB_MAX_CHANGED_FILE_ROWS_V1,
   GITHUB_MAX_TIMELINE_ROWS_V1,
+  GITHUB_TIMELINE_KINDS_V1,
 } from './projection.js';
+import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../contribution.js';
+import { GITHUB_CHECKS_STATES_V1, GITHUB_CHECKS_CONDITION_STATES_V1 } from '../types.js';
+import { GITHUB_MERGE_METHODS_V1, GithubPullRequestMergeMessageReadInputV1Schema, GithubPullRequestPreviewStatusInputV1Schema } from '../mutations/contracts.js';
+import { GITHUB_REVIEW_DECISIONS_V1 } from '../mapping/facts.js';
 import { GITHUB_MAX_DETAIL_PAGE_SIZE_V1 } from './routes.js';
 import {
   GITHUB_ISSUE_FEEDBACK_COMMENT_PAGE_SIZE_V1,
@@ -29,7 +40,7 @@ import {
 } from '../feedback.js';
 
 /**
- * The seven source-native detail Action contracts.
+ * The source-native detail Action contracts.
  *
  * The detail body runs in a UI artifact that holds no credential and speaks no
  * HTTP, while `observations/githubApiClient.ts` is this source's sole credential
@@ -81,9 +92,9 @@ const TimestampSchema = defineProtocolNumber({ integer: true });
 const CountSchema = defineProtocolNumber({ integer: true, minimum: 0 });
 
 const ReviewDecisionSchema = defineProtocolUnion([
-  defineProtocolLiteral('approved'),
-  defineProtocolLiteral('changes-requested'),
-  defineProtocolLiteral('review-required'),
+  defineProtocolLiteral(GITHUB_REVIEW_DECISIONS_V1[0]),
+  defineProtocolLiteral(GITHUB_REVIEW_DECISIONS_V1[1]),
+  ...GITHUB_REVIEW_DECISIONS_V1.slice(2).map(decision => defineProtocolLiteral(decision)),
 ]);
 
 const RoutingTokenSchema = defineProtocolUtf8String({
@@ -138,12 +149,59 @@ const GithubDetailUnavailableSchema = defineProtocolObject({
 
 /* ------------------------------------------------------------- capabilities */
 
-export const GithubCapabilitiesInputV1Schema = defineProtocolObject({
+const exactEntryInput = {
   v: defineProtocolLiteral(1),
   instance: TriageConfiguredSourceInstanceV1Schema,
   localRef: TriageSourceEntryLocalRefV1Schema,
   routingToken: RoutingTokenSchema,
+};
+export const GithubCapabilitiesInputV1Schema = defineProtocolObject(exactEntryInput, { policy: 'closed' });
+
+export const GithubPreviewInputV1Schema = defineProtocolObject({ ...exactEntryInput,
+  serverId: defineProtocolString({ minLength: 1 }),
+  environmentIds: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
 }, { policy: 'closed' });
+export const GithubPreviewResultV1Schema = defineProtocolUnion([
+  GithubDetailUnavailableSchema,
+  defineProtocolObject({ kind: defineProtocolLiteral('preview'),
+    headSha: defineProtocolString({ minLength: 1 }),
+    previews: defineProtocolArray(defineProtocolUnion([
+      defineProtocolObject({ kind: defineProtocolLiteral('preview'),
+        environmentId: defineProtocolString({ minLength: 1 }),
+        deploymentId: defineProtocolString({ minLength: 1 }),
+        operation: ProtocolDeploymentReceiptOperationV1Schema,
+        controller: ProtocolDeploymentControllerAvailabilityV1Schema.optional(),
+        servingSha: defineProtocolString({ minLength: 1 }),
+        state: defineProtocolUnion([
+          defineProtocolLiteral('needsApproval'),
+          defineProtocolLiteral('deploying'),
+          defineProtocolLiteral('ready'),
+          defineProtocolLiteral('failed'),
+          defineProtocolLiteral('removed'),
+          defineProtocolLiteral('outdated'),
+        ]),
+        targetUrl: defineProtocolUnion([defineProtocolString({ minLength: 1 }), defineProtocolLiteral(null)]),
+        machineId: defineProtocolString({ minLength: 1 }).optional(),
+        health: defineProtocolUnion([
+          defineProtocolLiteral('healthy'),
+          defineProtocolLiteral('unhealthy'),
+        ]).optional(),
+        services: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
+        publication: defineProtocolUnion([
+          defineProtocolObject({ kind: defineProtocolLiteral('current') }, { policy: 'closed' }),
+          defineProtocolObject({ kind: defineProtocolLiteral('unpublished'), input: GithubPullRequestPreviewStatusInputV1Schema }, { policy: 'closed' }),
+          defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), input: GithubPullRequestPreviewStatusInputV1Schema,
+            failure: TriageSourceFailureV1Schema }, { policy: 'closed' }),
+        ]).optional(),
+      }, { policy: 'closed' }),
+      defineProtocolObject({ kind: defineProtocolLiteral('unavailable'),
+        environmentId: defineProtocolString({ minLength: 1 }), failure: TriageSourceFailureV1Schema,
+        controller: ProtocolDeploymentControllerAvailabilityV1Schema.optional(),
+      }, { policy: 'closed' }),
+    ])),
+  }, { policy: 'closed' }),
+]);
+export type GithubPreviewResultV1 = ReturnType<typeof GithubPreviewResultV1Schema.parse>;
 
 const GithubCapabilityAvailabilitySchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('available') }, { policy: 'closed' }),
@@ -156,49 +214,81 @@ const GithubCapabilityAvailabilitySchema = defineProtocolUnion([
     code: defineProtocolLiteral('repository_archived'),
   }, { policy: 'closed' }),
 ]);
+export type GithubCapabilityAvailabilityV1 = ReturnType<typeof GithubCapabilityAvailabilitySchema.parse>;
 
-export const GithubCapabilitiesResultV1Schema = defineProtocolUnion([
-  defineProtocolObject({
+const GithubCapabilitiesValueV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('capabilities'),
-    operations: defineProtocolObject({
-      pullRequestMerge: GithubCapabilityAvailabilitySchema,
-      pullRequestSubmitReview: GithubCapabilityAvailabilitySchema,
-      pullRequestReviewCommentCreate: GithubCapabilityAvailabilitySchema,
-      pullRequestThreadReply: GithubCapabilityAvailabilitySchema,
-      pullRequestClose: GithubCapabilityAvailabilitySchema,
-      pullRequestReopen: GithubCapabilityAvailabilitySchema,
-      pullRequestMarkReady: GithubCapabilityAvailabilitySchema,
-      pullRequestUpdateBranch: GithubCapabilityAvailabilitySchema,
-      pullRequestAddReviewers: GithubCapabilityAvailabilitySchema,
-      pullRequestRemoveReviewers: GithubCapabilityAvailabilitySchema,
-      pullRequestThreadResolution: GithubCapabilityAvailabilitySchema,
-      issueClose: GithubCapabilityAvailabilitySchema,
-      issueReopen: GithubCapabilityAvailabilitySchema,
-      issueComment: GithubCapabilityAvailabilitySchema,
-      issueAssigneeAdd: GithubCapabilityAvailabilitySchema,
-      issueAssigneeRemove: GithubCapabilityAvailabilitySchema,
-      issueLabelAdd: GithubCapabilityAvailabilitySchema,
-      issueLabelRemove: GithubCapabilityAvailabilitySchema,
-    }, { policy: 'closed' }),
-    mergeMethods: defineProtocolObject({
-      merge: GithubCapabilityAvailabilitySchema,
-      squash: GithubCapabilityAvailabilitySchema,
-      rebase: GithubCapabilityAvailabilitySchema,
-    }, { policy: 'closed' }),
+    // A daemon may predate a write operation; absent preflight facts do not invalidate reads.
+    operations: defineProtocolObject(Object.fromEntries(
+      Object.keys(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1).map(key => [key, GithubCapabilityAvailabilitySchema.optional()]),
+    ) as { [K in keyof typeof GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1]: ReturnType<typeof GithubCapabilityAvailabilitySchema.optional> }, { policy: 'closed' }),
+    mergeMethods: defineProtocolObject(Object.fromEntries(
+      GITHUB_MERGE_METHODS_V1.map(method => [method, GithubCapabilityAvailabilitySchema]),
+    ) as { [K in (typeof GITHUB_MERGE_METHODS_V1)[number]]: typeof GithubCapabilityAvailabilitySchema }, { policy: 'closed' }),
     /** Explicit repository settings, distinct from permission to attempt a write. */
-    mergeSettings: defineProtocolObject({
-      merge: GithubBooleanSchema.nullable(),
-      squash: GithubBooleanSchema.nullable(),
-      rebase: GithubBooleanSchema.nullable(),
-    }, { policy: 'closed' }).optional(),
-  }, { policy: 'closed' }),
+    mergeSettings: defineProtocolObject(Object.fromEntries(
+      GITHUB_MERGE_METHODS_V1.map(method => [method, GithubBooleanSchema.nullable()]),
+    ) as { [K in (typeof GITHUB_MERGE_METHODS_V1)[number]]: ReturnType<typeof GithubBooleanSchema.nullable> }, { policy: 'closed' }).optional(),
+  }, { policy: 'closed' });
+export const GithubCapabilitiesResultV1Schema = defineProtocolUnion([
+  GithubCapabilitiesValueV1Schema,
   GithubDetailUnavailableSchema,
 ]);
 export type GithubCapabilitiesResultV1 = ReturnType<typeof GithubCapabilitiesResultV1Schema.parse>;
 
 /* -------------------------------------------------------------------- overview */
 
-export const GithubOverviewInputV1Schema = GithubCapabilitiesInputV1Schema;
+export const GithubOverviewInputV1Schema = defineProtocolObject({
+  ...exactEntryInput,
+  /** Explicit requirements disclosure; ordinary explained status never fans out to rules. */
+  includeBranchRules: GithubBooleanSchema.optional(),
+  /** Native repository directories are read only while an editor needs choices. */
+  includePropertyChoices: defineProtocolLiteral(true).optional(),
+}, { policy: 'closed' });
+
+export const GithubOverviewActionInputV1Schema = defineProtocolUnion([
+  GithubOverviewInputV1Schema,
+  GithubPullRequestMergeMessageReadInputV1Schema,
+]);
+
+export const GithubPropertyChoicesV1Schema = defineProtocolObject({
+  assignees: defineProtocolUnion([
+    defineProtocolObject({
+      kind: defineProtocolLiteral('available'),
+      choices: defineProtocolArray(defineProtocolObject({ login: LabelSchema }, { policy: 'closed' })),
+    }, { policy: 'closed' }),
+    GithubDetailUnavailableSchema,
+  ]),
+  labels: defineProtocolUnion([
+    defineProtocolObject({
+      kind: defineProtocolLiteral('available'),
+      choices: defineProtocolArray(LabelSchema),
+    }, { policy: 'closed' }),
+    GithubDetailUnavailableSchema,
+  ]),
+}, { policy: 'closed' });
+export type GithubPropertyChoicesV1 = ReturnType<typeof GithubPropertyChoicesV1Schema.parse>;
+
+/** GitHub's native subscription state; an unavailable fact is omitted. */
+export const GithubViewerSubscriptionV1Schema = defineProtocolUnion([
+  defineProtocolLiteral('SUBSCRIBED'),
+  defineProtocolLiteral('UNSUBSCRIBED'),
+  defineProtocolLiteral('IGNORED'),
+]);
+export type GithubViewerSubscriptionV1 = ReturnType<typeof GithubViewerSubscriptionV1Schema.parse>;
+
+/** Narrow, on-demand facts for issue notification and repository-pin controls. */
+export const GithubIssueFactsInputV1Schema = defineProtocolObject(exactEntryInput, { policy: 'closed' });
+export type GithubIssueFactsInputV1 = ReturnType<typeof GithubIssueFactsInputV1Schema.parse>;
+export const GithubIssueFactsResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    kind: defineProtocolLiteral('issueFacts'),
+    isPinned: GithubBooleanSchema,
+    viewerSubscription: GithubViewerSubscriptionV1Schema,
+  }, { policy: 'closed' }),
+  GithubDetailUnavailableSchema,
+]);
+export type GithubIssueFactsResultV1 = ReturnType<typeof GithubIssueFactsResultV1Schema.parse>;
 
 const GithubOverviewCommonV1 = {
   kind: defineProtocolLiteral('overview'),
@@ -213,8 +303,13 @@ const GithubOverviewCommonV1 = {
   webUrl: defineProtocolString({ minLength: 1 }).optional(),
   labels: defineProtocolArray(LabelSchema).optional(),
   assignees: defineProtocolArray(LabelSchema).optional(),
+  propertyChoices: GithubPropertyChoicesV1Schema.optional(),
   /** `null` is the provider-stated absence of a milestone. */
   milestone: LabelSchema.nullable().optional(),
+  milestoneNumber: defineProtocolNumber({ integer: true, minimum: 1 }).nullable().optional(),
+  issueType: LabelSchema.nullable().optional(),
+  locked: GithubBooleanSchema.optional(),
+  lockReason: LabelSchema.nullable().optional(),
 } as const;
 
 const GithubRequestedReviewerV1Schema = defineProtocolUnion([
@@ -234,81 +329,17 @@ const GithubBranchUpdateEligibilityV1Schema = defineProtocolUnion([
   defineProtocolLiteral('unknown'),
 ]);
 
-export const GithubOverviewResultV1Schema = defineProtocolUnion([
-  defineProtocolObject({
-    ...GithubOverviewCommonV1,
-    kindId: defineProtocolLiteral('pull-request'),
-    draft: GithubBooleanSchema.optional(),
-    merged: GithubBooleanSchema.optional(),
-    /** Native conflict test, not authorization to merge. Null means unknown/computing. */
-    mergeable: GithubBooleanSchema.nullable().optional(),
-    mergeableState: LabelSchema.nullable().optional(),
-    requiredChecks: defineProtocolObject({
-      state: defineProtocolUnion([
-        defineProtocolLiteral('passed'),
-        defineProtocolLiteral('failed'),
-        defineProtocolLiteral('pending'),
-        defineProtocolLiteral('neutral'),
-        defineProtocolLiteral('none'),
-        defineProtocolLiteral('unknown'),
-        defineProtocolLiteral('superseded'),
-      ]),
-      failingCount: CountSchema.nullable(),
-      pendingCount: CountSchema.nullable(),
-    }, { policy: 'closed' }).optional(),
-    reviewDecision: ReviewDecisionSchema.nullable().optional(),
-    headBranch: LabelSchema.optional(),
-    baseBranch: LabelSchema.optional(),
-    requestedReviewers: defineProtocolArray(GithubRequestedReviewerV1Schema).optional(),
-    headRevision: IdentifierSchema.optional(),
-    additions: CountSchema.optional(),
-    deletions: CountSchema.optional(),
-    /** GitHub's own count of changed files in the whole pull request (`changed_files`). */
-    changedFiles: CountSchema.optional(),
-    branchUpdateEligibility: GithubBranchUpdateEligibilityV1Schema,
-  }, { policy: 'closed' }),
-  defineProtocolObject({
-    ...GithubOverviewCommonV1,
-    kindId: defineProtocolLiteral('issue'),
-  }, { policy: 'closed' }),
-  GithubDetailUnavailableSchema,
-]);
-export type GithubOverviewResultV1 = ReturnType<typeof GithubOverviewResultV1Schema.parse>;
 
 /* ------------------------------------------------------------------- timeline */
 
 export const GithubTimelineInputV1Schema = pagedPlaneInput;
 export type GithubTimelineInputV1 = ReturnType<typeof GithubTimelineInputV1Schema.parse>;
 
-/**
- * The published timeline vocabulary, enumerated rather than derived.
- *
- * The projector's `GITHUB_TIMELINE_KINDS_V1` is the runtime owner of the same
- * list; enumerating the arms here keeps the schema honestly typed without a cast
- * that would let a widened projection through, and `contracts.test.ts` pins the
- * two lists equal so neither can gain an arm alone.
- */
+/** The projector owns the vocabulary; keep the union's required first two members typed. */
 const GithubTimelineKindSchema = defineProtocolUnion([
-  defineProtocolLiteral('commented'),
-  defineProtocolLiteral('committed'),
-  defineProtocolLiteral('forcePushed'),
-  defineProtocolLiteral('baseChanged'),
-  defineProtocolLiteral('reviewed'),
-  defineProtocolLiteral('reviewRequested'),
-  defineProtocolLiteral('reviewRequestRemoved'),
-  defineProtocolLiteral('merged'),
-  defineProtocolLiteral('closed'),
-  defineProtocolLiteral('reopened'),
-  defineProtocolLiteral('labeled'),
-  defineProtocolLiteral('unlabeled'),
-  defineProtocolLiteral('assigned'),
-  defineProtocolLiteral('unassigned'),
-  defineProtocolLiteral('milestoned'),
-  defineProtocolLiteral('demilestoned'),
-  defineProtocolLiteral('renamed'),
-  defineProtocolLiteral('referenced'),
-  defineProtocolLiteral('crossReferenced'),
-  defineProtocolLiteral('unsupported'),
+  defineProtocolLiteral(GITHUB_TIMELINE_KINDS_V1[0]),
+  defineProtocolLiteral(GITHUB_TIMELINE_KINDS_V1[1]),
+  ...GITHUB_TIMELINE_KINDS_V1.slice(2).map(kind => defineProtocolLiteral(kind)),
 ]);
 
 export const GithubProjectedTimelineRowV1Schema = defineProtocolObject({
@@ -375,6 +406,8 @@ const GithubPatchEvidenceV1Schema = defineProtocolUnion([
 export type GithubPatchEvidenceV1 = ReturnType<typeof GithubPatchEvidenceV1Schema.parse>;
 
 export const GithubComparisonEvidenceV1Schema = defineProtocolObject({
+  url: LocationSchema.optional(),
+  title: defineProtocolString({ minLength: 1 }).optional(),
   locator: defineProtocolObject({
     providerId: defineProtocolLiteral('github'),
     repository: defineProtocolString({ minLength: 1 }),
@@ -454,6 +487,7 @@ export const GithubFeedbackInputV1Schema = defineProtocolUnion([
   defineProtocolObject({
     ...feedbackInputBase,
     connection: defineProtocolUnion([
+      defineProtocolLiteral('all'),
       defineProtocolLiteral('comments'),
       defineProtocolLiteral('threads'),
       defineProtocolLiteral('reviews'),
@@ -475,6 +509,9 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   createdAtMs: TimestampSchema.optional(),
   url: LocationSchema.optional(),
   truncated: defineProtocolLiteral(true).optional(),
+  /** GitHub's own `viewerCanUpdate`: this viewer may edit the body. */
+  editable: defineProtocolLiteral(true).optional(),
+  suggestions: defineProtocolArray(ScmSuggestionV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
 
 export const GithubFeedbackThreadV1Schema = defineProtocolObject({
@@ -497,8 +534,10 @@ export const GithubFeedbackReviewV1Schema = defineProtocolObject({
   body: CommentBodySchema,
   state: LabelSchema,
   submittedAtMs: TimestampSchema.optional(),
+  commitRevision: defineProtocolString({ minLength: 1 }).optional(),
   url: LocationSchema.optional(),
   truncated: defineProtocolLiteral(true).optional(),
+  editable: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 
 export const GithubFeedbackRequestV1Schema = defineProtocolObject({
@@ -518,6 +557,50 @@ const feedbackPageEvidenceShape = {
 } as const;
 
 export const GithubFeedbackResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    kind: defineProtocolLiteral('all'),
+    comments: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackCommentV1Schema, {
+          maxItems: GITHUB_ISSUE_FEEDBACK_COMMENT_PAGE_SIZE_V1,
+        }),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    threads: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackThreadV1Schema, {
+          maxItems: GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1,
+        }),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    reviews: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackReviewV1Schema, {
+          maxItems: GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1,
+        }),
+        reviewDecision: ReviewDecisionSchema.optional(),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    requests: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackRequestV1Schema, {
+          maxItems: GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1,
+        }),
+        nextCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('comments'),
     rows: defineProtocolArray(GithubFeedbackCommentV1Schema, {
@@ -592,6 +675,8 @@ export const GithubProjectedCheckRowV1Schema = defineProtocolObject({
   startedAtMs: TimestampSchema.optional(),
   completedAtMs: TimestampSchema.optional(),
   logExcerpt: CommentBodySchema.optional(),
+  annotationsCount: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
+  actions: defineProtocolObject({ selection: ForgeCiSelectionV1Schema, checkRunId: IdentifierSchema, headSha: IdentifierSchema }, { policy: 'closed' }).optional(),
   truncated: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 
@@ -601,10 +686,9 @@ export const GithubProjectedCheckRowV1Schema = defineProtocolObject({
  * the third is "these rows are real but the list is short".
  */
 const ChecksStateSchema = defineProtocolUnion([
-  defineProtocolLiteral('none'),
-  defineProtocolLiteral('unknown'),
-  defineProtocolLiteral('knownIncomplete'),
-  defineProtocolLiteral('resolved'),
+  defineProtocolLiteral(GITHUB_CHECKS_STATES_V1[0]),
+  defineProtocolLiteral(GITHUB_CHECKS_STATES_V1[1]),
+  ...GITHUB_CHECKS_STATES_V1.slice(2).map(state => defineProtocolLiteral(state)),
 ]);
 
 /**
@@ -628,9 +712,8 @@ const ChecksRowStateSchema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 
-export const GithubChecksResultV1Schema = defineProtocolUnion([
-  defineProtocolObject({
-    kind: defineProtocolLiteral('checks'),
+/** One pull request's checks at one head: the Checks Action's answer and the Overview's. */
+const GithubChecksViewV1Fields = {
     /**
      * Omitted when this surface cannot answer: no checks at all, or a read that
      * failed. An omitted state is never rendered as a passing one.
@@ -653,7 +736,73 @@ export const GithubChecksResultV1Schema = defineProtocolUnion([
     commitStatusFailure: TriageSourceFailureV1Schema.optional(),
     omittedRowCount: CountSchema,
     projectionTruncated: GithubBooleanSchema,
+} as const;
+export const GithubChecksViewV1Schema = defineProtocolObject(GithubChecksViewV1Fields, { policy: 'closed' });
+
+export const GithubChecksResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    kind: defineProtocolLiteral('checks'),
+    ...GithubChecksViewV1Fields,
   }, { policy: 'closed' }),
   GithubDetailUnavailableSchema,
 ]);
 export type GithubChecksResultV1 = ReturnType<typeof GithubChecksResultV1Schema.parse>;
+
+export const GithubOverviewResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    ...GithubOverviewCommonV1,
+    kindId: defineProtocolLiteral('pull-request'),
+    viewerSubscription: GithubViewerSubscriptionV1Schema.optional(),
+    draft: GithubBooleanSchema.optional(),
+    merged: GithubBooleanSchema.optional(),
+    /** Native conflict test, not authorization to merge. Null means unknown/computing. */
+    mergeable: GithubBooleanSchema.nullable().optional(),
+    mergeableState: LabelSchema.nullable().optional(),
+    /** The existing status owner, acquired once alongside this exact PR read. */
+    pullRequestStatus: TriagePullRequestStatusV1Schema.optional(),
+    /** Present only when the same summary supplied every repository capability fact. */
+    capabilities: GithubCapabilitiesValueV1Schema.optional(),
+    /** The detail's checks, from the same head-qualified rollup read as `pullRequestStatus`. */
+    checks: GithubChecksViewV1Schema.optional(),
+    requiredChecks: defineProtocolObject({
+      state: defineProtocolUnion([
+        defineProtocolLiteral(GITHUB_CHECKS_CONDITION_STATES_V1[0]),
+        defineProtocolLiteral(GITHUB_CHECKS_CONDITION_STATES_V1[1]),
+        ...GITHUB_CHECKS_CONDITION_STATES_V1.slice(2).map(state => defineProtocolLiteral(state)),
+      ]),
+      failingCount: CountSchema.nullable(),
+      pendingCount: CountSchema.nullable(),
+    }, { policy: 'closed' }).optional(),
+    reviewDecision: ReviewDecisionSchema.nullable().optional(),
+    headBranch: LabelSchema.optional(),
+    baseBranch: LabelSchema.optional(),
+    requestedReviewers: defineProtocolArray(GithubRequestedReviewerV1Schema).optional(),
+    headRevision: IdentifierSchema.optional(),
+    /** Base tip from the same exact PR read as headRevision. */
+    baseRevision: IdentifierSchema.optional(),
+    additions: CountSchema.optional(),
+    deletions: CountSchema.optional(),
+    /** GitHub's own count of changed files in the whole pull request (`changed_files`). */
+    changedFiles: CountSchema.optional(),
+    branchUpdateEligibility: GithubBranchUpdateEligibilityV1Schema,
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    ...GithubOverviewCommonV1,
+    kindId: defineProtocolLiteral('issue'),
+  }, { policy: 'closed' }),
+  GithubDetailUnavailableSchema,
+]);
+export type GithubOverviewResultV1 = ReturnType<typeof GithubOverviewResultV1Schema.parse>;
+
+export const GithubOverviewActionResultV1Schema = defineProtocolUnion([
+  GithubOverviewResultV1Schema,
+  TriagePreparedMergeMessageResultV1Schema,
+]);
+export type GithubOverviewActionResultV1 = ReturnType<typeof GithubOverviewActionResultV1Schema.parse>;
+
+/** Transient exact issue-read data for the mounted source detail, never a corpus row. */
+export const GithubIssueOpeningDetailV1Schema = defineProtocolObject({
+  overview: GithubOverviewResultV1Schema,
+  capabilities: GithubCapabilitiesResultV1Schema,
+}, { policy: 'closed' });
+export type GithubIssueOpeningDetailV1 = ReturnType<typeof GithubIssueOpeningDetailV1Schema.parse>;

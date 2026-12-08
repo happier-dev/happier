@@ -1,16 +1,28 @@
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ScmHostingPullRequestLifecycleActionV1ProtocolSchema, ScmHostingPullRequestLifecycleV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { TriagePullRequestReviewTargetV1Schema, type TriagePullRequestReviewTargetV1 } from '@happier-dev/triage-protocol/v1';
 
 import { GITHUB_PLUGIN_ID } from './observations/githubProviderContracts.js';
+import type { GithubWorkItemEventMetadata } from './observations/githubWorkItemEventMetadata.js';
 import type { GithubChecksConditionSnapshotV1 } from './triage/checksCondition.js';
+import { GithubDeploymentReviewEventV1Schema } from './actions/deploymentReviewProtocol.js';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from './triage/contribution.js';
+import { buildGithubEntryLocalRef } from './triage/identity.js';
+import { buildGithubEntryLocator, parseGithubRoutingToken } from './triage/locator.js';
+import { toTriageLocator } from './triage/mapping/protocol.js';
 
 export const GITHUB_AUTOMATION_EVENT_LOCAL_IDS = Object.freeze({
+  issueLabeled: 'automation/issue-labeled-v1',
   issueOpened: 'automation/issue-opened-v1',
   pullRequestMerged: 'automation/pull-request-merged-v1',
   pullRequestOpened: 'automation/pull-request-opened-v1',
-  push: 'automation/repository-pushed-v1',
+  pullRequestLifecycle: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+  push: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,
   checksCompleted: 'automation/pull-request-checks-completed-v1',
   checksFailed: 'automation/pull-request-checks-failed-v1',
   checksPassed: 'automation/pull-request-checks-passed-v1',
+  deploymentReview: 'automation/deployment-review-v1',
 } as const);
 
 export type GithubAutomationEventKindV1 = keyof typeof GITHUB_AUTOMATION_EVENT_LOCAL_IDS;
@@ -26,7 +38,17 @@ export type GithubAutomationEventRepositoryV1 = Readonly<{
   nameWithOwner: string;
 }>;
 
+/** Provider facts only: admission and fork policy belong to the consuming Workflow. */
+export const GithubPullRequestLifecycleActionV1Schema = ScmHostingPullRequestLifecycleActionV1ProtocolSchema;
+export const GithubPullRequestLifecycleV1Schema = ScmHostingPullRequestLifecycleV1ProtocolSchema;
+export type GithubPullRequestLifecycleV1 = ReturnType<typeof GithubPullRequestLifecycleV1Schema.parse>;
+
+type GithubTitledEventItem = Readonly<{ id: string; number: number; title: string }> & GithubWorkItemEventMetadata;
+type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; mergeCommitSha: string }> & GithubWorkItemEventMetadata;
+
 export type GithubAutomationEventPayloadV1 =
+  | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1; reviewTarget: TriagePullRequestReviewTargetV1 }>
+  | Readonly<{ repository: GithubAutomationEventRepositoryV1; deploymentReview: ReturnType<typeof GithubDeploymentReviewEventV1Schema.parse> }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; checks: GithubChecksConditionSnapshotV1 }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
@@ -36,18 +58,21 @@ export type GithubAutomationEventPayloadV1 =
     }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
-      issue: Readonly<{ id: string; number: number; title: string }>;
+      issue: GithubTitledEventItem;
+      label?: string;
     }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
-      pullRequest: Readonly<{ id: string; number: number; title: string }>;
+      pullRequest: GithubTitledEventItem;
     }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
-      pullRequest: Readonly<{ id: string; number: number; mergeCommitSha: string }>;
+      pullRequest: GithubMergedPullRequestEventItem;
     }>;
 
 export type GithubAutomationEventFactsV1 =
+  | Readonly<{ kind: 'pullRequestLifecycle'; repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
+  | Readonly<{ kind: 'deploymentReview'; repository: GithubAutomationEventRepositoryV1; deploymentReview: ReturnType<typeof GithubDeploymentReviewEventV1Schema.parse> }>
   | Readonly<{ kind: 'checksCompleted' | 'checksFailed' | 'checksPassed'; repository: GithubAutomationEventRepositoryV1; checks: GithubChecksConditionSnapshotV1 }>
   | Readonly<{
       kind: 'push';
@@ -59,17 +84,23 @@ export type GithubAutomationEventFactsV1 =
   | Readonly<{
       kind: 'issueOpened';
       repository: GithubAutomationEventRepositoryV1;
-      issue: Readonly<{ id: string; number: number; title: string }>;
+      issue: GithubTitledEventItem;
+    }>
+  | Readonly<{
+      kind: 'issueLabeled';
+      repository: GithubAutomationEventRepositoryV1;
+      issue: GithubTitledEventItem;
+      label?: string;
     }>
   | Readonly<{
       kind: 'pullRequestOpened';
       repository: GithubAutomationEventRepositoryV1;
-      pullRequest: Readonly<{ id: string; number: number; title: string }>;
+      pullRequest: GithubTitledEventItem;
     }>
   | Readonly<{
       kind: 'pullRequestMerged';
       repository: GithubAutomationEventRepositoryV1;
-      pullRequest: Readonly<{ id: string; number: number; mergeCommitSha: string }>;
+      pullRequest: GithubMergedPullRequestEventItem;
     }>;
 
 const REPOSITORY_SCHEMA = {
@@ -82,24 +113,19 @@ const REPOSITORY_SCHEMA = {
   required: ['repositoryId', 'nameWithOwner'],
 } satisfies PluginJsonSchema;
 
-const ISSUE_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string', minLength: 1, maxLength: 512, pattern: '^[1-9][0-9]*$' },
-    number: { type: 'integer', minimum: 1 },
-    title: { type: 'string', maxLength: 1024 },
-  },
-  required: ['id', 'number', 'title'],
-} satisfies PluginJsonSchema;
+const WORK_ITEM_METADATA_PROPERTIES = {
+  labels: { type: 'array', items: { type: 'string', minLength: 1 } },
+  assignees: { type: 'array', items: { type: 'string', minLength: 1 } },
+} satisfies Record<keyof GithubWorkItemEventMetadata, PluginJsonSchema>;
 
-const PULL_REQUEST_OPENED_SCHEMA = {
+const TITLED_ITEM_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
     id: { type: 'string', minLength: 1, maxLength: 512, pattern: '^[1-9][0-9]*$' },
     number: { type: 'integer', minimum: 1 },
     title: { type: 'string', maxLength: 1024 },
+    ...WORK_ITEM_METADATA_PROPERTIES,
   },
   required: ['id', 'number', 'title'],
 } satisfies PluginJsonSchema;
@@ -111,6 +137,7 @@ const PULL_REQUEST_MERGED_SCHEMA = {
     id: { type: 'string', minLength: 1, maxLength: 512, pattern: '^[1-9][0-9]*$' },
     number: { type: 'integer', minimum: 1 },
     mergeCommitSha: { type: 'string', minLength: 1, maxLength: 512 },
+    ...WORK_ITEM_METADATA_PROPERTIES,
   },
   required: ['id', 'number', 'mergeCommitSha'],
 } satisfies PluginJsonSchema;
@@ -144,6 +171,15 @@ export const GITHUB_CHECKS_SNAPSHOT_SCHEMA = {
 } satisfies PluginJsonSchema;
 
 export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
+  Object.freeze({ kind: 'pullRequestLifecycle' as const, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle,
+    title: 'GitHub pull request lifecycle changed', description: 'A pull request opened, reopened, synchronized, closed or merged.',
+    payloadSchema: payloadSchema({ pullRequest: GithubPullRequestLifecycleV1Schema.jsonSchema,
+      reviewTarget: TriagePullRequestReviewTargetV1Schema.jsonSchema }, ['pullRequest', 'reviewTarget']),
+  }),
+  Object.freeze({ kind: 'deploymentReview' as const, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.deploymentReview,
+    title: 'GitHub deployment review changed', description: 'A monitored deployment environment needs review or has resolved.',
+    payloadSchema: payloadSchema({ deploymentReview: GithubDeploymentReviewEventV1Schema.jsonSchema }, ['deploymentReview']),
+  }),
   ...(['checksCompleted', 'checksFailed', 'checksPassed'] as const).map((kind) => Object.freeze({
     kind, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind],
     title: `GitHub pull request checks ${kind === 'checksCompleted' ? 'completed' : kind === 'checksFailed' ? 'failed' : 'passed'}`,
@@ -155,7 +191,14 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
     title: 'GitHub issue opened',
     description: 'A new issue was opened in a GitHub repository.',
-    payloadSchema: payloadSchema({ issue: ISSUE_SCHEMA }, ['issue']),
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA }, ['issue']),
+  }),
+  Object.freeze({
+    kind: 'issueLabeled' as const,
+    localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled,
+    title: 'GitHub issue labeled',
+    description: 'A label was added to an issue in a GitHub repository.',
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, label: { type: 'string', minLength: 1 } }, ['issue']),
   }),
   Object.freeze({
     kind: 'pullRequestMerged' as const,
@@ -169,7 +212,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
     title: 'GitHub pull request opened',
     description: 'A new pull request was opened in a GitHub repository.',
-    payloadSchema: payloadSchema({ pullRequest: PULL_REQUEST_OPENED_SCHEMA }, ['pullRequest']),
+    payloadSchema: payloadSchema({ pullRequest: TITLED_ITEM_SCHEMA }, ['pullRequest']),
   }),
   Object.freeze({
     kind: 'push' as const,
@@ -205,6 +248,8 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
 }> {
   const eventRef = githubAutomationEventRef(input.kind);
   switch (input.kind) {
+    case 'deploymentReview':
+      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, deploymentReview: input.deploymentReview }) });
     case 'checksCompleted':
     case 'checksFailed':
     case 'checksPassed':
@@ -221,11 +266,32 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
       });
     case 'issueOpened':
       return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue }) });
+    case 'issueLabeled':
+      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, issue: input.issue,
+        ...(input.label === undefined ? {} : { label: input.label }) }) });
     case 'pullRequestOpened':
       return Object.freeze({
         eventRef,
         payload: Object.freeze({ repository: input.repository, pullRequest: input.pullRequest }),
       });
+    case 'pullRequestLifecycle': {
+      const entry = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: input.repository.repositoryId,
+        nativeItemId: input.pullRequest.number });
+      const repository = parseGithubRoutingToken(input.repository.nameWithOwner);
+      const locator = repository === null ? null : buildGithubEntryLocator({ ...repository,
+        entryNumber: String(input.pullRequest.number), webUrl: undefined });
+      if (entry === null || locator === null) throw new TypeError('GitHub lifecycle occurrence has no representable Review target');
+      const reviewTarget = TriagePullRequestReviewTargetV1Schema.parse({
+        entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, ...entry },
+        lastKnownLocator: toTriageLocator(locator),
+        comparisonSource: { kind: 'pullRequest', locator: { providerId: 'github',
+          repository: input.repository.nameWithOwner, number: input.pullRequest.number, headOid: input.pullRequest.headSha } },
+      });
+      return Object.freeze({
+        eventRef,
+        payload: Object.freeze({ repository: input.repository, pullRequest: input.pullRequest, reviewTarget }),
+      });
+    }
     case 'pullRequestMerged':
       return Object.freeze({
         eventRef,

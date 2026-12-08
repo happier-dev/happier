@@ -6,7 +6,8 @@ import type {
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type { HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
 import type { AttachSurfaceV1, CheckpointSurfaceV1, ForkSurfaceV1, HandoffSurfaceV1 } from '@happier-dev/agents';
-import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV2Input, CodingPromptBehaviorV1, HostSemanticEventV1, PortableRuntimeDescriptorV1, ProviderBoundModelRef, ProviderErrorV1, SessionEnvOverlayV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV2Input, CodingPromptBehaviorV1, HostSemanticEventV1, PortableRuntimeDescriptorV1, ProviderErrorV1, SessionEnvOverlayV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import type {
     AgentSessionConfigurationSnapshot,
     AgentSessionOpenRequest,
@@ -28,13 +29,14 @@ import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionR
 import type { ExecutionRunRetainedInteractionScope } from '@/agent/runtime/bridges/executionRun/retainedInteractionEligibility';
 import type { ExecutionRunSessionStateTarget } from '@/agent/runtime/bridges/executionRun/sessionStateDelivery';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
-import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/lifecycle';
+import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import type { RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
+import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 
 /**
  * The exact Session-owned Execution Run a tool profile is being composed for.
@@ -47,10 +49,14 @@ import type { RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runt
  * rebuilding the profile.
  */
 export type NativeAgentSessionRunToolBindingRequest = Readonly<{
+    actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
     mcpPermissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
+    unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
     runId: string;
     /** The child Run's Agent, independently of the parent's Agent. */
     agentId: string;
+    /** Same admitted native occurrence; never the ambient catalog singleton. */
+    agentCatalogEntry: EngineResolutionAgent['catalogEntry'];
     /** Absolute depth frozen by the Run manager's host admission. */
     workDepth: number;
     cwd: string;
@@ -63,6 +69,9 @@ export type NativeAgentSessionRunToolBindingRequest = Readonly<{
 }>;
 
 export type NativeAgentSessionRunToolBinding = Readonly<{
+    /** Host-private live transport output; never part of Agent configuration. */
+    sessionMcpContext?: SessionMcpLocalContext;
+    agentEnvironment?: Readonly<Record<string, string>>;
     resolvedMcpServers?: readonly import('@/mcp/runtimeTypes').ResolvedSessionMcpServer[];
     mcpServers?: AgentSessionOpenRequest['mcpServers'];
     resolveMcpToolNaming?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionMcpService['resolveToolNaming'];
@@ -78,7 +87,7 @@ export type NativeAgentSessionRunToolBinding = Readonly<{
     /** Exact Session read Actions advertised by this occurrence's tool profile. */
     supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[];
     /** Releases only this Run's binding; the parent Session bridge is untouched. */
-    dispose: () => void;
+    dispose: () => void | Promise<void>;
 }>;
 
 /** The parent Session's durable transcript writer, re-scoped to one Run sidechain. */
@@ -88,6 +97,7 @@ export type NativeAgentSessionRunTranscriptTarget = Pick<ApiSessionClient,
 > & Readonly<{
     sessionId: string;
     requiresDurableTurnCompletionMarker: true;
+    readHostTurnCompletionPublication?: (turnId: string) => Promise<void> | undefined;
     enqueueUserTextMessageCommitted?: ApiSessionClient['enqueueUserTextMessageCommitted'];
 }>;
 
@@ -96,6 +106,7 @@ export type NativeAgentSessionRunTranscriptTarget = Pick<ApiSessionClient,
  * controller occurrence registry and the Run's sidechain identity.
  */
 export type ExecutionRunHostRunScopeBinding = Readonly<{
+    actionInvocation?: NativeAgentSessionRunToolBindingRequest['actionInvocation'];
     runId: string;
     workDepth: number;
     sidechainId: string;
@@ -114,6 +125,8 @@ export type ExecutionRunHostRunScopeBinding = Readonly<{
 }>;
 
 export type NativeAgentSessionInteractionHostBinding = Readonly<{
+    /** Exact currently admitted native turn, independent of stored metadata. */
+    readCurrentTurnId?: () => string | null | undefined;
     readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
     /** Parent Session custody used by the hidden retained Voice interaction. */
     session: Pick<ApiSessionClient,
@@ -123,6 +136,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'updateAgentState'
         | 'enqueueAgentMessageCommitted'
     > & Partial<Pick<ApiSessionClient,
+        | 'getServerBinding'
         | 'publishUsageObservation'
         | 'fetchCommittedTranscriptLocalIdBaseline'
         | 'enqueueUserTextMessageCommitted'
@@ -175,6 +189,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         providerBinding: AgentSessionProviderBinding;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
+        backgroundTaskRequest?: import('@/providers/broker/backgroundTaskRequest').BackgroundTaskBrokerRequest;
         cleanup(): void | Promise<void>;
     }> | null>;
 }>;
@@ -192,9 +207,24 @@ export type BackendExecutionSurfaces = Readonly<{
 }>;
 
 /** Captured admitted requester and original operation; never authored Run input. */
-export type ExecutionRunProjectLaunchContext = Omit<Parameters<typeof import('@/daemon/agentRuntime/runnerAgentProjectLaunch').createRunnerAgentProjectLaunchInvocation>[0], 'cwd' | 'signal' | 'sessionId'>;
+type ExecutionRunProjectLaunchPorts = Omit<Parameters<typeof import('@/daemon/agentRuntime/runnerAgentProjectLaunch').createRunnerAgentProjectLaunchInvocation>[0], 'cwd' | 'signal' | 'sessionId'>;
+export type ExecutionRunProjectLaunchContext = ExecutionRunProjectLaunchPorts & Readonly<{
+    /** Binds an admitted detached request to the native Run occurrence. */
+    forRunLifetime?: (signal: AbortSignal) => ExecutionRunProjectLaunchPorts;
+}>;
 
 export type CreateCliExecutionRunBackendParams = Readonly<{
+    functionTools?: AgentSessionOpenRequest['functionTools'];
+    nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
+    /** Host-only actual transport publication; never an Agent SDK request field. */
+    onToolNormalizationSource?: (source: import('@happier-dev/protocol/tools/v2/meta').ToolNormalizationSourceV3) => void;
+    /** Current Run attachment, captured once by each new Action admission. */
+    readApprovalProfileSelection?: () => Readonly<{
+        approvalProfileId: string | null;
+        approvalProfileTeamOrGroupDerived: boolean;
+    }>;
+    /** Host-private detached Workflow controller; never part of the Agent SDK. */
+    workflowActionContext?: import('@/plugins/runtime/invocation/services/types').WorkflowAgentActionContext;
     projectLaunchContext?: ExecutionRunProjectLaunchContext;
     /** Original retained Run operation when Project IO belongs to its daemon host. */
     projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
@@ -211,12 +241,18 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
+    runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
+    runnerConnectedAccountPurposes?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
+    runnerConnectedAccountMaterialization?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['runnerConnectedAccountMaterialization'];
     modelId?: string;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
+    modelSelectionSource?: 'explicit' | 'inherited';
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     configuration?: AgentSessionConfigurationSnapshot;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     providerBinding?: AgentSessionProviderBinding;
+    /** Selected-model fact captured once by host runtime preparation. */
+    selectedModelSupportsStructuredOutput?: boolean;
     revalidateProviderBeforeOpen?: () => Promise<Readonly<
         { ok: true } | { ok: false; error: ProviderErrorV1 }
     >>;
@@ -251,6 +287,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         providerSessionId: string;
         interruptedOriginId: string;
         signal: AbortSignal;
+        onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;
     }>) => Promise<Readonly<{
         status: 'continue';
         input: string;
@@ -291,6 +328,7 @@ export type EngineResolutionDiagnostic = Readonly<{
     agentId?: string;
     pluginId?: string;
     detailCode?: string;
+    details?: import('@/plugins/validation/diagnostics/types').PluginCompatibilityDiagnostic['details'];
 }>;
 
 export type EngineResolutionSelectedSource = 'system' | 'managed' | 'plugin';

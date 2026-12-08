@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { AcpToolCallAccumulator } from './AcpToolCallAccumulator';
 import { createAcpToolIdentity } from './identity';
@@ -23,6 +23,34 @@ function observation(
 }
 
 describe('AcpToolCallAccumulator', () => {
+    it('does not republish authoritative named calls when only fallback inference changes', () => {
+        const accumulator = new AcpToolCallAccumulator();
+        accumulator.observe(observation(1, { name: 'write_file', status: 'pending' }, { semanticName: 'edit' }));
+        expect(accumulator.observe(observation(2, { name: 'write_file', status: 'pending' }, {
+            semanticName: 'write_file',
+        }))).toEqual({ kind: 'ignored', reason: 'duplicate' });
+    });
+
+    it('revises the stable terminal result when late standard or MCP identity enriches it', () => {
+        const accumulator = new AcpToolCallAccumulator();
+        const resultLocalId = createAcpToolIdentity(observation(1, {})).resultLocalId;
+        expect(accumulator.observe(observation(1, {
+            status: 'completed', rawOutput: { ok: true },
+        }, { semanticName: 'other' }))).toMatchObject({
+            kind: 'terminal', result: { localId: resultLocalId, toolName: 'other' }, publishResult: true,
+        });
+        expect(accumulator.observe(observation(2, { name: 'echo' }))).toMatchObject({
+            kind: 'late-enrichment', result: { localId: resultLocalId, toolName: 'echo' }, publishResult: true,
+        });
+        expect(accumulator.observe(observation(3, { toolMetadata: { mcp: { server: 'probe', tool: 'echo' } } })))
+            .toMatchObject({
+                kind: 'late-enrichment', result: { localId: resultLocalId, toolName: 'mcp__probe__echo' }, publishResult: true,
+            });
+        expect(accumulator.observe(observation(4, {
+            name: 'echo', toolMetadata: { mcp: { server: 'probe', tool: 'echo' } },
+        }))).toEqual({ kind: 'ignored', reason: 'duplicate' });
+    });
+
     it('exposes immutable active snapshots scoped to one session, turn, and optional sidechain', () => {
         const accumulator = new AcpToolCallAccumulator();
         accumulator.observe(observation(1, { status: 'pending' }, { toolCallId: 'main' }));
@@ -129,6 +157,26 @@ describe('AcpToolCallAccumulator', () => {
         expect((planTerminal as any).result).not.toHaveProperty('rawOutput');
         expect((planTerminal as any).result).not.toHaveProperty('error');
         expect(accumulator.activeSize).toBe(0);
+    });
+
+    it('keeps only witnessed running background calls open when their turn completes', () => {
+        const accumulator = new AcpToolCallAccumulator();
+        accumulator.observe(observation(1, { status: 'in_progress' }));
+        accumulator.observe(observation(2, { status: 'pending' }, { toolCallId: 'pending' }));
+
+        accumulator.terminalizeTurn({
+            sessionId: 'session-1', turnId: 'turn-1', status: 'completed',
+            revision: 3, observedAtMs: 1_003, retainToolCallIds: ['call-1', 'pending'],
+        });
+
+        expect(accumulator.listActiveCalls({ sessionId: 'session-1', turnId: 'turn-1' }))
+            .toMatchObject([{ toolCallId: 'call-1', status: 'running' }]);
+        expect(accumulator.findNewestRetainedTurnId({ sessionId: 'session-1', sidechainId: null, toolCallId: 'call-1' }))
+            .toBe('turn-1');
+        expect(accumulator.observe(observation(4, { status: 'failed', rawOutput: 'command failed' })))
+            .toMatchObject({ kind: 'terminal', result: { isError: true, rawOutput: 'command failed' } });
+        expect(accumulator.observe(observation(5, { status: 'in_progress' }, { toolCallId: 'unwitnessed' })))
+            .toEqual({ kind: 'ignored', reason: 'closed-beyond-tombstone' });
     });
 
     it('rejects stale and duplicate observations without downgrading merged state', () => {
@@ -263,7 +311,7 @@ describe('AcpToolCallAccumulator', () => {
                 status: 'cancelled',
                 isError: true,
             },
-            publishResult: false,
+            publishResult: true,
         });
         expect(accumulator.observe(observation(3, { status: 'in_progress' }, {
             toolCallId: 'unseen-after-close',
@@ -426,6 +474,38 @@ describe('AcpToolCallAccumulator', () => {
                 call: { toolCallId, localId: identity.callLocalId },
                 result: { localId: identity.resultLocalId },
             });
+        }
+    });
+
+    it('looks up retained calls without visiting unrelated tool IDs from a long Session', () => {
+        const accumulator = new AcpToolCallAccumulator();
+        const unrelatedCalls = 4_097;
+        for (let index = 0; index < unrelatedCalls; index += 1) {
+            accumulator.observe(observation(1, { status: 'completed' }, { toolCallId: `unrelated-${index}` }));
+        }
+        const target = { sessionId: 'session-1', sidechainId: null, toolCallId: 'reused' };
+        accumulator.observe(observation(1, { status: 'completed' }, { ...target, turnId: 'first', observedAtMs: 1 }));
+        accumulator.observe(observation(2, { status: 'completed' }, { ...target, turnId: 'second', observedAtMs: 2 }));
+        accumulator.observe(observation(3, { status: 'running' }, { ...target, turnId: 'third', observedAtMs: 3 }));
+        accumulator.observe(observation(4, { status: 'completed' }, {
+            ...target, sidechainId: 'child', turnId: 'child', observedAtMs: 4,
+        }));
+
+        const allTombstones = vi.spyOn(accumulator['tombstones'], 'values');
+        const allActive = vi.spyOn(accumulator['active'], 'values');
+        try {
+            expect(accumulator.findNewestRetainedTurnId(target)).toBe('third');
+            accumulator.observe(observation(4, { status: 'completed' }, {
+                ...target, turnId: 'third', observedAtMs: 4,
+            }));
+            expect(accumulator.findNewestRetainedTurnId(target)).toBe('third');
+            expect(accumulator.findNewestRetainedTurnId({ ...target, sidechainId: 'child' })).toBe('child');
+            console.info(`NA-11 unrelated IDs=${unrelatedCalls} global traversals=${allTombstones.mock.calls.length + allActive.mock.calls.length}`);
+            expect(allTombstones).not.toHaveBeenCalled();
+            expect(allActive).not.toHaveBeenCalled();
+        } finally {
+            allTombstones.mockRestore();
+            allActive.mockRestore();
         }
     });
 

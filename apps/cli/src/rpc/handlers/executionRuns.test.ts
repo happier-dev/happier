@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type {
@@ -16,7 +17,10 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
   createScmCapabilities,
+  decodePlainArtifactStoredContent,
+  encodePlainArtifactStoredContent,
   accountSettingsParse,
   FeaturesResponseSchema,
   SCM_OPERATION_ERROR_CODES,
@@ -33,12 +37,15 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import { createExecutionRunRpcApprovalDeps } from './executionRuns/createExecutionRunRpcApprovalDeps';
 import type { Credentials } from '@/persistence';
 
-import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
+import { createEncryptedRpcTestClient as createEncryptedRpcTestClientBase } from './encryptedRpc.testkit';
 import { registerExecutionRunHandlers as registerExecutionRunHandlersBase } from './executionRuns';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
@@ -47,11 +54,21 @@ import type { ScmBackend, ScmRepoDetection } from '@/scm/types';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { createHostScmCommandRunner, runWithScmCommandRunner } from '@/scm/runtime';
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
 import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, type ReviewArtifactBodyV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 
 type TestExecutionRunRuntimeFactory = (opts: Readonly<{
   runId?: string;
@@ -111,7 +128,8 @@ vi.mock('@/scm/scmBackendCatalog', async (importOriginal) => {
   };
 });
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: vi.fn(),
   readStoredCredentials: vi.fn(async () => null),
   readDaemonState: vi.fn(async () => null),
@@ -169,7 +187,7 @@ const voiceEnabledServerSnapshot = {
 // provider start. Seed those real owners and replace only the HTTP boundary.
 async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: string; encryption: null }; dispose(): void }> {
   transcriptLaunch?.dispose();
-  const credentials = { token: 'transcript-commit-account', encryption: null };
+  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'execution-run-test-account' })).toString('base64url')}.signature`, encryption: null };
   setActiveAccountSettingsSnapshot({
     source: 'network', settings: accountSettingsParse({}), rawSettings: {},
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -181,7 +199,7 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
   const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
   vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
     id: sessionId, encryptionMode: 'plain',
-    metadata: JSON.stringify({ path: defaultExecutionRunTestCwd }),
+    metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine' })),
   }));
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = new URL(String(url)).pathname;
@@ -192,7 +210,29 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
     return { status: 200, data: { mode: 'plain', version: 0, signingKeyFingerprint: null,
       contentKeyFingerprint: null, updatedAt: 0 } };
   });
-  return { credentials, dispose: () => { get.mockRestore(); clearActiveAccountSettingsSnapshot(); } };
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (new URL(String(url)).pathname.startsWith('/v1/account/project-rows/')) {
+      return projectAccountRowsReadHttpResponse([], String(url), body);
+    }
+    throw new Error(`Unexpected transcript launch HTTP write: ${url}`);
+  });
+  return { credentials, dispose: () => { get.mockRestore(); post.mockRestore(); clearActiveAccountSettingsSnapshot(); } };
+}
+
+const createEncryptedRpcTestClient = createEncryptedRpcTestClientBase;
+
+function createDetachedRunRpcTestClient(options: Parameters<typeof createEncryptedRpcTestClientBase>[0]) {
+  const machineId = 'execution-run-machine';
+  const client = createEncryptedRpcTestClientBase(options);
+  // These owner tests enter through the in-process transport with already
+  // admitted Machine facts; raw encrypted admission has separate composed coverage.
+  return { ...client, async call<TResponse, TRequest>(method: string, request: TRequest): Promise<TResponse> {
+    return await client.manager.invokeLocal(method, request, { rpcContext: {
+      verifyMachineAdmissionCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'execution-run-test-account', custodianAccountId: 'execution-run-test-account',
+        machineId, installationId: 'execution-run-installation', role: 'manage', encryptionMode: 'plain' },
+    } }) as TResponse;
+  } };
 }
 
 let transcriptLaunch: Awaited<ReturnType<typeof prepareTranscriptCommitLaunch>> | null = null;
@@ -223,6 +263,9 @@ const registerExecutionRunHandlers = (
     throw new Error('Missing test execution-run runtime factory');
   });
   registerExecutionRunHandlersBase(rpc, {
+    serverId: 'srv_execution_run_test',
+    machineId: 'execution-run-machine',
+    runtimeAccountId: 'execution-run-test-account',
     ...baseCtx,
     cwd,
     readPromptCredentials: baseCtx.readPromptCredentials ?? (async () => transcriptLaunch?.credentials ?? null),
@@ -264,6 +307,7 @@ beforeEach(async () => {
   defaultExecutionRunTestHome = mkdtempSync(join(tmpdir(), 'happier-execution-runs-home-'));
   vi.stubEnv('HAPPIER_HOME_DIR', defaultExecutionRunTestHome);
   reloadConfiguration();
+  await seedTestServerProfile({ id: configuration.activeServerId, homeId: 'srv_execution_run_test', serverUrl: configuration.serverUrl });
   runtimeFactoryState.current = null;
   scmBackendRegistryMockState.current = createScmBackendRegistry([createTestGitScmBackend()]);
   bridgeLifecycleHookMockState.dispatchBridgeLifecycleHookEvent.mockReset();
@@ -837,6 +881,9 @@ describe('executionRuns session RPC handlers', () => {
           createBackend: () => createStaticBackend('unused'),
           sendAcp: async () => {},
           actionExecutor,
+          serverId: undefined,
+          machineId: undefined,
+          runtimeAccountId: undefined,
         });
       },
     });
@@ -865,7 +912,7 @@ describe('executionRuns session RPC handlers', () => {
 
   it('keeps execution-run RPC method binding delegated to the generic action-spec registrar', () => {
     const source = readFileSync(
-      new URL('./executionRuns/registerExecutionRunRpcHandlers.ts', import.meta.url),
+      new URL('./executionRuns/actionRpcRegistration.ts', import.meta.url),
       'utf8',
     );
 
@@ -932,7 +979,7 @@ describe('executionRuns session RPC handlers', () => {
     }
   });
 
-  it('returns approved result-bearing execution-run RPC reads through blocking approval storage', async () => {
+  it('returns retained approval identity for result-bearing execution-run RPC reads without waiting', async () => {
     const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
       v: 1,
@@ -984,7 +1031,7 @@ describe('executionRuns session RPC handlers', () => {
 
       const listed = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, { limit: 1 });
 
-      expect(listed).toEqual({ runs: [] });
+      expect(listed).toEqual({ kind: 'approval_request_created', actionId: 'execution.run.list', artifactId: 'approval_1' });
       expect(approvalsCreate).toHaveBeenCalledOnce();
       expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
         request: expect.objectContaining({
@@ -999,20 +1046,8 @@ describe('executionRuns session RPC handlers', () => {
           }),
         }),
       }));
-      expect(approvalsWaitForDecision).toHaveBeenCalledWith(expect.objectContaining({
-        artifactId: 'approval_1',
-        serverId: 'home-stable-1',
-      }));
-      expect(approvalsUpdate).toHaveBeenCalledWith(expect.objectContaining({
-        artifactId: 'approval_1',
-        request: expect.objectContaining({
-          status: 'executed',
-          execution: expect.objectContaining({
-            ok: true,
-            result: { runs: [] },
-          }),
-        }),
-      }));
+      expect(approvalsWaitForDecision).not.toHaveBeenCalled();
+      expect(approvalsUpdate).not.toHaveBeenCalled();
     } finally {
       if (previousActionsSettings === undefined) {
         delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
@@ -1039,6 +1074,7 @@ describe('executionRuns session RPC handlers', () => {
         registerHandlers: (rpc) => {
           registerExecutionRunHandlers(rpc, {
             sessionId: 'sess_1',
+            serverId: undefined,
             runtimeAccountId: 'account-1',
             cwd: process.cwd(),
             parentProvider: 'claude',
@@ -1475,14 +1511,14 @@ describe('executionRuns session RPC handlers', () => {
     }
   });
 
-  it('runs scm_diff_summary.v1 through execution.run.start and projects the retained summary result', async () => {
+  it('runs scm_diff_summary.v1 through execution.run.start and projects the retained summary result', () =>
+    runWithScmAccountScope('execution-run-test-account', () =>
+      runWithScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => true }), async () => {
     const capture = { lastPrompt: '' };
     const createdBackendOpts: Array<{ backendId: string; permissionMode: string; backendTarget?: unknown }> = [];
     const repoDir = mkdtempSync(join(tmpdir(), 'happier-scm-diff-summary-'));
     const session = createMutableApiSessionClientFixture({ sessionId: 'sess_1' });
-    const checkpoints = createRepositoryCheckpointPromptLifecycle({
-      session, runtimeDirectory: repoDir, provider: 'codex', protocol: 'codex',
-    });
+    let checkpoints: ReturnType<typeof createRepositoryCheckpointPromptLifecycle> | undefined;
     try {
       runGit(repoDir, ['init', '--initial-branch=main']);
       runGit(repoDir, ['config', 'user.name', 'Execution Run Test']);
@@ -1491,6 +1527,9 @@ describe('executionRuns session RPC handlers', () => {
       writeFileSync(join(repoDir, 'src/a.ts'), 'old\n');
       runGit(repoDir, ['add', 'src/a.ts']);
       runGit(repoDir, ['commit', '-m', 'initial']);
+      checkpoints = createRepositoryCheckpointPromptLifecycle({
+        session, runtimeDirectory: repoDir, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      });
       await checkpoints.onBeforePromptDispatch?.({ messageId: 'message_1', prompt: 'edit' });
       await checkpoints.onTurnStarted?.({ messageId: 'message_1', turnId: 'turn_1', sequence: 1 });
       writeFileSync(join(repoDir, 'src/a.ts'), 'new\n');
@@ -1574,11 +1613,11 @@ describe('executionRuns session RPC handlers', () => {
       expect(capture.lastPrompt).toContain('src/a.ts');
       expect(capture.lastPrompt).toContain('@@ -1 +1 @@');
     } finally {
-      await checkpoints.onSessionEnd?.();
+      await checkpoints?.onSessionEnd?.();
       await session.close();
       rmSync(repoDir, { recursive: true, force: true });
     }
-  });
+  })));
 
   it('rejects write-capable scm_commit_message.v1 execution-run starts', async () => {
     const client = createEncryptedRpcTestClient({
@@ -1797,7 +1836,7 @@ describe('executionRuns session RPC handlers', () => {
       includeStructured: true,
     });
     expect(got.run?.retentionPolicy).toBe('resumable');
-    expect(got.run?.availableActionIds).toEqual(['review.triage', 'review.follow_up']);
+    expect(got.run?.availableActionIds).toEqual(['review.triage', 'review.follow_up', 'approval_profile.set']);
     expect(got.structuredMeta?.kind).toBe('review_findings.v2');
     expect(got.structuredMeta?.payload?.runRef?.runId).toBe(started.runId);
     // review.triage records decisions in ReviewComment (reviewComments.test.ts); it never rewrites this result.
@@ -1891,7 +1930,7 @@ describe('executionRuns session RPC handlers', () => {
       responses: [{ text: 'reply', delayMs: null }],
     });
 
-    const client = createEncryptedRpcTestClient({
+    const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         registerExecutionRunHandlers(rpc, {
@@ -1916,6 +1955,7 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'request_response',
     });
 
+    expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
     await expect.poll(() => events.sendPrompts.length).toBe(1);
 
     const busy = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
@@ -2022,7 +2062,7 @@ describe('executionRuns session RPC handlers', () => {
       cancelRejects: true,
     });
 
-    const client = createEncryptedRpcTestClient({
+    const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         registerExecutionRunHandlers(rpc, {
@@ -2083,7 +2123,7 @@ describe('executionRuns session RPC handlers', () => {
       supportsSteer: false,
     });
 
-    const client = createEncryptedRpcTestClient({
+    const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         registerExecutionRunHandlers(rpc, {
@@ -2125,7 +2165,7 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('acks detached bounded sends once the replacement turn is adopted, even if the backend never completes it', async () => {
-    const client = createEncryptedRpcTestClient({
+    const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         registerExecutionRunHandlers(rpc, {
@@ -2170,7 +2210,7 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('rejects detached bounded run sends after completion', async () => {
-    const client = createEncryptedRpcTestClient({
+    const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         registerExecutionRunHandlers(rpc, {
@@ -2223,7 +2263,7 @@ describe('executionRuns session RPC handlers', () => {
           createBackend: (opts) => {
             createdBackends.push({ backendId: opts.backendId, permissionMode: opts.permissionMode, modelId: opts.modelId });
             return createStaticBackend(
-              `Hello.\n\n<voice_actions>${JSON.stringify({ actions: [{ t: 'sendSessionMessage', args: { message: 'hi' } }] })}</voice_actions>`,
+              'Hello.',
             );
           },
           sendAcp: async () => {},
@@ -2250,7 +2290,7 @@ describe('executionRuns session RPC handlers', () => {
     });
     expect(started.runId, JSON.stringify(started)).toMatch(/^run_/);
     // Start should propagate the chat model ID to the voice agent backend.
-    expect(createdBackends.map((b) => b.modelId)).toEqual(expect.arrayContaining(['chat']));
+    expect(createdBackends.map((b) => b.modelId), JSON.stringify(executionRunTestManagers.at(-1)?.listPublic())).toEqual(expect.arrayContaining(['chat']));
 
     const streamStart = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
       runId: started.runId,
@@ -2271,8 +2311,8 @@ describe('executionRuns session RPC handlers', () => {
     const sideEffect = (read.events as any[]).find(
       (event) => event.t === 'voice_output' && event.output?.kind === 'side_effect',
     ) ?? null;
-    expect(turnFinal?.output?.text).toBe('I sent that to the coding assistant and am waiting for its update.');
-    expect(sideEffect?.output?.action?.t).toBe('sendSessionMessage');
+    expect(turnFinal?.output?.text).toBe('Hello.');
+    expect(sideEffect).toBeNull();
   });
 
   it('hydrates cached voice replay summaries on the daemon before the first streamed turn', async () => {
@@ -2282,7 +2322,7 @@ describe('executionRuns session RPC handlers', () => {
     vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 3, encryptionMode: 'plain',
-      metadata: JSON.stringify({ path: defaultExecutionRunTestCwd, flavor: 'claude' }),
+      metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
     }));
     vi.mocked(fetchEncryptedTranscriptMessages).mockResolvedValue([
       {
@@ -2365,13 +2405,15 @@ describe('executionRuns session RPC handlers', () => {
       },
     });
 
-    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
+    const replayStream = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
       runId: started.runId,
       message: 'continue',
     });
-
-    expect(events.sendPrompts[0]).toContain('Cached replay summary');
-    expect(events.sendPrompts[0]).toContain('Old assistant turn');
+    expect(replayStream).toMatchObject({ streamId: expect.any(String) });
+    await vi.waitFor(() => {
+      expect(events.sendPrompts[0]).toContain('Cached replay summary');
+      expect(events.sendPrompts[0]).toContain('Old assistant turn');
+    });
   });
 
   it('falls back to on-demand replay summaries for voice runs when no cached synopsis exists', async () => {
@@ -2382,7 +2424,7 @@ describe('executionRuns session RPC handlers', () => {
     vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 2, encryptionMode: 'plain',
-      metadata: JSON.stringify({ path: defaultExecutionRunTestCwd, flavor: 'claude' }),
+      metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
     }));
     vi.mocked(fetchEncryptedTranscriptMessages).mockResolvedValue([
       {
@@ -2460,14 +2502,16 @@ describe('executionRuns session RPC handlers', () => {
       },
     });
 
-    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
+    const replayStream = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
       runId: started.runId,
       message: 'continue',
     });
-
+    expect(replayStream).toMatchObject({ streamId: expect.any(String) });
     expect(vi.mocked(runReplaySummaryForDialog)).toHaveBeenCalledTimes(1);
-    expect(events.sendPrompts[0]).toContain('Generated replay summary');
-    expect(events.sendPrompts[0]).toContain('Assistant answered previously');
+    await vi.waitFor(() => {
+      expect(events.sendPrompts[0]).toContain('Generated replay summary');
+      expect(events.sendPrompts[0]).toContain('Assistant answered previously');
+    });
   });
 
   it('defers replay seed delivery to the first turn when voice prewarm uses a READY handshake', async () => {
@@ -2477,7 +2521,7 @@ describe('executionRuns session RPC handlers', () => {
     vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 3, encryptionMode: 'plain',
-      metadata: JSON.stringify({ path: defaultExecutionRunTestCwd, flavor: 'claude' }),
+      metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
     }));
     vi.mocked(fetchEncryptedTranscriptMessages).mockResolvedValue([
       {
@@ -2565,13 +2609,15 @@ describe('executionRuns session RPC handlers', () => {
     expect(events.sendPrompts[0]).not.toContain('Cached replay summary');
     expect(events.sendPrompts[0]).not.toContain('Old assistant turn');
 
-    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
+    const replayStream = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, {
       runId: started.runId,
       message: 'continue',
     });
-
-    expect(events.sendPrompts[1]).toContain('Cached replay summary');
-    expect(events.sendPrompts[1]).toContain('Old assistant turn');
+    expect(replayStream).toMatchObject({ streamId: expect.any(String) });
+    await vi.waitFor(() => {
+      expect(events.sendPrompts[1]).toContain('Cached replay summary');
+      expect(events.sendPrompts[1]).toContain('Old assistant turn');
+    });
   });
 
   it('commits persistent voice_agent transcript turns durably via the transcript port', async () => {
@@ -2856,7 +2902,7 @@ describe('executionRuns session RPC handlers', () => {
 
   it('supports voice_agent stream resume via execution.run.stream.start(resume=true) after stop when backend supports loadSession', async () => {
     const createBackend = createResumableBackendFactory(
-      `Hello.\n\n<voice_actions>${JSON.stringify({ actions: [{ t: 'sendSessionMessage', args: { message: 'hi' } }] })}</voice_actions>`,
+      'Hello.',
     );
 
     const client = createEncryptedRpcTestClient({
@@ -2904,7 +2950,7 @@ describe('executionRuns session RPC handlers', () => {
     expect((read1.events as any[]).find(
       (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
     )?.output?.text).toBe(
-      'I sent that to the coding assistant and am waiting for its update.',
+      'Hello.',
     );
 
     const stopped = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: started.runId });
@@ -2935,7 +2981,7 @@ describe('executionRuns session RPC handlers', () => {
     expect((read2.events as any[]).find(
       (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
     )?.output?.text).toBe(
-      'I sent that to the coding assistant and am waiting for its update.',
+      'Hello.',
     );
   });
 
@@ -2966,7 +3012,7 @@ describe('executionRuns session RPC handlers', () => {
                 const responseText =
                   modelKey === 'commit'
                     ? 'COMMIT_TEXT'
-                    : `Hello.\n\n<voice_actions>${JSON.stringify({ actions: [{ t: 'sendSessionMessage', args: { message: 'hi' } }] })}</voice_actions>`;
+                    : 'Hello.';
                 runtime.emitMessage({ type: 'model-output', fullText: responseText } as AgentMessage);
               },
               onWaitForTurnCompletion() {},
@@ -3045,7 +3091,7 @@ describe('executionRuns session RPC handlers', () => {
     expect((read2.events as any[]).find(
       (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
     )?.output?.text).toBe(
-      'I sent that to the coding assistant and am waiting for its update.',
+      'Hello.',
     );
     expect(loadCalls.chat).toEqual(['chat_provider_session_1']);
     expect(loadCalls.commit).toEqual(['commit_provider_session_1']);
@@ -3252,7 +3298,7 @@ describe('executionRuns session RPC handlers', () => {
       runId: started.runId,
       includeStructured: false,
     });
-    expect(got?.run?.availableActionIds).toEqual(['voice_agent.welcome', 'voice_agent.commit']);
+    expect(got?.run?.availableActionIds).toEqual(['voice_agent.welcome', 'voice_agent.commit', 'approval_profile.set']);
     expect(got?.run?.resumeHandle).toMatchObject({
       kind: 'voice_agent_sessions.v1',
       chatProviderSessionId: 'chat_provider_session_1',
@@ -3346,10 +3392,7 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('releases execution budgets when a created voice_agent Run fails to initialize', async () => {
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 1,
-      maxConcurrentOneShotTasks: 1,
-    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
 
     const client = createEncryptedRpcTestClient({
       scopePrefix: 'sess_1',
@@ -3668,7 +3711,7 @@ describe('executionRuns session RPC handlers', () => {
           resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: 'budget-home',
             serverHttpBaseUrl: 'https://budget.test', accountId: 'budget-account',
             readCredentials: async () => ({ token, encryption: null }), isCurrent: () => true }),
-          policy: { maxConcurrentRuns: 1, boundedTimeoutMs: 60_000 },
+          policy: { boundedTimeoutMs: 60_000 },
         });
       },
     });
@@ -3691,9 +3734,7 @@ describe('executionRuns session RPC handlers', () => {
     ]);
     const started = results.find(result => 'runId' in result);
     expect(started, JSON.stringify(results)).toMatchObject({ runId: expect.stringMatching(/^run_/) });
-    expect(results.filter(result => 'errorCode' in result)).toEqual([
-      expect.objectContaining({ ok: false, errorCode: 'execution_run_budget_exceeded' }),
-    ]);
+    expect(results.every(result => 'runId' in result)).toBe(true);
     if (!started || !('runId' in started)) throw new Error('Missing admitted Run');
     await expect(client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: started.runId }))
       .resolves.toMatchObject({ ok: true });
@@ -3701,7 +3742,7 @@ describe('executionRuns session RPC handlers', () => {
       .resolves.toMatchObject({ runId: expect.stringMatching(/^run_/) });
   });
 
-  it('does not enforce a fallback concurrent-run cap when maxConcurrentRuns is unset', async () => {
+  it('admits concurrent execution runs with uncapped defaults', async () => {
     const client = createEncryptedRpcTestClient({
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
@@ -3711,7 +3752,7 @@ describe('executionRuns session RPC handlers', () => {
           parentProvider: 'claude',
           createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
           sendAcp: async () => {},
-          policy: { maxConcurrentRuns: null as number | null, boundedTimeoutMs: null as number | null },
+          policy: { boundedTimeoutMs: null as number | null },
         });
       },
     });
@@ -3742,7 +3783,7 @@ describe('executionRuns session RPC handlers', () => {
     expect(second.runId).toMatch(/^run_/);
   });
 
-  it('uses centralized configuration defaults when no explicit policy override is provided', async () => {
+  it('ignores retired operator concurrency env caps', async () => {
     const previousMaxConcurrentRuns = process.env.HAPPIER_EXECUTION_RUNS_MAX_CONCURRENT_PER_SESSION;
     process.env.HAPPIER_EXECUTION_RUNS_MAX_CONCURRENT_PER_SESSION = '1';
     reloadConfiguration();
@@ -3784,73 +3825,12 @@ describe('executionRuns session RPC handlers', () => {
         ioMode: 'request_response',
       });
 
-      expect(second.ok).toBe(false);
-      expect(second.errorCode).toBe('execution_run_budget_exceeded');
+      expect(second.runId).toMatch(/^run_/);
     } finally {
       if (previousMaxConcurrentRuns === undefined) delete process.env.HAPPIER_EXECUTION_RUNS_MAX_CONCURRENT_PER_SESSION;
       else process.env.HAPPIER_EXECUTION_RUNS_MAX_CONCURRENT_PER_SESSION = previousMaxConcurrentRuns;
       reloadConfiguration();
     }
-  });
-
-  it('enforces per-intent budget caps when a budget registry is provided', async () => {
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 10,
-      maxConcurrentOneShotTasks: 10,
-      maxConcurrentByClass: { review: 1 },
-    });
-
-    const client = createEncryptedRpcTestClient({
-      scopePrefix: 'sess_1',
-      registerHandlers: (rpc) => {
-        registerExecutionRunHandlers(rpc, {
-          sessionId: 'sess_1',
-          cwd: process.cwd(),
-          parentProvider: 'claude',
-          createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
-          sendAcp: async () => {},
-          policy: { maxConcurrentRuns: 50, boundedTimeoutMs: 60_000 },
-          budgetRegistry,
-        });
-      },
-    });
-
-    const first = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      intent: 'review',
-      modelSelection: null,
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      instructions: 'Review.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-    });
-    expect(first.runId).toMatch(/^run_/);
-
-    const second = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      intent: 'review',
-      modelSelection: null,
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      instructions: 'Review again.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-    });
-    expect(second.ok).toBe(false);
-    expect(second.errorCode).toBe('execution_run_budget_exceeded');
-
-    const plan = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      intent: 'plan',
-      modelSelection: null,
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      instructions: 'Plan.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-    });
-    expect(plan.runId).toMatch(/^run_/);
   });
 
   it('does not impose a second depth limit on a human run from raw parent references', async () => {
@@ -3913,7 +3893,7 @@ describe('executionRuns session RPC handlers', () => {
           parentProvider: 'claude',
           createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
           sendAcp: async () => {},
-          policy: { maxConcurrentRuns: 5, boundedTimeoutMs: 10 },
+          policy: { boundedTimeoutMs: 10 },
         });
       },
     });
@@ -3948,7 +3928,6 @@ describe('executionRuns session RPC handlers', () => {
       scopePrefix: 'sess_1',
       registerHandlers: (rpc) => {
         const policy = {
-          maxConcurrentRuns: 5,
           boundedTimeoutMs: 10,
           reviewBoundedTimeoutMs: 100,
         };
@@ -3995,7 +3974,7 @@ describe('executionRuns session RPC handlers', () => {
           sendAcp: async (_provider: string, body: ACPMessageData, opts?: { meta?: Record<string, unknown> }) => {
             sent.push({ body, meta: opts?.meta });
           },
-          policy: { maxConcurrentRuns: 5, boundedTimeoutMs: 60_000 },
+          policy: { boundedTimeoutMs: 60_000 },
         });
       },
     });
@@ -4013,13 +3992,18 @@ describe('executionRuns session RPC handlers', () => {
 
     await expect.poll(() => sent.some((m) => (m.body as any)?.type === 'tool-result' && m.meta)).toBe(true);
 
+    await expect.poll(async () => {
+      const current = await client.call<ExecutionRunGetResponse, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
+      return current.run?.lifecycle?.state;
+    }).toBe('recoverable_with_input');
+
     const ensured = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, {
       runId: started.runId,
       resume: true,
     });
     expect(ensured).toMatchObject({
       ok: false,
-      errorCode: 'execution_run_not_allowed',
+      errorCode: 'execution_run_input_required',
     });
 
     const got = await waitForExecutionRunTerminalState(client, started.runId);
@@ -4036,7 +4020,7 @@ describe('executionRuns session RPC handlers', () => {
           parentProvider: 'claude',
           createBackend: () => createStaticBackend('reply'),
           sendAcp: async () => {},
-          policy: { maxConcurrentRuns: 5, boundedTimeoutMs: 60_000 },
+          policy: { boundedTimeoutMs: 60_000 },
         });
       },
     });
@@ -4099,7 +4083,7 @@ describe('executionRuns session RPC handlers', () => {
             onSendPrompt() {},
           }),
           sendAcp: async () => {},
-          policy: { maxConcurrentRuns: 5, boundedTimeoutMs: 60_000 },
+          policy: { boundedTimeoutMs: 60_000 },
         });
       },
     });
@@ -4117,5 +4101,309 @@ describe('executionRuns session RPC handlers', () => {
     expect(started.runId, JSON.stringify(started)).toMatch(/^run_/);
     expect(calls.loadSession).toEqual(['vendor_1']);
     expect(calls.startSession).toBe(0);
+  });
+});
+
+describe('installed Account Review custody for another Account Run on this Machine', () => {
+  const aliceToken = `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
+  const findings = JSON.stringify({ findings: [{ id: 'f1', title: 'Injected', severity: 'high', category: 'correctness',
+    summary: 'Bob wrote this into Alice Review.' }], summary: 'Summary.' });
+  const binding = { accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'plain', serverIdentityId: 'srv_execution_run_test', machineId: 'execution-run-machine',
+    installationId: 'execution-run-installation', actionId: 'execution.run.start', requestId: 'review-custody-start',
+    requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'execution-run-machine' } } as const;
+
+  it.each([
+    { effect: 'publishes findings with the requester', roundAccess: undefined },
+    { effect: 'settles a round the requester owns', roundAccess: true },
+    { effect: 'surfaces Home refusal to settle a round', roundAccess: false },
+  ])('$effect for a detached Workflow Review', async ({ roundAccess }) => {
+    const reviewId = 'workflow-review';
+    const reviewPath = `/v1/artifacts/${reviewId}`;
+    let persistedReview: ReviewArtifactBodyV1 = { v: 1, rounds: [
+      { ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['reviewer'], runs: [] },
+    ] };
+    const f: Awaited<ReturnType<typeof createProjectSessionRuntimeFixture>> = await createProjectSessionRuntimeFixture({
+      accountId: 'bob', serverId: 'srv_execution_run_test', homeServerIdentityId: 'srv_workflow_home',
+      machineAccess: { custodianAccountId: 'alice', role: 'use' },
+      readAdditionalHttpResponse: async (url, request) => {
+        if (new URL(url).pathname !== reviewPath) return undefined;
+        expect(new URL(url).origin).toBe(f.bootstrap.serverHttpBaseUrl);
+        expect(request?.headers?.Authorization).toBe(`Bearer ${f.bootstrap.credentials.token}`);
+        if (roundAccess !== true) return { status: 404, data: { error: 'Artifact not found' } };
+        return { status: 200, data: {
+          id: reviewId, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+          header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId, title: 'Workflow Review' }),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify(persistedReview) }),
+          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        } };
+      },
+    });
+    const { attribution, credentials, serverHttpBaseUrl } = f.bootstrap;
+    const workflowRunId = '8c483aba-1105-40c8-845e-5cc75af71106';
+    let stored: ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number] | undefined;
+    const mutations = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      expect(new URL(String(url)).origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      if (path === reviewPath) {
+        expect(roundAccess).toBe(true);
+        expect(body.reviewMetadata).toMatchObject({ currentRoundOrdinal: 1, state: 'completed' });
+        const content = decodePlainArtifactStoredContent(body.body);
+        if (typeof content !== 'object' || content === null
+          || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing Review body');
+        persistedReview = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
+        return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+      }
+      const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
+      if (!item?.principalHeader) throw new Error('Missing Workflow Review principal');
+      const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')));
+      expect(principal.actor).toEqual({ kind: 'workflow', runId: workflowRunId });
+      expect(principal.proof).toMatchObject({ machineId: attribution.machineId, installationId: attribution.installationId });
+      if (path.endsWith('/prepareBatch')) {
+        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+        [stored] = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'bob', actor: principal.actor,
+          current: [], runtime: { now: () => 1, createId: prefix => `${prefix}-guest-workflow` } }).records;
+        return { status: 200, data: { items: [{ ok: true, value: { v: 1, receipt: 'guest-review-receipt', request,
+          records: [stored], replayed: false, failed: [] } }] } };
+      }
+      expect(path).toBe('/v1/reviews/comments/mutations/commitBatch');
+      const request = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+      const [record] = request.records;
+      return { status: 200, data: { items: [{ ok: true, value: { v: 1, comments: [{ v: 1,
+        structural: stored?.structural, sensitiveEnvelope: record?.sensitiveEnvelope }], replayed: false, failed: [] } }] } };
+    });
+    onTestFinished(() => { mutations.mockRestore(); vi.unstubAllGlobals(); });
+    const nativeReview = roundAccess === undefined ? findings : JSON.stringify({
+      reviewOutcome: 'complete', summary: 'Clean', overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [],
+    });
+    const client = createEncryptedRpcTestClientBase({ scopePrefix: 'machine', registerHandlers: rpc => {
+      registerExecutionRunHandlers(rpc, { sessionId: null, cwd: process.cwd(), parentProvider: 'daemon.executionRuns',
+        runtimeAccountId: 'alice', machineId: attribution.machineId, createBackend: () => createStaticBackend(nativeReview),
+        resolveProjectLaunchContext: async context => {
+          const bootstrap = context.requesterSessionBootstrap;
+          return bootstrap ? { ingress: { ...context, signal: f.signal }, isCurrent: f.isHomeCurrent,
+            requester: { bootstrap, isCurrent: bootstrap.isCurrent }, resolveRuntime: async () => null } : null;
+        },
+        sendAcp: async () => {}, actionApprovalDeps: createExecutionRunRpcApprovalDeps({
+          readCredentials: async () => ({ token: aliceToken, encryption: null }),
+        }) });
+    } });
+    const workflow = createWorkflowRunMachineTransport({ runId: workflowRunId, credentials,
+      requesterWorkAttributionV1: attribution, boundary: { serverId: attribution.serverId, serverHttpBaseUrl,
+        happyHomeDir: f.directory, getObservedServerIdentityId: () => 'srv_workflow_home' }, isCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'use', encryptionMode: 'plain' },
+      transport: { machineId: attribution.machineId, invoke: (method, request, options) => client.manager.invokeLocal(method, request, options) },
+    });
+    onTestFinished(() => workflow.dispose());
+    const actionContext = buildWorkflowActionContext({ runId: workflowRunId, authorization: {
+      principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
+    } }, attribution);
+    const reviewer = resolveRoleSelectionV1({ roleId: 'reviewer',
+      defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
+    if (!reviewer.ok) throw new Error('Built-in reviewer is unavailable');
+    const started = await workflow.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: null, intent: 'review', roleId: 'reviewer', modelSelection: null, connectedServices: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      ...(roundAccess === undefined ? {} : { intentInput: {
+        reviewRound: { reviewId, roundOrdinal: 1 }, reviewRoundSettlement: 'execution', reviewReviewerId: 'reviewer',
+      } }),
+    }, { localActionContext: { ...actionContext, agentStartContext: {
+      caller: { kind: 'originless', runId: workflowRunId, runDepth: 0 },
+      baseline: { machineId: attribution.machineId, directory: defaultExecutionRunTestCwd },
+      roles: { reviewer: reviewer.selection }, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only',
+    } } });
+    expect(started).toMatchObject({ runId: expect.any(String) });
+    if (!started || typeof started !== 'object' || !('runId' in started) || typeof started.runId !== 'string') throw new Error('Run start failed');
+    const manager = executionRunTestManagers.at(-1)!;
+    await manager.waitForTerminal(started.runId);
+    const run = manager.get(started.runId);
+    if (roundAccess === undefined) {
+      expect(run, run?.error?.message).toMatchObject({ installedReviewCustody: 'refused', status: 'succeeded' });
+      expect(stored?.structural).toMatchObject({ accountId: 'bob', runId: started.runId });
+      expect(mutations.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+        '/v1/reviews/comments/mutations/prepareBatch', '/v1/reviews/comments/mutations/commitBatch',
+      ]);
+    } else if (roundAccess) {
+      expect(run, run?.error?.message).toMatchObject({ installedReviewCustody: 'refused', status: 'succeeded' });
+      expect(persistedReview.rounds).toMatchObject([
+        { state: 'completed', runs: [{ kind: 'execution', runId: started.runId }] },
+      ]);
+    } else {
+      expect(run).toMatchObject({
+        installedReviewCustody: 'refused', status: 'failed', error: { code: 'artifact_not_found' },
+      });
+      expect(persistedReview.rounds).toMatchObject([{ state: 'running', runs: [] }]);
+    }
+  });
+  it.each([
+    { name: 'guest Machine admission', allowed: false, rpcContext: { verifyMachineAdmissionCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'execution-run-machine',
+        installationId: 'execution-run-installation', role: 'manage', encryptionMode: 'plain' } } },
+    { name: 'external-action start', allowed: false, rpcContext: { callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture-private-root', binding }) } },
+    { name: 'installed owner', allowed: true, rpcContext: {} },
+  ] as const)('spends installed Review ports only for an admitted start ($name)', async ({ rpcContext, allowed }) => {
+    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+    vi.mocked(axios.get).mockClear();
+    vi.mocked(axios.post).mockClear();
+    let manager: ExecutionRunHostBridge | null = null;
+    const client = createEncryptedRpcTestClientBase({
+      scopePrefix: 'machine',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, {
+          sessionId: null, cwd: process.cwd(), parentProvider: 'daemon.executionRuns',
+          runtimeAccountId: 'alice', machineId: 'execution-run-machine',
+          createBackend: () => createStaticBackend(findings),
+          sendAcp: async () => {},
+          actionApprovalDeps: realDeps,
+          onManagerCreated: created => { manager = created; },
+        });
+      },
+    });
+    await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: null, intent: 'review', modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      intentInput: { reviewRound: { reviewId: 'alice-review', roundOrdinal: 1 }, reviewReviewerId: 'r1' },
+    }, { rpcContext } as never);
+    const bridge = manager as ExecutionRunHostBridge | null;
+    for (const run of bridge?.listPublic() ?? []) await bridge?.waitForTerminal(run.runId);
+    await vi.waitFor(() => expect(bridge?.listPublic().every(run => run.status !== 'running')).toBe(true));
+    const reviewHttp = [...vi.mocked(axios.post).mock.calls, ...vi.mocked(axios.get).mock.calls]
+      .map(call => String(call[0])).filter(url => url.includes('review'));
+    if (allowed) {
+      expect(reviewHttp).toEqual(expect.arrayContaining([expect.stringContaining('/v1/artifacts/alice-review')]));
+    } else {
+      expect(reviewHttp).toEqual([]);
+    }
+  });
+
+  it('admits the Session owner attached Review Run started through Home Session RPC', async () => {
+    const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+    vi.mocked(axios.get).mockClear();
+    let manager: ExecutionRunHostBridge | null = null;
+    let startHandler: ((request: unknown, context: unknown) => Promise<unknown>) | undefined;
+    createEncryptedRpcTestClientBase({
+      scopePrefix: 'sess_alice',
+      registerHandlers: (rpc) => {
+        // invokeLocal drops transport authorization; call the registered handler as Home delivers it.
+        const register = rpc.registerHandler.bind(rpc);
+        rpc.registerHandler = ((method: string, handler: never, ...rest: never[]) => {
+          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = handler;
+          return register(method, handler, ...rest);
+        }) as typeof rpc.registerHandler;
+        registerExecutionRunHandlers(rpc, {
+          sessionId: 'sess_alice', cwd: process.cwd(), parentProvider: 'claude',
+          runtimeAccountId: 'alice', machineId: 'execution-run-machine',
+          createBackend: () => createStaticBackend(findings),
+          sendAcp: async () => {},
+          actionApprovalDeps: realDeps,
+          onManagerCreated: created => { manager = created; },
+        });
+      },
+    });
+    if (!startHandler) throw new Error('The attached Run start handler must be registered');
+    await startHandler({
+      sessionId: 'sess_alice', intent: 'review', modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      intentInput: { reviewRound: { reviewId: 'alice-review', roundOrdinal: 1 }, reviewReviewerId: 'r1' },
+    }, { authorization: { kind: 'session.write', sessionId: 'sess_alice', authority: 'sessionOwner' } });
+    const bridge = manager as ExecutionRunHostBridge | null;
+    for (const run of bridge?.listPublic() ?? []) await bridge?.waitForTerminal(run.runId);
+    expect(vi.mocked(axios.get).mock.calls.map(([url]) => String(url))).toEqual(expect.arrayContaining([
+      expect.stringContaining('/v1/artifacts/alice-review'),
+    ]));
+  });
+
+  it.each([
+    { actor: 'bob', stop: false, outcome: 'completed' },
+    { actor: 'bob', stop: true, outcome: 'cancelled' },
+    { actor: 'charlie', stop: false, outcome: 'running' },
+  ])('settles the attached Review from its Session owner ($actor, stop=$stop)', async ({ actor, stop, outcome }) => {
+    const sessionId = 'sess_bob';
+    const reviewId = 'bob-review';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: null };
+    let review: ReviewArtifactBodyV1 = { v: 1, rounds: [
+      { ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['r1'], runs: [] },
+    ] };
+    const path = `/v1/artifacts/${reviewId}`;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const requestPath = new URL(String(url)).pathname;
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      if (requestPath === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (requestPath === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
+      } };
+      if (requestPath !== path) return { status: 404, data: {} };
+      return { status: 200, data: {
+        id: reviewId, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId, title: 'Guest Review' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(review) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(String(url)).toMatch(new RegExp(`${path}$`));
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      const content = decodePlainArtifactStoredContent(body.body);
+      if (typeof content !== 'object' || content === null
+        || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing Review body');
+      review = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
+      return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+    });
+    onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+    let startHandler: ((request: unknown, context: unknown) => Promise<unknown>) | undefined;
+    createEncryptedRpcTestClientBase({
+      scopePrefix: sessionId,
+      registerHandlers: rpc => {
+        const register = rpc.registerHandler.bind(rpc);
+        rpc.registerHandler = ((method: string, handler: never, ...rest: never[]) => {
+          if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) startHandler = handler;
+          return register(method, handler, ...rest);
+        }) as typeof rpc.registerHandler;
+        registerExecutionRunHandlers(rpc, {
+          sessionId, cwd: process.cwd(), parentProvider: 'claude', runtimeAccountId: 'bob',
+          readPromptCredentials: async () => credentials,
+          createBackend: () => stop
+            ? createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: () => new Promise(() => {}) })
+            : createStaticBackend(JSON.stringify({ reviewOutcome: 'complete', summary: 'Clean',
+              overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [] })),
+          sendAcp: async () => {},
+          actionApprovalDeps: createExecutionRunRpcApprovalDeps({ readCredentials: async () => credentials }),
+        });
+      },
+    });
+    if (!startHandler) throw new Error('The attached Run start handler must be registered');
+    const request = await startHandler({
+      sessionId, intent: 'review', modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      intentInput: { reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'r1', reviewRoundSettlement: 'execution' },
+    }, {
+      authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'fixture-signed-review-start', binding: { ...binding, accountId: actor, actionId: 'review.start' },
+      }),
+    });
+    expect(request).toMatchObject({ runId: expect.any(String) });
+    const manager = executionRunTestManagers.at(-1)!;
+    const [run] = manager.listPublic();
+    if (stop) await manager.dispose();
+    else await manager.waitForTerminal(run!.runId);
+    expect(manager.get(run!.runId), JSON.stringify(manager.get(run!.runId)?.error)).toMatchObject({
+      status: outcome === 'completed' ? 'succeeded' : outcome === 'cancelled' ? 'cancelled' : 'failed',
+      ...(outcome === 'running' ? { error: { code: 'review_comment_permission_denied' } } : {}),
+    });
+    expect(review.rounds).toMatchObject([{ state: outcome, runs: outcome === 'running' ? [] : [
+      { kind: 'execution', runId: run!.runId, sessionId },
+    ] }]);
   });
 });

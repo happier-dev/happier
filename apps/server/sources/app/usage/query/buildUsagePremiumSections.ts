@@ -3,11 +3,14 @@ import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@h
 import type { UsageMessageCounts } from "./loadUsageMessageStatsForQuery";
 import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
-import { buildUsageLeaderList, type UsageLeaderDimension } from '@happier-dev/protocol/usage/usageLeaderProjection';
-import { resolveUsageBucketBounds as resolveBucketBounds, resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
+import { buildUsageLeaderList, selectUsageLeaderTokenFrontier, type UsageLeaderDimension } from '@happier-dev/protocol/usage/usageLeaderProjection';
+import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageCostMode } from "./resolveUsageCostMode";
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
+import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
+import { addUsageMeasurements, compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
 type UsageEventRow = Pick<
     ScopedUsageContribution,
@@ -61,92 +64,48 @@ function buildLeaderList(
     dimension: UsageLeaderDimension,
     requestedMode: UsageAnalyticsQueryRequest["costMode"],
     includeSources = false,
+    deferPricing = false,
 ): UsageAnalyticsLeader[] | undefined {
-    return buildUsageLeaderList(rows.map(row => ({ ...row, eventCount: row.contributingEventIds.length,
-        sourceContext: resolveUsageContributionSourceContext(row) })),
-        dimension, topLimit, resolveUsageCostMode(requestedMode), undefined, includeSources);
-}
-
-export function buildUsageLeaders(
-    rows: UsageEventRow[],
-    topLimit: number,
-    requestedMode?: UsageAnalyticsQueryRequest["costMode"],
-): UsageLeaderGroup | undefined {
-    const leaders: UsageLeaderGroup = {
-        agents: buildLeaderList(rows, topLimit, "agent", requestedMode),
-        models: buildLeaderList(rows, topLimit, "model", requestedMode),
-        sessions: buildLeaderList(rows, topLimit, "session", requestedMode),
-        projects: buildLeaderList(rows, topLimit, "project", requestedMode),
-        workspaces: buildLeaderList(rows, topLimit, "workspace", requestedMode),
-        engines: buildLeaderList(rows, topLimit, "engine", requestedMode),
-    };
-
-    return Object.values(leaders).some((value) => value && value.length > 0) ? leaders : undefined;
+    const admitted = rows.map(row => ({ ...row, eventCount: row.contributingEventIds.length,
+        sourceContext: resolveUsageContributionSourceContext(row) }));
+    if (deferPricing) {
+        const candidates = selectUsageLeaderTokenFrontier(admitted, dimension, topLimit);
+        // The pricing owner rebuilds these leaders from the complete bucket.
+        // Only membership/count and labels survive this preparation. Money is
+        // needed here solely when a frontier tie changes witnessed membership.
+        if (candidates.length <= topLimit) return candidates.map(candidate => candidate.value);
+    }
+    return buildUsageLeaderList(admitted, dimension, topLimit, resolveUsageCostMode(requestedMode), undefined,
+        includeSources && !deferPricing);
 }
 
 export function buildUsageActivity(
-    rows: UsageEventRow[],
+    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds'>[],
     resolution: UsageAnalyticsQueryRequest["activityResolution"],
     timeZoneOffsetMinutes = 0,
 ): UsageActivity | undefined {
-    const calendarDays = new Map<string, number>();
-    const weekdayHourBuckets = new Map<string, { weekday: number; hour: number; eventCount: number }>();
-
-    for (const row of rows) {
-        const dateKey = getLocalBucketKey(row.observedAt, "day", timeZoneOffsetMinutes);
-        calendarDays.set(dateKey, (calendarDays.get(dateKey) ?? 0) + row.contributingEventIds.length);
-
-        const { weekday, hour } = resolveUsageCalendarInstant(row.observedAt.getTime(), timeZoneOffsetMinutes);
-        const weekdayHourKey = `${weekday}:${hour}`;
-        const currentBucket = weekdayHourBuckets.get(weekdayHourKey) ?? { weekday, hour, eventCount: 0 };
-        currentBucket.eventCount += row.contributingEventIds.length;
-        weekdayHourBuckets.set(weekdayHourKey, currentBucket);
-    }
-
-    if (rows.length === 0) {
-        return undefined;
-    }
-
-    return {
-        calendarDays:
-            resolution === "weekdayHour"
-                ? undefined
-                : Array.from(calendarDays.entries())
-                    .sort(([left], [right]) => left.localeCompare(right))
-                    .map(([date, eventCount]) => ({ date, eventCount })),
-        weekdayHourBuckets:
-            resolution === "calendar"
-                ? undefined
-                : Array.from(weekdayHourBuckets.values()).sort((left, right) => {
-                    if (left.weekday !== right.weekday) {
-                        return left.weekday - right.weekday;
-                    }
-                    return left.hour - right.hour;
-                }),
-    };
+    return projectUsageRecordedActivity(rows.map(row => ({ observedAtMs: row.observedAt.getTime(),
+        eventCount: row.contributingEventIds.length })), resolution, timeZoneOffsetMinutes);
 }
 
-function buildTopKeyedLabel(values: Map<string, number>): { key: string; label: string } | undefined {
+function buildTopKeyedLabel(values: Map<string, number | null>): { key: string; label: string } | undefined {
     if (values.size === 0) {
         return undefined;
     }
 
     return Array.from(values.entries())
         .sort((left, right) => {
-            if (right[1] !== left[1]) {
-                return right[1] - left[1];
-            }
-            return left[0].localeCompare(right[0]);
+            return compareUsageMeasurementsDescending(left[1], right[1]) || left[0].localeCompare(right[0]);
         })
         .map(([key]) => ({ key, label: key }))[0];
 }
 
-function countFavoriteModelChanges(rows: UsageEventRow[]): number {
+function countFavoriteModelChanges(rows: readonly { modelId: string | null }[]): number {
     let previous: string | null = null;
     let changes = 0;
 
     for (const row of rows) {
-        const modelId = resolveUsageContributionDimensionKey(row, 'model');
+        const modelId = canonicalUsageModelPriceId(row.modelId);
         if (!modelId) {
             continue;
         }
@@ -167,13 +126,14 @@ export function buildUsageInsights(
     rows: UsageEventRow[],
     messageCounts: UsageMessageCounts,
     timeZoneOffsetMinutes = 0,
+    modelOrderRows: readonly { modelId: string | null }[] = rows,
 ): UsageInsights {
     const activeDays = new Set<string>();
     const sessions = new Set<string>();
-    const models = new Map<string, number>();
-    const months = new Map<string, number>();
-    const days = new Map<string, number>();
-    const hours = new Map<string, number>();
+    const models = new Map<string, number | null>();
+    const months = new Map<string, number | null>();
+    const days = new Map<string, number | null>();
+    const hours = new Map<string, number | null>();
     let cacheSavingsUsd = 0;
 
     for (const row of rows) {
@@ -183,14 +143,15 @@ export function buildUsageInsights(
             sessions.add(row.sessionId);
         }
         const modelId = resolveUsageContributionDimensionKey(row, 'model');
+        const { total } = resolveUsageMeasuredTokens(row.tokens);
         if (modelId) {
-            models.set(modelId, (models.get(modelId) ?? 0) + row.tokens.total);
+            models.set(modelId, addUsageMeasurements(models.get(modelId) ?? null, total));
         }
         const monthKey = getLocalBucketKey(row.observedAt, "month", timeZoneOffsetMinutes);
-        months.set(monthKey, (months.get(monthKey) ?? 0) + row.tokens.total);
-        days.set(dateKey, (days.get(dateKey) ?? 0) + row.tokens.total);
+        months.set(monthKey, addUsageMeasurements(months.get(monthKey) ?? null, total));
+        days.set(dateKey, addUsageMeasurements(days.get(dateKey) ?? null, total));
         const hourKey = getLocalBucketKey(row.observedAt, "hour", timeZoneOffsetMinutes);
-        hours.set(hourKey, (hours.get(hourKey) ?? 0) + row.tokens.total);
+        hours.set(hourKey, addUsageMeasurements(hours.get(hourKey) ?? null, total));
         cacheSavingsUsd += row.cost.breakdown?.cacheSavingsUsd ?? 0;
     }
 
@@ -203,7 +164,7 @@ export function buildUsageInsights(
         messagesUsed: messageCounts.messageCount,
         modelsTried: models.size,
         favoriteModel: buildTopKeyedLabel(models),
-        favoriteModelChangeCount: countFavoriteModelChanges(rows),
+        favoriteModelChangeCount: countFavoriteModelChanges(modelOrderRows),
         busiestMonth: buildTopKeyedLabel(months),
         busiestDay: buildTopKeyedLabel(days),
         busiestHour: buildTopKeyedLabel(hours),
@@ -218,6 +179,7 @@ function buildTimeline(
     dimension: UsageLeaderDimension,
     timeZoneOffsetMinutes: number,
     requestedMode: UsageAnalyticsQueryRequest["costMode"],
+    deferPricing = false,
 ): UsageTimeline | undefined {
     const buckets = new Map<number, {
         bucketStartMs: number;
@@ -245,7 +207,7 @@ function buildTimeline(
         .map((bucket) => ({
             bucketStartMs: bucket.bucketStartMs,
             bucketEndMs: bucket.bucketEndMs,
-            leaders: buildLeaderList(bucket.rows, topLimit, dimension, requestedMode, true) ?? [],
+            leaders: buildLeaderList(bucket.rows, topLimit, dimension, requestedMode, true, deferPricing) ?? [],
         }));
 }
 
@@ -255,8 +217,9 @@ export function buildUsageModelTimeline(
     topLimit: number,
     timeZoneOffsetMinutes = 0,
     requestedMode?: UsageAnalyticsQueryRequest["costMode"],
+    deferPricing = false,
 ): UsageTimeline | undefined {
-    return buildTimeline(rows, granularity, topLimit, "model", timeZoneOffsetMinutes, requestedMode);
+    return buildTimeline(rows, granularity, topLimit, "model", timeZoneOffsetMinutes, requestedMode, deferPricing);
 }
 
 export function buildUsageEngineTimeline(
@@ -265,6 +228,7 @@ export function buildUsageEngineTimeline(
     topLimit: number,
     timeZoneOffsetMinutes = 0,
     requestedMode?: UsageAnalyticsQueryRequest["costMode"],
+    deferPricing = false,
 ): UsageTimeline | undefined {
-    return buildTimeline(rows, granularity, topLimit, "engine", timeZoneOffsetMinutes, requestedMode);
+    return buildTimeline(rows, granularity, topLimit, "engine", timeZoneOffsetMinutes, requestedMode, deferPricing);
 }

@@ -1,8 +1,10 @@
 import type {
-    ActionExecuteResult,
-    ActionExecutorContext,
+    ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import type {
+    ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import type {
     ActionUiPlacement,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/actionUiPlacements';
 import { router } from 'expo-router';
 
 import { openSessionHandoffPicker } from '@/components/sessions/handoff/openSessionHandoffPicker';
@@ -12,6 +14,8 @@ import { openWorkspaceSyncConflictDetails } from '@/components/workspaces/sync/o
 import { sync } from '@/sync/sync';
 import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { readManagedMachineSelectionName, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import {
     actionOperationStore,
@@ -20,6 +24,7 @@ import {
 
 import {
     executeSessionHandoffAction,
+    SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED,
     type ExecuteSessionHandoffActionResult,
 } from './executeSessionHandoffAction';
 import type { SessionHandoffUiAvailability } from './resolveSessionHandoffUiAvailability';
@@ -37,13 +42,14 @@ type ExecuteAction = (
  * would ask a second time and would not be bound to what the daemon observed.
  */
 export async function runSessionHandoffPickerFlow(args: Readonly<{
+    commandBridge?: Parameters<typeof openSessionHandoffPicker>[0]['commandBridge'];
     execute: ExecuteAction;
     sessionId: string;
     sourceMachineId?: string | null;
     serverId: string | null;
     placement: ActionUiPlacement;
     availability?: SessionHandoffUiAvailability;
-    operationStore?: Pick<ActionOperationStore, 'getSnapshot' | 'subscribe'>;
+    operationStore?: Pick<ActionOperationStore, 'getSnapshot' | 'subscribeRequest'>;
 }>): Promise<ExecuteSessionHandoffActionResult | null> {
     if (args.availability?.available === false) return null;
     let closePicker = () => {};
@@ -51,6 +57,11 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     let setInlineError = (_code: string | null) => {};
     let isPickerOpen = () => true;
     let submitting = false;
+    let managedAttempt: {
+        draft: ManagedMachineSelectionDraft;
+        acquisition: ManagedMachineAcquisitionDraft;
+        machineId?: string;
+    } | undefined;
     const runSelection = async (selection: SessionHandoffPickerResult): Promise<ExecuteSessionHandoffActionResult | null> => {
     if (submitting || !isPickerOpen()) return null;
     submitting = true;
@@ -58,9 +69,9 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     setInlineError(null);
     const releaseUserRequestLease = sync.acquireUserRequestLease();
     const profileScope = getStorage().getState().profileScope;
-    const accountId = profileScope?.serverId === args.serverId
+    const accountId = selection.managedTarget?.lifetime.scope.accountId ?? (profileScope?.serverId === args.serverId
         ? profileScope.accountId ?? ''
-        : '';
+        : '');
     // Picking a new destination is a new submission. Reopening an already
     // admitted operation belongs to its existing Action Operation entry.
     const requestId = randomUUID();
@@ -68,13 +79,30 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         && selection.workspaceAction.kind !== 'none';
     let result: ExecuteSessionHandoffActionResult | null = null;
     let progressDismissed = false;
+    const machineName = readManagedMachineSelectionName(selection.managedTarget?.draft);
+    // The dialog's "<session> · <source> → [new] <machine>" line, from the names the sheet showed.
+    const routeMachine = machineName ?? selection.targetMachineLabel;
+    const route = selection.sessionLabel && selection.sourceMachineLabel && routeMachine ? {
+        session: selection.sessionLabel, source: selection.sourceMachineLabel, machine: routeMachine,
+        newMachine: Boolean(selection.managedTarget),
+    } : undefined;
+    let creationProgress: ManagedMachineCreationProgress | undefined;
     const openProgress = () => openObservedSessionHandoffProgressModal({
+        commandBridge: args.commandBridge,
         requestId,
         sessionId: args.sessionId,
         serverId: args.serverId,
         accountId,
         workspaceSyncEnabled,
+        ...(selection.targetMachineId ? { targetMachineId: selection.targetMachineId } : {}),
+        ...(route ? { route } : {}),
+        ...(creationProgress ? { machineCreation: { name: machineName, progress: creationProgress } } : {}),
         onDismiss: () => { progressDismissed = true; if (result?.ok) closePicker(); },
+        // Creation failed before the handoff began: the same selection retries with its retained acquisition.
+        ...(selection.managedTarget ? { onRetry: () => {
+            currentProgress()?.close();
+            void runSelection(selection);
+        } } : {}),
         ...(selection.workspaceSyncReviewResource ? { onOpenConflicts: (blockedRelationshipId: string | null) => {
             const verifiedBlockedId = blockedRelationshipId && selection.workspaceSyncReviewRelationshipIds?.includes(blockedRelationshipId)
                 ? blockedRelationshipId : null;
@@ -106,11 +134,11 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             ensureProgress();
         }
     };
-    const unsubscribeAdmission = operationStore.subscribe(showAdmittedProgress);
+    const unsubscribeAdmission = operationStore.subscribeRequest({ serverId: args.serverId, accountId, requestId }, showAdmittedProgress);
     showAdmittedProgress();
     actionOperationPresentationCoordinator.register({
         serverId: args.serverId,
-        accountId: profileScope?.serverId === args.serverId ? profileScope.accountId : '',
+        accountId,
         requestId,
         onStart: 'current',
         origin: {
@@ -125,11 +153,58 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             ),
         },
     });
+    let disposeScope = () => {};
     try {
+        let targetMachineId = selection.targetMachineId;
+        let signal: AbortSignal | undefined;
+        if (selection.managedTarget) {
+            const { draft, lifetime, onApprovalPending } = selection.managedTarget;
+            const cancellation = new AbortController();
+            signal = cancellation.signal;
+            const retirement = lifetime.onRetire(() => cancellation.abort());
+            disposeScope = () => retirement.dispose();
+            if (managedAttempt?.draft !== draft) {
+                managedAttempt = { draft, acquisition: { requestId: randomUUID(), selection: draft.selection } };
+            }
+            const attempt = managedAttempt;
+            const setCreation = (progress: ManagedMachineCreationProgress) => {
+                creationProgress = progress;
+                if (progressDismissed || !isPickerOpen()) return;
+                if (progressPresentation?.isAttached()) progressPresentation.showMachineCreation({ name: machineName, progress });
+                else ensureProgress();
+            };
+            if (!attempt.machineId && lifetime.isCurrent()) {
+                setCreation({ kind: 'idle' });
+                const { runManagedMachineCreation } = await import('@/components/settings/machines/managed/managedMachineCreation');
+                const acquired = await runManagedMachineCreation({
+                    draft,
+                    acquisition: attempt.acquisition,
+                    scope: lifetime.scope,
+                    signal: cancellation.signal,
+                    isCurrent: lifetime.isCurrent,
+                    onAcquisitionChange: value => { attempt.acquisition = value; },
+                    onProgress: setCreation,
+                    onApprovalPending,
+                });
+                if (acquired.kind === 'enrolled') attempt.machineId = acquired.machine.enrolledMachineId;
+                else {
+                    const errorCode = acquired.kind === 'failed' ? acquired.code : 'target_unavailable';
+                    result = { ok: false, error: errorCode, errorCode };
+                    if (!progressDismissed && isPickerOpen()) ensureProgress().showRequestFailure(result);
+                    return result;
+                }
+            }
+            if (!lifetime.isCurrent() || cancellation.signal.aborted) {
+                return { ok: false, error: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+            }
+            if (!isPickerOpen()) return null;
+            targetMachineId = attempt.machineId;
+        }
+        if (!targetMachineId) return { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' };
         result = await executeSessionHandoffAction({
             execute: args.execute,
             sessionId: args.sessionId,
-            targetMachineId: selection.targetMachineId,
+            targetMachineId,
             ...(selection.targetPath ? { targetPath: selection.targetPath } : {}),
             targetSessionStorageMode: selection.targetSessionStorageMode,
             stateTransfer: selection.stateTransfer,
@@ -140,11 +215,19 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
                 surface: 'ui',
                 placement: args.placement,
                 actionRequestId: requestId,
+                ...(selection.managedTarget ? { expectedAccountId: accountId, signal } : {}),
             },
         });
         setAwaitingAdmission(false);
         if (!result.ok && selection.stateTransfer === 'existing' && result.errorCode === 'existing_session_state_unavailable') {
             if (isPickerOpen()) setInlineError(result.errorCode);
+            return result;
+        }
+        // The receiving Machine refused before any effect: the choice is changed on the sheet, beside the
+        // machine row, so the person picks a sandbox preset there instead of reading it on a failure card.
+        if (!result.ok && result.errorCode === SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED && isPickerOpen()) {
+            currentProgress()?.close();
+            setInlineError(result.errorCode);
             return result;
         }
         if (result.ok && 'kind' in result && result.kind === 'approval_required') {
@@ -157,17 +240,16 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             return result;
         }
         showAdmittedProgress();
+        if (result.ok && !progressDismissed && isPickerOpen()) {
+            ensureProgress().showResult(result.result);
+        }
         if (!result.ok && !progressDismissed && isPickerOpen()) {
             ensureProgress().showRequestFailure(result);
         }
         if (result.ok && progressDismissed) closePicker();
-        if (result.ok && !progressDismissed && isPickerOpen() && !currentProgress()?.isAttached()) {
-            // A completed Action result proves admission even when its operation
-            // projection has not reached this client yet.
-            ensureProgress();
-        }
         return result;
     } finally {
+        disposeScope();
         unsubscribeAdmission();
         // Workspace outcomes and failures remain visible through the canonical
         // Action operation result. Only an ordinary handoff with no workspace
@@ -182,6 +264,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     }
     };
     const selection = await openSessionHandoffPicker({
+        commandBridge: args.commandBridge,
         sessionId: args.sessionId,
         sourceMachineId: args.sourceMachineId ?? null,
         serverId: args.serverId,

@@ -9,23 +9,31 @@ import {
     UsageAnalyticsQueryRequestSchema,
 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import {
     buildSessionMessagePublicationWhere,
     loadSessionTranscriptPublication,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { registerSessionHumanPresenceAccessChangePublisher } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { buildMessageUpdatedUpdate } from "@/app/events/eventRouter";
 import { createSessionMessageFromPending } from "@/app/session/pending/pendingMessageTranscriptCommit";
 import {
     writeHistoricalSessionMessageBatch,
     writeHistoricalSessionMessageBatchInTx,
+    writeSessionTranscriptMessageInTx,
 } from "@/app/session/sessionTranscriptWrite";
 import {
     executeExternalSessionHistoricalImportCommand as executeExternalSessionHistoricalImportCommandWithLimits,
 } from "@/app/session/externalSessionHistoricalImportCommand";
 import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecords/sessionSystemRecordAddressKeys";
 import { loadUsageMessageStatsForQuery } from "@/app/usage/query/loadUsageMessageStatsForQuery";
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
+import { assertExternalSessionHistoricalImportBatchCost } from "./externalSessionHistoricalImportCost.test-support";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -97,6 +105,16 @@ function hostSystemRecordUniqueWhere(params: Readonly<{
     };
 }
 
+/**
+ * Usage message counts cover Sessions with usage evidence in range (602b14fd1c).
+ * This row admits the Session so the count proves the publication ceiling, not an empty population.
+ */
+async function seedUsageEvidence(accountId: string, sessionId: string): Promise<void> {
+    await db.usageEvent.create({ data: {
+        accountId, sessionId, observedAt: new Date(), agentId: "codex", source: "runtime", scope: "turn_delta", totalTokens: 1,
+    } });
+}
+
 describe("canonical transcript sequence writer on SQLite", () => {
     let harness: LightSqliteHarness;
     let previousStoragePolicy: string | undefined;
@@ -119,12 +137,235 @@ describe("canonical transcript sequence writer on SQLite", () => {
         await harness.close();
     });
 
+    it("keeps external history batch SQL bounded while preserving replay and discard", async () => {
+        await assertExternalSessionHistoricalImportBatchCost("sqlite");
+    }, 60_000);
+
     it("creates fresh SQLite transcript tables with the private Message row revision", async () => {
         const columns = await db.$queryRawUnsafe<Array<{ name: string }>>(
             "SELECT name FROM pragma_table_info('SessionMessage')",
         );
 
         expect(columns.map((column) => column.name)).toContain("rowRevision");
+    });
+
+    it("writes a detached part with its shell and rejects a mismatched mode before allocating a sequence", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadata: STORED_SHARED_METADATA,
+            metadataLayoutVersion: 1, ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+        } });
+        const value = { v: 1, fields: { stdout: "fixture" }, textBlocks: [] };
+        const part = { t: "plain", v: value } as const;
+        const digest = computeCanonicalDomainSeparatedDigest('happier.session-message.tool-output.v1', [
+            session.id, 'result', createCanonicalJsonSigningInput(part),
+        ]);
+        const shell = { t: "plain", v: {
+            role: "agent", content: { type: "acp", data: { type: "tool-result", callId: "shell", output: { exitCode: 0 } } },
+            meta: { happierToolOutputV1: { v: 1, digest } },
+        } } as const;
+        const params = {
+            sessionId: session.id,
+            localId: "result",
+            sidechainId: "child",
+            messageRole: "agent",
+            writeAuthority: "hosted",
+            sessionEncryptionMode: "plain",
+            storagePolicy: "optional",
+            content: shell,
+            toolOutputPart: part,
+        } as const;
+        const written = await inTx(tx => writeSessionTranscriptMessageInTx(tx, params));
+        expect(written).toMatchObject({ ok: true, message: { seq: 1, content: shell } });
+        expect(await db.sessionMessage.findFirst({ where: { sessionId: session.id },
+            select: { toolOutputBytes: true, toolOutputExpiredAfterDays: true, sidechainId: true },
+        })).toEqual({ toolOutputBytes: new TextEncoder().encode(JSON.stringify(value)),
+            toolOutputExpiredAfterDays: null, sidechainId: "child" });
+        const mismatch = { ...params, localId: "invalid", toolOutputPart: { t: "encrypted", c: "Zml4dHVyZQ==" } } as const;
+        expect(await inTx(tx => writeSessionTranscriptMessageInTx(tx, mismatch))).toMatchObject({ ok: false });
+        expect(await inTx(tx => writeSessionTranscriptMessageInTx(tx, { ...params, localId: "same-key-wrong-row" })))
+            .toMatchObject({ ok: false });
+        const unbound = { t: "plain", v: { role: "agent", content: shell.v.content } } as const;
+        expect(await inTx(tx => writeSessionTranscriptMessageInTx(tx, { ...params, localId: "missing-descriptor", content: unbound })))
+            .toMatchObject({ ok: false });
+        const { toolOutputPart: _part, ...noPart } = params;
+        expect(await inTx(tx => writeSessionTranscriptMessageInTx(tx, noPart))).toMatchObject({ ok: false });
+
+        expect(await db.session.count({ where: { id: session.id, seq: 1 } })).toBe(1);
+    });
+
+    it("uses historical overlap evidence only to preserve matching published or staged inline rows", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadata: STORED_SHARED_METADATA,
+            metadataLayoutVersion: 1, ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+            currentStorageState: "machine_only",
+        } });
+        const firstClaim = { sessionId: session.id, operationId: randomUUID(), operationClaimId: randomUUID() };
+        const secondClaim = { ...firstClaim, operationId: randomUUID(), operationClaimId: randomUUID() };
+        const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: owner.id, transportMachineId: "historical-overlap-fixture", command,
+        });
+        const original = {
+            t: "plain", v: { role: "agent", content: { type: "acp", data: {
+                type: "tool-result", callId: "shell", output: { exitCode: 0, stdout: "fixture" },
+            } } },
+        } as const;
+        const legacy = (localId: string) => ({
+            localId, sidechainId: null, messageRole: "agent", content: original, sourceCreatedAtMs: 100,
+        } as const);
+        const split = (localId: string) => {
+            const toolOutputPart = { t: "plain", v: { v: 1, fields: { stdout: "fixture" }, textBlocks: [] } } as const;
+            const binding = computeCanonicalDomainSeparatedDigest("happier.session-message.tool-output.v1", [
+                session.id, localId, createCanonicalJsonSigningInput(toolOutputPart),
+            ]);
+            const legacyInlineContentDigest = computeCanonicalDomainSeparatedDigest(
+                "happier.session-message.historical-inline-overlap.v1", [
+                    session.id, localId, "plain", createCanonicalJsonSigningInput({ v: original.v, t: original.t }),
+                ],
+            );
+            return {
+                ...legacy(localId), toolOutputPart, legacyInlineContentDigest,
+                content: { t: "plain", v: {
+                    ...original.v,
+                    content: { type: "acp", data: { type: "tool-result", callId: "shell", output: { exitCode: 0 } } },
+                    meta: { happierToolOutputV1: { v: 1, digest: binding } },
+                } },
+            } as const;
+        };
+        const batch = (claim: typeof firstClaim, items: readonly ({ localId: string } & Record<string, unknown>)[]) => execute({
+            v: 1, kind: "batch", claim, expectedRevision: 0, items,
+            batchId: makeExternalSessionHistoricalImportBatchIdV1(items.map(item => item.localId)),
+        });
+        await expect(execute({ v: 1, kind: "begin", claim: firstClaim, expectedRevision: 0,
+            expectedPriorStableStorage: { state: "machine_only" },
+        })).resolves.toMatchObject({ kind: "ready" });
+        await expect(batch(firstClaim, [legacy("published")])).resolves.toMatchObject({ kind: "batch_accepted" });
+        const finalized = await execute({ v: 1, kind: "finalize", claim: firstClaim, expectedRevision: 0,
+            expectedAcceptedThroughServerSeq: 1,
+        });
+        expect(finalized).toMatchObject({
+            kind: "finalized",
+            publication: { materializedThroughSourceAt: 100 },
+        });
+        if (finalized.kind !== "finalized") throw new Error("Expected published legacy history");
+        await expect(execute({ v: 1, kind: "begin", claim: secondClaim, expectedRevision: 0,
+            expectedPriorStableStorage: { state: "snapshot_complete", publication: finalized.publication },
+        })).resolves.toMatchObject({ kind: "ready" });
+        await expect(batch(secondClaim, [legacy("staged")])).resolves.toMatchObject({
+            kind: "batch_accepted", acceptedThroughServerSeq: 2,
+        });
+        const rows = () => db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" } });
+        const legacyRows = await rows();
+
+        await expect(batch(secondClaim, [split("published"), split("staged")])).resolves.toMatchObject({
+            kind: "batch_accepted", acceptedThroughServerSeq: 2,
+        });
+        expect(await rows()).toEqual(legacyRows);
+        await expect(batch(secondClaim, [
+            { ...legacy("published"), sourceCreatedAtMs: 101 },
+            legacy("unpublished-successor"),
+        ])).resolves.toMatchObject({ kind: "error", errorCode: "source_changed" });
+        await expect(batch(secondClaim, [{ ...split("staged"), sourceCreatedAtMs: 101 }]))
+            .resolves.toMatchObject({ kind: "error", errorCode: "batch_conflict" });
+        await expect(batch(secondClaim, [{ ...split("staged"), legacyInlineContentDigest: "A".repeat(43) }]))
+            .resolves.toMatchObject({ kind: "error", errorCode: "batch_conflict" });
+        expect(await rows()).toEqual(legacyRows);
+
+        const fresh = split("fresh");
+        await expect(batch(secondClaim, [fresh])).resolves.toMatchObject({
+            kind: "batch_accepted", acceptedThroughServerSeq: 3,
+        });
+        const inserted = (await rows())[2]!;
+        expect(inserted).toMatchObject({ localId: "fresh", toolOutputExpiredAfterDays: null, content: fresh.content });
+        expect(inserted.toolOutputBytes).not.toBeNull();
+        const policy = readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__ENABLED: "true",
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
+        });
+        await runRetentionSweep({ policy, now: new Date(Date.now() + 31 * 86400_000) });
+        const swept = (await rows())[2]!;
+        expect(swept).toMatchObject({ toolOutputBytes: null, toolOutputExpiredAfterDays: 30 });
+        await expect(batch(secondClaim, [fresh])).resolves.toMatchObject({
+            kind: "batch_accepted", acceptedThroughServerSeq: 3,
+        });
+        expect((await rows())[2]).toEqual(swept);
+        await expect(batch(secondClaim, [{ ...fresh, content: original }]))
+            .resolves.toMatchObject({ kind: "error" });
+        expect((await rows())[2]).toEqual(swept);
+    });
+
+    it("bounds detached part reads by Account, Session and publication and reports the swept row", async () => {
+        const [owner, recipient, denied] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })));
+        const snapshot = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), seq: 2, encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1, ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+            currentStorageState: "snapshot_complete", acceptedThroughServerSeq: 2,
+            publishedThroughServerSeq: 1, materializationPublicationId: "tool-output-fixture",
+            materializedThroughSourceAt: 1000n,
+        } });
+        const other = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), seq: 1, encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1, ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "account", accountId: recipient.id, createdByAccountId: owner.id,
+            sessionId: snapshot.id, accessLevel: "view",
+        } });
+        const old = new Date("2026-09-01T00:00:00Z");
+        const present = new Date("2026-11-19T00:00:00Z");
+        const value = { v: 1, fields: { stdout: "synthetic route body" }, textBlocks: [] };
+        const part = { t: "plain", v: value } as const;
+        async function seedPart(sessionId: string, seq: number, createdAt: Date) {
+            const localId = randomUUID();
+            const digest = computeCanonicalDomainSeparatedDigest('happier.session-message.tool-output.v1', [
+                sessionId, localId, createCanonicalJsonSigningInput(part),
+            ]);
+            const content = { t: "plain", v: {
+                role: "agent", content: { type: "acp", data: { type: "tool-result", callId: "shell", output: { exitCode: 0 } } },
+                meta: { happierToolOutputV1: { v: 1, digest } },
+            } } as const;
+            return db.sessionMessage.create({ data: { sessionId, seq, createdAt, updatedAt: createdAt, localId,
+                messageRole: "agent", content, toolOutputBytes: new TextEncoder().encode(JSON.stringify(value)),
+            } });
+        }
+        const published = await seedPart(snapshot.id, 1, old);
+        const staged = await seedPart(snapshot.id, 2, present);
+        const foreign = await seedPart(other.id, 1, present);
+
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const read = async (accountId: string, rowId: string) =>
+                app.inject({ method: "GET", headers: { "x-test-user-id": accountId },
+                    url: `/v1/sessions/${snapshot.id}/messages?messageId=${rowId}&includeToolOutput=true`,
+                });
+            for (const accountId of [owner.id, recipient.id]) {
+                const response = await read(accountId, published.id);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().messages).toMatchObject([{
+                    id: published.id, toolOutputPart: part, toolOutputAvailability: { status: "available" },
+                }]);
+            }
+            expect((await read(denied.id, published.id)).statusCode).toBe(404);
+            for (const rowId of [staged.id, foreign.id]) {
+                const response = await read(recipient.id, rowId);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().messages).toEqual([]);
+            }
+            const policy = readRetentionPolicyFromEnv({
+                HAPPIER_SERVER_RETENTION__ENABLED: "true",
+                HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
+                HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
+            });
+            await runRetentionSweep({ policy, now: present });
+            const expired = await read(recipient.id, published.id);
+            expect(expired.statusCode, expired.body).toBe(200);
+            expect(expired.json().messages).toMatchObject([{
+                id: published.id, toolOutputAvailability: { status: "expired", days: 30 },
+            }]);
+            expect(expired.json().messages[0]).not.toHaveProperty("toolOutputPart");
+        });
     });
 
     it("preserves the admitted Account across direct retries and never attributes transcript-only observations", async () => {
@@ -135,8 +376,8 @@ describe("canonical transcript sequence writer on SQLite", () => {
             metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1,
             ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
         } });
-        const share = await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: editor.id, accessLevel: "edit",
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: owner.id, accountId: editor.id, accessLevel: "edit",
         } });
         const input = {
             actorUserId: editor.id, sessionId: session.id, localId: randomUUID(),
@@ -154,7 +395,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
             orderBy: { accountId: "asc" },
             select: { accountId: true, cursor: true },
         }));
-        await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "admin" } });
+        await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "admin" } });
         expect(await createSessionMessage(input)).toMatchObject({ ok: true, didWrite: false, message: {
             authorAccountId: editor.id, inputAdmissionReceipt: { sessionRelationship: "sharedEditor" },
         } });
@@ -189,6 +430,49 @@ describe("canonical transcript sequence writer on SQLite", () => {
         });
         await db.sessionMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId: input.localId } }, data: { authorAccountId: owner.id } });
         expect(await createSessionMessage(input)).toEqual({ ok: false, error: "local-id-conflict" });
+    });
+
+    it("retains committed recipient access when a duplicate message backfills its role", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1,
+            ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+        } });
+        const localId = randomUUID();
+        const content = { t: "plain" as const, v: { role: "agent", content: { type: "text", text: "observed" } } };
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId, content, messageRole: null } });
+        const result = await createSessionMessage({ inputAdmission: "transcriptOnly", actorUserId: owner.id,
+            sessionId: session.id, localId, content, messageRole: "agent" });
+        expect(result).toMatchObject({ ok: true, didWrite: false, didUpdate: true, deliveryAccess: expect.any(Map) });
+        if (!result.ok || !result.didUpdate) throw new Error("Expected role backfill");
+        expect(result.deliveryAccess.get(owner.id)).toMatchObject({ id: session.id, accountId: owner.id, metadataLayoutVersion: 1 });
+    });
+
+    it("carries the committed row revision in the durable message-update change hint", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1,
+            ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+        } });
+        const input = {
+            actorUserId: owner.id, sessionId: session.id, localId: randomUUID(),
+            inputAdmission: "authenticatedAccount" as const, authentication, messageRole: "agent" as const,
+            content: { t: "plain" as const, v: { role: "agent", content: { type: "text", text: "draft" } } },
+        };
+        expect(await createSessionMessage(input)).toMatchObject({ ok: true, didWrite: true });
+        const corrected = await createSessionMessage({ ...input,
+            content: { t: "plain" as const, v: { role: "agent", content: { type: "text", text: "final" } } } });
+        if (!corrected.ok || !corrected.didUpdate) throw new Error("expected a committed message revision");
+        const frame = buildMessageUpdatedUpdate(corrected.message, session.id, 1, "frame");
+        const change = await db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: owner.id, kind: "session", entityId: session.id },
+        } });
+        // The hint's revision is exactly what the live frame carries, so a current reader can skip its read.
+        expect(change.hint).toMatchObject({ updatedMessageId: corrected.message.id, updatedMessageSeq: corrected.message.seq,
+            updatedMessageUpdatedAt: frame.body.message.updatedAt });
+        expect(frame.body.message.updatedAt).toBe(corrected.message.updatedAt.getTime());
     });
 
     it("materializes a historical Account receipt after Account deletion without recreating its foreign key", async () => {
@@ -247,14 +531,14 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 updatedAt: new Date(publicationAtForIndex(index)),
             })),
         });
-        await db.sessionShare.createMany({
-            data: sessionIds.map((sessionId, index) => ({
+        await db.sessionGrant.createMany({
+            data: (sessionIds.map((sessionId, index) => ({
                 id: `c1-recency-share-${randomUUID()}-${index}`,
                 sessionId,
-                sharedByUserId: owner.id,
-                sharedWithUserId: viewer.id,
+                createdByAccountId: owner.id,
+                accountId: viewer.id,
                 accessLevel: "view",
-            })),
+            }))).map(data => ({ ...data, principalKind: 'account' })),
         });
 
         const publicToken = `c1-recency-public-${randomUUID()}`;
@@ -327,10 +611,12 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 publicShareRoutes(app as never);
             },
             async (app) => {
-                const readV1 = async () => {
+                // GET /v1/sessions was retired by 26aeda2577. The v2 first page keeps
+                // this check: hidden recency must not pull a boundary Session into a bounded page.
+                const readFirstListPage = async () => {
                     const response = await app.inject({
                         method: "GET",
-                        url: "/v1/sessions",
+                        url: "/v2/sessions?limit=150",
                         headers: {
                             "x-test-user-id": viewer.id,
                             ...CURRENT_ACCOUNT_STORED_CONTENT_HEADERS,
@@ -374,7 +660,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 };
 
                 const expectedBaselineIds = sessionIds.slice(0, 150);
-                const hiddenList = await readV1();
+                const hiddenList = await readFirstListPage();
                 expect(hiddenList.map((session) => session.id)).toEqual(expectedBaselineIds);
                 expect(hiddenList.find((session) => session.id === sessionIds[targetIndex])?.updatedAt)
                     .toBe(publicationAtForIndex(targetIndex));
@@ -406,7 +692,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                     kind: "error",
                     errorCode: "stale_revision",
                 });
-                expect(await readV1()).toEqual(hiddenList);
+                expect(await readFirstListPage()).toEqual(hiddenList);
                 await expect(readV2Detail()).resolves.toMatchObject({
                     updatedAt: publicationAtForIndex(targetIndex),
                 });
@@ -438,7 +724,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 }
 
                 const publishedAt = finalized.publication.materializedThroughSourceAt;
-                const publishedList = await readV1();
+                const publishedList = await readFirstListPage();
                 expect(publishedList[0]).toMatchObject({
                     id: sessionIds[targetIndex],
                     updatedAt: publishedAt,
@@ -1008,11 +1294,12 @@ describe("canonical transcript sequence writer on SQLite", () => {
             },
             select: { id: true },
         });
+        await seedUsageEvidence(account.id, session.id);
         const follower = await db.account.create({ data: { publicKey: randomUUID() } });
         const directReader = await db.account.create({ data: { publicKey: randomUUID() } });
-        await db.sessionShare.createMany({ data: [follower, directReader].map(viewer => ({
-            sessionId: session.id, sharedByUserId: account.id, sharedWithUserId: viewer.id, accessLevel: "view" as const,
-        })) });
+        await db.sessionGrant.createMany({ data: ([follower, directReader].map(viewer => ({
+            sessionId: session.id, createdByAccountId: account.id, accountId: viewer.id, accessLevel: "view" as const,
+        }))).map(data => ({ ...data, principalKind: 'account' })) });
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: follower.id, following: true, followPolicy: JSON.stringify({ preset: "custom", events: {} }),
         } });
@@ -1509,6 +1796,59 @@ describe("canonical transcript sequence writer on SQLite", () => {
         expect(extendedFrontiers).toHaveLength(2);
     }, 120_000);
 
+    it("keeps the previous publication visible while the same takeover job catches up again", async () => {
+        const account = await db.account.create({ data: { publicKey: `takeover-extension-${randomUUID()}` } });
+        const session = await db.session.create({ data: {
+            accountId: account.id,
+            tag: `takeover-extension-${randomUUID()}`,
+            metadata: "metadata",
+            encryptionMode: "plain",
+            currentStorageState: "machine_only",
+        } });
+        const claim = { sessionId: session.id, operationId: "external-takeover:extension", operationClaimId: "first-claim" };
+        const execute = (command: unknown, machineId = "takeover-machine") => executeExternalSessionHistoricalImportCommand({
+            actorUserId: account.id, transportMachineId: machineId, command,
+        });
+        const command = { v: 1, claim, expectedRevision: 0 };
+        const batch = (id: string, time: number) => ({
+            kind: "batch",
+            batchId: makeExternalSessionHistoricalImportBatchIdV1([id]),
+            items: [{ localId: id, sidechainId: null, messageRole: "agent", sourceCreatedAtMs: time,
+                content: { t: "plain", v: { text: id } } }],
+        });
+        await expect(execute({ ...command, kind: "begin", expectedPriorStableStorage: { state: "machine_only" } }))
+            .resolves.toMatchObject({ kind: "ready" });
+        await expect(execute({ ...command, ...batch("first", 1) }))
+            .resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 1 });
+        const first = await execute({ ...command, kind: "finalize", expectedAcceptedThroughServerSeq: 1 });
+        if (first.kind !== "finalized") throw new Error("Expected a completed initial takeover snapshot");
+        const retry = {
+            ...command,
+            claim: { ...claim, operationClaimId: "later-claim" },
+            expectedRevision: 2,
+        };
+        const begin = { ...retry, kind: "begin", expectedPriorStableStorage: {
+            state: "snapshot_complete", publication: first.publication,
+        } };
+        await expect(execute(begin, "different-machine")).resolves.toMatchObject({ kind: "error" });
+        await expect(execute(begin)).resolves.toMatchObject({ kind: "ready", acceptedThroughServerSeq: 1 });
+        await expect(execute(begin)).resolves.toMatchObject({ kind: "ready", acceptedThroughServerSeq: 1 });
+        await expect(execute({ ...retry, ...batch("second", 2) }))
+            .resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 2 });
+        await expect(db.session.findUniqueOrThrow({ where: { id: session.id } })).resolves.toMatchObject({
+            currentStorageState: "snapshot_complete",
+            materializationPublicationId: first.publication.materializationPublicationId,
+            publishedThroughServerSeq: 1,
+        });
+        const extended = await execute({ ...retry, kind: "finalize", expectedAcceptedThroughServerSeq: 2 });
+        expect(extended).toMatchObject({ kind: "finalized", publication: { publishedThroughServerSeq: 2 } });
+        await expect(execute(begin)).resolves.toEqual(extended);
+        await expect(db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" },
+            select: { localId: true, seq: true } })).resolves.toEqual([
+            { localId: "first", seq: 1 }, { localId: "second", seq: 2 },
+        ]);
+    }, 120_000);
+
     it.each([
         ["zero-batch lower", 0, 2, "error"],
         ["lower", 1, 2, "error"],
@@ -1598,11 +1938,11 @@ describe("canonical transcript sequence writer on SQLite", () => {
             if (initialFinalized.kind !== "finalized") {
                 throw new Error("Expected initial historical import to finalize.");
             }
-            await db.sessionShare.create({
-                data: {
+            await db.sessionGrant.create({
+                data: { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: viewer.id,
+                    createdByAccountId: owner.id,
+                    accountId: viewer.id,
                     accessLevel: "view",
                 },
             });
@@ -2584,6 +2924,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
             },
             select: { id: true },
         });
+        await seedUsageEvidence(owner.id, session.id);
         await db.sessionMessage.create({
             data: {
                 sessionId: session.id,
@@ -2594,11 +2935,11 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 content: { t: "plain", v: { role: "agent", text: "must remain unpublished" } },
             },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: viewer.id,
+                createdByAccountId: owner.id,
+                accountId: viewer.id,
                 accessLevel: "view",
             },
         });
@@ -2644,7 +2985,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
 
                 const viewerSessions = await app.inject({
                     method: "GET",
-                    url: "/v1/sessions",
+                    url: "/v2/sessions",
                     headers: {
                         "x-test-user-id": viewer.id,
                         ...CURRENT_ACCOUNT_STORED_CONTENT_HEADERS,
@@ -2691,6 +3032,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
             },
             select: { id: true },
         });
+        await seedUsageEvidence(account.id, session.id);
         const claim = {
             sessionId: session.id,
             operationId: "materialize-operation-discard",
@@ -3368,6 +3710,11 @@ describe("canonical transcript sequence writer on SQLite", () => {
             where: { id: session.id },
             data: { pendingVersion: 5, pendingCount: 3, pendingBlockedCount: 2 },
         });
+        // The takeover is a publication change: held live audiences consume it from this push.
+        const accessChanges: unknown[] = [];
+        const stopObservingAccess = registerSessionHumanPresenceAccessChangePublisher({
+            serverSideEmit: (_event, payload) => { accessChanges.push(payload); },
+        });
         await expect(execute(command)).resolves.toEqual({
             v: 1,
             kind: "takeover_admitted",
@@ -3376,6 +3723,8 @@ describe("canonical transcript sequence writer on SQLite", () => {
             revision: 9,
             attemptId: "attempt-1",
         });
+        stopObservingAccess();
+        expect(accessChanges).toEqual([{ v: 1, sessionId: session.id }]);
         await expect(execute(command)).resolves.toEqual({
             v: 1,
             kind: "takeover_admitted",
@@ -3445,7 +3794,8 @@ describe("canonical transcript sequence writer on SQLite", () => {
             metadataLayoutVersion: 1,
             metadata: sharedMetadata,
             ownerMetadata: JSON.stringify(RETIRED_EXTERNAL_LINK_OWNER_METADATA_ENVELOPE),
-            agentStateVersion: 1,
+            // An unchanged null agent state keeps its version (real-change-only tuple write, 26aeda2577).
+            agentStateVersion: 0,
             agentState: null,
             seq: 1,
             currentStorageState: "hosted",

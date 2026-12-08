@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonVoiceInferenceTtsStreamNextResponseSchema, ModelPackManifestSchema } from '@happier-dev/protocol';
 import { reloadConfiguration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resolveVoiceInferencePaths } from '../../voiceInferencePaths';
 import { startVoiceInferenceWorker, type VoiceInferenceWorkerHandle } from '../../voiceInferenceWorker';
@@ -64,6 +66,7 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     await Promise.all(managers.splice(0).map((manager) => manager.dispose()));
     await worker.stop();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     envScope.restore();
     envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -77,7 +80,27 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     return dir;
   }
 
+  it('delivers synthesized bytes without any TTS temp-file IO', async () => {
+    const write = vi.spyOn(fs, 'writeFile');
+    const read = vi.spyOn(fs, 'readFile');
+    const remove = vi.spyOn(fs, 'rm');
+    const manager = createVoiceInferenceTtsSegmentManager({ voiceInferenceWorker: worker });
+    managers.push(manager);
+    const started = await manager.start({ requestId: 'zero-disk', text: 'Hello.',
+      packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: null, speed: null,
+      output: { codec: 'wav', mimeType: 'audio/wav' } });
+    if (!started.ok) throw new Error('start failed');
+    const next = await manager.next({ streamId: started.streamId, generation: started.generation });
+    expect(next).toMatchObject({ ok: true, event: { audio: { contentBase64: Buffer.from('audio').toString('base64') } } });
+    const tempDir = resolveVoiceInferencePaths().tempDir;
+    expect(write.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+    expect(read.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+    expect(remove.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+  });
+
   it('emits the first ready segment before later text is synthesized and keeps prefetch bounded', async () => {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    const log = vi.spyOn(logger, 'debugLocalFile');
     const root = await createTempDir();
     const synths: Array<Deferred<Uint8Array> & Readonly<{ text: string; requestId: string }>> = [];
     let active = 0;
@@ -136,6 +159,14 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(await firstNext);
     await vi.waitFor(() => expect(synthesizeTts).toHaveBeenCalledTimes(3));
     expect(maxActive).toBeLessThanOrEqual(2);
+    const marks = log.mock.calls.flatMap(([message, row]) =>
+      message === '[Voice] Latency phase' && row && typeof row === 'object'
+        ? [row as { phase: string; monotonicMs: number; streamId: string; requestId: string }] : []);
+    expect(marks.map(row => row.phase)).toEqual(['synthesis_started', 'synthesis_first_audio_ready']);
+    expect(marks.map(row => [row.streamId, row.requestId])).toEqual([
+      [started.streamId, 'tts-stream-1'], [started.streamId, 'tts-stream-1'],
+    ]);
+    expect(marks[1]!.monotonicMs).toBeGreaterThanOrEqual(marks[0]!.monotonicMs);
 
     await expect(manager.ack({
       streamId: started.streamId,
@@ -177,12 +208,14 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     if (!started.ok) throw new Error('start failed');
     // Let the genuine native call start before exercising a late SDK completion.
     await vi.waitFor(() => expect(nativeSynthesize).toHaveBeenCalledOnce());
+    const waiting = manager.next({ streamId: started.streamId, generation: started.generation });
     await expect(manager.cancel({
       streamId: started.streamId,
       generation: started.generation,
       reason: 'barge_in',
     })).resolves.toMatchObject({ ok: true });
 
+    await expect(waiting).resolves.toMatchObject({ ok: false, errorCode: 'stream_not_found' });
     expect(cancelTts).toHaveBeenCalledWith(expect.stringContaining('tts-stream-cancel'));
     pending.resolve(Buffer.from('stale'));
     await expect(workerSynthesize.mock.results[0]?.value).rejects.toMatchObject({ code: 'cancelled' });
@@ -219,7 +252,7 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     });
 
     await vi.advanceTimersByTimeAsync(150);
-    await expect(manager.status({ streamId: started.streamId, generation: started.generation })).resolves.toMatchObject({
+    await expect(manager.cancel({ streamId: started.streamId, generation: started.generation, reason: 'client_abort' })).resolves.toMatchObject({
       ok: false,
       errorCode: 'stream_not_found',
     });
@@ -260,12 +293,43 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     // per-segment ack deadline is ever created.
     await vi.advanceTimersByTimeAsync(150);
 
-    await expect(manager.status({ streamId: started.streamId, generation: started.generation })).resolves.toMatchObject({
+    await expect(manager.cancel({ streamId: started.streamId, generation: started.generation, reason: 'client_abort' })).resolves.toMatchObject({
       ok: false,
       errorCode: 'stream_not_found',
     });
     expect(cancelTts).toHaveBeenCalledWith(expect.stringContaining('tts-stream-abandoned'));
     pending.resolve();
+  });
+
+  it('keeps pending client demand alive through native synthesis beyond the abandonment deadline', async () => {
+    const root = await createTempDir();
+    const pending = deferred<Uint8Array>();
+    const cancelTts = vi.spyOn(worker, 'cancelTts');
+    const nativeSynthesize = vi.fn<VoiceInferenceRuntime['synthesizeTts']>((input) => pending.promise.then(bytes => ({
+      output: input.output, bytes, name: 'segment.wav',
+    })));
+    nativeRuntime = { ...nativeRuntime, synthesizeTts: nativeSynthesize };
+    vi.useFakeTimers();
+    const manager = createVoiceInferenceTtsSegmentManager({
+      voiceInferenceWorker: worker, streamRoot: root, prefetchDepth: 1, ackTimeoutMs: 100,
+    });
+    managers.push(manager);
+    const started = await manager.start({
+      requestId: 'tts-stream-waiting', text: 'A slow native reply.',
+      packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: null, speed: null,
+      output: { codec: 'wav', mimeType: 'audio/wav' },
+    });
+    if (!started.ok) throw new Error('start failed');
+    const waiting = manager.next({ streamId: started.streamId, generation: started.generation });
+    await vi.waitFor(() => expect(nativeSynthesize).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(300);
+    pending.resolve(Buffer.from('slow-audio'));
+    await expect(waiting).resolves.toMatchObject({ ok: true, event: { type: 'segment', segmentIndex: 0 } });
+    expect(cancelTts).not.toHaveBeenCalled();
+    await expect(manager.ack({
+      streamId: started.streamId, generation: started.generation,
+      segmentId: `${started.streamId}:0`, segmentIndex: 0,
+    })).resolves.toMatchObject({ ok: true, complete: true });
   });
 
   it('keeps a client-driven stream alive well past the abandonment deadline', async () => {
@@ -385,6 +449,23 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
       ok: false,
       errorCode: 'stream_not_found',
     });
+  });
+
+  it.each([
+    { error: new TypeError('private native detail'), errorClass: 'TypeError', errorCode: null },
+    { error: Object.assign(new Error('private file path'), { code: 'EACCES' }), errorClass: 'Error', errorCode: 'EACCES' },
+  ])('preserves native synthesis causes in the parsed stream event ($errorClass)', async ({ error, errorClass, errorCode }) => {
+    nativeRuntime = { ...nativeRuntime, synthesizeTts: async () => { throw error; } };
+    const manager = createVoiceInferenceTtsSegmentManager({ voiceInferenceWorker: worker, streamRoot: await createTempDir() });
+    managers.push(manager);
+    const started = await manager.start({ requestId: 'cause', text: 'hello', packId: 'kokoro-82m-v1.0-onnx-q8-wasm',
+      voiceId: null, speed: null, output: { codec: 'wav', mimeType: 'audio/wav' } });
+    if (!started.ok) throw new Error('start failed');
+    const response = DaemonVoiceInferenceTtsStreamNextResponseSchema.parse(await manager.next({ streamId: started.streamId, generation: started.generation }));
+    expect(response).toMatchObject({ ok: true, event: { type: 'error', failureCause: {
+      phase: 'voice.inference', errorClass, errorCode, httpStatus: null,
+    } } });
+    expect(JSON.stringify(response)).not.toContain('private');
   });
 
   it('uses the canonical public normalizer for runtime-family synthesis failures', async () => {

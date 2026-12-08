@@ -1,22 +1,33 @@
-import { readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure, requesterCurrentnessCheckpoint, type RequesterCurrentnessObservation } from './requesterCurrentness';
+import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, RequesterCredentialCustodyStoredReadSchema,
+  type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
+  requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
+  type WorkspaceSyncSourceStandingAdmission } from './requesterSessionCustody';
+import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
+import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
+  type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
 
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { z } from 'zod/mini';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import type { SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openSessionRequesterBootstrapRpcRequestV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
   isRequesterAccountEncryptionCurrentnessObserved, sameRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
+import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readPrivateOwnerFile, writePrivateOwnerFile, replacePrivateBearerFile, removePrivateBearerFile } from '../privateBearerFile';
@@ -25,23 +36,79 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { ApiClient } from '@/api/api';
 import type { ExecuteSpawnSessionRequestParams } from '../startup/executeSpawnSessionRequest';
+import type { startDaemonConnectedServiceRuntime } from '../startup/startDaemonRuntimeBootstrap';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1, type RequesterLaunchCatalogRevisions } from "@/settings/secrets/savedSecretOperationContext";
+import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type { RequesterAccountActionAuthorizationInput } from './requesterAccountActionProjection';
+import type { RequesterAccountActionContext } from './requesterAccountActionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { readMachineRpcAdmissionCurrentOrThrow } from '@/api/machine/machineRpcAuthorization';
 import { listProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
 import { logger } from '@/utils/logger';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { performance } from 'node:perf_hooks';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { TrackedSession } from '../types';
-import { readWebLatencyTracePoint, timeWebLatencyPhase } from "../externalActions/webLatencyTrace";
+import { releaseUnretainedRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
+import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
+import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
+import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
+import { isContainedMaterializedHomeDirectory } from '../connectedServices/materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
+export { releaseUnretainedRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
+import { readHostAccountExecutionIdentity, type AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
+import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { isHostAgentIsolationPolicyUnread, selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext,
+  type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
+
+/** The existing custody owner distinguishes absent private birth from an
+ * unreadable/historical source. Current Account ownership never rewrites birth. */
+export async function resolveRequesterSessionExecutionIdentityForHost(input: Readonly<{
+  happyHomeDir: string; serverId: string; serverHttpBaseUrl: string; sessionId: string; machineId: string;
+  hostHomeServerIdentityId: string | null; sessionCustodianAccountId?: string | null;
+  credentials: StoredCredentials; attribution?: RequesterWorkAttributionV1;
+  runtimeContext: RequesterSessionRuntimeContext | null | undefined;
+  admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
+  isCurrent(): boolean | Promise<boolean>; signal?: AbortSignal;
+}>): Promise<HostRequesterExecutionIdentity> {
+  const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'session_requester_unavailable' });
+  input.signal?.throwIfAborted();
+  try {
+    if (!input.hostHomeServerIdentityId || !await input.isCurrent()) return unavailable();
+    const runtime = input.runtimeContext;
+    if (runtime) {
+      const birth = runtime.bootstrap;
+      if (birth.getBoundSessionId() !== input.sessionId || input.attribution && !isDeepStrictEqual(input.attribution, birth.attribution)
+        || !await runtime.isCurrent(input.signal) || !await input.isCurrent()) return unavailable();
+      return selectHostRequesterExecutionIdentity({ sessionRequester: birth.attribution,
+        sessionRequesterHomeServerIdentityId: birth.homeServerIdentityId,
+        hostHomeServerIdentityId: input.hostHomeServerIdentityId, sessionCustodianAccountId: input.sessionCustodianAccountId });
+    }
+    if ('requesterSessionCredentialScope' in input.credentials) return unavailable();
+    const identity = await readHostAccountExecutionIdentity({ credentials: input.credentials, catalogCredentials: input.credentials,
+      kind: 'agent', machineId: input.machineId, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
+      serverHttpBaseUrl: input.serverHttpBaseUrl,
+      exactSession: { sessionId: input.sessionId, serverId: input.serverId, happyHomeDir: input.happyHomeDir,
+        admittedOwnerRead: input.admittedSessionOwnerRead },
+      isCurrent: input.isCurrent, signal: input.signal });
+    if (identity.kind !== 'isolated' || identity.separationRequired) return unavailable();
+    // A public owner launch can retain the original Machine attribution without
+    // a private requester birth. It must match the independently qualified
+    // physical owner and exact Session; attribution alone never grants custody.
+    if (input.attribution && !isDeepStrictEqual(input.attribution, {
+      ...identity.requester, serverId: input.serverId,
+    })) return unavailable();
+    return identity;
+  } catch (error) { input.signal?.throwIfAborted(); rethrowRequesterHomeReadFailure(error); return unavailable(); }
+}
+import { timeWebLatencyPhase } from "../externalActions/webLatencyTrace";
 
 /** Existing requester projection owner; private Account ports stay on the admitted authorization carrier. */
 export async function projectRequesterAccountActionAuthorization(
@@ -65,14 +132,18 @@ export type RequesterSessionRuntimeContext = Readonly<{
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   api: ApiClient;
   sessionFollowRuleCache: ReturnType<typeof import('@/agent/runtime/session/follow/accountSessionFollowRuleCache').createAccountSessionFollowRuleCache>;
+  sessionFollowRunRoutes: ReturnType<typeof import('@/agent/runtime/session/follow/accountRunFollowRoutes').createAccountRunFollowRoutes>;
   /** The incumbent daemon observer binds the exact destination's source wake. */
   bindSessionFollowSourceReconciliation(reconcile: (sourceSessionId: string | null) => Promise<void>, signal: AbortSignal): void;
   readAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot;
   readAccountLaunchProfiles(): Promise<Awaited<ReturnType<typeof import('@/settings/profiles/readProfilesFromAccountSettings').readAccountLaunchProfiles>>>;
-  subscribeAccountSettingsSnapshot(listener: () => void): () => void;
+  subscribeAccountSettingsSnapshot: SavedSecretOperationContextV1['subscribeAccountSettings'];
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   qualifiedConnectedAccountEstablishedRuntimeOwner: QualifiedConnectedAccountEstablishedRuntimeOwner;
   connectedAccountsOwner: StablePluginConnectedAccountsOwner;
+  invokeConnectedAccountNativeModels?: import('@/providers/modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels;
+  readSessionPurposeBindingSnapshot: import('../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeBindingOwner['readSessionPurposeBindingSnapshot'];
+  createManagedProviderAccountAuthority(operationAuthority: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority['operationAuthority']): import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority;
   resolveCurrentRequestAuthBinding: DaemonConnectedAccountPurposeBindingRuntime['resolveCurrentRequestAuthBinding'];
   materializeRequestAuthBearer: DaemonConnectedAccountPurposeBindingRuntime['materializeRequestAuthBearer'];
   resolveCurrentSessionPurposeBindingSnapshot: DaemonConnectedAccountPurposeBindingRuntime['resolveCurrentSessionPurposeBindingSnapshot'];
@@ -84,81 +155,170 @@ export type RequesterSessionRuntimeContext = Readonly<{
   providerAccountUsagePersistence: ProviderAccountUsagePersistenceScheduler;
   providerAccountUsageStore: ReturnType<typeof createProviderAccountUsageStore>;
   connectedServiceRuntimeRegistry: ReturnType<ConnectedServiceRuntimeRegistry['scopeToRequester']>;
+  authGroupSwitchCoordinator?: Parameters<typeof startDaemonConnectedServiceRuntime>[0]['connectedServiceAuthGroupPreTurnSwitchCoordinator'] | null;
   dispose(): Promise<void>;
 }> & Pick<ExecuteSpawnSessionRequestParams,
   'connectedServiceRefreshCoordinator' | 'connectedServiceQuotasCoordinator'
-  | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'resolveManagedPurposeBindingIntent'
+  | 'predictiveSwitchGuard' | 'resolveManagedPurposeBindingIntent' | 'resolveManagedPurposeBindingIntentSelection'
   | 'activateSessionPurposeBindings' | 'activatePurposeBindings'>;
 
+/** Protected bearer custody can report a refusal; it grants no executable authority. */
+export type RequesterSessionRecoveryRefusal = Readonly<{
+  sessionId: string; attribution: RequesterWorkAttributionV1; credentials: StoredCredentials; serverHttpBaseUrl: string;
+  signal?: AbortSignal;
+}>;
+
+/** Returns only a context whose currentness was read by this resolution; consumers do not re-read it. */
 export type ResolveRequesterSessionRuntimeContext = (
   sessionId: string, attribution?: RequesterWorkAttributionV1, signal?: AbortSignal,
-  onPreparationRefused?: (bootstrap: AdmittedRequesterSessionBootstrap) => Promise<void>,
+  onPreparationRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>,
+  pendingBootstrap?: RequesterPendingSessionBootstrapRecovery,
+  observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot,
 ) => Promise<RequesterSessionRuntimeContext | null>;
+
+/** The exact owner Session row authorized for this resolution. */
+export type AuthorizedRequesterSessionSnapshot = Readonly<{
+  session: RawSessionRecord;
+  accountEncryptionMode: AdmittedRequesterSessionBootstrap['accountEncryptionMode'];
+}>;
+export type ObserveAuthorizedRequesterSessionSnapshot = (snapshot: AuthorizedRequesterSessionSnapshot) => void;
+
+function readRequesterOwnedSessionRow(session: RawSessionRecord | null, sessionId: string): RawSessionRecord | null {
+  return session?.id === sessionId && readSessionAccessProjectionRoleV1(session) === 'owner' ? session : null;
+}
+
+/** The admitted Pending row lends its existing sealed box until protected local custody exists. */
+export type RequesterPendingSessionBootstrapRecovery = Readonly<{
+  descriptor: SessionPendingRequesterBootstrapV1;
+  consume(): Promise<void>;
+}>;
+
+async function consumeRequesterPendingBootstrap(bootstrap: AdmittedRequesterSessionBootstrap,
+  pendingBootstrap?: RequesterPendingSessionBootstrapRecovery): Promise<void> {
+  if (!pendingBootstrap) return;
+  const target = pendingBootstrap.descriptor.target;
+  const attribution = bootstrap.attribution;
+  if (target.sessionId !== bootstrap.getBoundSessionId() || target.homeId !== bootstrap.homeServerIdentityId
+    || target.accountId !== attribution.accountId || target.machineId !== attribution.machineId
+    || target.installationId !== attribution.installationId) return;
+  try { await pendingBootstrap.consume(); }
+  catch { logger.warn('[DAEMON RUN] Pending requester bootstrap consumption unconfirmed; local custody retained', { sessionId: target.sessionId }); }
+}
+
+type RequesterInstallationAttribution = Omit<RequesterWorkAttributionV1, 'accountId'>;
+
+function readRequesterInstallationMismatch(retained: RequesterInstallationAttribution, admitted: RequesterInstallationAttribution):
+  RequesterSessionCustodyRefusalCode | undefined {
+  if (retained.serverId !== admitted.serverId) return 'requester_session_custody_server_profile_mismatch';
+  if (retained.machineId !== admitted.machineId) return 'requester_session_custody_machine_mismatch';
+  if (retained.installationId !== admitted.installationId) return 'requester_session_custody_installation_mismatch';
+  return undefined;
+}
+
+function readRequesterAttributionMismatch(retained: RequesterWorkAttributionV1, admitted: RequesterWorkAttributionV1):
+  RequesterSessionCustodyRefusalCode | undefined {
+  return retained.accountId !== admitted.accountId ? 'requester_session_custody_account_mismatch'
+    : readRequesterInstallationMismatch(retained, admitted);
+}
 
 /** The daemon's one tracked/recovered requester selection and publication owner. */
 export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
-  trackedSessions: ReadonlyMap<number, TrackedSession>;
+  trackedSessions: ReadonlyTrackedSessionMap;
   getCreateRuntime(): ((bootstrap: AdmittedRequesterSessionBootstrap, signal?: AbortSignal) => Promise<RequesterSessionRuntimeContext | null>) | null;
+  /**
+   * Settles once `getCreateRuntime` can answer (the daemon finished starting) or the daemon
+   * stops. Until then a missing factory means "not yet", not "no custody": a Session the
+   * daemon must recover while starting (a host update hands its Sessions over then) waits.
+   */
+  whenRuntimeCreatable?(signal?: AbortSignal): Promise<void>;
+  onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
   recoverBootstrap(input: Readonly<{ sessionId: string; attribution?: RequesterWorkAttributionV1; tracked: boolean; signal?: AbortSignal;
-    onSessionReadRefused?: () => void }>): Promise<AdmittedRequesterSessionBootstrap | null>;
+    onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
+    pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
+    observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot }>): Promise<AdmittedRequesterSessionBootstrap | null>;
 }>): ResolveRequesterSessionRuntimeContext {
-  const pidToTrackedSession = input.trackedSessions;
-  return async (sessionId, attribution, signal, onPreparationRefused) => {
+  const trackedSessionsByKey = input.trackedSessions;
+  return async (sessionId, attribution, signal, onPreparationRefused, pendingBootstrap, observeAuthorizedSessionSnapshot) => {
     if (signal?.aborted) return null;
     // Exited runners no longer lend requester authority. Inactive operations
     // still recover their own temporary context through the same custody path.
-    const tracked = [...pidToTrackedSession.values()].find(candidate => candidate.happySessionId === sessionId
+    const tracked = [...trackedSessionsByKey.values()].find(candidate => candidate.happySessionId === sessionId
       && candidate.reportMarkerCustody?.retiring !== true);
     const context = tracked?.requesterSessionRuntimeContext;
-    if (!context && !input.getCreateRuntime()) return null;
+    const readCreateRuntime = async () => {
+      if (!input.getCreateRuntime() && input.whenRuntimeCreatable && !signal?.aborted) await input.whenRuntimeCreatable(signal);
+      return signal?.aborted ? null : input.getCreateRuntime();
+    };
+    if (!context && !await readCreateRuntime()) {
+      if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
+      return null;
+    }
     let stamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
       ?? context?.bootstrap.attribution ?? attribution;
-    if (stamp && attribution && !isDeepStrictEqual(stamp, attribution)) return null;
-    let sessionReadRefused = false;
-    const recoverBootstrap = (observeRefusal = true) => input.recoverBootstrap({ sessionId, ...(stamp ? { attribution: stamp } : {}), tracked: tracked !== undefined,
+    if (stamp && attribution && !isDeepStrictEqual(stamp, attribution)) {
+      recordRequesterCurrentnessRefusal(readRequesterAttributionMismatch(stamp, attribution) ?? 'requester_session_custody_binding_mismatch');
+      return null;
+    }
+    const onRecoveryRefused = onPreparationRefused ?? input.onRecoveryRefused;
+    const observed: { snapshot?: AuthorizedRequesterSessionSnapshot } | undefined = observeAuthorizedSessionSnapshot ? {} : undefined;
+    const recoverBootstrap = () => input.recoverBootstrap({ sessionId, ...(stamp ? { attribution: stamp } : {}), tracked: tracked !== undefined,
       ...(signal ? { signal } : {}),
-      ...(onPreparationRefused && observeRefusal ? { onSessionReadRefused: () => { sessionReadRefused = true; } } : {}) });
-    const settlePreparationRefusal = async () => {
-      if (!sessionReadRefused || !onPreparationRefused || signal?.aborted) return;
-      // A failed read is not authority. Only a newly verified bootstrap may
-      // report that refusal; persistent unreadability keeps activation waiting.
-      const current = await recoverBootstrap(false);
-      if (!current) return;
-      try { if (!signal?.aborted && await current.isCurrent(signal)) await onPreparationRefused(current); }
-      finally { await current.dispose(); }
-    };
+      ...(pendingBootstrap ? { pendingBootstrap } : {}),
+      ...(observed ? {
+        observeAuthorizedSessionSnapshot: snapshot => { observed.snapshot = snapshot; },
+      } : {}),
+      ...(onRecoveryRefused ? { onRecoveryRefused } : {}) });
     const coldBootstrap = !context ? await recoverBootstrap() : null;
     stamp ??= coldBootstrap?.attribution;
-    if (!stamp) { await settlePreparationRefusal(); return null; }
+    if (!stamp) return null;
     const stillOwnsTrackedContext = (expected: RequesterSessionRuntimeContext | undefined): boolean => {
       const currentStamp = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
       return tracked !== undefined && tracked.requesterSessionRuntimeContext === expected
         && tracked.reportMarkerCustody?.retiring !== true
-        && [...pidToTrackedSession.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId)
+        && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked && candidate.happySessionId === sessionId)
         && (!currentStamp || isDeepStrictEqual(currentStamp, stamp));
     };
+    const useWarmContext = async (warm: RequesterSessionRuntimeContext) => {
+      const { credentials, serverHttpBaseUrl, accountEncryptionMode } = warm.bootstrap;
+      const session = observeAuthorizedSessionSnapshot ? readRequesterOwnedSessionRow(await fetchSessionById({
+        reason: 'requester-binding', token: credentials.token, serverUrl: serverHttpBaseUrl, sessionId,
+        ...(signal ? { signal } : {}),
+      }), sessionId) : null;
+      if (signal?.aborted || !stillOwnsTrackedContext(warm)) return null;
+      if (session) observeAuthorizedSessionSnapshot?.({ session, accountEncryptionMode });
+      if (tracked) tracked.requesterWorkAttributionV1 = stamp;
+      return warm;
+    };
     if (context) {
-      const contextStamp = context.bootstrap.attribution;
-      if (contextStamp.serverId !== stamp.serverId || contextStamp.accountId !== stamp.accountId
-        || contextStamp.machineId !== stamp.machineId || contextStamp.installationId !== stamp.installationId
-        || context.bootstrap.getBoundSessionId() !== sessionId) return null;
+      const mismatch = readRequesterAttributionMismatch(context.bootstrap.attribution, stamp);
+      if (mismatch || context.bootstrap.getBoundSessionId() !== sessionId) {
+        recordRequesterCurrentnessRefusal(mismatch ?? 'requester_session_custody_session_mismatch');
+        return null;
+      }
       if (await context.isCurrent(signal)) {
-        if (tracked && !stillOwnsTrackedContext(context)) return null;
-        if (tracked) tracked.requesterWorkAttributionV1 = stamp;
-        return context;
+        return await useWarmContext(context);
       }
     }
     if (signal?.aborted) return null;
-    const createRequesterRuntime = input.getCreateRuntime();
-    if (!createRequesterRuntime) return null;
+    const createRequesterRuntime = await readCreateRuntime();
+    if (!createRequesterRuntime) {
+      if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
+      return null;
+    }
     const bootstrap = context ? await recoverBootstrap() : coldBootstrap;
-    if (!bootstrap) { await settlePreparationRefusal(); return null; }
+    if (!bootstrap) return null;
     const recovered = await createRequesterRuntime(bootstrap, signal);
-    if (!recovered) { bootstrap.savedSecretOperationContext.withdrawCatalog(); return null; }
+    if (!recovered) {
+      if (!signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_runtime_unavailable');
+      bootstrap.savedSecretOperationContext.withdrawCatalog();
+      return null;
+    }
     if (tracked) {
-      const stillTracked = tracked.reportMarkerCustody?.retiring !== true && [...pidToTrackedSession.values()].some(candidate => candidate === tracked
+      // Another caller can publish custody while this candidate checks its Home binding.
+      const recoveredCurrent = await recovered.isCurrent(signal);
+      const stillTracked = tracked.reportMarkerCustody?.retiring !== true && [...trackedSessionsByKey.values()].some(candidate => candidate === tracked
         && candidate.happySessionId === sessionId);
-      if (!stillTracked) { await recovered.dispose(); return null; }
+      if (!stillTracked || signal?.aborted) { await recovered.dispose(); return null; }
       const incumbent = tracked.requesterSessionRuntimeContext;
       if (incumbent && incumbent !== context) {
         await recovered.dispose();
@@ -166,30 +326,25 @@ export function createRequesterSessionRuntimeContextResolver(input: Readonly<{
         return incumbentStamp.serverId === stamp.serverId && incumbentStamp.accountId === stamp.accountId
           && incumbentStamp.machineId === stamp.machineId && incumbentStamp.installationId === stamp.installationId
           && incumbent.bootstrap.getBoundSessionId() === sessionId
-          && await incumbent.isCurrent(signal) && stillOwnsTrackedContext(incumbent) ? incumbent : null;
+          && await incumbent.isCurrent(signal) ? await useWarmContext(incumbent) : null;
       }
-      if (!await recovered.isCurrent(signal) || !stillOwnsTrackedContext(context)) {
+      if (!recoveredCurrent || !stillOwnsTrackedContext(context)) {
         await recovered.dispose(); return null;
       }
       tracked.requesterSessionRuntimeContext = recovered;
       tracked.requesterWorkAttributionV1 = stamp;
       if (context) await releaseUnretainedRequesterSessionRuntimeContext(context,
-        [...pidToTrackedSession.values()].map(candidate => candidate.requesterSessionRuntimeContext));
+        [...trackedSessionsByKey.values()].map(candidate => candidate.requesterSessionRuntimeContext));
+    }
+    const snapshot = observed?.snapshot;
+    if (snapshot && snapshot.session.id === sessionId && snapshot.accountEncryptionMode === recovered.bootstrap.accountEncryptionMode) {
+      observeAuthorizedSessionSnapshot?.(snapshot);
     }
     return recovered;
   };
 }
 
 export type ReleaseRequesterSessionRuntimeContext = (context: RequesterSessionRuntimeContext) => Promise<void>;
-
-/** A tracked runner owns its exact requester; other acquisitions are temporary. */
-export async function releaseUnretainedRequesterSessionRuntimeContext(
-  context: RequesterSessionRuntimeContext,
-  retainedContexts: Iterable<RequesterSessionRuntimeContext | null | undefined>,
-): Promise<void> {
-  for (const retained of retainedContexts) if (retained === context) return;
-  await context.dispose();
-}
 
 /** Recovery can return a borrowed tracked runtime or a temporary operation owner. */
 export type RequesterSessionRuntimeContextPorts =
@@ -210,8 +365,10 @@ export async function assertRequesterSessionAccountContextCurrent(input: Readonl
   readTrackedContext(): RequesterSessionRuntimeContext | null;
 }>): Promise<void> {
   if (input.expected) {
-    const tracked = input.readTrackedContext();
-    if (tracked && tracked !== input.expected || !await input.expected.isCurrent(input.signal)) {
+    // Resolution already selected this Session's admitted requester. A cold
+    // operation may retain it while resume publishes a separate runner context;
+    // that publication does not retire the operation's Account authority.
+    if (!await input.expected.isCurrent(input.signal)) {
       throw new Error('requester_session_not_current');
     }
     return;
@@ -222,42 +379,70 @@ export async function assertRequesterSessionAccountContextCurrent(input: Readonl
   throw new Error('requester_session_not_current');
 }
 
-export const REQUESTER_SESSION_CREDENTIAL_FILE_ENV = 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE';
-export const REQUESTER_SESSION_ID_ENV = 'HAPPIER_SESSION_REQUESTER_SESSION_ID';
+export type OpenedBirthOwnerMetadata = Readonly<{
+  accountEncryptionMode: 'plain' | 'e2ee';
+  sharedMetadataCiphertext: string;
+  sessionKeyEnvelope: string | null;
+  ownerMetadata: SessionOwnerMetadataV1;
+  ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1;
+}>;
 
 /** Created by the receiving host after admission; never accepted from decrypted caller input. */
+type RequesterSessionBirth = Readonly<{
+  sessionCreatedByCaller: true;
+  machineAccessBindingCommittedFor?: string;
+  openedBirthMetadata?: OpenedBirthOwnerMetadata;
+}>;
+
 export type AdmittedRequesterSessionBootstrap = Readonly<{
   credentials: StoredCredentials;
   /** Host-verified Machine custodian identity; caller origin never grants native credentials. */
   allowNativeAccountCredentials: boolean;
   preparedSessionId?: string;
   attribution: RequesterWorkAttributionV1;
+  /** Retained actual Home at birth; attribution.serverId remains the saved profile. */
+  homeServerIdentityId?: string;
   serverHttpBaseUrl: string;
+  /** The Account encryption mode admitted with this bootstrap; its currentness owner retires a change. */
+  accountEncryptionMode: import('@happier-dev/protocol').AccountEncryptionCurrentnessResponse['mode'];
   accountSettingsContext: AccountSettingsContext;
   savedSecretOperationContext: SavedSecretOperationContextV1;
+  readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
   ensureAccountSettingsCurrent(signal?: AbortSignal): Promise<boolean>;
   refreshAccountSettings(minSettingsVersion?: number, signal?: AbortSignal): Promise<boolean>;
-  subscribeAccountSettings(listener: () => void): () => void;
-  subscribeSessionFollowRules(listener: () => void): () => void;
+  subscribeAccountSettings: SavedSecretOperationContextV1['subscribeAccountSettings'];
+  subscribeSessionFollowRules: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowRules'];
+  readHomeSessionDefaults?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['readHomeSessionDefaults'];
   subscribeConnectedAccounts: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeConnectedAccounts'];
-  subscribeSessionFollowSources(listener: (sourceSessionId: string | null) => void): () => void;
-  /** One authority observation; accepted preparation owns any retry outside this reader. */
+  subscribeEncryptionCurrentness?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeWitness'];
+  hasCurrentConnectedAccountChangesObserver: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['hasCurrentConnectedAccountChangesObserver'];
+  subscribeSessionFollowSources: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowSources'];
+  /** Admitted custody, local Home and encryption identity; never a Machine re-admission. */
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   /** Retires this bootstrap's observation when its ordinary runtime lifetime ends. */
   dispose(): Promise<void>;
   getBoundSessionId(): string | null;
   /** Installed by the ordinary daemon runtime owner, never by transported caller input. */
-  bindRuntimeMachineAdmissionCurrentness(verify: (signal?: AbortSignal) => Promise<boolean>): void;
+  bindRuntimeMachineAdmissionCurrentness(verify: (signal?: AbortSignal) => Promise<boolean>,
+    isHomeIdentityCurrent?: () => boolean | Promise<boolean>): void;
+  /** The Home's current answer through the bound runtime verifier; false while none is bound. */
+  verifyRuntimeMachineAdmissionCurrent?(signal?: AbortSignal): Promise<boolean>;
   projectExternalActionAuthorization(authorization: ExternalActionExecutionAuthorizationV1,
     observedServerIdentityId: string, signal?: AbortSignal): Promise<ExternalActionExecutionAuthorizationV1 | null>;
-  bindSession(sessionId: string, sessionCreationTag: string): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
+  /** Host-local capture facet; reuses this bootstrap's admitted Account facts. */
+  projectHandoffCaptureAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
+    observedServerIdentityId: string, signal?: AbortSignal): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
+  /** `materializationKey` names the Session's Agent home, removed when the Session is deleted. */
+  bindSession(sessionId: string, sessionCreationTag: string, materializationKey?: string,
+    birth?: RequesterSessionBirth): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
   /** Existing-Session adoption retains the original immutable creation recipe. */
-  bindExistingSession(sessionId: string): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
+  bindExistingSession(sessionId: string, materializationKey?: string): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
 }>;
 
 export async function admitRequesterSessionBootstrap(input: Readonly<{
   bootstrap: SessionRequesterBootstrapV1;
-  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string }>;
+  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string;
+    getObservedServerIdentityId?(): string | null | Promise<string | null> }>;
   context: RpcHandlerContext;
   /** Existing ordinary Session received by the host handoff ingress, never a creation recipe rewrite. */
   existingSessionId?: string;
@@ -266,26 +451,48 @@ export async function admitRequesterSessionBootstrap(input: Readonly<{
   const verify = input.context.verifyMachineAdmissionCurrent;
   const credentials = decodeStoredCredentials(input.bootstrap.credentials);
   if (!admission || !verify || !credentials || input.context.signal.aborted) return null;
+  const signedHome = input.context.callerInputAuthorization?.binding.serverIdentityId;
+  const homeServerIdentityId = input.boundary.getObservedServerIdentityId
+    ? await input.boundary.getObservedServerIdentityId() : signedHome;
+  if (signedHome && homeServerIdentityId !== signedHome) return null;
   const attribution = RequesterWorkAttributionV1Schema.parse({ serverId: input.boundary.serverId,
     accountId: admission.actorAccountId, machineId: admission.machineId, installationId: admission.installationId });
   const preparedSessionId = 'sessionId' in input.bootstrap ? input.bootstrap.sessionId : undefined;
   return await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ credentials, attribution, boundary: input.boundary,
-    machineAdmission: admission,
+    machineAdmission: admission, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
     verifyMachineAdmissionCurrent: verify, signal: input.context.signal,
     ...(input.existingSessionId ? { preparedSessionId: input.existingSessionId, boundSessionId: input.existingSessionId } : {}),
     ...(preparedSessionId ? { preparedSessionId } : {}) }), input.context.signal);
 }
 
-export async function prepareRequesterSessionBootstrap(input: Readonly<{
-  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+type RequesterSessionBootstrapInput = Readonly<{
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'] | null;
   credentials: StoredCredentials;
   attribution: RequesterWorkAttributionV1;
-  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string }>;
+  admittedAccount?: RequesterAccountActionContext;
+  homeServerIdentityId?: string;
+  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string;
+    getObservedServerIdentityId?(): string | null | Promise<string | null> }>;
   verifyMachineAdmissionCurrent(signal?: AbortSignal): Promise<boolean>;
   signal?: AbortSignal;
   preparedSessionId?: string;
   boundSessionId?: string;
-}>): Promise<Readonly<{ admitted: AdmittedRequesterSessionBootstrap; cleanupOnFailure(): Promise<void> }> | null> {
+}>;
+
+type PreparedRequesterSessionBootstrap = Readonly<{
+  admitted: AdmittedRequesterSessionBootstrap;
+  cleanupOnFailure(): Promise<void>;
+}>;
+
+export async function prepareRequesterSessionBootstrap(input: RequesterSessionBootstrapInput): Promise<PreparedRequesterSessionBootstrap | null> {
+  return await prepareRequesterSessionBootstrapForAccount(input);
+}
+
+// Custody recovery supplies the identity authenticated for these exact credentials and Home.
+async function prepareRequesterSessionBootstrapForAccount(
+  input: RequesterSessionBootstrapInput,
+  authenticatedAccountId?: string,
+): Promise<PreparedRequesterSessionBootstrap | null> {
   const { attribution, preparedSessionId } = input;
   // Session custody borrows the installed/parent credential. Its private
   // scope must not mutate that owner's identity, and an existing private
@@ -293,11 +500,13 @@ export async function prepareRequesterSessionBootstrap(input: Readonly<{
   const credentials = Object.defineProperties({ ...input.credentials }, Object.getOwnPropertyDescriptors(input.credentials));
   const machineAdmission = input.machineAdmission ? Object.freeze({
     actorAccountId: input.machineAdmission.actorAccountId, custodianAccountId: input.machineAdmission.custodianAccountId,
-  }) : undefined;
+    role: input.machineAdmission.role,
+  }) : input.machineAdmission;
   const verify = input.verifyMachineAdmissionCurrent;
   let bound: Readonly<{ sessionId: string; sessionCreationTag?: string }> | null = input.boundSessionId
     ? { sessionId: input.boundSessionId } : null;
   let verifyRuntime = input.boundSessionId ? verify : null;
+  let isRuntimeHomeIdentityCurrent: (() => boolean | Promise<boolean>) | undefined;
   let observation: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness> | undefined;
   let admitted = false;
   let live = true;
@@ -308,17 +517,51 @@ export async function prepareRequesterSessionBootstrap(input: Readonly<{
   const observationScope = { accountId: attribution.accountId, token: credentials.token,
     serverBaseUrl: input.boundary.serverHttpBaseUrl };
   try {
+    // The receiving host supplies the held Home for a new birth. Retained
+    // custody supplies its original Home explicitly; never replace it here.
+    const homeServerIdentityId = input.homeServerIdentityId ?? (input.boundary.getObservedServerIdentityId
+      ? await input.boundary.getObservedServerIdentityId()
+      : input.boundSessionId ? undefined : await resolveServerProfileHomeIdentityId(input.boundary.serverId));
+    input.signal?.throwIfAborted();
+    if (input.boundary.getObservedServerIdentityId && !homeServerIdentityId) return null;
     const readAccountCurrentness = async (signal = currentnessSignal()) => await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, async () => {
       if (!live || signal.aborted || !await verify(signal)) return null;
-      const profile = await fetchAccountProfile({ token: credentials.token, signal });
-      if (profile.id !== attribution.accountId || !live || signal.aborted) return null;
+      const accountId = authenticatedAccountId
+        ?? (await fetchAccountProfile({ token: credentials.token, projection: 'self', signal })).id;
+      if (accountId !== attribution.accountId || !live || signal.aborted) return null;
       observation ??= acquireRequesterAccountEncryptionCurrentness(observationScope);
       const currentness = await observation.read(signal);
       return (currentness.mode === 'plain' ? credentials.encryption === null : credentials.encryption !== null)
-        && live && !signal.aborted && await verify(signal)
+        && live && !signal.aborted
         && observation.isCurrent(currentness) ? currentness : null;
     });
-    const currentness = await readAccountCurrentness(launchSignal);
+    // An immediate birth on the same receiver can start from the invocation's
+    // authenticated snapshot. The Session still owns its observation lifetime.
+    const account = input.admittedAccount;
+    const binding = account?.authorization.binding;
+    let admittedSettings: AccountSettingsContext | undefined;
+    if (account && binding && !input.boundSessionId && account.credentials === input.credentials
+      && binding.accountId === attribution.accountId && binding.machineId === attribution.machineId
+      && binding.installationId === attribution.installationId && binding.serverIdentityId === homeServerIdentityId
+      && input.boundary.serverId === attribution.serverId
+      && account.authorization.requesterAccountProjection?.serverId === attribution.serverId
+      && normalizeServerHttpBaseUrl(account.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(input.boundary.serverHttpBaseUrl)
+      && await verify(launchSignal) && await account.refreshAccountSettings(launchSignal)) {
+      observation = acquireRequesterAccountEncryptionCurrentness(observationScope);
+      const snapshot = account.savedSecretOperationContext.readSnapshot();
+      if (snapshot?.source === 'network' && snapshot.settingsVersion >= (account.accountEncryptionCurrentness.settingsVersion ?? 0)
+        && !launchSignal.aborted && observation.isCurrent(account.accountEncryptionCurrentness)) {
+        // Borrow only the network Settings projection. Each holder owns its
+        // derived catalogs and retires their private material independently.
+        admittedSettings = {
+          source: snapshot.source, settings: snapshot.settings, rawSettings: snapshot.rawSettings,
+          settingsVersion: snapshot.settingsVersion, loadedAtMs: snapshot.loadedAtMs,
+          scopeKey: snapshot.scopeKey, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+          whenRefreshed: null,
+        };
+      }
+    }
+    const currentness = admittedSettings && account ? account.accountEncryptionCurrentness : await readAccountCurrentness(launchSignal);
     if (!currentness || !observation) return null;
     const accountObservation = observation;
     bindRequesterSessionCredentialScope(credentials, { serverId: attribution.serverId,
@@ -326,111 +569,101 @@ export async function prepareRequesterSessionBootstrap(input: Readonly<{
     let cleanup: () => Promise<void> = async () => undefined;
     // Admission already reads a fresh authority witness. Retain its Settings
     // minimum only until bootstrap; an idle encryption identity has no cursor.
-    let initializationSettingsWitness: { settingsVersion?: number } | undefined = {};
-    const observeCurrent = async () => {
-      // This is a fresh Home-authority decision, not a cached encryption-identity
-      // read. A mode/key transition may precede its socket invalidation.
-      const fresh = await fetchAccountEncryptionCurrentness({ token: credentials.token,
-        serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: currentnessSignal() });
-      if (!sameRequesterAccountEncryptionCurrentness(fresh, currentness)) return false;
-      if (initializationSettingsWitness) initializationSettingsWitness.settingsVersion = fresh.settingsVersion;
-      // Creation correspondence is proven around custody binding below. Once
-      // bound, use the same fresh Session authority checks as cold recovery;
-      // reopening immutable owner metadata at every credential fence adds no
-      // runtime authority and needlessly repeats its decryption.
-      const current = bound
-      ? verifyRuntime !== null && await verifyRequesterSessionCredentialBinding({ credentials, sessionId: bound.sessionId, attribution,
-        serverHttpBaseUrl: input.boundary.serverHttpBaseUrl,
-        verifyMachineAdmissionCurrent: verifyRuntime, signal: currentnessSignal() })
-      : await readAccountCurrentness().then(next => next !== null && sameRequesterAccountEncryptionCurrentness(next, currentness));
-      return current && await isObservationCurrent();
-    };
-    // Ordinary readers share only an outstanding Home verification. Native
-    // checkpoints also share its result until their next effect boundary.
-    let currentObservation: RequesterCurrentnessObservation | undefined;
-    let currentnessKey = {};
+    const initializationSettingsWitness = admittedSettings ? currentness : await fetchAccountEncryptionCurrentness({
+      credentials, token: credentials.token, serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: currentnessSignal(),
+    });
+    if (!sameRequesterAccountEncryptionCurrentness(initializationSettingsWitness, currentness)) return null;
     const isObservationCurrent = async () => {
       if (!live || currentnessSignal().aborted) return false;
+      if (isRuntimeHomeIdentityCurrent
+        && (!await isRuntimeHomeIdentityCurrent() || !live || currentnessSignal().aborted)) return false;
       if (isRequesterAccountEncryptionCurrentnessObserved(observationScope, currentness)) return true;
       // Missing live evidence is not revocation. The observation owner
       // distinguishes unavailable transport from a known changed Account fact.
       const observed = await accountObservation.read(currentnessSignal());
       return live && !currentnessSignal().aborted && sameRequesterAccountEncryptionCurrentness(observed, currentness);
     };
-    const readCurrentness = async () => {
-      if (!await isObservationCurrent()) return false;
-      const checkpoint = requesterCurrentnessCheckpoint.getStore();
-      const read = (observed: RequesterCurrentnessObservation) => observed.pending
-        .then(current => current && isObservationCurrent()).catch(error => {
-          if (checkpoint?.observations.get(currentnessKey) === observed) checkpoint.observations.delete(currentnessKey);
-          throw error;
-        });
-      const shared = checkpoint?.active ? checkpoint.observations.get(currentnessKey) : undefined;
-      if (shared) return timeWebLatencyPhase('requester.currentness_reuse',
-        () => read(shared), shared.trace);
-      const reused = currentObservation;
-      if (!currentObservation) {
-        const pending = observeCurrent().finally(() => {
-          if (currentObservation?.pending === pending) currentObservation = undefined;
-        });
-        currentObservation = { pending, trace: readWebLatencyTracePoint() };
-      }
-      if (checkpoint?.active) checkpoint.observations.set(currentnessKey, currentObservation);
-      const observed = currentObservation;
-      return reused ? timeWebLatencyPhase('requester.currentness_reuse', () => read(observed), reused.trace) : read(observed);
-    };
+    // Machine authority was admitted once. Readers retain local lifetime, Home
+    // and encryption identity; later requests enter their own admission boundary.
     const isCurrent = async (signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      return await (signal ? waitForObservation(readCurrentness(), signal) : readCurrentness());
+      return await (signal ? waitForObservation(isObservationCurrent(), signal) : isObservationCurrent());
     };
     const readPreparationCurrentness = () => isCurrent(input.signal);
     if (!await readPreparationCurrentness()) return null;
-    const accountSettingsContext = await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
+    const accountSettingsContext = admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
       () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+        caller: 'requester_session_admission',
         signal: launchSignal, allowCacheFallback: false,
         expectedAccountEncryptionMode: currentness.mode, honorAccountSettingsModeEnv: false,
         minSettingsVersion: initializationSettingsWitness?.settingsVersion,
         shouldCommit: () => !input.signal?.aborted }));
-    initializationSettingsWitness = undefined;
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       machineAdmission,
-      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent });
+      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
+      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead });
+    const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
+      if (!live || currentnessSignal().aborted || !accountObservation.isCurrent(currentness)) return {};
+      const snapshot = savedSecretOperationContext.readSnapshot();
+      if (!snapshot) return {};
+      const current = savedSecretOperationContext.readLaunchCatalogRevisions?.();
+      const borrowed = admittedSettings ? account?.savedSecretOperationContext.readLaunchCatalogRevisions?.() : undefined;
+      // A catalog read by this Session owns its withdrawal as well.
+      return {
+        mcp: snapshot.mcpServerCatalog ? current?.mcp : borrowed?.mcp,
+        skillRules: snapshot.promptLibraryCatalog ? current?.skillRules : borrowed?.skillRules,
+      };
+    };
     const settingsPublication = createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
+    const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
+      operationContext: savedSecretOperationContext, signal: lifetime.signal });
     const dispose = async () => {
       live = false;
       lifetime.abort();
       settingsPublication.dispose();
+      approvalProfilePublication.dispose();
       savedSecretOperationContext.withdrawCatalog();
       await savedSecretOperationContext.isCurrent();
       await observation?.dispose();
     };
-    const persistVerifiedCustody = async (binding: Parameters<typeof verifyRequesterSessionCredentialBinding>[0]) => {
-      if (!await verifyRequesterSessionCredentialBinding(binding)) return null;
-      await bindRequesterSessionMachineControl(binding);
-      if (!await verifyRequesterSessionCredentialBinding(binding)) return null;
-      return await createRequesterSessionCredentialCustody({ ...binding, happyHomeDir: input.boundary.happyHomeDir });
+    const persistVerifiedCustody = async (binding: Parameters<typeof verifyRequesterSessionCredentialBinding>[0],
+      materializationKey: string | undefined, birth?: RequesterSessionBirth) => {
+      if (birth?.machineAccessBindingCommittedFor !== binding.attribution.machineId) {
+        await bindRequesterSessionMachineControl({ ...binding, sessionCreatedByCaller: birth?.sessionCreatedByCaller });
+      }
+      const verified = await readRequesterSessionCredentialBinding({
+        ...binding, ...(birth?.openedBirthMetadata ? { openedBirthMetadata: birth.openedBirthMetadata } : {}),
+      }, {
+        caller: 'custody_after_machine_binding',
+        authenticatedAccountId: attribution.accountId,
+      });
+      if (verified !== true) return null;
+      return await createRequesterSessionCredentialCustody({ ...binding, happyHomeDir: input.boundary.happyHomeDir,
+        ...(materializationKey ? { materializationKey } : {}),
+        ...(machineAdmission ? { machineAdmission } : {}),
+        ...(homeServerIdentityId ? { homeServerIdentityId } : {}) });
     };
-    const bindSession: AdmittedRequesterSessionBootstrap['bindSession'] = async (sessionId, sessionCreationTag) => {
+    const bindSession: AdmittedRequesterSessionBootstrap['bindSession'] = async (
+      sessionId, sessionCreationTag, materializationKey, birth,
+    ) => {
       if (!verifyRuntime || preparedSessionId && preparedSessionId !== sessionId || bound && (bound.sessionId !== sessionId
         || bound.sessionCreationTag !== undefined && bound.sessionCreationTag !== sessionCreationTag) || !await isCurrent()) return null;
       const binding = { credentials, sessionId, attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl,
         verifyMachineAdmissionCurrent: bound ? verifyRuntime : verify,
         signal: currentnessSignal(), expectedSessionCreationTag: sessionCreationTag };
-      const custody = await persistVerifiedCustody(binding);
+      const custody = await persistVerifiedCustody(binding, materializationKey, !bound ? birth : undefined);
       if (!custody) return null;
       bound = { sessionId, sessionCreationTag };
-      currentObservation = undefined;
-      currentnessKey = {};
       cleanup = custody.cleanup;
       if (!await isCurrent()) { await cleanup(); return null; }
       return { path: custody.path, cleanup };
     };
-    const bindExistingSession: AdmittedRequesterSessionBootstrap['bindExistingSession'] = async sessionId => {
+    const bindExistingSession: AdmittedRequesterSessionBootstrap['bindExistingSession'] = async (sessionId, materializationKey) => {
       if (!bound || bound.sessionId !== sessionId || !verifyRuntime || !await isCurrent()) return null;
       const binding = { credentials, sessionId, attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl,
         verifyMachineAdmissionCurrent: verifyRuntime, signal: currentnessSignal() };
-      const custody = await persistVerifiedCustody(binding);
+      const custody = await persistVerifiedCustody(binding, materializationKey);
       if (!custody) return null;
       cleanup = custody.cleanup;
       if (!await isCurrent()) { await cleanup(); return null; }
@@ -447,19 +680,31 @@ export async function prepareRequesterSessionBootstrap(input: Readonly<{
     return { admitted: Object.freeze({ credentials, ...(preparedSessionId ? { preparedSessionId } : {}),
       allowNativeAccountCredentials: machineAdmission?.actorAccountId === attribution.accountId
         && isCustodianMachineAdmission(machineAdmission),
-      attribution, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountSettingsContext,
-      savedSecretOperationContext, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
-      ensureAccountSettingsCurrent: settingsPublication.ensureCurrent, subscribeAccountSettings: settingsPublication.subscribe,
+      attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
+      serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
+      savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
+      ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
+        && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
-      subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
+      readHomeSessionDefaults: accountObservation.readHomeSessionDefaults,
+        subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
+      subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
+      hasCurrentConnectedAccountChangesObserver: accountObservation.hasCurrentConnectedAccountChangesObserver,
       subscribeSessionFollowSources: accountObservation.subscribeSessionFollowSources,
       refreshAccountSettings: settingsPublication.refresh,
-      bindRuntimeMachineAdmissionCurrentness: (current: (signal?: AbortSignal) => Promise<boolean>) => {
+      bindRuntimeMachineAdmissionCurrentness: (current: (signal?: AbortSignal) => Promise<boolean>,
+        isHomeIdentityCurrent?: () => boolean | Promise<boolean>) => {
         verifyRuntime = current;
-        currentObservation = undefined;
-        currentnessKey = {};
+        isRuntimeHomeIdentityCurrent = isHomeIdentityCurrent;
       },
+      verifyRuntimeMachineAdmissionCurrent: async (signal?: AbortSignal) => verifyRuntime ? await verifyRuntime(signal) : false,
       projectExternalActionAuthorization,
+      projectHandoffCaptureAccountContext: async (authorization, serverIdentityId, signal) => {
+        const { projectRequesterSessionCaptureAccountContext } = await import('./requesterAccountActionProjection');
+        return await projectRequesterSessionCaptureAccountContext({ authorization, serverIdentityId,
+          bootstrap: projectionBootstrap, ...(signal ? { signal } : {}), currentness: initializationSettingsWitness,
+          accountSettingsContext, savedSecretOperationContext, settingsPublication, observation: accountObservation });
+      },
     }),
       cleanupOnFailure: async () => {
         await dispose();
@@ -479,12 +724,15 @@ export type RequesterSessionMachineAdmissionBoundary = Readonly<{
   daemonToken: string;
   signal?: AbortSignal;
   isHomeCurrent(): boolean;
+  getObservedServerIdentityId?(): string | null | Promise<string | null>;
   readInstallation(): Readonly<{ installationId: string; privateKey: string | Uint8Array }> | null;
+  readAgentIsolation?: () => Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning' | 'status'> | undefined;
+  awaitAgentIsolationReadable?: HostAgentIsolationLaunchContext['awaitReadable'];
 }>;
 
 // Discovery belongs to one binding invocation, including opaque ingress
 // callbacks that reach this same Machine owner. It never retains authority:
-// both Machine checks still sign and ask Home, and every later binding discovers
+// the Machine check signs and asks Home, and every later binding discovers
 // its context anew. Exact identity matching prevents another callback borrowing it.
 type RequesterBindingDiscovery = {
   active: boolean;
@@ -500,33 +748,38 @@ export function bindRequesterSessionRuntimeMachineAdmissionCurrentness(input: Re
   boundary: RequesterSessionMachineAdmissionBoundary;
 }>): void {
   const { bootstrap, boundary } = input;
+  // Retained Home identity is a local custody fact, not a new Machine admission.
+  const isHomeIdentityCurrent = async () => boundary.isHomeCurrent()
+    && (!bootstrap.homeServerIdentityId || !boundary.getObservedServerIdentityId
+      || bootstrap.homeServerIdentityId === await boundary.getObservedServerIdentityId());
   bootstrap.bindRuntimeMachineAdmissionCurrentness(async signal => {
     const sessionId = bootstrap.getBoundSessionId();
-    if (sessionId === null) return false;
+    if (sessionId === null || !await isHomeIdentityCurrent()) return false;
     return await verifyRequesterSessionMachineAdmissionCurrent({
       credentials: bootstrap.credentials, attribution: bootstrap.attribution, sessionId,
       serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, boundary, signal,
     });
-  });
+  }, isHomeIdentityCurrent);
 }
 
-/** Fresh facts come from the existing authenticated access reader and C41 verifier, not a retained RPC envelope. */
-async function readRequesterSessionMachineAdmissionCurrent(input: Readonly<{
+/** Account-authenticated Machine admission has no Session dependency. The optional
+ * id only correlates discovery within the existing custody binding invocation. */
+export async function readRequesterMachineAdmissionCurrent(input: Readonly<{
   credentials: StoredCredentials;
-  sessionId: string;
+  sessionId?: string;
   attribution: RequesterWorkAttributionV1;
   serverHttpBaseUrl: string;
   boundary: RequesterSessionMachineAdmissionBoundary;
   signal?: AbortSignal;
-}>): Promise<NonNullable<RpcHandlerContext['machineAdmission']> | null> {
+}>): Promise<NonNullable<RpcHandlerContext['machineAdmission']> | null | undefined> {
   return await timeWebLatencyPhase('requester.machine_verification', async () => {
     try {
       const signal = input.signal && input.boundary.signal
         ? AbortSignal.any([input.signal, input.boundary.signal]) : input.signal ?? input.boundary.signal;
-      if (signal?.aborted) return null;
+      if (signal?.aborted) return undefined;
       const installation = input.boundary.readInstallation();
       if (!input.boundary.isHomeCurrent() || input.attribution.machineId !== input.boundary.machineId
-        || installation?.installationId !== input.attribution.installationId) return null;
+        || installation?.installationId !== input.attribution.installationId) return undefined;
       const scope = requesterBindingDiscovery.getStore();
       const discovery = scope?.active && scope.binding.credentials.token === input.credentials.token
         && scope.binding.sessionId === input.sessionId && isDeepStrictEqual(scope.binding.attribution, input.attribution)
@@ -534,41 +787,107 @@ async function readRequesterSessionMachineAdmissionCurrent(input: Readonly<{
         ? scope : undefined;
       let context = discovery?.context;
       if (!context) {
-        const readAccess = createAccountServerActionDeps({ token: input.credentials.token,
-          serverId: input.attribution.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl }).machineAccessAction;
-        if (!readAccess) return null;
-        const [profile, result] = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => Promise.all([
-          timeWebLatencyPhase('requester.machine_profile', () => fetchAccountProfile({ token: input.credentials.token, signal })),
-          timeWebLatencyPhase('requester.machine_access', () => readAccess({ actionId: 'machines.access.grants.list', input: { serverId: input.attribution.serverId,
-            machineId: input.attribution.machineId }, context: { surface: 'cli', serverId: input.attribution.serverId }, signal })),
+        const [profile, machine] = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => Promise.all([
+          timeWebLatencyPhase('requester.machine_profile', () => fetchAccountProfile({ token: input.credentials.token, projection: 'self', signal })),
+          timeWebLatencyPhase('requester.machine_access', () => readPublishedMachineRow(input.attribution.machineId, input.credentials, { signal })),
         ]));
-        rethrowRequesterHomeReadFailure(result);
-        const access = MachineAccessGrantsListResponseV1Schema.safeParse(result);
-        if (profile.id !== input.attribution.accountId || !access.success
-          || access.data.machineId !== input.attribution.machineId || access.data.access.accessState !== 'ready'
-          || access.data.custodian.accountId !== access.data.access.custodian.accountId
-          || !input.boundary.isHomeCurrent()
-          || input.boundary.readInstallation()?.installationId !== installation.installationId) return null;
+        const access = machine?.access;
+        if (profile.id !== input.attribution.accountId || !machine
+          || machine.id !== input.attribution.machineId
+          || machine.installationId !== installation.installationId || machine.revokedAt != null || machine.replacedByMachineId != null) return null;
+        if (access?.accessState === 'refused') return null;
+        if (!access || access.accessState !== 'ready') return undefined;
+        if (!input.boundary.isHomeCurrent()
+          || input.boundary.readInstallation()?.installationId !== installation.installationId) return undefined;
         context = { actorAccountId: profile.id,
-          custodianAccountId: access.data.custodian.accountId, machineId: input.attribution.machineId,
-          installationId: installation.installationId, role: access.data.access.role,
-          encryptionMode: access.data.access.resourceMode };
+          custodianAccountId: access.custodian.accountId, machineId: input.attribution.machineId,
+          installationId: installation.installationId, role: access.role,
+          encryptionMode: access.resourceMode };
       }
-      const current = await timeWebLatencyPhase('requester.machine_signed_verification', () => readMachineRpcAdmissionCurrentOrThrow({ context,
-        purpose: { kind: 'requester_session_currentness', sessionId: input.sessionId },
-        privateKey: installation.privateKey, daemonToken: input.boundary.daemonToken, serverHttpBaseUrl: input.serverHttpBaseUrl, signal }));
-      if (current === null || signal?.aborted || !input.boundary.isHomeCurrent()
-        || input.boundary.readInstallation()?.installationId !== installation.installationId) return null;
+      if (signal?.aborted || !input.boundary.isHomeCurrent()
+        || input.boundary.readInstallation()?.installationId !== installation.installationId) return undefined;
       if (discovery) discovery.context = context;
       return context;
-    } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
+    } catch (error) {
+      rethrowRequesterHomeReadFailure(error);
+      return classifyServerEndpointError(error).kind === 'auth_failed' ? null : undefined;
+    }
   });
+}
+
+/** Session custody additionally proves its actual Session/AccessKey binding. */
+async function readRequesterSessionMachineAdmissionCurrent(input: Parameters<typeof readRequesterMachineAdmissionCurrent>[0]
+  & Readonly<{ sessionId: string }>): Promise<NonNullable<RpcHandlerContext['machineAdmission']> | null | undefined> {
+  try {
+    const signal = input.signal && input.boundary.signal
+      ? AbortSignal.any([input.signal, input.boundary.signal]) : input.signal ?? input.boundary.signal;
+    const installation = input.boundary.readInstallation();
+    if (!installation || signal?.aborted) return undefined;
+    const context = await readRequesterMachineAdmissionCurrent(input);
+    if (context == null) return context;
+    const current = await timeWebLatencyPhase('requester.machine_signed_verification', () => readMachineRpcAdmissionCurrentOrThrow({ context,
+      purpose: { kind: 'requester_session_currentness', sessionId: input.sessionId },
+      privateKey: installation.privateKey, daemonToken: input.boundary.daemonToken, serverHttpBaseUrl: input.serverHttpBaseUrl, signal }));
+    if (signal?.aborted || !input.boundary.isHomeCurrent()
+      || input.boundary.readInstallation()?.installationId !== installation.installationId) return undefined;
+    // Signed admission also refuses unavailable operation support and daemon
+    // readiness. It must deny this recovery without erasing private birth;
+    // authenticated Account, Machine and Session reads own withdrawal evidence.
+    return current === null ? undefined : context;
+  } catch (error) {
+    rethrowRequesterHomeReadFailure(error);
+    return classifyServerEndpointError(error).kind === 'auth_failed' ? null : undefined;
+  }
 }
 
 export async function verifyRequesterSessionMachineAdmissionCurrent(
   input: Parameters<typeof readRequesterSessionMachineAdmissionCurrent>[0],
 ): Promise<boolean> {
-  return await readRequesterSessionMachineAdmissionCurrent(input) !== null;
+  return await readRequesterSessionMachineAdmissionCurrent(input) != null;
+}
+
+async function readWorkspaceSyncMachineAdmissionCurrent(input: Parameters<typeof readRequesterSessionMachineAdmissionCurrent>[0]) {
+  const current = await readRequesterMachineAdmissionCurrent(input);
+  if (current === undefined) throw new PluginError({ code: 'project_requester_home_unavailable', retryable: true,
+    message: 'Requester Home is temporarily unavailable. Retry when it is available.' });
+  return current;
+}
+
+/** A captured native TARGET needs current Machine access, never a fictional Session proof. */
+export async function verifyWorkspaceSyncRelationshipMachineAdmissionCurrent(
+  input: Parameters<typeof readRequesterSessionMachineAdmissionCurrent>[0],
+): Promise<boolean> {
+  return await readWorkspaceSyncMachineAdmissionCurrent(input) !== null;
+}
+
+/** SOURCE has no captured native member. A fresh boundary must still permit
+ * this exact requester to execute through the installed daemon. */
+export async function verifyWorkspaceSyncSourceMachineAdmissionCurrent(
+  input: Parameters<typeof readRequesterSessionMachineAdmissionCurrent>[0]
+    & Readonly<{ sourceAdmission?: WorkspaceSyncSourceStandingAdmission }>,
+): Promise<boolean> {
+  const current = await readWorkspaceSyncMachineAdmissionCurrent(input);
+  if (!current) return false;
+  if (isCustodianMachineAdmission(current) || current.role === 'manage') return true;
+  // Only a link originally admitted with Use can reconnect with Use, and only
+  // while this Machine's isolation policy still places guest work on the daemon.
+  const admitted = input.sourceAdmission;
+  if (admitted?.authorization.binding.admittedMachineRole !== 'use'
+    || admitted.routing.sourceContext?.machineAdmission.role !== 'use'
+    || admitted.routing.sourceContext.machineAdmission.custodianAccountId !== current.custodianAccountId) return false;
+  const readPolicy = input.boundary.readAgentIsolation;
+  if (!readPolicy) return false;
+  const snapshot = await readSettledMachineIsolationPolicy({
+    read: readPolicy,
+    isUnread: isHostAgentIsolationPolicyUnread,
+    awaitReadable: input.boundary.awaitAgentIsolationReadable,
+    signal: input.signal ?? input.boundary.signal,
+  });
+  if (!snapshot || isHostAgentIsolationPolicyUnread(snapshot)) {
+    throw new PluginError({ code: 'project_requester_home_unavailable', retryable: true,
+      message: 'This Machine is still starting. Retry when it is available.' });
+  }
+  return resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: process.platform }) === 'daemon';
 }
 
 /** Reconstructs Account ports for this exact Session; protected custody is data, never an authority witness. */
@@ -576,51 +895,90 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
   serverHttpBaseUrl: string;
   machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary;
   signal?: AbortSignal;
-  onSessionReadRefused?: () => void;
+  onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
+  observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
 }>): Promise<AdmittedRequesterSessionBootstrap | null> {
   try {
-    const stored = await readBoundCustody(requesterSessionCredentialPath(input), input);
-    if (!stored) return null;
     let machineAdmission: NonNullable<RpcHandlerContext['machineAdmission']> | undefined;
-    const verify = (credentials: StoredCredentials) => async (signal?: AbortSignal) => {
-      const current = await readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
-        attribution: input.attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary: input.machineAdmissionBoundary, signal });
-      machineAdmission = current ?? undefined;
-      return current !== null;
+    let refusalCredentials: StoredCredentials | undefined;
+    let refused = false;
+    const stored = await resolveRequesterSessionCustody({ ...input, onSessionReadRefused: () => { refused = true; } },
+      async (candidate, signal) => {
+        if (!candidate.homeServerIdentityId) {
+          recordRequesterCurrentnessRefusal('requester_session_custody_home_unavailable');
+          return undefined;
+        }
+        refusalCredentials = candidate.credentials;
+        const current = await readRequesterSessionMachineAdmissionCurrent({ credentials: candidate.credentials, sessionId: input.sessionId,
+          attribution: input.attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary: input.machineAdmissionBoundary, signal });
+        machineAdmission = current ?? undefined;
+        if (current === null) refused = true;
+        return current;
+      });
+    const reportRefusal = async () => {
+      const signal = input.signal && input.machineAdmissionBoundary.signal
+        ? AbortSignal.any([input.signal, input.machineAdmissionBoundary.signal]) : input.signal ?? input.machineAdmissionBoundary.signal;
+      if (refused && refusalCredentials && !signal?.aborted) await input.onRecoveryRefused?.({ sessionId: input.sessionId,
+        attribution: input.attribution, credentials: refusalCredentials, serverHttpBaseUrl: input.serverHttpBaseUrl, ...(signal ? { signal } : {}) });
     };
-    const credentials = await resolveRequesterSessionCredentials({ ...input, verifyMachineAdmissionCurrent: verify(stored) });
-    if (!credentials) return null;
-    const result = await prepareRequesterSessionBootstrap({ credentials, attribution: input.attribution, machineAdmission,
+    if (!stored?.homeServerIdentityId) { await reportRefusal(); return null; }
+    const result = await prepareRequesterSessionBootstrapForAccount({ credentials: stored.credentials, attribution: input.attribution, machineAdmission,
+      homeServerIdentityId: stored.homeServerIdentityId,
       boundary: { serverId: input.attribution.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
-      preparedSessionId: input.sessionId, boundSessionId: input.sessionId, verifyMachineAdmissionCurrent: verify(credentials), signal: input.signal });
+      // Recovery already admitted this exact Machine above. Bootstrap consumes
+      // that decision; later runtime admissions use the ordinary owner below.
+      preparedSessionId: input.sessionId, boundSessionId: input.sessionId,
+      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; }, signal: input.signal },
+    machineAdmission?.actorAccountId);
+    if (!result) await reportRefusal();
+    if (result) bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap: result.admitted, boundary: input.machineAdmissionBoundary });
     return result?.admitted ?? null;
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
 
-/** Cold recovery uses exact protected custody, or fresh authenticated ownership of a legacy Session without custody. */
+/** Cold recovery retains original protected Home custody. An ordinary legacy
+ * Session without birth can qualify separately as an Account Agent, not acquire birth here. */
 export async function resolveRequesterSessionBootstrapFromCustody(input: Readonly<{
   happyHomeDir: string; serverId: string; sessionId: string; serverHttpBaseUrl: string;
   machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary;
   legacyOwnerCredentials?: StoredCredentials;
   expectedAttribution?: RequesterWorkAttributionV1;
   signal?: AbortSignal;
-  onSessionReadRefused?: () => void;
+  onRecoveryRefused?: (refusal: RequesterSessionRecoveryRefusal) => Promise<void>;
+  pendingBootstrap?: RequesterPendingSessionBootstrapRecovery;
+  observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
 }>): Promise<AdmittedRequesterSessionBootstrap | null> {
   const boundary = input.machineAdmissionBoundary;
   const installation = boundary.readInstallation();
   const expected = input.expectedAttribution;
-  if (!installation || !boundary.isHomeCurrent()
-    || expected && (expected.serverId !== input.serverId || expected.machineId !== boundary.machineId
-      || expected.installationId !== installation.installationId)) return null;
+  if (!installation) {
+    recordRequesterCurrentnessRefusal('requester_session_custody_installation_unavailable');
+    return null;
+  }
+  if (!boundary.isHomeCurrent()) {
+    recordRequesterCurrentnessRefusal('requester_session_custody_home_unavailable');
+    return null;
+  }
   if (expected) {
+    const mismatch = readRequesterInstallationMismatch(expected, { serverId: input.serverId,
+      machineId: boundary.machineId, installationId: installation.installationId });
+    if (mismatch) {
+      recordRequesterCurrentnessRefusal(mismatch);
+      return null;
+    }
     // Known custody remains an exact read. Unrelated unreadable references
     // cannot withdraw this Session's authority or trigger a credential fallback.
     try {
       await readPrivateOwnerFile(requesterSessionCredentialPath({ ...input, attribution: expected }));
-      return await resolveRequesterSessionBootstrap({ ...input, attribution: expected });
+      const recovered = await resolveRequesterSessionBootstrap({ ...input, attribution: expected });
+      if (recovered) await consumeRequesterPendingBootstrap(recovered, input.pendingBootstrap);
+      return recovered;
     } catch (error) {
       rethrowRequesterHomeReadFailure(error);
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') return null;
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
+        recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
+        return null;
+      }
     }
   } else {
     const existing = await listRequesterSessionCredentialBindings({ happyHomeDir: input.happyHomeDir,
@@ -628,16 +986,65 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     if (existing.status !== 'ready' || !boundary.isHomeCurrent()
       || boundary.readInstallation()?.installationId !== installation.installationId) return null;
     const binding = existing.bindings.find(candidate => candidate.sessionId === input.sessionId);
-    if (binding) return await resolveRequesterSessionBootstrap({ ...input, attribution: binding.attribution });
+    if (binding) {
+      const recovered = await resolveRequesterSessionBootstrap({ ...input, attribution: binding.attribution });
+      if (recovered) await consumeRequesterPendingBootstrap(recovered, input.pendingBootstrap);
+      return recovered;
+    }
+  }
+  if (input.pendingBootstrap) {
+    const { descriptor } = input.pendingBootstrap;
+    const target = descriptor.target;
+    const attribution = { serverId: input.serverId, accountId: target.accountId,
+      machineId: boundary.machineId, installationId: installation.installationId };
+    if (target.sessionId !== input.sessionId || target.machineId !== boundary.machineId
+      || target.installationId !== installation.installationId
+      || target.homeId !== await boundary.getObservedServerIdentityId?.()
+      || expected && !isDeepStrictEqual(expected, attribution)) return null;
+    if (descriptor.requesterBootstrap.kind !== 'installation_sealed_v1') return null;
+    const opened = openSessionRequesterBootstrapRpcRequestV1({ request: descriptor.requesterBootstrap,
+      machineId: boundary.machineId, installationId: installation.installationId,
+      installationPrivateKey: typeof installation.privateKey === 'string'
+        ? decodeBase64(installation.privateKey, 'base64url') : installation.privateKey });
+    if (!opened || opened.scope === 'workflow_trigger' || !('sessionId' in opened.requesterBootstrap)
+      || opened.requesterBootstrap.sessionId !== input.sessionId) return null;
+    const credentials = decodeStoredCredentials(opened.requesterBootstrap.credentials);
+    if (!credentials) return null;
+    const machineAdmission = await readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
+      attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
+    if (!machineAdmission) return null;
+    const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
+      homeServerIdentityId: target.homeId, boundary: { serverId: input.serverId,
+        serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
+      preparedSessionId: input.sessionId, boundSessionId: input.sessionId, signal: input.signal,
+      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; } });
+    if (!prepared) return null;
+    try {
+      if (!await prepared.admitted.bindExistingSession(input.sessionId)) {
+        await prepared.cleanupOnFailure();
+        return null;
+      }
+      bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap: prepared.admitted, boundary });
+      await consumeRequesterPendingBootstrap(prepared.admitted, input.pendingBootstrap);
+      return prepared.admitted;
+    } catch (error) { await prepared.cleanupOnFailure(); throw error; }
   }
   if (!input.legacyOwnerCredentials) return null;
   try {
-    const credentials = { ...input.legacyOwnerCredentials };
+    const credentials = preserveStoredCredentialsHostContext(input.legacyOwnerCredentials, { ...input.legacyOwnerCredentials });
+    const scope = credentials.requesterSessionCredentialScope;
+    const retainedBirth = scope?.requesterSession;
+    if (!retainedBirth?.homeServerIdentityId || retainedBirth.sessionId !== input.sessionId
+      || scope?.serverId !== input.serverId || retainedBirth.attribution.serverId !== input.serverId
+      || normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)
+      || boundary.getObservedServerIdentityId && retainedBirth.homeServerIdentityId !== await boundary.getObservedServerIdentityId()
+      || expected && !isDeepStrictEqual(expected, retainedBirth.attribution)) return null;
     const profile = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-      () => fetchAccountProfile({ token: credentials.token, signal: input.signal }));
+      () => fetchAccountProfile({ token: credentials.token, projection: 'self', signal: input.signal }));
     const attribution = { serverId: input.serverId, accountId: profile.id,
       machineId: boundary.machineId, installationId: installation.installationId };
-    if (expected && !isDeepStrictEqual(expected, attribution)) return null;
+    if (!isDeepStrictEqual(retainedBirth.attribution, attribution)
+      || expected && !isDeepStrictEqual(expected, attribution)) return null;
     // An existing foreign/stale reference is not absence and cannot be replaced by
     // the daemon's credentials. Only a genuinely missing legacy reference qualifies.
     const path = requesterSessionCredentialPath({ ...input, attribution });
@@ -649,6 +1056,7 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     const verifyMachineAdmissionCurrent = (signal?: AbortSignal) => verifyRequesterSessionMachineAdmissionCurrent({ credentials,
       sessionId: input.sessionId, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal });
     const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
+      homeServerIdentityId: retainedBirth.homeServerIdentityId,
       boundary: { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       boundSessionId: input.sessionId, verifyMachineAdmissionCurrent, signal: input.signal });
     return prepared?.admitted ?? null;
@@ -667,36 +1075,73 @@ export async function isAdmittedRequesterSessionBootstrapCurrent(context: Pick<R
   catch { return false; }
 }
 
-const CustodySchema = z.strictObject({
-  v: z.literal(1),
-  sessionId: z.string().check(z.minLength(1)),
-  attribution: RequesterWorkAttributionV1Schema,
-  credentials: SessionRequesterBootstrapCredentialsV1Schema,
-});
-const CustodyStoredReadSchema = createStoredReadSchema(CustodySchema);
-
-export type RequesterSessionCredentialBinding = Readonly<{
-  happyHomeDir: string;
-  sessionId: string;
-  attribution: RequesterWorkAttributionV1;
-}>;
-
-/** Local private state, not a Session lifecycle ledger or an authority witness. */
-export function requesterSessionCredentialPath(binding: RequesterSessionCredentialBinding): string {
-  return join(binding.happyHomeDir, 'requester-session-credentials',
-    `home-${encodeURIComponent(binding.attribution.serverId)}`,
-    `session-${encodeURIComponent(binding.sessionId)}.json`);
+async function readBoundCustody(path: string, expected: Pick<RequesterCredentialCustodyBinding, 'sessionId' | 'attribution' | 'scope' | 'endpointRole'>
+  & Readonly<{ workspace?: ManagedWorkspaceRefV2 }>, reportRefusal?: (reason: RequesterSessionCustodyRefusalCode) => void) {
+  const value = RequesterCredentialCustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
+  const refuse = (reason: RequesterSessionCustodyRefusalCode): null => {
+    reportRefusal?.(reason);
+    return null;
+  };
+  if (value.scope !== expected.scope || value.endpointRole !== expected.endpointRole) {
+    return refuse('requester_session_custody_scope_mismatch');
+  }
+  if (value.sessionId !== expected.sessionId) return refuse('requester_session_custody_session_mismatch');
+  if (!isDeepStrictEqual(value.attribution, expected.attribution)) {
+    return refuse(readRequesterAttributionMismatch(value.attribution, expected.attribution) ?? 'requester_session_custody_binding_mismatch');
+  }
+  if (value.v === 2 && !isDeepStrictEqual(value.workspace, expected.workspace)) return null;
+  const credentials = decodeStoredCredentials(value.credentials);
+  return credentials ? { credentials, homeServerIdentityId: value.homeServerIdentityId,
+    executionIdentity: value.v === 1 ? value.executionIdentity : undefined,
+    materializationKey: value.v === 1 ? value.materializationKey : undefined,
+    workspace: value.v === 2 ? value.workspace : undefined,
+    sourceExecutionIdentity: value.v === 2 ? value.sourceExecutionIdentity : undefined,
+    sourceAdmission: value.v === 1 ? value.sourceAdmission : undefined }
+    : refuse('requester_session_custody_record_read_failed');
 }
 
-async function readBoundCustody(path: string, expected: Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution'>) {
-  const value = CustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
-  if (value.sessionId !== expected.sessionId || !isDeepStrictEqual(value.attribution, expected.attribution)) return null;
-  return decodeStoredCredentials(value.credentials);
+/** Constrain an independently authenticated Account/Session source. Only ENOENT
+ * is absence; retained birth must agree with that exact original source. A
+ * different bearer needs successful canonical recovery, never this fallback. */
+export async function readRequesterSessionExecutionCustodyForHost(input: RequesterSessionCredentialBinding & Readonly<{
+  credentials: StoredCredentials;
+  homeServerIdentityId: string;
+}>): Promise<'absent' | 'retained' | 'unavailable'> {
+  try {
+    const stored = await readBoundCustody(requesterSessionCredentialPath(input), input, recordRequesterCurrentnessRefusal);
+    if (!stored) return 'unavailable';
+    if (stored.homeServerIdentityId !== input.homeServerIdentityId) {
+      recordRequesterCurrentnessRefusal(stored.homeServerIdentityId
+        ? 'requester_session_custody_home_mismatch' : 'requester_session_custody_home_unavailable');
+      return 'unavailable';
+    }
+    if (!sameStoredCredentials(stored.credentials, input.credentials)) {
+      recordRequesterCurrentnessRefusal('requester_session_custody_credential_mismatch');
+      return 'unavailable';
+    }
+    return 'retained';
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return 'absent';
+    recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
+    return 'unavailable';
+  }
 }
+
+type RequesterSessionCredentialReference = Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution' | 'scope' | 'endpointRole'>
+  & Readonly<{ automationId?: string; workspace?: never }>
+  | Omit<ManagedWorkspaceSyncCredentialCustodyBinding, 'happyHomeDir'> & Readonly<{ automationId?: never }>;
 
 export type RequesterSessionCredentialBindingsResult =
-  | Readonly<{ status: 'ready'; bindings: readonly Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution'>[] }>
+  | Readonly<{ status: 'ready'; bindings: readonly RequesterSessionCredentialReference[] }>
   | Readonly<{ status: 'unavailable'; reason: 'requester_session_custody_unavailable' }>;
+
+function hasRetiredRequesterRecoverySecret(record: unknown): boolean {
+  if (record === null || typeof record !== 'object' || !('v' in record) || (record.v !== 1 && record.v !== 2)
+    || !('credentials' in record)) return false;
+  const credentials = record.credentials;
+  return credentials !== null && typeof credentials === 'object'
+    && 'secret' in credentials && typeof credentials.secret === 'string';
+}
 
 /** Discovers existing private custody references only; current Home admission still gates every recovery. */
 export async function listRequesterSessionCredentialBindings(input: Readonly<{
@@ -704,91 +1149,188 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
   serverId: string;
   machineId: string;
   installationId: string;
+  sessionId?: string;
+  scope?: RequesterSessionCredentialBinding['scope'];
+  endpointRole?: RequesterCredentialCustodyBinding['endpointRole'];
 }>): Promise<RequesterSessionCredentialBindingsResult> {
-  const directory = join(input.happyHomeDir, 'requester-session-credentials', `home-${encodeURIComponent(input.serverId)}`);
+  const directory = requesterSessionCredentialDirectory({ ...input, attribution: { serverId: input.serverId } });
   let names: readonly string[];
-  try { names = await listProtectedLocalStateDirectory(directory); }
+  try {
+    names = input.sessionId === undefined ? await listProtectedLocalStateDirectory(directory)
+      : [basename(requesterSessionCredentialPath({ ...input, sessionId: input.sessionId, attribution: { serverId: input.serverId } }))];
+  }
   catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { status: 'ready', bindings: [] };
     return { status: 'unavailable', reason: 'requester_session_custody_unavailable' };
   }
   try {
-    const bindings: Pick<RequesterSessionCredentialBinding, 'sessionId' | 'attribution'>[] = [];
+    const bindings: RequesterSessionCredentialReference[] = [];
     for (const name of names) {
+      if (!isPublishedRequesterSessionCredentialFileName(name, input)) continue;
       const path = join(directory, name);
-      const value = CustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
+      let contents: string;
+      try { contents = await readPrivateOwnerFile(path); }
+      catch (error) {
+        if (input.sessionId !== undefined && error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+          return { status: 'ready', bindings: [] };
+        }
+        throw error;
+      }
+      const record: unknown = JSON.parse(contents);
+      // Retired credentials are unusable; their presence must not hide other bindings.
+      if (input.sessionId === undefined && hasRetiredRequesterRecoverySecret(record)) continue;
+      const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
       if (value.attribution.serverId !== input.serverId
         || path !== requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir,
-          sessionId: value.sessionId, attribution: value.attribution }) || !decodeStoredCredentials(value.credentials)) {
+          sessionId: value.sessionId, attribution: value.attribution, scope: value.scope, endpointRole: value.endpointRole }) || value.scope !== input.scope
+        || !decodeStoredCredentials(value.credentials)) {
         return { status: 'unavailable', reason: 'requester_session_custody_unavailable' };
       }
+      if (value.endpointRole !== input.endpointRole) continue;
       if (value.attribution.machineId === input.machineId && value.attribution.installationId === input.installationId) {
-        bindings.push({ sessionId: value.sessionId, attribution: value.attribution });
+        bindings.push(value.v === 2 ? { sessionId: value.sessionId, attribution: value.attribution,
+          scope: value.scope, endpointRole: value.endpointRole, workspace: value.workspace }
+          : { sessionId: value.sessionId, attribution: value.attribution, ...(value.scope ? { scope: value.scope } : {}),
+            ...(value.endpointRole ? { endpointRole: value.endpointRole } : {}),
+            ...(value.automationId ? { automationId: value.automationId } : {}) });
       }
     }
     return { status: 'ready', bindings };
   } catch { return { status: 'unavailable', reason: 'requester_session_custody_unavailable' }; }
 }
 
+let nextBindingDiagnosticId = 0;
+
 /** The ordinary bearer is proven by the existing authenticated Home owners, not a decoded JWT or body Account id. */
 export async function verifyRequesterSessionCredentialBinding(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   attribution: RequesterWorkAttributionV1;
+  scope?: RequesterSessionCredentialBinding['scope'];
   serverHttpBaseUrl: string;
   verifyMachineAdmissionCurrent(signal?: AbortSignal): Promise<boolean>;
   signal?: AbortSignal;
   expectedSessionCreationTag?: string;
+  openedBirthMetadata?: OpenedBirthOwnerMetadata;
   onSessionReadRefused?: () => void;
-}>): Promise<boolean> {
-  return await timeWebLatencyPhase('requester.credential_binding', async () => {
+}>, caller: 'direct_binding'
+  | 'custody_after_machine_binding' | 'custody_recovery' = 'direct_binding'): Promise<boolean> {
+  return await readRequesterSessionCredentialBinding(input, { caller }) === true;
+}
+
+async function readRequesterSessionCredentialBinding(
+  input: Parameters<typeof verifyRequesterSessionCredentialBinding>[0],
+  { readMachineAdmissionCurrent, caller = 'direct_binding', observeAuthorizedSessionSnapshot, authenticatedAccountId }: Readonly<{
+    readMachineAdmissionCurrent?: (signal?: AbortSignal) => ReturnType<typeof readRequesterSessionMachineAdmissionCurrent>;
+    caller?: 'direct_binding' | 'custody_after_machine_binding' | 'custody_recovery';
+    observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
+    authenticatedAccountId?: string;
+  }> = {},
+): Promise<true | null | undefined | 'session_absent'> {
+  // Workspace's Machine verifier throws unavailable reads and returns false
+  // only for a definite refusal. Other callers' opaque false stays unknown.
+  const readMachineCurrent = async (signal?: AbortSignal) => readMachineAdmissionCurrent
+    ? await readMachineAdmissionCurrent(signal)
+    : await input.verifyMachineAdmissionCurrent(signal) ? true
+      : input.scope === 'workspace_sync_relationship' ? null : undefined;
+  // Correlate the existing record, without retaining authority, request data or a stack.
+  const bindingDiagnostic = { bindingId: ++nextBindingDiagnosticId,
+    // This owner holds no operation identity; do not infer one from a detached
+    // latency/materialization trace.
+    caller, operationId: null };
+  return await timeWebLatencyPhase('requester.credential_binding', async (): Promise<true | null | undefined | 'session_absent'> => {
     let sessionReadRefused = false;
-    const observe = async <T>(phase: 'machine_before' | 'profile' | 'encryption' | 'session' | 'machine_after', work: () => Promise<T>): Promise<T> => {
+    const observe = async <T>(phase: 'machine_before' | 'profile' | 'encryption' | 'session', work: () => Promise<T>): Promise<T> => {
       const startedAt = performance.now();
       let status: 'completed' | 'failed' = 'failed';
       let diagnostic: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1> | undefined;
       try { const result = await timeWebLatencyPhase(`requester.${phase}`, work); status = 'completed'; return result; }
       catch (error) {
         diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
-        if (phase === 'session' && ['session_detail_invalid_response', 'session_detail_projection_unavailable',
-          'not_authenticated', 'client-upgrade-required'].includes(diagnostic.errorCode ?? '')) sessionReadRefused = true;
+        if (phase === 'session') {
+          if (diagnostic.errorCode === 'not_authenticated') sessionReadRefused = true;
+          if (!input.signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
+        }
         throw error;
       }
       finally { logger.debug('[PluginExec] Requester currentness phase', {
         phase, status, sessionId: input.sessionId, durationMs: Math.round(performance.now() - startedAt),
+        ...bindingDiagnostic,
         ...diagnostic,
       }); }
     };
     const discovery: RequesterBindingDiscovery = { active: true, binding: input };
     return await requesterBindingDiscovery.run(discovery, async () => {
       try {
-        if (input.signal?.aborted || !await observe('machine_before', () => input.verifyMachineAdmissionCurrent(input.signal))) return false;
-        const [profile, currentness, session] = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => Promise.all([
-          observe('profile', () => discovery.context ? Promise.resolve({ id: discovery.context.actorAccountId })
-            : fetchAccountProfile({ token: input.credentials.token, ...(input.signal ? { signal: input.signal } : {}) })),
-          observe('encryption', () => readRequesterAccountEncryptionCurrentness({ accountId: input.attribution.accountId,
-            token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl,
-            ...(input.signal ? { signal: input.signal } : {}) })),
-          observe('session', () => fetchSessionById({ token: input.credentials.token, serverUrl: input.serverHttpBaseUrl, sessionId: input.sessionId,
-            ...(input.signal ? { signal: input.signal } : {}) })),
-        ]));
-        const owner = input.expectedSessionCreationTag !== undefined && session ? tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
-          accountEncryptionMode: currentness.mode, rawSession: session }) : null;
-        const correspondence = input.expectedSessionCreationTag === undefined ? null
-          : SessionCreationCorrespondenceV1Schema.safeParse(owner?.sessionCreationCorrespondenceV1);
-        return profile.id === input.attribution.accountId
-          && session?.id === input.sessionId && readSessionAccessProjectionRoleV1(session) === 'owner'
-          && (currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null)
-          && (input.expectedSessionCreationTag === undefined
-            || correspondence?.success === true && correspondence.data.sessionCreationTag === input.expectedSessionCreationTag
-              && correspondence.data.recipe.execution.machineId === input.attribution.machineId)
-          && !input.signal?.aborted && await observe('machine_after', () => input.verifyMachineAdmissionCurrent(input.signal))
-          && isRequesterAccountEncryptionCurrentnessObserved({ accountId: input.attribution.accountId,
-            token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl }, currentness);
+        if (input.signal?.aborted) return undefined;
+        const before = await observe('machine_before', () => readMachineCurrent(input.signal));
+        if (before == null) return before;
+        return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+          const correspondenceRead = Promise.all([
+            observe('profile', async () => discovery.context?.actorAccountId ?? authenticatedAccountId
+              ?? (await fetchAccountProfile({ token: input.credentials.token, projection: 'self',
+                ...(input.signal ? { signal: input.signal } : {}) })).id),
+            input.scope ? Promise.resolve(null)
+              : observe('session', () => fetchSessionById({ reason: 'requester-binding', token: input.credentials.token, serverUrl: input.serverHttpBaseUrl, sessionId: input.sessionId,
+                ...(input.signal ? { signal: input.signal } : {}) })),
+          ]);
+          // The signed recovery admits this exact credential for its own finite read.
+          const [, current] = await Promise.all([
+            correspondenceRead,
+            observe('encryption', () => readRequesterAccountEncryptionCurrentness({ accountId: input.attribution.accountId,
+              token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl,
+              retainCredentialReference: before === true ? undefined : true,
+              ...(input.signal ? { signal: input.signal } : {}) }, async (currentness): Promise<true | null | undefined | 'session_absent'> => {
+              const [accountId, session] = await correspondenceRead;
+              const ownedSession = readRequesterOwnedSessionRow(session, input.sessionId);
+              let correspondence: ReturnType<typeof SessionCreationCorrespondenceV1Schema.safeParse> | undefined;
+              if (input.expectedSessionCreationTag !== undefined && ownedSession) {
+                const ownerRead = { credentials: input.credentials, accountEncryptionMode: currentness.mode, rawSession: ownedSession };
+                const birth = input.openedBirthMetadata;
+                // The authenticated row still carries the exact Session key and metadata bytes admitted at birth.
+                if (birth && ownedSession.metadataLayoutVersion === 1
+                  && birth.accountEncryptionMode === currentness.mode
+                  && ownedSession.dataEncryptionKey === birth.sessionKeyEnvelope
+                  && ownedSession.metadata === birth.sharedMetadataCiphertext
+                  && isDeepStrictEqual(ownedSession.ownerMetadata, birth.ownerMetadataEnvelope)) {
+                  correspondence = SessionCreationCorrespondenceV1Schema.safeParse(
+                    birth.ownerMetadata.system?.sessionCreationCorrespondenceV1,
+                  );
+                } else {
+                  const owner = tryDecryptSessionOwnerMetadataView(ownerRead);
+                  correspondence = SessionCreationCorrespondenceV1Schema.safeParse(owner?.sessionCreationCorrespondenceV1);
+                }
+              }
+              if (!input.scope && !session && !input.signal?.aborted) {
+                recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
+              }
+              const bound = accountId === input.attribution.accountId
+                && (input.scope !== undefined || ownedSession !== null)
+                && (currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null)
+                && (input.expectedSessionCreationTag === undefined
+                  || correspondence?.success === true && correspondence.data.sessionCreationTag === input.expectedSessionCreationTag
+                    && correspondence.data.recipe.execution.machineId === input.attribution.machineId);
+              if (input.signal?.aborted) return undefined;
+              if (bound) {
+                if (ownedSession) observeAuthorizedSessionSnapshot?.({ session: ownedSession, accountEncryptionMode: currentness.mode });
+                return true;
+              }
+              // The requester's own Session is gone from its Home while this Machine still admits them.
+              const modeCurrent = currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null;
+              return !input.scope && session === null && accountId === input.attribution.accountId && modeCurrent
+                ? 'session_absent' : null;
+            })),
+          ]);
+          return current;
+        });
       } catch (error) {
         rethrowRequesterHomeReadFailure(error);
+        // Preserve the existing Workspace recovery error contract.
+        if (caller === 'custody_recovery' && input.scope === 'workspace_sync_relationship'
+          && classifyServerEndpointError(error).kind !== 'auth_failed') throw error;
         if (sessionReadRefused && !input.signal?.aborted) input.onSessionReadRefused?.();
-        return false;
+        if (input.signal?.aborted) return undefined;
+        return classifyServerEndpointError(error).kind === 'auth_failed' ? null : undefined;
       }
       finally { discovery.active = false; discovery.context = undefined; }
     });
@@ -797,29 +1339,94 @@ export async function verifyRequesterSessionCredentialBinding(input: Readonly<{
 
 export async function createRequesterSessionCredentialCustody(input: RequesterSessionCredentialBinding & Readonly<{
   credentials: StoredCredentials;
+  homeServerIdentityId?: string;
+  automationId?: string;
+  automationScopePending?: true;
+  machineAdmission?: Readonly<{ custodianAccountId: string; role?: 'use' | 'manage'; encryptionMode?: 'plain' | 'e2ee' }>;
+  executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
+  sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
+  materializationKey?: string;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
-  const path = requesterSessionCredentialPath(input);
   const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
-    attribution: input.attribution, credentials: encodeStoredCredentials(input.credentials) }));
+    ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
+    ...(input.scope ? { scope: input.scope } : {}),
+    ...(input.endpointRole ? { endpointRole: input.endpointRole } : {}),
+    ...(input.executionIdentity ? { executionIdentity: input.executionIdentity } : {}),
+    ...(input.automationId ? { automationId: input.automationId } : {}),
+    ...(input.automationScopePending ? { automationScopePending: true } : {}),
+    attribution: input.attribution, credentials: encodeRequesterCredentials(input.credentials),
+    ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
+    ...(input.machineAdmission ? { machineAdmission: { custodianAccountId: input.machineAdmission.custodianAccountId,
+      ...(input.machineAdmission.role ? { role: input.machineAdmission.role } : {}),
+      ...(input.machineAdmission.encryptionMode ? { encryptionMode: input.machineAdmission.encryptionMode } : {}) } } : {}),
+    // Token and binding only: the in-memory carrier may also hold sealed requester context.
+    ...(input.sourceAdmission ? { sourceAdmission: { authorization: { v: 1, token: input.sourceAdmission.authorization.token,
+      binding: input.sourceAdmission.authorization.binding }, routing: input.sourceAdmission.routing } } : {}) }));
+  return await writeRequesterCredentialCustody(input, contents);
+}
+
+async function writeRequesterCredentialCustody(input: RequesterCredentialCustodyBinding & Readonly<{
+  homeServerIdentityId?: string;
+  executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
+  sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
+}>, contents: string): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
+  const path = requesterSessionCredentialPath(input);
   let created = true;
   try { await writePrivateOwnerFile({ path, contents }); }
   catch (error) {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST') throw error;
     // Rejoin may refresh this exact requester's sign-in; never adopt a file
     // from a different Account, Home, Machine, or installation.
-    if (!await readBoundCustody(path, input)) throw new Error('requester_session_custody_mismatch');
+    const existing = await readBoundCustody(path, input);
+    if (!existing || existing.homeServerIdentityId !== input.homeServerIdentityId
+      || !isDeepStrictEqual(existing.executionIdentity, input.executionIdentity)
+      || !isDeepStrictEqual(existing.sourceExecutionIdentity, input.sourceExecutionIdentity)) throw new Error('requester_session_custody_mismatch');
     created = false;
-    await replacePrivateBearerFile({ path, contents });
+    // A rejoin without the key (recovery, adoption) keeps the Session's recorded Agent home.
+    const parsed = JSON.parse(contents) as Record<string, unknown>;
+    const merged = existing.materializationKey && parsed.materializationKey === undefined
+      ? JSON.stringify({ ...parsed, materializationKey: existing.materializationKey }) : contents;
+    await replacePrivateBearerFile({ path, contents: merged });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
 }
 
-/** Called by the existing Session retirement owner only after exact runner stop settles. */
-export async function retireRequesterSessionCredentialCustody(input: RequesterSessionCredentialBinding): Promise<boolean> {
-  const path = requesterSessionCredentialPath(input);
+/** The guest Session's Agent home lives exactly as long as the Session: kept at exit for resume. */
+async function removeRequesterSessionMaterializedHome(input: Readonly<{ happyHomeDir: string;
+  attribution: Pick<RequesterWorkAttributionV1, 'accountId'>; materializationKey: string }>): Promise<void> {
+  const storeRoot = resolveConnectedServicesMaterializationBaseDir(input.happyHomeDir);
+  const { connectedServicesMaterializationBaseDir } = resolveRequesterSessionRuntimeDirectories({
+    activeServerDir: input.happyHomeDir, attribution: input.attribution, connectedServicesMaterializationBaseDir: storeRoot });
+  const home = join(connectedServicesMaterializationBaseDir, normalizeMaterializationKeyForPath(input.materializationKey));
+  // Never through a link: the home must sit physically inside this daemon's store.
+  if (!await isContainedMaterializedHomeDirectory(home, storeRoot)) return;
+  await rm(home, { recursive: true, force: true });
+}
+
+/** Explicit custody retirement; a resumable Session's physical exit retains birth.
+ * Only a deleted Session also ends the Agent home its birth recorded. */
+export async function retireRequesterSessionCredentialCustody(input: RequesterCredentialCustodyBinding
+  | Readonly<{ happyHomeDir: string; serverId: string; sessionId: string }>,
+  cause?: 'session_deleted'): Promise<boolean> {
+  const path = requesterSessionCredentialPath('attribution' in input ? input
+    : { ...input, attribution: { serverId: input.serverId } });
   try {
-    if (!await readBoundCustody(path, input)) return false;
+    // An observed deletion names the exact Home and Session. Its stored birth
+    // supplies attribution even if the original installation is no longer live.
+    const binding = 'attribution' in input ? input : { happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
+      attribution: { ...RequesterCredentialCustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown).attribution,
+        serverId: input.serverId } };
+    const stored = await readBoundCustody(path, binding);
+    if (!stored) return false;
+    // Credential retirement never waits on a directory removal; a leftover home is removable by hand.
     await removePrivateBearerFile(path);
+    if (cause === 'session_deleted' && stored.materializationKey) {
+      await removeRequesterSessionMaterializedHome({ happyHomeDir: binding.happyHomeDir,
+        attribution: binding.attribution, materializationKey: stored.materializationKey }).catch((error: unknown) => {
+        logger.warn('[REQUESTER CUSTODY] Deleted Session Agent home was not removed', { sessionId: binding.sessionId,
+          code: error && typeof error === 'object' && 'code' in error ? error.code : undefined });
+      });
+    }
     return true;
   } catch (error) {
     return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
@@ -833,25 +1440,153 @@ export async function resolveRequesterSessionCredentials(input: RequesterSession
   signal?: AbortSignal;
   onSessionReadRefused?: () => void;
 }>): Promise<StoredCredentials | null> {
+  return (await resolveRequesterSessionCustody(input))?.credentials ?? null;
+}
+
+type RequesterCustodyRecoveryCurrentness =
+  | Readonly<{ verifyMachineAdmissionCurrent(signal?: AbortSignal): Promise<boolean>; machineAdmissionBoundary?: never }>
+  | Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary; verifyMachineAdmissionCurrent?: never }>;
+
+async function resolveRequesterSessionCustody(input: RequesterCredentialCustodyBinding
+  & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'verifyMachineAdmissionCurrent'>
+  & RequesterCustodyRecoveryCurrentness
+  & Readonly<{ observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot }>,
+  readMachineAdmissionCurrent?: (custody: NonNullable<Awaited<ReturnType<typeof readBoundCustody>>>,
+    signal?: AbortSignal) => ReturnType<typeof readRequesterSessionMachineAdmissionCurrent>,
+) {
   try {
-    if (input.signal?.aborted || !await input.verifyMachineAdmissionCurrent(input.signal)) return null;
-    const credentials = await readBoundCustody(requesterSessionCredentialPath(input), input);
-    return credentials && await verifyRequesterSessionCredentialBinding({ ...input, credentials }) ? credentials : null;
+    if (input.signal?.aborted) return null;
+    // Sync currentness belongs to the authenticated Machine reader. A caller
+    // closure could accidentally substitute a Session proof or stale admission.
+    if (input.scope === 'workspace_sync_relationship' && !input.machineAdmissionBoundary) return null;
+    // An opaque callback never supplies a reason to delete protected custody.
+    if (input.scope !== 'workspace_sync_relationship' && !readMachineAdmissionCurrent
+      && input.verifyMachineAdmissionCurrent && !await input.verifyMachineAdmissionCurrent(input.signal)) return null;
+    const stored = await readBoundCustody(requesterSessionCredentialPath(input), input,
+      input.scope ? undefined : recordRequesterCurrentnessRefusal).catch((error: unknown) => {
+      const absent = error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+      if (!absent && !input.scope && !input.signal?.aborted) {
+        recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
+      }
+      throw error;
+    });
+    const boundary = input.machineAdmissionBoundary;
+    if (!stored) return null;
+    if (boundary && stored.homeServerIdentityId && boundary.getObservedServerIdentityId) {
+      const observedHome = await boundary.getObservedServerIdentityId();
+      if (stored.homeServerIdentityId !== observedHome) {
+        if (!input.scope) recordRequesterCurrentnessRefusal(observedHome
+          ? 'requester_session_custody_home_mismatch' : 'requester_session_custody_home_unavailable');
+        return null;
+      }
+    }
+    const standing = input.endpointRole === 'source' ? stored.sourceAdmission : undefined;
+    const sourceAdmission = standing
+      && deriveWorkspaceSyncRelationshipId(standing.routing.operationId) === input.sessionId
+      && standing.routing.sourceMachineId === input.attribution.machineId
+      && standing.authorization.binding.machineId === input.attribution.machineId
+      && standing.authorization.binding.installationId === input.attribution.installationId
+      && standing.authorization.binding.accountId === input.attribution.accountId ? standing : undefined;
+    const callerVerifier = input.scope === 'workspace_sync_relationship' ? undefined : input.verifyMachineAdmissionCurrent;
+    const verifyMachineAdmissionCurrent = callerVerifier ?? ((signal?: AbortSignal) =>
+      (input.endpointRole === 'source' ? verifyWorkspaceSyncSourceMachineAdmissionCurrent
+        : input.scope === 'workspace_sync_relationship' ? verifyWorkspaceSyncRelationshipMachineAdmissionCurrent
+          : verifyRequesterSessionMachineAdmissionCurrent)({
+        credentials: stored.credentials, sessionId: input.sessionId, attribution: input.attribution,
+        serverHttpBaseUrl: input.serverHttpBaseUrl, boundary: boundary!, signal, sourceAdmission }));
+    const current = await readRequesterSessionCredentialBinding({ ...input, credentials: stored.credentials,
+      verifyMachineAdmissionCurrent }, {
+      readMachineAdmissionCurrent: readMachineAdmissionCurrent && (signal => readMachineAdmissionCurrent(stored, signal)),
+      caller: 'custody_recovery',
+      observeAuthorizedSessionSnapshot: input.observeAuthorizedSessionSnapshot,
+    });
+    if (current === true) return { ...stored, sourceAdmission };
+    // Missing live Home evidence is not missing private custody. Preserve the
+    // worker's existing retry/parking disposition instead of failing the Run.
+    if (input.scope === 'workflow_trigger' && current === undefined && !input.signal?.aborted) {
+      throw new PluginError({ code: 'project_requester_home_unavailable', retryable: true,
+        message: 'Requester Home is temporarily unavailable. Retry when it is available.' });
+    }
+    // readBoundCustody above has already matched the exact persisted scope,
+    // Account, Session/trigger id and installation attribution. Only a definite
+    // refusal retires custody; unavailable currentness preserves every scope.
+    if (!input.signal?.aborted && (current === null || current === 'session_absent')) {
+      await retireRequesterSessionCredentialCustody(input, current === 'session_absent' ? 'session_deleted' : undefined);
+    }
+    return null;
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
 
-/** Only a private path travels to the child; failure never selects a global credential. */
-export async function readRequesterSessionCredentialsForChild(path: string): Promise<StoredCredentials | null> {
-  try {
-    if (!path || !process.env[REQUESTER_SESSION_ID_ENV]) return null;
-    const value = CustodyStoredReadSchema.parse(JSON.parse(await readPrivateOwnerFile(path)) as unknown);
-    if (value.sessionId !== process.env[REQUESTER_SESSION_ID_ENV]
-      || value.attribution.serverId !== configuration.activeServerId) return null;
-    const credentials = decodeStoredCredentials(value.credentials);
-    return credentials ? bindRequesterSessionCredentialScope(credentials, { serverId: value.attribution.serverId,
-      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-      requesterSession: { sessionId: value.sessionId, attribution: value.attribution } }) : null;
-  } catch { return null; }
+/** The existing custody id slot holds the relationship id, never a fictional Session. */
+export type WorkspaceSyncRelationshipCredentialBinding = Omit<RequesterSessionCredentialBinding, 'sessionId' | 'scope' | 'endpointRole'>
+  & Readonly<{ relationshipId: string }>;
+
+export type WorkspaceSyncManagedTargetCredentialBinding = WorkspaceSyncRelationshipCredentialBinding
+  & Readonly<{ workspace: ManagedWorkspaceRefV2 }>;
+
+/** Native receivers retain their real locator; only a real local SOURCE has a host identity. */
+export async function createWorkspaceSyncManagedTargetCredentialCustody(input: WorkspaceSyncManagedTargetCredentialBinding
+  & Readonly<{ credentials: StoredCredentials; homeServerIdentityId?: string;
+    sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }>
+): ReturnType<typeof createRequesterSessionCredentialCustody> {
+  const binding: ManagedWorkspaceSyncCredentialCustodyBinding = { happyHomeDir: input.happyHomeDir,
+    sessionId: input.relationshipId, attribution: input.attribution, workspace: input.workspace,
+    scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
+  const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
+    sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
+    scope: binding.scope, endpointRole: binding.endpointRole, credentials: encodeRequesterCredentials(input.credentials),
+    ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
+    ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
+  return await writeRequesterCredentialCustody({ ...binding,
+    homeServerIdentityId: input.homeServerIdentityId, sourceExecutionIdentity: input.sourceExecutionIdentity }, contents);
+}
+
+/** The relationship owner consumes current Account/Machine admission before reopening this native locator. */
+export async function resolveWorkspaceSyncManagedTargetCredentialCustody(input: WorkspaceSyncManagedTargetCredentialBinding
+  & Readonly<{ serverHttpBaseUrl: string; machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary; signal?: AbortSignal }>
+): Promise<Readonly<{ credentials: StoredCredentials; workspace: ManagedWorkspaceRefV2;
+  sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }> | null> {
+  const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
+    scope: 'workspace_sync_relationship', endpointRole: 'managed_target' });
+  return stored?.workspace ? { credentials: stored.credentials, workspace: stored.workspace,
+    ...(stored.sourceExecutionIdentity ? { sourceExecutionIdentity: stored.sourceExecutionIdentity } : {}) } : null;
+}
+
+/** Open captures the admitted requester once; recovery reuses this exact identity. */
+export async function createWorkspaceSyncRelationshipCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
+  & Omit<Parameters<typeof createRequesterSessionCredentialCustody>[0], keyof RequesterSessionCredentialBinding | 'executionIdentity' | 'automationId'>
+  & Readonly<{ executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }>
+): ReturnType<typeof createRequesterSessionCredentialCustody> {
+  return await createRequesterSessionCredentialCustody({ ...input, sessionId: input.relationshipId,
+    scope: 'workspace_sync_relationship' });
+}
+
+/** The relationship owner validates its graph; this owner verifies Account and Machine on reconnect. */
+export async function resolveWorkspaceSyncRelationshipCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
+  & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
+  & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
+): Promise<Readonly<{ credentials: StoredCredentials;
+  executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }> | null> {
+  const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
+    scope: 'workspace_sync_relationship' });
+  return stored?.executionIdentity ? { credentials: stored.credentials, executionIdentity: stored.executionIdentity } : null;
+}
+
+/** SOURCE retains its actual requester Account admission; it has no target native identity. */
+export async function createWorkspaceSyncSourceCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
+  & Omit<Parameters<typeof createRequesterSessionCredentialCustody>[0], keyof RequesterSessionCredentialBinding | 'executionIdentity' | 'automationId'>
+): ReturnType<typeof createRequesterSessionCredentialCustody> {
+  return await createRequesterSessionCredentialCustody({ ...input, sessionId: input.relationshipId,
+    scope: 'workspace_sync_relationship', endpointRole: 'source' });
+}
+
+export async function resolveWorkspaceSyncSourceCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
+  & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
+  & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
+): Promise<Readonly<{ credentials: StoredCredentials; sourceAdmission?: WorkspaceSyncSourceStandingAdmission }> | null> {
+  const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
+    scope: 'workspace_sync_relationship', endpointRole: 'source' });
+  return stored ? { credentials: stored.credentials, ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}) } : null;
 }
 
 export async function bindRequesterSessionMachineControl(input: Readonly<{
@@ -859,11 +1594,11 @@ export async function bindRequesterSessionMachineControl(input: Readonly<{
   sessionId: string;
   attribution: RequesterWorkAttributionV1;
   serverHttpBaseUrl: string;
+  sessionCreatedByCaller?: true;
 }>): Promise<void> {
   await ensureSessionMachineAccessKeyBinding({ serverUrl: input.serverHttpBaseUrl,
-    token: input.credentials.token, sessionId: input.sessionId, machineId: input.attribution.machineId });
+    token: input.credentials.token, sessionId: input.sessionId, machineId: input.attribution.machineId,
+    sessionCreatedByCaller: input.sessionCreatedByCaller });
 }
 
 export { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
-export { runWithRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
-export { runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';

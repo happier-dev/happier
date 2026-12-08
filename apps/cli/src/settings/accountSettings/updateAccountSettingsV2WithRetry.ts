@@ -16,9 +16,9 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
   type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import type { AccountSettings, AccountSettingMutationV1, AccountSettingsMutationResult, AccountSettingsPersistedObject, AccountSettingsStoredContentEnvelope, AccountSettingsV2UpdateResponse, LegacyAuthoringMemorySettingsKey } from '@happier-dev/protocol';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resealAccountSettingsSecrets, resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import type { AccountSettings, AccountSettingMutationV1, AccountSettingsMutationResult, AccountSettingsPersistedObject, AccountSettingsStoredContentEnvelope, AccountSettingsV2UpdateResponse } from '@happier-dev/protocol';
 
 import {
   resolveAccountSettingsCachePath,
@@ -29,9 +29,14 @@ import {
 import { resolveAccountSettingsHttpBaseUrl } from './resolveAccountSettingsHttpBaseUrl';
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from './resolveEffectiveClientEncryptionRequirement';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import {
+  AccountSettingsEncryptionMaterialUnavailableError,
   isAccountSettingsEncryptionMaterialUnavailableError,
+  matchesRotatedAccountSettingsCurrentness,
+  readRotatedSettingsEncryption,
   requireAccountSettingsEncryptionCredentials,
+  withAccountSettingsEncryptionMaterial,
 } from './accountSettingsEncryptionMaterial';
 import {
   deriveSettingsSecretsKeyForCredentials,
@@ -39,12 +44,6 @@ import {
 } from '@/settings/secrets/settingsSecretsKey';
 
 export type { AccountSettingsMutationResult } from '@happier-dev/protocol';
-
-function resolveMaterial(credentials: Credentials): { type: 'legacy'; secret: Uint8Array } | { type: 'dataKey'; machineKey: Uint8Array } {
-  return credentials.encryption.type === 'legacy'
-    ? { type: 'legacy', secret: credentials.encryption.secret }
-    : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
 
 function resolveDefaultRandomBytes(): (n: number) => Uint8Array {
   return (n) => new Uint8Array(nodeRandomBytes(n));
@@ -169,7 +168,7 @@ function normalizeSettingsSecretsForEnvelope(params: Readonly<{
   envelopeKind: 'plain' | 'encrypted';
   credentials: StoredCredentials;
   randomBytes: (n: number) => Uint8Array;
-}>): AccountSettingsPersistedObject {
+}> & AccountScopedWritePolicy): AccountSettingsPersistedObject {
   const readKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
   if (params.envelopeKind === 'plain') {
     return parsePersistedAccountSettingsObject(
@@ -178,6 +177,13 @@ function normalizeSettingsSecretsForEnvelope(params: Readonly<{
   }
 
   const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
+  if (usesAccountScopedV2Writes(params)) {
+    const resealed = withAccountSettingsEncryptionMaterial(encryptionCredentials, material => resealAccountSettingsSecrets(params.raw, {
+      material, randomBytes: params.randomBytes, accountScopedWriteV2At: params.accountScopedWriteV2At,
+    }));
+    if (!resealed.complete) throw new AccountSettingsEncryptionMaterialUnavailableError('Some Settings require Account recovery before they can be updated.');
+    return parsePersistedAccountSettingsObject(resealed.value);
+  }
   return parsePersistedAccountSettingsObject(
     resealSecretsDeepV1(params.raw, {
       readKeys,
@@ -193,12 +199,13 @@ export function sealAccountSettingsV2RawContent(params: Readonly<{
   raw: AccountSettingsPersistedObject;
   envelopeKind: 'plain' | 'encrypted';
   randomBytes: (n: number) => Uint8Array;
-}>): AccountSettingsStoredContentEnvelope {
+}> & AccountScopedWritePolicy): AccountSettingsStoredContentEnvelope {
   if (params.envelopeKind === 'plain') return { t: 'plain', v: params.raw };
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
-    material: resolveMaterial(requireAccountSettingsEncryptionCredentials(params.credentials)),
-    payload: params.raw, randomBytes: params.randomBytes,
-  }) };
+  const credentials = requireAccountSettingsEncryptionCredentials(params.credentials);
+  return { t: 'encrypted', c: withAccountSettingsEncryptionMaterial(credentials, material => sealAccountScopedBlobCiphertext({
+    kind: 'account_settings', material, payload: params.raw, randomBytes: params.randomBytes,
+    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
+  })) };
 }
 
 /** Composite transactions borrow the same nested SecretString and envelope writer without dispatch. */
@@ -207,7 +214,7 @@ export function prepareAccountSettingsV2Content(params: Readonly<{
   raw: Readonly<Record<string, unknown>>;
   envelopeKind: 'plain' | 'encrypted';
   randomBytes?: (n: number) => Uint8Array;
-}>): AccountSettingsStoredContentEnvelope {
+}> & AccountScopedWritePolicy): AccountSettingsStoredContentEnvelope {
   const randomBytes = params.randomBytes ?? resolveDefaultRandomBytes();
   const raw = normalizeSettingsSecretsForEnvelope({ ...params, raw: parsePersistedAccountSettingsObject(params.raw), randomBytes });
   if (params.envelopeKind === 'plain') assertAccountEncryptionModeAllowedByEffectiveClientRequirement('plain', accountSettingsParse(raw));
@@ -233,16 +240,9 @@ export async function parseSettingsFromContent(params: Readonly<{
 
   const ciphertext = params.content.c;
   const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
-  const opened = openAccountScopedBlobCiphertext({
-    kind: 'account_settings',
-    material: resolveMaterial(encryptionCredentials),
-    ciphertext,
+  const decrypted = await decryptAccountSettingsCiphertext({
+    credentials: encryptionCredentials, ciphertext, source: 'trusted_stored_field',
   });
-  if (opened?.value && typeof opened.value === 'object' && !Array.isArray(opened.value)) {
-    return { raw: parsePersistedAccountSettingsObject(opened.value), envelopeKind: 'encrypted' };
-  }
-
-  const decrypted = await decryptAccountSettingsCiphertext({ credentials: encryptionCredentials, ciphertext });
   if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
     return { raw: parsePersistedAccountSettingsObject(decrypted), envelopeKind: 'encrypted' };
   }
@@ -305,7 +305,7 @@ export type UpdateAccountSettingsV2OnceAgainstLatestParams = UpdateAccountSettin
   prepareMutation?: never;
 }> | Readonly<{
   /** Prepare an explicit sparse operation once, after dependent resources are retained. */
-  prepareMutation: (raw: Readonly<Record<string, unknown>>) => AccountSettingMutationV1 | Promise<AccountSettingMutationV1>;
+  prepareMutation: (raw: Readonly<Record<string, unknown>>) => AccountSettingMutationV1 | null | Promise<AccountSettingMutationV1 | null>;
   mutate?: never;
   mutation?: never;
 }>);
@@ -317,8 +317,6 @@ export type UpdateAccountSettingsV2OnceParams = UpdateAccountSettingsV2OnceAgain
    * document after this version has gone stale.
    */
   expectedVersion: number;
-  /** Destination-first 0.2 import only; never a general unknown-key mutation. */
-  retireLegacyAuthoringMemoryKey?: LegacyAuthoringMemorySettingsKey;
 }>;
 
 export type UpdateAccountSettingsV2OnceResult = AccountSettingsMutationResult;
@@ -327,11 +325,13 @@ export type AccountSettingsMutationSuccess = Extract<AccountSettingsMutationResu
   status: 'applied' | 'satisfied' | 'unchanged';
 }>>;
 
+type AccountSettingsWriteAuthority = Readonly<{ mode: 'plain' | 'e2ee' }> & AccountScopedWritePolicy;
+
 type ResolvedAccountSettingsV2UpdateDeps = Readonly<{
   fetchSettings(): Promise<{ content: AccountSettingsStoredContentEnvelope | null; version: number }>;
   rereadSettings(): Promise<{ content: AccountSettingsStoredContentEnvelope | null; version: number }>;
   updateSettings(req: AccountSettingsUpdateRequestV2): Promise<AccountSettingsV2UpdateResponse>;
-  resolveAccountEncryptionMode(): Promise<'plain' | 'e2ee'>;
+  resolveAccountSettingsWriteAuthority(): Promise<AccountSettingsWriteAuthority>;
   resolveAccountEncryptionModeForReadback(): Promise<'plain' | 'e2ee'>;
   randomBytes(n: number): Uint8Array;
   writeCacheSnapshot(
@@ -434,6 +434,7 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
   const resolveAccountEncryptionModeFromServer = async (signal?: AbortSignal) => {
     const accountSettingsBaseUrl = resolveAccountSettingsHttpBaseUrl();
     const result = await readAccountEncryptionModeOnce({
+      credentials: params.credentials,
       scope: { token: params.credentials.token, serverBaseUrl: accountSettingsBaseUrl, signal },
       request: async () => await axios.get(`${accountSettingsBaseUrl}/v1/account/encryption`, {
         headers: {
@@ -462,11 +463,25 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
   const resolveAccountEncryptionModeForReadback = params.deps?.resolveAccountEncryptionMode
     ?? (async () => await resolveAccountEncryptionModeFromServer());
 
+  const resolveAccountSettingsWriteAuthority = async (): Promise<AccountSettingsWriteAuthority> => {
+    const rotated = readRotatedSettingsEncryption(params.credentials);
+    if (!rotated) return { mode: await resolveAccountEncryptionMode() };
+    const currentness = await fetchAccountEncryptionCurrentnessFromServer({
+      token: params.credentials.token, credentials: params.credentials,
+      serverBaseUrl: resolveAccountSettingsHttpBaseUrl(), signal: params.signal, allowCredentialRecovery: false,
+    });
+    if (currentness.mode !== 'e2ee' || !usesAccountScopedV2Writes(currentness)
+      || !await matchesRotatedAccountSettingsCurrentness(rotated, currentness)) {
+      throw new AccountSettingsEncryptionMaterialUnavailableError();
+    }
+    return { mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+  };
+
   return Object.freeze({
     fetchSettings,
     rereadSettings,
     updateSettings,
-    resolveAccountEncryptionMode,
+    resolveAccountSettingsWriteAuthority,
     resolveAccountEncryptionModeForReadback,
     randomBytes,
     writeCacheSnapshot,
@@ -479,13 +494,14 @@ async function openAccountSettingsV2RawBaseline(params: Readonly<{
   deps: ResolvedAccountSettingsV2UpdateDeps;
   signal?: AbortSignal;
 }>) {
-  let accountMode: 'plain' | 'e2ee';
+  let authority: AccountSettingsWriteAuthority;
   try {
-    accountMode = await params.deps.resolveAccountEncryptionMode();
+    authority = await params.deps.resolveAccountSettingsWriteAuthority();
   } catch (error) {
+    if (isAccountSettingsEncryptionMaterialUnavailableError(error)) throw error;
     throw new AccountSettingsBoundaryUnavailableError(error);
   }
-  const emptyEnvelopeKind = accountMode === 'plain' ? 'plain' : 'encrypted';
+  const emptyEnvelopeKind = authority.mode === 'plain' ? 'plain' : 'encrypted';
   if (params.content && params.content.t !== emptyEnvelopeKind) {
     throw new AccountSettingsModeMismatchError();
   }
@@ -499,7 +515,7 @@ async function openAccountSettingsV2RawBaseline(params: Readonly<{
     assertAccountEncryptionModeAllowedByEffectiveClientRequirement('plain', settings);
   }
   params.signal?.throwIfAborted();
-  return { ...parsed, settings };
+  return { ...parsed, settings, accountScopedWriteV2At: authority.accountScopedWriteV2At };
 }
 
 /** Exact opened raw baseline shared by bounded owner cutovers. */
@@ -514,12 +530,6 @@ export async function readAccountSettingsV2Raw(params: Readonly<{
   return { raw: parsed.raw, version: fetched.version, envelopeKind: parsed.envelopeKind };
 }
 
-/** Existing destination-first predecessor importer consumes the same raw owner. */
-export async function readAccountSettingsV2RawForLegacyAuthoringMemoryImport(params: Parameters<typeof readAccountSettingsV2Raw>[0]): Promise<Readonly<{ raw: AccountSettingsPersistedObject; version: number }>> {
-  const { raw, version } = await readAccountSettingsV2Raw(params);
-  return { raw, version };
-}
-
 /** Bounded owner cutovers replace only their reviewed raw baseline under exact source CAS. */
 export async function replaceAccountSettingsV2RawForOwnerCutover(params: Readonly<{
   credentials: StoredCredentials;
@@ -532,11 +542,11 @@ export async function replaceAccountSettingsV2RawForOwnerCutover(params: Readonl
 }>): Promise<AccountSettingsV2UpdateResponse> {
   params.signal?.throwIfAborted();
   const deps = resolveAccountSettingsV2UpdateDeps(params);
-  const mode = await deps.resolveAccountEncryptionMode();
-  if ((mode === 'plain') !== (params.envelopeKind === 'plain')) throw new AccountSettingsModeMismatchError();
+  const authority = await deps.resolveAccountSettingsWriteAuthority();
+  if ((authority.mode === 'plain') !== (params.envelopeKind === 'plain')) throw new AccountSettingsModeMismatchError();
   const raw = parsePersistedAccountSettingsObject(params.raw);
   const content = sealAccountSettingsV2RawContent({ credentials: params.credentials, raw,
-    envelopeKind: params.envelopeKind, randomBytes: deps.randomBytes });
+    envelopeKind: params.envelopeKind, randomBytes: deps.randomBytes, accountScopedWriteV2At: authority.accountScopedWriteV2At });
   return await deps.updateSettings(AccountSettingsV2UpdateRequestSchema.parse({ expectedVersion: params.expectedVersion, content,
     ...(params.expectedProfileTransferRevision !== undefined ? { expectedProfileTransferRevision: params.expectedProfileTransferRevision } : {}) }));
 }
@@ -550,7 +560,6 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
     | Readonly<{ kind: 'callback'; mutate: AccountSettingsMutationCallback }>;
   deps: ResolvedAccountSettingsV2UpdateDeps;
   signal?: AbortSignal;
-  retireLegacyAuthoringMemoryKey?: LegacyAuthoringMemorySettingsKey;
 }>): Promise<Readonly<{
   didChange: boolean;
   content: AccountSettingsStoredContentEnvelope | null;
@@ -564,12 +573,12 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
   let baselineSettings = parsed.settings;
   let mergedRaw: AccountSettingsPersistedObject;
   let mutation: AccountSettingMutationV1 | null = null;
-  if (params.retireLegacyAuthoringMemoryKey) {
-    // Retirement is an exact deletion, never a general Settings normalization.
-    mergedRaw = { ...parsed.raw };
-    delete mergedRaw[params.retireLegacyAuthoringMemoryKey];
-  } else if (params.application.kind === 'immutable' || params.application.kind === 'prepared_immutable') {
+  if (params.application.kind === 'immutable' || params.application.kind === 'prepared_immutable') {
     mutation = params.application.kind === 'immutable' ? params.application.mutation : await params.application.prepareMutation(parsed.raw);
+    if (mutation === null) return {
+      didChange: false, content: params.content, raw: parsed.raw, envelopeKind: parsed.envelopeKind,
+      settings: baselineSettings ?? accountSettingsParse(parsed.raw), mutation: null,
+    };
     const applied = applyAccountSettingMutationV1(parsed.raw, mutation);
     if (applied.status === 'invalid') {
       throw new AccountSettingMutationInvalidError(applied.reason);
@@ -586,11 +595,12 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
     });
   }
   params.signal?.throwIfAborted();
-  const nextRaw = params.retireLegacyAuthoringMemoryKey ? mergedRaw : normalizeSettingsSecretsForEnvelope({
+  const nextRaw = normalizeSettingsSecretsForEnvelope({
     raw: mergedRaw,
     envelopeKind: parsed.envelopeKind,
     credentials: params.credentials,
     randomBytes: params.deps.randomBytes,
+    accountScopedWriteV2At: parsed.accountScopedWriteV2At,
   });
   const didChange = !isDeepStrictEqual(nextRaw, parsed.raw);
   const settings = didChange || !baselineSettings ? accountSettingsParse(nextRaw) : baselineSettings;
@@ -612,7 +622,7 @@ async function prepareAccountSettingsV2Mutation(params: Readonly<{
   return Object.freeze({
     didChange: true,
     content: sealAccountSettingsV2RawContent({ credentials: params.credentials, raw: nextRaw,
-      envelopeKind: parsed.envelopeKind, randomBytes: params.deps.randomBytes }),
+      envelopeKind: parsed.envelopeKind, randomBytes: params.deps.randomBytes, accountScopedWriteV2At: parsed.accountScopedWriteV2At }),
     raw: nextRaw,
     envelopeKind: parsed.envelopeKind,
     settings,
@@ -838,7 +848,7 @@ export async function updateAccountSettingsV2WithRetry(
  */
 async function updateAccountSettingsV2OnceInternal(
   params: UpdateAccountSettingsV2OnceAgainstLatestParams & Readonly<{
-    expectedVersion?: number; retireLegacyAuthoringMemoryKey?: LegacyAuthoringMemorySettingsKey;
+    expectedVersion?: number;
   }>,
 ): Promise<UpdateAccountSettingsV2OnceResult> {
   if (!maySubmitAccountSettingsMutation(params)) return cancelledBeforeSubmission();
@@ -865,7 +875,6 @@ async function updateAccountSettingsV2OnceInternal(
         : { kind: 'callback', mutate: params.mutate },
       deps,
       ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.retireLegacyAuthoringMemoryKey ? { retireLegacyAuthoringMemoryKey: params.retireLegacyAuthoringMemoryKey } : {}),
     });
   } catch (error) {
     if (!maySubmitAccountSettingsMutation(params)) return cancelledBeforeSubmission();

@@ -1,17 +1,18 @@
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import type { ActivitySurfaceCandidatePrivacyModeResolver } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import type { ActivitySurfaceCandidatePrivacyModeResolver, ActivitySurfaceItemPrivacyModeResolver } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, type ActivityInstanceAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
-import { buildLiveActivitySnapshots, type LiveActivitySnapshot } from './buildLiveActivitySnapshots';
+import { buildLiveActivitySnapshots, type LiveActivityPresentationSnapshot } from './buildLiveActivitySnapshots';
 
 const LIVE_ACTIVITY_DYNAMIC_PRIMARY_DWELL_MS = 90_000;
 
 export type LiveActivityReconciliationState = Readonly<{
-    snapshots: readonly LiveActivitySnapshot[];
+    snapshots: readonly LiveActivityPresentationSnapshot[];
     preferredPrimaryAddress: SessionAddress | null;
-    preferredPrimaryActivityInstanceKey: string | null;
+    primaryAddress: ActivityInstanceAddress | null;
+    primaryItemKey: string | null;
     preferredPrimaryChangedAtMs: number | null;
 }>;
 
@@ -20,64 +21,51 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
     overview?: ActivityOverviewSnapshot;
     policy: ActivitySurfacePolicy;
     currentPreferredPrimaryAddress?: SessionAddress | null;
-    currentPreferredPrimaryActivityInstanceKey?: string | null;
+    previousPrimaryAddress?: ActivityInstanceAddress | null;
+    previousPrimaryItemKey?: string | null;
     currentPreferredPrimaryChangedAtMs?: number | null;
     dwellMs?: number;
     staleAfterMs?: number;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: ActivitySurfaceItemPrivacyModeResolver;
+    readPendingAction?: Parameters<typeof buildLiveActivitySnapshots>[0]['readPendingAction'];
 }>): LiveActivityReconciliationState {
     const nowMs = params.nowMs ?? Date.now();
     const dwellMs = typeof params.dwellMs === 'number' && Number.isFinite(params.dwellMs)
         ? Math.max(0, params.dwellMs)
         : LIVE_ACTIVITY_DYNAMIC_PRIMARY_DWELL_MS;
-    const rawSnapshots = buildLiveActivitySnapshots({
+    const snapshots = buildLiveActivitySnapshots({
+        includeItems: true,
         sessions: params.sessions,
         overview: params.overview,
         policy: params.policy,
-        preferredPrimaryAddress: params.currentPreferredPrimaryAddress ?? null,
+        preferredPrimaryAddress: params.currentPreferredPrimaryAddress,
+        previousPrimaryAddress: params.previousPrimaryAddress,
+        previousPrimaryActivityInstanceKey: params.previousPrimaryItemKey,
+        previousPrimaryChangedAtMs: params.currentPreferredPrimaryChangedAtMs,
+        dwellMs,
         staleAfterMs: params.staleAfterMs,
         nowMs,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
+        resolveItemPrivacyMode: params.resolveItemPrivacyMode,
+        readPendingAction: params.readPendingAction,
     });
-    const currentKey = normalizeKey(params.currentPreferredPrimaryActivityInstanceKey);
-    const currentChangedAtMs = typeof params.currentPreferredPrimaryChangedAtMs === 'number'
-        ? params.currentPreferredPrimaryChangedAtMs
-        : null;
-    const shouldHoldDynamicPrimary =
-        params.policy.liveActivities.strategy === 'dynamic_primary'
-        && currentKey !== null
-        && currentChangedAtMs !== null
-        && nowMs - currentChangedAtMs < dwellMs;
-    const snapshots = shouldHoldDynamicPrimary
-        ? buildLiveActivitySnapshots({
-            sessions: params.sessions,
-            overview: params.overview,
-            policy: params.policy,
-            preferredPrimaryActivityInstanceKey: currentKey,
-            staleAfterMs: params.staleAfterMs,
-            nowMs,
-            resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
-        })
-        : rawSnapshots;
-    const preferredPrimaryActivityInstanceKey = snapshots[0]?.activityInstanceKey ?? null;
-    const preferredPrimaryChangedAtMs = preferredPrimaryActivityInstanceKey === null
-        ? null
-        : preferredPrimaryActivityInstanceKey === currentKey && currentChangedAtMs !== null
-            ? currentChangedAtMs
-            : nowMs;
+    const primary = snapshots[0];
+    const primaryAddress = primary?.sessionId ? { serverId: primary.serverId, sessionId: primary.sessionId } : null;
+    const primaryItemKey = primary?.sessionId === null ? primary.activityInstanceKey : null;
+    const keptPrimary = primaryItemKey ? primaryItemKey === params.previousPrimaryItemKey
+        : primaryAddress && params.previousPrimaryAddress
+        && primaryAddress.serverId === params.previousPrimaryAddress.serverId
+        && primaryAddress.sessionId === params.previousPrimaryAddress.sessionId;
 
     return {
         snapshots,
-        preferredPrimaryAddress: params.policy.liveActivities.strategy === 'pinned_primary' && snapshots[0]
-            ? normalizeSessionAddress(snapshots[0].serverId, snapshots[0].sessionId)
+        preferredPrimaryAddress: params.policy.liveActivities.strategy === 'pinned_primary' && primaryAddress
+            ? normalizeSessionAddress(primaryAddress.serverId, primaryAddress.sessionId)
             : null,
-        preferredPrimaryActivityInstanceKey,
-        preferredPrimaryChangedAtMs,
+        primaryAddress,
+        primaryItemKey,
+        preferredPrimaryChangedAtMs: primary ? (keptPrimary ? params.currentPreferredPrimaryChangedAtMs ?? nowMs : nowMs) : null,
     };
-}
-
-function normalizeKey(value: string | null | undefined): string | null {
-    const trimmed = typeof value === 'string' ? value.trim() : '';
-    return trimmed.length > 0 ? trimmed : null;
 }

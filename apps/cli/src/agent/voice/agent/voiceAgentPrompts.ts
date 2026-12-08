@@ -2,7 +2,7 @@ import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
 
-import { listDisabledActionIdsForSurfaceFromEnv } from '../../../settings/actionsSettings';
+import { listDisabledActionIdsForSurface } from '../../../settings/actionsSettings';
 import type { VoiceAgentTurn, VoiceAgentStartParams } from './voiceAgentTypes';
 
 function renderConversationHistory(history: readonly VoiceAgentTurn[]): string {
@@ -15,13 +15,14 @@ function renderConversationHistory(history: readonly VoiceAgentTurn[]): string {
 function resolveDisabledVoicePromptActionIds(disabledActionIds?: readonly string[]): readonly string[] {
   return Array.from(
     new Set([
-      ...listDisabledActionIdsForSurfaceFromEnv('voice'),
+      ...(disabledActionIds === undefined ? listDisabledActionIdsForSurface('voice') : []),
       ...((disabledActionIds ?? []).map((value) => String(value ?? '').trim()).filter(Boolean)),
     ]),
   );
 }
 
 export function buildVoiceAgentBootstrapPrompt(params: Readonly<{
+  actionTransport?: 'native' | 'mcp';
   verbosity: 'short' | 'balanced';
   initialContext: string;
   mode: 'ready_handshake' | 'welcome';
@@ -37,6 +38,7 @@ export function buildVoiceAgentBootstrapPrompt(params: Readonly<{
       id: 'voice.bootstrap.system',
       scope: 'session' as const,
       text: buildLocalVoiceAgentSystemPrompt({
+        actionTransport: params.actionTransport ?? 'native',
         ...params.voicePolicy,
         verbosity: params.verbosity,
         disabledActionIds,
@@ -100,6 +102,7 @@ export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: strin
 }
 
 export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
+  actionTransport?: 'native' | 'mcp';
   verbosity: 'short' | 'balanced';
   initialContext: string;
   userText: string;
@@ -118,6 +121,7 @@ export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
         id: 'voice.seeded.system',
         scope: 'session',
         text: buildLocalVoiceAgentSystemPrompt({
+          actionTransport: params.actionTransport ?? 'native',
           ...params.voicePolicy,
           ...(params.welcomeAlreadyDelivered && params.voicePolicy ? {
             welcome: { ...params.voicePolicy.welcome, enabled: false },
@@ -147,8 +151,8 @@ export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
 
 export function buildVoiceAgentCommitPrompt(params: Readonly<{
   initialContext: string;
-  history: VoiceAgentTurn[];
-  maxChars: number;
+  history: readonly VoiceAgentTurn[];
+  maxChars?: number;
 }>): string {
   const conversationText = params.history.length > 0 ? renderConversationHistory(params.history) : '';
 
@@ -160,7 +164,9 @@ export function buildVoiceAgentCommitPrompt(params: Readonly<{
         scope: 'bootstrap',
         text: [
           'You are preparing a single instruction message for an AI coding agent.',
-          `Return ONLY the instruction text (no preamble), max ${params.maxChars} chars.`,
+          params.maxChars === undefined
+            ? 'Return ONLY the instruction text (no preamble).'
+            : `Return ONLY the instruction text (no preamble), max ${params.maxChars} chars.`,
         ].join('\n'),
       },
       {

@@ -1,15 +1,14 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { getVoiceContributedSettingsDeclarations, voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
@@ -27,16 +26,18 @@ import {
 } from './catalogPreview';
 import { readVoiceCatalogSettingsActionResult, type VoiceCatalogRow } from './voiceCatalog';
 
-const PREVIEW_TARGET_SIZE = resolveMinimumInteractiveTargetSize(Platform.OS);
-
 export type RealtimeCatalogState = VoiceRemoteCatalogState<VoiceCatalogRow>;
 
 const retainedCatalogRows = new Map<string, readonly VoiceCatalogRow[]>();
 const retainedCatalogListeners = new Map<string, Set<() => void>>();
 
 function retainCatalogRows(targetKey: string, rows: readonly VoiceCatalogRow[]) {
-  retainedCatalogRows.set(targetKey, rows);
+  const previous = retainedCatalogRows.get(targetKey);
+  const retained = retainKeyedRows(previous, rows, row => row.id);
+  if (retained === previous) return retained;
+  retainedCatalogRows.set(targetKey, retained);
   retainedCatalogListeners.get(targetKey)?.forEach((listener) => listener());
+  return retained;
 }
 
 type CatalogOperation = 'preview' | 'stopPreview' | 'listCatalog' | 'retryCatalog';
@@ -60,7 +61,7 @@ export function useRealtimeCatalogPreview(providerId: string, options?: Readonly
   retirePreview: () => void;
 }> {
   const scope = useAccountSettingsScope();
-  const actions = useMountedActionExecution(scope, { openOnRequest: true });
+  const actions = useMountedActionExecution(scope);
   const snapshot = React.useSyncExternalStore(
     subscribeRealtimeCatalogPreview,
     readRealtimeCatalogPreview,
@@ -157,7 +158,6 @@ export function useRealtimeCatalogMenuItems(
             const preview = row.previewUrl || row.previewAvailable || canPreview ? (
               <IconButton
                 variant="plain"
-                minimumInteractiveTargetSize={PREVIEW_TARGET_SIZE}
                 accessibilityLabel={t(
                   'settingsVoice.realtimeProviders.catalog.preview',
                   { voice: row.name },
@@ -270,7 +270,7 @@ export function useRealtimeVoiceCatalog(params: Readonly<{
 }> {
   const { providerId, catalogAvailable, credentialUsable, targetKey, declaredRows } = params;
   const scope = useAccountSettingsScope();
-  const actions = useMountedActionExecution(scope, { openOnRequest: true });
+  const actions = useMountedActionExecution(scope);
   const subscribeRetainedRows = React.useCallback((listener: () => void) => {
     const listeners = retainedCatalogListeners.get(targetKey) ?? new Set<() => void>();
     retainedCatalogListeners.set(targetKey, listeners);
@@ -302,8 +302,8 @@ export function useRealtimeVoiceCatalog(params: Readonly<{
     };
     void read().then((rows) => {
       if (requestRef.current.generation === generation && !controller.signal.aborted) {
-        retainCatalogRows(targetKey, rows);
-        setState({ targetKey, value: { phase: 'ready', rows } });
+        const retained = retainCatalogRows(targetKey, rows);
+        setState({ targetKey, value: { phase: 'ready', rows: retained } });
       }
     }).catch(() => {
       if (requestRef.current.generation === generation && !controller.signal.aborted) setState({ targetKey, value: { phase: 'error' } });

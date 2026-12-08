@@ -15,7 +15,7 @@ describe('plugin registry durable reconciliation', () => {
   it('keeps a post-commit record authoritative, exposes retryable surface failure, and converges idempotently', async () => {
     const happyHomeDir = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp(join(tmpdir(), 'happier-registry-reconcile-')));
     const paths = resolvePluginStorePaths({ happyHomeDir });
-    const coordinator = createPluginRegistryCommitCoordinator({ paths, owner: { pid: 200, instanceId: 'daemon-a' } });
+    const coordinator = createPluginRegistryCommitCoordinator({ paths });
     await coordinator.commit({
       transactionId: 'bootstrap', baseRevision: null,
       expectedCurrent: null,
@@ -44,7 +44,7 @@ describe('plugin registry durable reconciliation', () => {
   it('fences a surface when the durable record is substituted at the same revision', async () => {
     const happyHomeDir = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp(join(tmpdir(), 'happier-registry-reconcile-identity-')));
     const paths = resolvePluginStorePaths({ happyHomeDir });
-    const coordinator = createPluginRegistryCommitCoordinator({ paths, owner: { pid: 201, instanceId: 'daemon-a' } });
+    const coordinator = createPluginRegistryCommitCoordinator({ paths });
     await coordinator.commit({
       transactionId: 'bootstrap', baseRevision: null,
       expectedCurrent: null,
@@ -75,7 +75,7 @@ describe('plugin registry durable reconciliation', () => {
   it('reconciles the same durable revision idempotently after a process restart', async () => {
     const happyHomeDir = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp(join(tmpdir(), 'happier-registry-reconcile-restart-')));
     const paths = resolvePluginStorePaths({ happyHomeDir });
-    const coordinator = createPluginRegistryCommitCoordinator({ paths, owner: { pid: 202, instanceId: 'daemon-a' } });
+    const coordinator = createPluginRegistryCommitCoordinator({ paths });
     await coordinator.commit({
       transactionId: 'bootstrap', baseRevision: null,
       expectedCurrent: null,
@@ -96,7 +96,7 @@ describe('plugin registry durable reconciliation', () => {
   it('releases rejected in-flight state without emitting an unhandled rejection', async () => {
     const happyHomeDir = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp(join(tmpdir(), 'happier-registry-reconcile-rejection-')));
     const paths = resolvePluginStorePaths({ happyHomeDir });
-    const coordinator = createPluginRegistryCommitCoordinator({ paths, owner: { pid: 203, instanceId: 'daemon-a' } });
+    const coordinator = createPluginRegistryCommitCoordinator({ paths });
     await coordinator.commit({
       transactionId: 'bootstrap', baseRevision: null,
       expectedCurrent: null,

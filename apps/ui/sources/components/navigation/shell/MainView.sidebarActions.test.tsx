@@ -8,7 +8,6 @@ import { installNavigationShellCommonModuleMocks } from './navigationShellTestHe
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
-const setSessionsListStorageFilterSpy = vi.hoisted(() => vi.fn());
 
 const sessionListState = vi.hoisted(() => ({
     data: [] as any[] | null,
@@ -27,7 +26,7 @@ const mainAppTabStateMock = vi.hoisted(() => ({
 }));
 
 const localSettingsState = vi.hoisted(() => ({
-    sessionsListStorageFilter: 'all' as 'all' | 'persisted' | 'direct',
+    source: 'all' as 'all' | 'persisted' | 'direct',
 }));
 const gettingStartedState = vi.hoisted(() => ({
     kind: 'create_session' as 'create_session' | 'connect_machine' | 'start_daemon' | 'select_session' | 'loading',
@@ -52,13 +51,7 @@ installNavigationShellCommonModuleMocks({
             useFriendRequests: () => [],
             useSocketStatus: () => ({ status: 'connected' }),
             useRealtimeStatus: () => ({ status: 'idle' }),
-            useLocalSettingMutable: (name: string) => {
-                if (name === 'navigationSurfacePlacementsV1') return actual.useLocalSettingMutable(name);
-                if (name === 'sessionsListStorageFilter') {
-                    return [localSettingsState.sessionsListStorageFilter, setSessionsListStorageFilterSpy] as const;
-                }
-                throw new Error(`Unexpected local setting: ${name}`);
-            },
+            useLocalSettingMutable: (name: string) => actual.useLocalSettingMutable(name as never),
         });
     },
 });
@@ -105,16 +98,13 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 }));
 
 vi.mock('@/hooks/inbox/useInboxAvailable', () => ({
-    useInboxAvailable: () => false,
+    useInboxAvailable: () => mainAppTabStateMock.activeTab === 'inbox',
 }));
 
-vi.mock('@/components/sessions/model/useSessionListStorageKind', () => ({
-    useSessionListStorageKind: () => ({
-        externalSessionsEnabled: externalSessionsFeatureState.enabled,
-        storageKind: externalSessionsFeatureState.enabled
-            ? localSettingsState.sessionsListStorageFilter
-            : 'persisted',
-        setStorageKind: setSessionsListStorageFilterSpy,
+vi.mock('@/components/sessions/shell/search/useSessionListViewFilterController', () => ({
+    useSessionListViewFilterController: () => ({
+        sourceAvailable: externalSessionsFeatureState.enabled,
+        displayFilters: { source: localSettingsState.source },
     }),
 }));
 
@@ -194,7 +184,8 @@ vi.mock('@/components/sessions/shell/SessionsListPaneContent', () => ({
     SessionsListPaneContent: 'SessionsListPaneContent',
 }));
 
-vi.mock('@/components/navigation/Header', () => ({
+vi.mock('@/components/navigation/Header', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/navigation/Header')>()),
     Header: 'Header',
 }));
 
@@ -227,10 +218,9 @@ describe('MainView sidebar actions', () => {
 
     beforeEach(() => {
         routerPushSpy.mockReset();
-        setSessionsListStorageFilterSpy.mockReset();
         sessionListState.data = [];
         externalSessionsFeatureState.enabled = false;
-        localSettingsState.sessionsListStorageFilter = 'all';
+        localSettingsState.source = 'all';
         gettingStartedState.kind = 'create_session';
         mainAppTabStateMock.shouldThrow = false;
         mainAppTabStateMock.activeTab = 'sessions';
@@ -276,7 +266,24 @@ describe('MainView sidebar actions', () => {
         const trailing = await renderScreen(<>{navRow.props.trailing}</>);
         expect(trailing.findAllByProps({ testID: 'main-header-start-new-session' })).toHaveLength(0);
         expect(trailing.findAllByProps({ testID: 'main-header-action-operations' }).length).toBeGreaterThan(0);
+        // More lives on the tab bar, on every tab; the header no longer carries a second way in.
+        expect(trailing.findAllByProps({ testID: 'phone-launcher-button' })).toHaveLength(0);
         expect(navRow.findByType('SessionsListWrapper' as never)).toBeDefined();
+    });
+
+    // Every phone tab opens on one head: the Home line and the glyphs, with the tab's own large title below. My work
+    // and Projects draw it through their main-screen head (MainScreenHeader, F2); the Inbox has no such head yet.
+    it.each(['inbox'] as const)('gives the %s tab the same nav row as Sessions, without a second bar or logo', async (tab) => {
+        platformState.isTablet = false;
+        mainAppTabStateMock.activeTab = tab;
+
+        const tree = (await renderScreen(<MainView variant="phone" />)).tree;
+
+        expect(tree.findAllByType('Header')).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'main-header-home-logo' })).toHaveLength(0);
+        expect(tree.root.findAllByProps({ testID: 'main-tab-nav-row' }).length).toBeGreaterThan(0);
+        // The Home line and the avatar each open the one account/Home popover in place (owner R3/R4).
+        expect(tree.root.findAllByType('ConnectionStatusControl' as never).map((node) => node.props.variant)).toEqual(['header', 'header']);
     });
 
     it('pins the retained phone sessions surface to the root pathname across route changes', async () => {
@@ -339,7 +346,7 @@ describe('MainView sidebar actions', () => {
 
     it('renders the unified external browse action without the retired storage tabs', async () => {
         externalSessionsFeatureState.enabled = true;
-        localSettingsState.sessionsListStorageFilter = 'direct';
+        localSettingsState.source = 'direct';
 
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<MainView variant="sidebar" />)).tree;
@@ -350,7 +357,7 @@ describe('MainView sidebar actions', () => {
 
     it('keeps the external browse action visible when the unified list shows all sessions', async () => {
         externalSessionsFeatureState.enabled = true;
-        localSettingsState.sessionsListStorageFilter = 'all';
+        localSettingsState.source = 'all';
 
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<MainView variant="sidebar" />)).tree;

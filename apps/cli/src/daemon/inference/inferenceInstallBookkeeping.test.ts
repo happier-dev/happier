@@ -35,6 +35,10 @@ describe('inferenceInstallBookkeeping', () => {
       now: () => 42,
     });
 
+    await expect(bookkeeping.status('verified')).resolves.toMatchObject({ state: 'installing' });
+    expect(verifyInterruptedInstall).not.toHaveBeenCalled();
+    expect(saved).toBe('');
+    await bookkeeping.recover();
     await expect(bookkeeping.list()).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({
         modelId: 'verified', state: 'installed',
@@ -350,6 +354,8 @@ describe('inferenceInstallBookkeeping', () => {
         message: 'inference_install_failed',
       },
     });
+    expect(readFileSync(stateFilePath, 'utf8')).toContain(privateFailure);
+    await bookkeeping.recover();
     expect(readFileSync(stateFilePath, 'utf8')).not.toContain(privateFailure);
   });
 

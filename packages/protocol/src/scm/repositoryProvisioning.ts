@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 
 import {
   ScmOptionalRemoteManagementNameSchema,
@@ -71,6 +72,7 @@ export type ScmRepositoryProvisioningRemediationKind =
 
 export const ScmRepositoryProvisioningRemediationSchema = lazyZodSchema(() => z.looseObject({
     kind: ScmRepositoryProvisioningRemediationKindSchema,
+    providerDisplayName: z.optional(z.string().check(z.minLength(1))),
     label: z.optional(z.string().check(z.minLength(1))),
     action: z.optional(z.string().check(z.minLength(1))),
     url: z.optional(z.string().check(z.url())),
@@ -83,6 +85,7 @@ export const ScmRepositoryProvisioningFailureResponseSchema = lazyZodSchema(() =
     outcome: z.optional(ScmOperationOutcomeSchema),
     error: z.string().check(z.minLength(1)),
     errorCode: z.optional(ScmOperationErrorCodeSchema),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
     remediation: z.optional(ScmRepositoryProvisioningRemediationSchema),
     retryNotBeforeMs: z.optional(z.number().check(z.nonnegative())),
     stdout: z.optional(z.string()),

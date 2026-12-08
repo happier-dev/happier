@@ -1,8 +1,9 @@
+import { readBearerCredential } from "@/app/api/utils/verifyRequestPrincipal";
 import * as privacyKit from "privacy-kit";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import {
     resolveAuthKeyChallengeV2Requirement,
     resolveAuthPolicyFromEnv,
@@ -13,11 +14,12 @@ import { type Fastify } from "../../types";
 import { readAuthFeatureEnv, readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from '@happier-dev/protocol/auth/errors';
-import { createKeyChallengeV2SigningInput, KeyChallengeAuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema, createExpectedAccountKeyChallengeSigningInputV1, isKeyChallengeV2AuthRequest } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeAuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema, createExpectedAccountKeyChallengeSigningInputV1, isKeyChallengeV2AuthRequest } from '@happier-dev/protocol/auth/keyChallenge';
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
     admitAccountContentKey,
+    readAccountPqRecipientEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
     verifyAccountContentKeyBinding,
@@ -29,8 +31,8 @@ import {
     prepareSameServiceHomeEntry,
 } from "@/app/accountDirectory/accountDirectoryService";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { FreshAccountProvisionAbort, provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import {
     isEffectiveHomeAuthMethodActionEnabled,
     isEffectiveHomeAuthMethodActionEnabledInTx,
@@ -41,6 +43,7 @@ import {
 } from "@/app/teams/invitations/accept";
 import {
     requireTeamInvitationFreshAccountAdmissionInTx,
+    resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
     TeamInvitationFreshAccountAdmissionAbort,
 } from "@/app/teams/invitations/freshAccountAdmission";
 import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/membershipService";
@@ -51,12 +54,14 @@ import {
     consumeLoginKeyChallengeV2,
     decodeVerifiedNativePasswordEvidenceV1,
     type VerifiedNativePasswordEvidenceV1,
-    verifyKeyChallengeSignature,
+    verifyAccountKeyChallengeProof,
 } from "@/app/auth/keyChallengeV2";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from "@/app/home/settings/requestHomeEnv";
 export { resolveStableKeyChallengeV2AudienceOrigin } from "@/app/auth/keyChallengeV2";
+
+class InvalidAccountKeyChallengeProof extends Error {}
 
 const KeyChallengeV2UnavailableResponseSchema = z.object({
     error: z.literal(AUTH_KEY_CHALLENGE_V2_ERROR_CODES.unavailable),
@@ -154,6 +159,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         const challenge = await issueKeyChallengeV2({
             purpose: purpose.tokenKind,
             expectedAccountId: request.body.expectedAccountId,
+            continuation: request.body.continuation,
             env: requestHomeEnv,
         });
         if (!challenge) {
@@ -163,6 +169,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
     });
 
     app.post(purpose.redeemPath, {
+        bodyLimit: 8192,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.keyChallenge.redeem"),
         },
@@ -190,7 +197,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         } catch {
             return reply.code(401).send({ error: 'Invalid public key' });
         }
-        if (String(authRequest.signature).length > 4096) {
+        if (authRequest.signature.length > KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH) {
             return reply.code(401).send({ error: 'Invalid signature' });
         }
         let signature: Uint8Array;
@@ -202,10 +209,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         if (publicKey.length !== tweetnacl.sign.publicKeyLength) {
             return reply.code(401).send({ error: 'Invalid public key' });
         }
-        if (signature.length !== tweetnacl.sign.signatureLength) {
-            return reply.code(401).send({ error: 'Invalid signature' });
-        }
-
+        const proofSuite = isV2AuthRequest ? authRequest.proofSuite : "ed25519";
         let signingInput: Uint8Array;
         let v2ChallengeId: string | null = null;
         // Server-owned evidence written by a native verifier when it issued this
@@ -223,7 +227,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             if (!challenge) {
                 return reply.code(401).send({ error: 'Invalid signature' });
             }
-            signingInput = createKeyChallengeV2SigningInput({
+            const challengeFacts = {
                 challengeId: challenge.id,
                 nonce: challenge.nonce,
                 issuedAt: challenge.issuedAt.toISOString(),
@@ -236,8 +240,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     ? { expectedAccountId: challenge.expectedAccountId }
                     : {}),
                 ...(authRequest.requireExistingAccount
-                    ? { requireExistingAccount: true }
+                    ? { requireExistingAccount: true as const }
                     : {}),
+            };
+            signingInput = createKeyChallengeProofSigningInputV3({
+                proofSuite,
+                purpose: purpose.tokenKind,
+                credentialKind: tokenKind,
+                locator: publicKey,
+                challenge: challengeFacts,
             });
             v2ChallengeId = challenge.id;
             verifiedNativePasswordEvidence =
@@ -267,37 +278,38 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 })
                 : challenge;
         }
-        const isValid = await verifyKeyChallengeSignature(
-            signingInput,
-            signature,
-            publicKey,
-        );
-        if (!isValid) {
+        const publicKeyHex = privacyKit.encodeHex(publicKey);
+        const signingAccount = await db.account.findUnique({
+            where: { publicKey: publicKeyHex },
+            select: {
+                id: true,
+                publicKey: true,
+                encryptionMode: true,
+                contentPublicKey: true,
+                contentPublicKeySig: true,
+                pqSigningPublicKey: true,
+            },
+        });
+        const verifiedPqSigningKey = signingAccount?.pqSigningPublicKey ?? null;
+        if ((authRequest.expectedAccountId && signingAccount?.id !== authRequest.expectedAccountId)
+            || !await verifyAccountKeyChallengeProof({
+                proofSuite, signingInput, signature, locator: publicKey, pqSigningPublicKey: verifiedPqSigningKey,
+            })) {
             return reply.code(401).send({ error: 'Invalid signature' });
         }
-        const publicKeyHex = privacyKit.encodeHex(publicKey);
-        const signingAccount = !authRequest.expectedAccountId
-            ? await db.account.findUnique({
-                where: { publicKey: publicKeyHex },
-                select: {
-                    id: true,
-                    publicKey: true,
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                },
-            })
-            : null;
-        // A fresh invitation must retain its one-time proof if any part of
-        // provisioning, admission or credential creation rolls back.
-        const consumeChallengeWithFreshAdmission = purpose.tokenKind === "account"
-            && !authRequest.expectedAccountId
-            && !signingAccount
-            && !(isV2AuthRequest && authRequest.requireExistingAccount)
-            && request.body.admission?.kind === "team_invitation";
-        if (v2ChallengeId && !consumeChallengeWithFreshAdmission) {
-            if (!await consumeLoginKeyChallengeV2(db, v2ChallengeId)) {
-                return reply.code(401).send({ error: 'Invalid signature' });
+        // Signature bytes are checked once. A different enrolled verifier or
+        // locator cannot inherit the result while the request waits for the fence.
+        async function claimAccountProofInTx(tx: Tx, accountId: string): Promise<void> {
+            const current = await tx.account.findUnique({
+                where: { id: accountId },
+                select: { publicKey: true, pqSigningPublicKey: true },
+            });
+            if (current?.publicKey !== publicKeyHex
+                || (verifiedPqSigningKey === null
+                    ? current.pqSigningPublicKey !== null
+                    : current.pqSigningPublicKey === null || !bytesEqual(verifiedPqSigningKey, current.pqSigningPublicKey))
+                || (v2ChallengeId && !await consumeLoginKeyChallengeV2(tx, v2ChallengeId))) {
+                throw new InvalidAccountKeyChallengeProof();
             }
         }
 
@@ -356,16 +368,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
         }
 
         if (request.body.expectedAccountId) {
-            const expectedAccount = await db.account.findUnique({
-                where: { publicKey: publicKeyHex },
-                select: {
-                    id: true,
-                    encryptionMode: true,
-                    publicKey: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                },
-            });
+            const expectedAccount = signingAccount;
             const expectedCurrentness =
                 expectedAccount
                     ? deriveAccountEncryptionCurrentnessFromRow(
@@ -380,21 +383,18 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 || expectedCurrentness?.status !== "ready"
                 || expectedCurrentness.currentness
                     .encryptionMode !== "e2ee"
-                || !contentKeyBinding
+                || (contentKeyBinding === null && proofSuite !== "ml-dsa-65")
                 || !expectedCurrentness.currentness
                     .contentPublicKey
                 || !expectedCurrentness.currentness
                     .contentPublicKeySignature
-                || !bytesEqual(
-                    expectedCurrentness.currentness
-                        .contentPublicKey,
+                || (contentKeyBinding !== null && (!bytesEqual(
+                    expectedCurrentness.currentness.contentPublicKey,
                     contentKeyBinding.contentPublicKey,
-                )
-                || !bytesEqual(
-                    expectedCurrentness.currentness
-                        .contentPublicKeySignature,
+                ) || !bytesEqual(
+                    expectedCurrentness.currentness.contentPublicKeySignature,
                     contentKeyBinding.contentPublicKeySignature,
-                )
+                )))
             ) {
                 return reply.code(401).send({
                     error: "Invalid token",
@@ -402,7 +402,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             }
             const eligibility = await enforceLoginEligibility({
                 accountId: expectedAccount.id,
-                env: requestHomeEnv,
+                readEnv: async () => requestHomeEnv,
             });
             if (!eligibility.ok) {
                 return sendLoginEligibilityFailure(reply, eligibility);
@@ -412,10 +412,20 @@ function registerKeyChallengeAuthRoutesForPurpose(
             // ordinary check above — signature, currentness, one-time
             // consumption, expected Account, content-key binding — has already
             // passed, so the stamp records what was actually verified.
-            const token = purpose.tokenKind === "account"
-                ? await inTx(async (tx) => {
+            const bearer = readBearerCredential(request.headers.authorization);
+            const incumbent = bearer && purpose.tokenKind === "account" && tokenKind === "account"
+                ? await auth.verifyTokenForRoute(bearer) : null;
+            if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
+                return reply.code(401).send({ error: "Invalid token" });
+            }
+            const signIn = incumbent
+                ? { replaces: { signInId: incumbent.signIn?.id, tokenEpoch: incumbent.tokenEpoch } }
+                : "new" as const;
+            let token: string | null;
+            try {
+                token = await inTx(async (tx) => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id, "content");
-                    const passwordIdentity = verifiedNativePasswordEvidence !== null
+                    const passwordIdentity = purpose.tokenKind === "account" && verifiedNativePasswordEvidence !== null
                         ? await tx.accountIdentity.findUnique({
                             where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
                             select: { id: true, account: { select: { AccountPasswordCredential: { select: { revision: true } } } } },
@@ -428,23 +438,29 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         && challengeExpectedAccountId === expectedAccount.id
                             ? "email_password"
                             : "key_challenge";
-                    if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
+                    if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                         env: requestHomeEnv,
                         methodId: verifiedMethodId,
                         actionId: "login",
                         mode: "keyed",
                     })) return null;
-                    return await auth.createTokenInTx(tx, expectedAccount.id, undefined, {
+                    await claimAccountProofInTx(tx, expectedAccount.id);
+                    if (contentKeyBinding === null) {
+                        // Only the admitted rotated binding can rejoin without the immutable predecessor attestation.
+                        const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
+                        if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();
+                    }
+                    return auth.createTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                         authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
                     });
-                }, { isolationLevel: "Serializable" /* Credential proof and current Home login policy must describe one token-admission snapshot. */ })
-                : await auth.createToken(expectedAccount.id, undefined, {
-                    kind: tokenKind,
-                    authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                });
+                }, { isolationLevel: "Serializable" /* Credential proof and current Home login policy must describe one token-admission snapshot. */ });
+            } catch (error) {
+                if (error instanceof InvalidAccountKeyChallengeProof) return reply.code(401).send({ error: "Invalid signature" });
+                if (error instanceof AccountSignInMissingError) return reply.code(401).send({ error: "Invalid token" });
+                throw error;
+            }
             if (!token) return reply.code(403).send({ error: "method_not_available" });
             return reply.send({
                 success: true,
@@ -472,6 +488,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             methodId: "key_challenge",
             actionId: existingAccount ? "login" : "provision",
             mode: "keyed",
+            homeGovernancePolicy: await readRequestHomeGovernancePolicy(request),
             ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
         })) {
             return reply.code(403).send({
@@ -510,7 +527,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     error: "Invalid token",
                 });
             }
-            const eligibility = await enforceLoginEligibility({ accountId: existingAccount.id, env: requestHomeEnv });
+            const eligibility = await enforceLoginEligibility({ accountId: existingAccount.id, readEnv: async () => requestHomeEnv });
             if (!eligibility.ok) {
                 return sendLoginEligibilityFailure(reply, eligibility);
             }
@@ -527,15 +544,18 @@ function registerKeyChallengeAuthRoutesForPurpose(
             throw new Error("Same-service Home descriptor identity mismatch");
         }
 
-        let freshAccount = null;
-        let freshInvitationToken: string | null = null;
+        function mintSignInInTx(tx: Tx, accountId: string): Promise<string> {
+            return auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "key_challenge",
+                kind: tokenKind,
+                authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+        }
+
+        let token: string | null;
         if (!existingAccount) {
             try {
-                const provisioned = await inTx(async (tx) => {
-                    if (consumeChallengeWithFreshAdmission && v2ChallengeId
-                        && !await consumeLoginKeyChallengeV2(tx, v2ChallengeId)) {
-                        throw new Error("key-challenge-consumed");
-                    }
+                token = await inTx(async (tx) => {
                     if (purpose.tokenKind === "account") {
                         if (!teamInvitationAdmission && (shouldDenyPublicSignupProvisioningAction({
                             env: requestHomeEnv,
@@ -545,8 +565,13 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         }) || !resolveAuthPolicyFromEnv(requestHomeEnv).anonymousSignupEnabled)) {
                             throw new Error("signup-disabled");
                         }
+                        // Read Home governance policy once inside this Serializable
+                        // transaction and pass it into both effective-method admission
+                        // and the recommended provisioning protection mode.
+                        const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
                         const effectiveMethods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                             env: requestHomeEnv,
+                            homeGovernancePolicy: homeAuthenticationPolicy,
                             ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
                         });
                         const keyChallengeDecision = effectiveMethods.status === "ready"
@@ -561,7 +586,6 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         // default remains the fallback only when the Home has no
                         // recommendation. This keeps direct Key Challenge and
                         // email/password provisioning on one protection contract.
-                        const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
                         const freshEncryptionMode = homeAuthenticationPolicy.authentication.status === "narrowed"
                             ? homeAuthenticationPolicy.authentication.policy.recommendedProvisioningMode
                                 ?? effectiveDefaultEncryptionMode
@@ -569,29 +593,29 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
                             throw new Error("content_public_key_required");
                         }
+                        const invitation = teamInvitationAdmission
+                            ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, teamInvitationAdmission)
+                            : null;
+                        if (teamInvitationAdmission && !invitation) throw new TeamInvitationFreshAccountAdmissionAbort();
                         const account = await provisionFreshAccountInTx(tx, {
                             insertSemantics: {
                                 kind: "idempotent_verified_signing_identity",
                                 publicKey: publicKeyHex,
                             },
                             encryptionMode: freshEncryptionMode,
+                            termsAcceptance: authRequest.termsAcceptance,
                             contentKeyBinding,
                             directoryPreparation: sameServiceBootstrapPreparation,
+                            ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
                         });
+                        await claimAccountProofInTx(tx, account.id);
                         if (teamInvitationAdmission) {
                             await requireTeamInvitationFreshAccountAdmissionInTx(tx, {
                                 token: teamInvitationAdmission.token,
                                 accountId: account.id,
                             });
                         }
-                        const token = teamInvitationAdmission
-                            ? await auth.createTokenInTx(tx, account.id, undefined, {
-                                kind: tokenKind,
-                                authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                            })
-                            : null;
-                        return { account, token };
+                        return mintSignInInTx(tx, account.id);
                     }
                     const account = await provisionFreshAccountInTx(tx, {
                         insertSemantics: {
@@ -599,15 +623,18 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             publicKey: publicKeyHex,
                         },
                         encryptionMode: effectiveDefaultEncryptionMode,
+                        termsAcceptance: authRequest.termsAcceptance,
                         contentKeyBinding,
                         directoryPreparation: sameServiceBootstrapPreparation,
                     });
-                    return { account, token: null };
+                    await claimAccountProofInTx(tx, account.id);
+                    return mintSignInInTx(tx, account.id);
                 }, { isolationLevel: "Serializable" /* Account provisioning composes Home policy, invitation/Team admission and directory preferences. */ });
-                freshAccount = provisioned.account;
-                freshInvitationToken = provisioned.token;
             } catch (error) {
-                if (error instanceof Error && error.message === "key-challenge-consumed") {
+                if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
+                    return reply.code(403).send({ error: 'terms_acceptance_required' });
+                }
+                if (error instanceof InvalidAccountKeyChallengeProof) {
                     return reply.code(401).send({ error: "Invalid signature" });
                 }
                 if (error instanceof Error && error.message === "signup-disabled") {
@@ -628,109 +655,51 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 }
                 throw error;
             }
-        }
-        const user = existingAccount ?? freshAccount!;
-        if (contentKeyBinding && existingAccount) {
-            const admission = await inTx(tx => admitAccountContentKey(tx, {
-                accountId: user.id,
-                contentPublicKey:
-                    contentKeyBinding.contentPublicKey,
-                contentPublicKeySignature:
-                    contentKeyBinding.contentPublicKeySignature,
-            }));
-            if (admission.status === "key_mismatch") {
-                return reply.code(409).send({
-                    error: "content_public_key_mismatch",
-                });
-            }
-            if (
-                admission.status === "account_not_found"
-                || admission.status === "invalid_binding"
-            ) {
-                return reply.code(400).send({
-                    error: "Invalid contentPublicKeySig",
-                });
-            }
-        }
-        if (canRepairMissingE2eeContentKeyBinding) {
-            if (!contentKeyBinding) {
-                return reply.code(401).send({
-                    error: "Invalid token",
-                });
-            }
-            const repairedAccount = await db.account.findUnique({
-                where: { id: user.id },
-                select: {
-                    publicKey: true,
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                },
-            });
-            const repairedCurrentness = repairedAccount
-                ? deriveAccountEncryptionCurrentnessFromRow(repairedAccount)
-                : null;
-            if (
-                !repairedCurrentness
-                || repairedCurrentness.status !== "ready"
-                || repairedCurrentness.currentness.encryptionMode !== "e2ee"
-                || repairedCurrentness.currentness.contentPublicKey === null
-                || repairedCurrentness.currentness.contentPublicKeySignature === null
-                || !bytesEqual(
-                    repairedCurrentness.currentness.contentPublicKey,
-                    contentKeyBinding.contentPublicKey,
-                )
-                || !bytesEqual(
-                    repairedCurrentness.currentness.contentPublicKeySignature,
-                    contentKeyBinding.contentPublicKeySignature,
-                )
-            ) {
-                return reply.code(401).send({
-                    error: "Invalid token",
-                });
-            }
-        }
-        const token = freshInvitationToken ?? (purpose.tokenKind === "account"
-            ? await inReadSnapshot(async (tx) => {
-                if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                    env: requestHomeEnv,
-                    methodId: "key_challenge",
-                    actionId: freshAccount ? "provision" : "login",
-                    mode: "keyed",
-                    ...(freshAccount && teamInvitationAdmission
-                        ? { admission: { kind: "team_invitation" as const } }
-                        : {}),
-                })) return null;
-                return await auth.createTokenInTx(tx, user.id, undefined, {
-                    kind: tokenKind,
-                    authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                });
-            })
-            : !freshAccount && sameServiceBootstrapPreparation?.status === "ready"
-                    ? await inTx(async (tx) => {
+        } else {
+            try {
+                token = await inTx(async (tx) => {
+                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, existingAccount.id,
+                        canRepairMissingE2eeContentKeyBinding ? "exclusive" : "content");
+                    if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
+                        env: requestHomeEnv,
+                        methodId: "key_challenge",
+                        actionId: "login",
+                        mode: "keyed",
+                    })) return null;
+                    await claimAccountProofInTx(tx, existingAccount.id);
+                    if (contentKeyBinding) {
+                        const admission = await admitAccountContentKey(tx, {
+                            accountId: existingAccount.id,
+                            contentPublicKey: contentKeyBinding.contentPublicKey,
+                            contentPublicKeySignature: contentKeyBinding.contentPublicKeySignature,
+                        });
+                        if (admission.status === "key_mismatch") throw new Error("content_public_key_mismatch");
+                        if (admission.status === "account_not_found" || admission.status === "invalid_binding") {
+                            throw new Error("invalid_content_public_key_binding");
+                        }
+                    }
+                    if (sameServiceBootstrapPreparation?.status === "ready") {
                         await ensureSameServiceHomeEntryInTx(tx, {
-                            accountId: user.id,
+                            accountId: existingAccount.id,
                             preparation: sameServiceBootstrapPreparation,
                         });
-                        return auth.createTokenInTx(tx, user.id, undefined, {
-                            kind: tokenKind,
-                            authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                        });
-                    })
-                : await auth.createToken(
-                    user.id,
-                    undefined,
-                    {
-                        kind: tokenKind,
-                        authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                        authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                    },
-                ));
+                    }
+                    return mintSignInInTx(tx, existingAccount.id);
+                });
+            } catch (error) {
+                if (error instanceof InvalidAccountKeyChallengeProof) return reply.code(401).send({ error: "Invalid signature" });
+                if (error instanceof Error && error.message === "content_public_key_mismatch") {
+                    return reply.code(409).send({ error: "content_public_key_mismatch" });
+                }
+                if (error instanceof Error && error.message === "invalid_content_public_key_binding") {
+                    return reply.code(400).send({ error: "Invalid contentPublicKeySig" });
+                }
+                throw error;
+            }
+        }
         if (!token) {
             return reply.code(403).send({
-                error: freshAccount ? "signup-disabled" : "method_not_available",
+                error: existingAccount ? "method_not_available" : "signup-disabled",
             });
         }
         return reply.send({

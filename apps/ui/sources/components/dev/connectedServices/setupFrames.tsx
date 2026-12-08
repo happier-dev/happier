@@ -1,27 +1,25 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 
 import { HubUsageCardGrid } from '@/components/hub/usage/HubUsageCardGrid';
 import { ConnectedAccountDeviceForm } from '@/components/settings/connectedServices/account/ConnectedAccountDeviceForm';
 import { ConnectedAccountManualForm } from '@/components/settings/connectedServices/account/ConnectedAccountManualForm';
 import { ConnectedAccountOAuthForm } from '@/components/settings/connectedServices/account/ConnectedAccountOAuthForm';
-import { ProviderUsageGaugeSettingsGroup } from '@/components/settings/connectedServices/ProviderUsageGaugeSettingsGroup';
-import { CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS } from '@/components/settings/connectedServices/connectedServicesSettings';
-import { getConnectedServiceSetupPresentation } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { buildConnectServicesSetupItem } from '@/components/settings/connectedServices/home/useConnectServicesSetupItem';
 import { selectHomeConnectInvitations } from '@/components/settings/connectedServices/home/selectHomeConnectInvitations';
 import {
     buildConnectedServicesIndexModel,
     type ConnectedServicesIndexModel,
 } from '@/components/settings/connectedServices/model/buildConnectedServicesIndexModel';
-import { buildConnectedServiceSetupCatalog } from '@/components/settings/connectedServices/setup/buildConnectedServiceSetupCatalog';
-import { ConnectedServiceSetupFlowBody } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupFlowBody';
-import type {
-    ConnectedServiceSetupCatalogEntry,
-    ConnectedServiceSetupTarget,
-} from '@/components/settings/connectedServices/setup/ConnectedServiceSetupPanel';
+import type { ConnectedServiceSetupTarget } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupPanel';
 import { ConnectedServicesConnectMore } from '@/components/settings/connectedServices/setup/ConnectedServicesConnectMore';
+import {
+    ConnectedAccountOAuthCallbackStateView,
+    readConnectedAccountOAuthCallbackCopy,
+    type ConnectedAccountOAuthCallbackView,
+} from '@/components/settings/connectedServices/setup/ConnectedAccountOAuthCallbackPage';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -70,6 +68,10 @@ export function renderSetupFrame(frame: string): React.ReactNode | null {
         case 'H2': return <HomeFrame stage="rest" />;
         case 'H2c': return <HomeFrame stage="open" />;
         case 'H2b': return <HomeFrame stage="after" />;
+        case 'CB1': return <CallbackFrame view={{ kind: 'paste', answer: `${CALLBACK_CODE}#${CALLBACK_STATE}` }} />;
+        case 'CB2': return <CallbackFrame view={{ kind: 'paste', answer: `${CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1}?code=${CALLBACK_CODE}&state=${CALLBACK_STATE}&iss=https%3A%2F%2Fvercel.com` }} />;
+        case 'CB3': return <CallbackFrame view={{ kind: 'unfinished', answer: `${CALLBACK_CODE}#${CALLBACK_STATE}`,
+            response: { status: 'rejected', attemptId: CALLBACK_ATTEMPT, code: 'attempt_expired' } }} />;
         default: return null;
     }
 }
@@ -95,83 +97,6 @@ function useModel(input: Readonly<{ accounts: boolean; extra?: boolean }>): Conn
     }), [input.accounts, input.extra]);
 }
 
-/** One service's flow at a fixture attempt: the real forms, as the controller renders them. */
-function FixtureFlow(props: Readonly<{ entry: ConnectedServiceSetupCatalogEntry; target: ConnectedServiceSetupTarget }>) {
-    const key = props.entry.serviceKey;
-    if (key === CHATGPT_KEY) {
-        return (
-            <ConnectedServiceSetupFlowBody
-                state="ready"
-                methods={[
-                    { id: 'device', title: t('connectedServicesSettings.methodCode'), recommended: true },
-                    { id: 'oauth', title: t('connectedServicesSettings.methodBrowser'), recommended: false },
-                ]}
-                activeMethodId="device"
-                onSelectMethod={noop}
-                flow={(
-                    <ConnectedAccountDeviceForm
-                        embedded
-                        verificationUri="https://chatgpt.com/device"
-                        userCode="WDJB-MJHT"
-                        expiresAtMs={Date.now() + 14 * MIN + 32 * 1000}
-                        serviceTitle="ChatGPT"
-                        busy={false}
-                        onCancel={noop}
-                        onPoll={noop}
-                        onResume={noop}
-                    />
-                )}
-            />
-        );
-    }
-    if (key === CLAUDE_KEY) {
-        return (
-            <ConnectedServiceSetupFlowBody
-                state="ready"
-                methods={[
-                    { id: 'oauth', title: t('connectedServicesSettings.methodBrowser'), recommended: true },
-                    { id: 'setup-token', title: t('connectedServicesSettings.methodToken'), recommended: false },
-                ]}
-                activeMethodId="oauth"
-                onSelectMethod={noop}
-                flow={(
-                    <ConnectedAccountOAuthForm
-                        embedded
-                        authorizationUrl="https://claude.ai/oauth/authorize?client_id=…"
-                        callbackUrl="https://platform.claude.com/oauth/code/callback"
-                        submitting={false}
-                        onCancel={noop}
-                        onSubmit={noop}
-                    />
-                )}
-            />
-        );
-    }
-    const presentation = getConnectedServiceSetupPresentation(props.entry.service);
-    const guide = presentation && 'manual' in presentation ? presentation.manual : null;
-    return (
-        <ConnectedServiceSetupFlowBody
-            state="ready"
-            flow={(
-                <ConnectedAccountManualForm
-                    embedded
-                    title={props.entry.label}
-                    fields={[{ id: 'token', title: props.entry.label, secret: true, schema: { type: 'string', minLength: 1 } }]}
-                    guided={guide ? { consoleUrl: guide.consoleUrl, createKeyTitle: t(guide.createKeyTitleKey),
-                        billingNote: t(guide.billingNoteKey), shapeHint: t(guide.shapeHintKey) } : undefined}
-                    submitting={false}
-                    onCancel={noop}
-                    onSubmit={noop}
-                />
-            )}
-        />
-    );
-}
-
-const renderFixtureFlow = (entry: ConnectedServiceSetupCatalogEntry, target: ConnectedServiceSetupTarget) => (
-    <FixtureFlow entry={entry} target={target} />
-);
-
 /** A1–A4: "Connect more", opened by the request the page's "+" / "Add account" sends. */
 function ConnectMoreFrame(props: Readonly<{ request: ConnectedServiceSetupTarget }>) {
     const phone = useDeviceType() === 'phone';
@@ -186,7 +111,6 @@ function ConnectMoreFrame(props: Readonly<{ request: ConnectedServiceSetupTarget
                 request={request}
                 onRequestHandled={() => setRequest(null)}
                 onConnected={noop}
-                renderServiceFlow={renderFixtureFlow}
                 targetSelection={FIXTURE_SELECTION}
             />
         </ItemList>
@@ -205,11 +129,9 @@ function FirstRunFrame() {
                     request={null}
                     onRequestHandled={noop}
                     onConnected={noop}
-                    renderServiceFlow={renderFixtureFlow}
                     targetSelection={FIXTURE_SELECTION}
                 />
             </ItemGroup>
-            <ProviderUsageGaugeSettingsGroup settings={CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS.settings} />
         </ItemList>
     );
 }
@@ -249,13 +171,25 @@ function SetupStatesFrame() {
     );
 }
 
+const CALLBACK_ATTEMPT = '8f3c2a91-4b7e-4d2a-9c1f-6e5b3a7d0c42';
+const CALLBACK_CODE = 'Ab9xQ7mK2pLs4V8nT3wR';
+const CALLBACK_STATE = `${CALLBACK_ATTEMPT}.kq3V9xLm2pR7sT1wY4zA8bC6dE0fG5hJ1kN3mP9qS2u`;
+
+/** CB1–CB3: the OAuth callback page when sign-in continues on the connection screen for the same Happier account. */
+function CallbackFrame(props: Readonly<{ view: ConnectedAccountOAuthCallbackView }>) {
+    const [copied, setCopied] = React.useState(false);
+    return (
+        <ConnectedAccountOAuthCallbackStateView view={props.view} copy={readConnectedAccountOAuthCallbackCopy()}
+            testIdPrefix="connected-account-oauth-callback" copied={copied} onCopy={() => setCopied(true)}
+            onOpenConnections={noop} canOpenConnectionsWhenInvalid />
+    );
+}
+
 /** H2 / H2c / H2b: Home's Get set up with the connected-services block (rest, open, after connecting). */
 function HomeFrame(props: Readonly<{ stage: 'rest' | 'open' | 'after' }>) {
     const phone = useDeviceType() === 'phone';
     const after = props.stage === 'after';
     const model = useModel({ accounts: after });
-    const catalog = React.useMemo(() => buildConnectedServiceSetupCatalog(model), [model]);
-    const [target, setTarget] = React.useState<ConnectedServiceSetupTarget | null>(null);
     // Before any account the subscriptions are offered (the fixture's Claude and ChatGPT have none yet);
     // after, the next service an agent accepts (Gemini).
     const offer = selectHomeConnectInvitations({
@@ -263,7 +197,7 @@ function HomeFrame(props: Readonly<{ stage: 'rest' | 'open' | 'after' }>) {
         hidden: new Set(),
         hasAccounts: after,
     });
-    const services = buildConnectServicesSetupItem({ offer, catalog, layout: phone ? 'row' : 'card', target, setTarget, dismiss: noop, renderServiceFlow: renderFixtureFlow, targetSelection: FIXTURE_SELECTION });
+    const services = buildConnectServicesSetupItem({ offer, layout: phone ? 'row' : 'card', dismiss: noop, targetSelection: FIXTURE_SELECTION });
     const tile = (id: string, icon: 'device-mobile' | 'desktop', title: string, subtitle: string, label: string): SetupBlockItem => ({
         id,
         renderTile: () => (

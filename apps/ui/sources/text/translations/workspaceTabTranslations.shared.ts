@@ -14,6 +14,10 @@ export const en = {
 
 
 export const workspaceTabKeyboardTranslations = {
+    workspaceHistoryBack: 'Go back in the app',
+    workspaceHistoryForward: 'Go forward in the app',
+    workspaceTabNext: 'Next workspace tab',
+    workspaceTabPrevious: 'Previous workspace tab',
     workspaceTabNew: 'New workspace tab',
     workspaceTabClose: 'Close workspace tab',
     workspaceTabCloseAll: 'Close all workspace tabs',

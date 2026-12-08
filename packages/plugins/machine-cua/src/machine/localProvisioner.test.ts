@@ -1,34 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { ManagedDependencyStatus, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import type { ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { createCuaNativeClient } from './nativeClient.js';
 import { createCuaLocalProvisioner } from './localProvisioner.js';
 import { CUA_PLUGIN } from '../manifest.js';
 import { CuaLocalLaunchV1Schema } from './schemas.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
-import { MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
+    type MachineProvisionerOptionsResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { localAcquireOperation } from './localProvisionerSchemas.js';
 
 const size = { cpu: 4, memoryBytes: 4096 * 1024 ** 2, diskBytes: 20 * 1024 ** 3 };
 const launch = { on: 'local', runtimeId: 'qemu', imageId: 'ghcr.io/trycua/linux:24.04-disk', size };
 const resource = { kind: 'sandbox', namespace: 'local', runtimeId: 'qemu', sandboxId: 'local:owned' };
-const managedId = 'ac2c7f10-2a41-4af1-88ac-d64eeb18bdc7';
+// Captured ManagedMachine.id from the server's @default(cuid()) generator.
+const managedId = 'cmvnxb7gn009mmcagisyszwlh';
 const doctor = { host: { os: 'linux', arch: 'x86_64', kvm: true, accel: { x86_64: 'kvm', aarch64: 'tcg' } },
     backends: [{ backend: 'qemu', ready: true, provisionable: false }],
     qemu: { version: '10.1.0' }, lume: { version: null }, container: { reachable: false, gvisor: false, runtimes: [] } };
 const digest = `sha256:${'a'.repeat(64)}`;
 const images = [{ ref: launch.imageId, os: 'linux', arch: ['amd64'], local: 'qemu', published: true, spacesd: true,
     digest, sizes: { digest, platforms: [{ arch: 'amd64', disk: size.diskBytes }] } }];
+function select(options: MachineProvisionerOptionsResultV1) {
+    return projectMachineProvisionerSelectionV1({ options, launchSchema: CuaLocalLaunchV1Schema.jsonSchema,
+        selection: Object.fromEntries(Object.entries(options.dimensions).flatMap(([dimension, entries]) =>
+            entries[0] ? [[dimension, entries[0].id]] : [])) });
+}
 function result(value: unknown): PluginProcessResult {
     return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
         stdout: new TextEncoder().encode(JSON.stringify(value)), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | 'runc' = 'qemu') {
+function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | 'runc' = 'qemu', observedPower = 'running') {
     const requests: PluginExecSpawnRequest[] = [];
     const copiedBytes: Buffer[] = [];
     let temporaryId = 0;
@@ -37,6 +44,9 @@ function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | '
         const args = request.args ?? [];
         if (args.includes('doctor')) return result(doctor);
         if (args.includes('images')) return result(images);
+        if (args.includes('spaces') && args.includes('ls')) return result({ spaces: [
+            { id: resource.sandboxId, provider: 'local', image: launch.imageId },
+        ] });
         if (args.includes('create')) {
             if (createReplyLost) throw new Error('dropped response');
             const name = args.find((arg) => arg.startsWith('--name='))?.slice(7);
@@ -44,7 +54,7 @@ function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | '
                 image: launch.imageId, status: 'ready', state: 'running', ephemeral: false });
         }
         if (args.includes('info')) return result({ id: resource.sandboxId, name: 'owned', location: 'local', runtime: observedRuntime,
-            kind: observedRuntime === 'qemu' ? 'vm' : 'container', image: launch.imageId, status: 'ready', state: 'running', ephemeral: false });
+            kind: observedRuntime === 'qemu' ? 'vm' : 'container', image: launch.imageId, status: 'ready', state: observedPower, ephemeral: false });
         if (args.includes('cp')) {
             const content = await readFile(args[args.indexOf('cp') + 1]);
             copiedBytes.push(content);
@@ -60,8 +70,177 @@ function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | '
     return { requests, copiedBytes, run, provider: createCuaLocalProvisioner(createCuaNativeClient({ exec: { run }, executable: { kind: 'systemTool', id: 'cua' } }), 'local-sandbox', 10) };
 }
 
+// Native process boundary only: checkpoint state, lost replies and exact deletion.
+function preparationHarness(options: { lostCheckpointReply?: boolean; failedSetup?: boolean; foreignCheckpoint?: boolean; lostWarmReply?: boolean } = {}) {
+    const h = harness();
+    const requests: PluginExecSpawnRequest[] = [];
+    const builder = 'happier-prepared-build-one';
+    const checkpoint = 'happier-prepared-one';
+    let present = false;
+    let saved = options.foreignCheckpoint === true;
+    let pinned = saved;
+    const spaces = new Map<string, string>();
+    const info = (name: string) => ({ id: `local:${name}`, name, location: 'local', runtime: 'qemu',
+        kind: 'vm', image: launch.imageId, status: 'ready', state: 'running', ephemeral: false });
+    const run: ExecService['run'] = async request => {
+        requests.push(request);
+        const args = request.args ?? [];
+        if (args.includes('checkpoints')) {
+            if (args.includes('unpin')) { pinned = false; return result(null); }
+            if (args.includes('rm')) { saved = false; return result(null); }
+            return result(saved ? [{ name: checkpoint, source: options.foreignCheckpoint ? 'somebody-else' : builder,
+                runtime_type: 'qemu', image: launch.imageId, pinned, host: '' }] : []);
+        }
+        if (args.includes('checkpoint')) {
+            saved = true; pinned = true;
+            if (options.lostCheckpointReply) throw new Error('native connection lost');
+            return result({ name: checkpoint, source: builder, runtime: 'qemu', pinned: true, host: '' });
+        }
+        if (args.includes('create')) {
+            const name = args.find(arg => arg.startsWith('--name='))?.slice(7) ?? builder;
+            if (name === builder) present = true;
+            if (args.includes('spaces')) {
+                // v0.27.5 restores the checkpoint's base image into the registry.
+                spaces.set(`local:${name}`, args.at(-1)!.startsWith('checkpoint:') ? launch.imageId : args.at(-1)!);
+                if (name === 'happier-warm' && options.lostWarmReply) throw new Error('create reply lost');
+                return result({ spaces: [{ id: `local:${name}`, provider: 'local' }] });
+            }
+            return result(info(name));
+        }
+        if (args.includes('fork')) return result({ id: 'local:happier-warm', name: 'happier-warm', source: checkpoint });
+        if (args.includes('info')) {
+            const name = args.includes('local:happier-warm') ? 'happier-warm' : builder;
+            // Observed on mac QEMU: create reports the base; later info/ls do not.
+            if (name === 'happier-warm' || present) return result({ ...info(name), image: null });
+            return { ...result(null), termination: {
+                observed: { kind: 'exit', exitCode: 3 }, requestedBy: { kind: 'none' } } };
+        }
+        if (args.includes('spaces') && args.includes('rm')) { spaces.delete(args.at(-1)!); return result(null); }
+        if (args.includes('rm')) { present = false; return result({ deleted: `local:${builder}`, missing: false }); }
+        if (args.includes('spaces') && args.includes('add')) return result({ id: 'local:happier-warm', provider: 'local' });
+        if (args.includes('spaces') && args.includes('ls')) return result({ spaces: [...spaces].map(([id, image]) => ({ id, image, provider: 'local' })) });
+        const response = await h.run(request);
+        return options.failedSetup && args.includes('shell') && args.at(-1)?.includes("'sh' '-s'")
+            ? { ...response, termination: { observed: { kind: 'exit', exitCode: 17 }, requestedBy: { kind: 'none' } } } : response;
+    };
+    return { requests, run, copiedBytes: h.copiedBytes, state: () => ({ checkpoint: saved, builder: present }) };
+}
+
+function preparationInput(prefix: string, choices = launch, setupScript = 'echo prepared') {
+    return { launch: { provider: { pluginId: CUA_PLUGIN.manifest.id, localId: `local-${prefix}` }, schemaVersion: 1, choices },
+        cli: { identity: 'home-payload:fixture', versionId: '0.3.0', binaryPath: '/opt/happier/cli/happier',
+            installScript: 'printf cli-installed', files: [{ path: 'happier-cli-payload.tar.gz', contentsBase64: 'AP8=' }] },
+        setupScript };
+}
+
+describe('credential-free native Cua preparation', () => {
+    it.each(['sandbox', 'space'] as const)('accepts the shared preset build envelope and raw recovery for %s', async prefix => {
+        const native = preparationHarness();
+        const h = await activated(true, native.run);
+        const kit = await createPluginTestkit({ manifest: CUA_PLUGIN.manifest, module: CUA_PLUGIN,
+            services: h.context.services as unknown as PluginTestServicesFixture });
+        const provider = { pluginId: CUA_PLUGIN.manifest.id, localId: `local-${prefix}` };
+        try {
+            const built = await kit.invokeAction(`${prefix}-prepare-build`, { operationId: 'one', input: {
+                launch: { provider, schemaVersion: 1, choices: launch },
+                cli: { identity: 'home-payload:fixture', versionId: '0.3.0', binaryPath: '/opt/happier/cli/happier',
+                    installScript: 'printf cli-installed', files: [{ path: 'happier-cli-payload.tar.gz', contentsBase64: 'AP8=' }] },
+                setupScript: 'printf setup-after-cli',
+            } }, { surface: 'plugin' });
+            expect(built).toMatchObject({ kind: 'ready', artifact: { value: { launch: { preparedOperationId: 'one' } } } });
+            expect(await kit.invokeAction(`${prefix}-prepare-inspect`, { operationId: 'one', launch }, { surface: 'plugin' })).toEqual(built);
+            expect(native.copiedBytes).toContainEqual(Buffer.from([0, 255]));
+            const script = native.copiedBytes.map(bytes => bytes.toString()).find(value => value.includes('cli-installed'));
+            expect(script).toBeDefined();
+            expect(script!.indexOf('cli-installed')).toBeLessThan(script!.indexOf('setup-after-cli'));
+            expect(JSON.stringify(native.requests)).not.toContain('AP8=');
+            expect(JSON.stringify(native.requests)).not.toContain('cli-installed');
+        } finally { await kit.dispose(); }
+    });
+    it.each(['sandbox', 'space'] as const)('builds, launches and destroys only its owned %s checkpoint', async prefix => {
+        const native = preparationHarness();
+        const h = await activated(true, native.run);
+        const built = await h.action(`${prefix}-prepare-build`)({ operationId: 'one', input: preparationInput(prefix) }, h.context);
+        expect(built).toMatchObject({ kind: 'ready', artifact: { contributionRef: { localId: `local-${prefix}` },
+            value: { operationId: 'one', launch: { ...launch, preparedOperationId: 'one' } } } });
+        expect(native.state()).toEqual({ checkpoint: true, builder: false });
+        const artifact = (built as { artifact: { value: unknown } }).artifact;
+        const creates = native.requests.filter(request => request.args?.includes('create'));
+        expect(creates).toHaveLength(1);
+        expect(creates[0].args).toContain(launch.imageId);
+        const acquired = await h.action(`${prefix}-acquire`)({ managedId: 'warm', launch: (artifact.value as { launch: unknown }).launch }, h.context);
+        expect(acquired).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'local:happier-warm' } } });
+        if (prefix === 'sandbox') expect(native.requests.filter(request => request.args?.includes('fork'))).toHaveLength(1);
+        else expect(native.requests.filter(request => request.args?.includes('create')).map(request => request.args?.at(-1)))
+            .toEqual([launch.imageId, 'checkpoint:happier-prepared-one']);
+        expect(await h.action(`${prefix}-prepare-destroy`)({ artifact }, h.context)).toEqual({ kind: 'confirmed' });
+        expect(native.state()).toEqual({ checkpoint: false, builder: false });
+        expect(native.requests.some(request => request.args?.includes('prune'))).toBe(false);
+    });
+    it('preserves a Space preset with a grown QEMU disk during clean preparation', async () => {
+        const native = preparationHarness();
+        const h = await activated(true, native.run);
+        const larger = { ...launch, size: { ...size, diskBytes: 40 * 1024 ** 3 } };
+        const built = await h.action('space-prepare-build')({ operationId: 'one', input: preparationInput('space', larger) }, h.context);
+        expect(built).toMatchObject({ kind: 'ready', artifact: { value: { launch: { ...larger, preparedOperationId: 'one' } } } });
+        expect(native.requests.find(request => request.args?.includes('create'))?.args).toContain('--disk-gb=40');
+    });
+    it('reconciles a prepared Space after a lost create reply using its checkpoint registry image', async () => {
+        const native = preparationHarness({ lostWarmReply: true });
+        const h = await activated(true, native.run);
+        const built = await h.action('space-prepare-build')({ operationId: 'one', input: preparationInput('space') }, h.context);
+        const preparedLaunch = (built as { artifact: { value: { launch: unknown } } }).artifact.value.launch;
+        const acquired = await h.action('space-acquire')({ managedId: 'warm', launch: preparedLaunch }, h.context);
+        expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { imageId: launch.imageId } } });
+        const nativeOperation = (acquired as { nativeOperationRef: { value: unknown } }).nativeOperationRef.value;
+        expect(await h.action('space-reconcile')({ nativeOperation }, h.context)).toMatchObject({ kind: 'bound', resource: { value: { spaceId: 'local:happier-warm' } } });
+        expect(native.requests.filter(request => request.args?.includes('create') && request.args.includes('checkpoint:happier-prepared-one'))).toHaveLength(1);
+    });
+    it('recovers a lost checkpoint reply by inspecting the retained operation without another create', async () => {
+        const native = preparationHarness({ lostCheckpointReply: true });
+        const h = await activated(true, native.run);
+        const built = await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox') }, h.context);
+        expect(built).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { operationId: 'one', launch } } });
+        const nativeOperation = (built as { nativeOperationRef: unknown }).nativeOperationRef;
+        const before = native.requests.length;
+        expect(await h.action('sandbox-prepare-inspect')({ nativeOperation }, h.context)).toMatchObject({ kind: 'pending' });
+        expect(native.requests.slice(before).some(request => request.args?.includes('rm'))).toBe(false);
+        expect(await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox') }, h.context)).toMatchObject({ kind: 'ready' });
+        expect(native.requests.filter(request => request.args?.includes('create'))).toHaveLength(1);
+    });
+    it('does not checkpoint failed setup and lets owned cleanup settle the builder', async () => {
+        const native = preparationHarness({ failedSetup: true });
+        const h = await activated(true, native.run);
+        const built = await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox', launch, 'exit 17') }, h.context);
+        expect(built).toMatchObject({ kind: 'unknown' });
+        expect(native.requests.some(request => request.args?.includes('checkpoint'))).toBe(false);
+        expect(await h.action('sandbox-prepare-destroy')({ nativeOperation: (built as { nativeOperationRef: unknown }).nativeOperationRef }, h.context)).toEqual({ kind: 'confirmed' });
+    });
+    it('refuses to overwrite or delete a foreign checkpoint with the same native name', async () => {
+        const native = preparationHarness({ foreignCheckpoint: true });
+        const h = await activated(true, native.run);
+        const reference = { contributionRef: { pluginId: 'happier.machine.cua', localId: 'local-sandbox' }, schemaVersion: 1,
+            value: { operationId: 'one', launch } };
+        expect(await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox') }, h.context)).toMatchObject({ kind: 'unknown' });
+        expect(await h.action('sandbox-prepare-destroy')({ nativeOperation: reference }, h.context)).toMatchObject({ kind: 'unknown' });
+        expect(native.requests.some(request => request.args?.includes('create') || request.args?.includes('unpin') || request.args?.includes('rm'))).toBe(false);
+    });
+});
+
+it('preserves authored failure details through local acquisition and retained reconciliation', async () => {
+    const refusal = new PluginError({ code: 'host_access_denied', message: 'Allow the native process', details: { phase: 'admission' } });
+    const h = harness();
+    const native = createCuaNativeClient({ executable: { kind: 'systemTool', id: 'cua' }, exec: { run: async request => {
+        if (request.args?.includes('create') || request.args?.includes('info')) throw refusal;
+        return h.run(request);
+    } } });
+    const provider = createCuaLocalProvisioner(native, 'local-sandbox', 10);
+    await expect(provider.acquire(launch, managedId)).rejects.toBe(refusal);
+    await expect(provider.reconcile(localAcquireOperation('local-sandbox', launch, managedId))).rejects.toBe(refusal);
+});
+
 async function activated(dependencyReady = true, nativeRun?: ExecService['run'], signal = new AbortController().signal,
-    version = '0.5.0', supervise?: (spec: ManagedServiceSpec) => Promise<unknown>, observedRuntime: 'qemu' | 'gvisor' | 'runc' = 'qemu') {
+    version = '0.27.5', supervise?: (spec: ManagedServiceSpec) => Promise<unknown>, observedRuntime: 'qemu' | 'gvisor' | 'runc' = 'qemu') {
     const h = harness(false, observedRuntime);
     const actions = new Map<string, ActionHandler>();
     // Substitute only external host registration/services and native processes;
@@ -86,6 +265,143 @@ async function activated(dependencyReady = true, nativeRun?: ExecService['run'],
 }
 
 describe('consumed Cua local provisioner roles', () => {
+    it.each(['sandbox', 'space'] as const)('holds the %s native byte channel until exit and disposes its carrier', async prefix => {
+        const h = await activated(true, undefined, undefined, '0.27.5');
+        const termination = { observed: { kind: 'exit', exitCode: 37 }, requestedBy: { kind: 'none' } } as const;
+        let finish!: () => void;
+        const exited = new Promise<typeof termination>(resolve => { finish = () => resolve(termination); });
+        const dispose = vi.fn(async () => {});
+        // External Exec host boundary: the host owns the private invocation byte channel.
+        const spawn: ExecService['spawn'] = vi.fn(async () => ({ waitForExit: () => exited, dispose }) as unknown as PluginProcessHandle);
+        Object.assign(h.context.services.exec, { spawn });
+        const target = prefix === 'space' ? { kind: 'space', spaceId: resource.sandboxId,
+            sandboxId: resource.sandboxId, runtimeId: 'qemu' } : resource;
+        let settled = false;
+        const pending = h.action(`${prefix}-stream`)({ resource: target, argv: ['happier', 'stdio', 'literal ; $HOME'] }, h.context)
+            .then(value => { settled = true; return value; });
+        await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+        expect(settled).toBe(false);
+        expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+            args: ['--embedded', 'sandbox', 'exec', '-i', '--timeout', '0', resource.sandboxId,
+                '--', 'happier', 'stdio', 'literal ; $HOME'],
+        }), { signal: h.context.signal, outputDelivery: 'invocation' });
+        finish();
+        expect(await pending).toEqual({ termination });
+        expect(dispose).toHaveBeenCalledOnce();
+    });
+    it('disposes a failed native channel and preserves the host cancellation', async () => {
+        const h = await activated();
+        const aborted = new PluginError({ code: 'plugin_action_aborted', message: 'Cancelled' });
+        const dispose = vi.fn(async () => {});
+        // Genuine host-process boundary; internal role and resource admission run unchanged.
+        Object.assign(h.context.services.exec, { spawn: async () => ({
+            waitForExit: async () => { throw aborted; }, dispose,
+        }) as unknown as PluginProcessHandle });
+        await expect(h.action('sandbox-stream')({ resource, argv: ['happier', 'stdio'] }, h.context)).rejects.toBe(aborted);
+        expect(dispose).toHaveBeenCalledOnce();
+    });
+    it.each(['sandbox', 'space'] as const)('returns the same managed CLI repair from %s options and check', async prefix => {
+        const h = await activated(false);
+        const check = MachineProvisionerCheckResultV1Schema.parse(await h.action(`${prefix}-check`)({}, h.context));
+        expect(check).toMatchObject({ available: false, prerequisites: [{
+            repairAction: { action: { pluginId: CUA_PLUGIN.manifest.id, localId: 'install' }, input: {} },
+        }] });
+        const options = MachineProvisionerOptionsResultV1Schema.parse(
+            await h.action(`${prefix}-options`)({ runtimeId: 'runc' }, h.context));
+        expect(options.base).toMatchObject({ available: false, unavailableReason: { code: 'cua_native_unavailable' },
+            prerequisites: check.prerequisites });
+        expect(options.dimensions.image).toEqual([]);
+        expect(h.requests).toEqual([]);
+    });
+    it('retries options after running the repair offered on a fresh controller', async () => {
+        const native = harness();
+        let installed = false;
+        const dependencies = {
+            status: async (): Promise<ManagedDependencyStatus> => installed ? {
+                state: 'ready', id: 'cua-cli', version: '0.27.5', sourceId: 'pinnedArchive',
+                executable: { kind: 'managedDependency', id: { pluginId: CUA_PLUGIN.manifest.id, localId: 'cua-cli' } },
+            } : { state: 'missing', id: 'cua-cli', supported: true },
+            async ensure() {
+                installed = true;
+                const status = await dependencies.status();
+                if (status.state !== 'ready') throw new Error('Fixture installation did not become ready');
+                return status;
+            },
+        };
+        const h = await activated(true, native.run);
+        const kit = await createPluginTestkit({ manifest: CUA_PLUGIN.manifest, module: CUA_PLUGIN, services: {
+            ...h.context.services, managedServices: { ...h.context.services.managedServices, dependencies },
+        } as unknown as PluginTestServicesFixture });
+        try {
+            const selectors = { runtimeId: 'qemu', size: { cpu: size.cpu, memoryBytes: size.memoryBytes } };
+            const readOptions = async () => MachineProvisionerOptionsResultV1Schema.parse(
+                await kit.invokeAction('sandbox-options', selectors, { surface: 'plugin' }));
+            const missing = await readOptions();
+            const repair = missing.base?.prerequisites?.[0]?.repairAction;
+            expect(repair?.action.pluginId).toBe(CUA_PLUGIN.manifest.id);
+            if (!repair) throw new Error('Missing CLI repair');
+            expect(installed).toBe(false);
+            await kit.invokeAction(repair.action.localId, repair.input, { surface: 'plugin' });
+            expect(select(await readOptions())).toMatchObject({ kind: 'ready', launch });
+        } finally { await kit.dispose(); }
+    });
+    it.each(['sandbox', 'space'] as const)('repairs a missing CLI inline before checking %s again', async prefix => {
+        const h = await activated(false);
+        const check = await h.action(`${prefix}-check`)({}, h.context);
+        expect(check).toMatchObject({ available: false, prerequisites: [{
+            repairAction: { action: { pluginId: CUA_PLUGIN.manifest.id, localId: 'install' }, input: {} },
+        }] });
+        const installed = await activated();
+        // Managed dependency installation/status is the host boundary; the
+        // registered repair Action and subsequent native check remain real.
+        h.context.services.managedServices.dependencies.ensure = async () => {
+            h.context.services.managedServices.dependencies.status = installed.context.services.managedServices.dependencies.status;
+            const status = await installed.context.services.managedServices.dependencies.status('cua-cli');
+            if (status.state !== 'ready') throw new Error('Fixture installation did not become ready');
+            return status;
+        };
+        await h.action('install')({}, h.context);
+        expect(await h.action(`${prefix}-check`)({}, h.context)).toMatchObject({ available: true });
+    });
+    it.each(['local-sandbox', 'local-space'] as const)('retains projected native create failure for %s', async localId => {
+        const h = harness();
+        const native = createCuaNativeClient({ executable: { kind: 'systemTool', id: 'cua' }, exec: {
+            run: async request => request.args?.includes('create') ? { ...result(null),
+                termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
+                stderr: new TextEncoder().encode('boot failed token=private-acquisition-token') } : h.run(request),
+        } });
+        const acquired = await createCuaLocalProvisioner(native, localId, 10).acquire(launch, managedId);
+        expect(acquired).toMatchObject({ kind: 'pending', nativeCause: { localCause: 'native_command_failed', command: 'create', exitCode: 1 } });
+        expect(JSON.stringify(acquired)).not.toContain('private-acquisition-token');
+    });
+
+    it('does not bind a stopped sandbox returned by create', async () => {
+        const h = harness();
+        const native = createCuaNativeClient({ executable: { kind: 'systemTool', id: 'cua' }, exec: {
+            run: async request => request.args?.includes('create') ? result({ id: `local:happier-${managedId}`, name: `happier-${managedId}`,
+                location: 'local', runtime: 'qemu', kind: 'vm', image: launch.imageId, status: 'ready', state: 'stopped', ephemeral: false }) : h.run(request),
+        } });
+        expect(await createCuaLocalProvisioner(native, 'local-sandbox', 10).acquire(launch, managedId)).toMatchObject({ kind: 'pending' });
+    });
+    it.each(['sandbox', 'space'])('qualifies the offered local %s launch through the registered acquisition role', async prefix => {
+        const h = await activated();
+        const options = MachineProvisionerOptionsResultV1Schema.parse(await h.action(`${prefix}-options`)({ runtimeId: launch.runtimeId, imageId: launch.imageId, size }, h.context));
+        const selected = select(options);
+        expect(selected).toMatchObject({ kind: 'ready', launch });
+        if (selected.kind !== 'ready') throw new Error('Expected complete native selection');
+        const acquired = await h.action(`${prefix}-acquire`)({ launch: selected.launch, managedId }, h.context);
+        expect(acquired).toMatchObject({ kind: prefix === 'sandbox' ? 'bound' : 'pending' });
+        expect(h.requests.find(request => request.args?.includes('create'))?.args).toContain(`--name=happier-${managedId}`);
+    });
+
+    it('refuses a qemu Space disk below its image minimum before native creation', async () => {
+        const h = harness();
+        const provider = createCuaLocalProvisioner(createCuaNativeClient({ exec: { run: h.run },
+            executable: { kind: 'systemTool', id: 'cua' } }), 'local-space', 10);
+        const smaller = { ...launch, size: { ...size, diskBytes: 10 * 1024 ** 3 } };
+        expect(await provider.acquire(smaller, managedId)).toEqual({ kind: 'rejected', code: 'invalid_request' });
+        expect(h.requests.some((request) => request.args?.includes('create'))).toBe(false);
+    });
     it.each(['sandbox', 'space'])('declares the reviewed selectors needed to obtain a complete fresh %s launch', async prefix => {
         const h = await activated();
         const options = CUA_PLUGIN.manifest.contributes.actions?.find(action => action.id === `${prefix}-options`);
@@ -94,14 +410,16 @@ describe('consumed Cua local provisioner roles', () => {
         // the disk follows the image, so only a Space is asked for one.
         expect(paths).toEqual(['size.cpu', 'size.memoryBytes', ...(prefix === 'space' ? ['size.diskBytes'] : [])]);
         expect(options?.inputHints?.fields.filter(field => field.required).map(field => [field.path, field.defaultValue]))
-            .toEqual([['size.cpu', 2], ['size.memoryBytes', 4 * 1024 ** 3]]);
-        const choices = await h.action(`${prefix}-options`)({ runtimeId: launch.runtimeId, imageId: launch.imageId, size }, h.context);
-        expect(choices).toMatchObject({ choices: [{ available: true, launch }] });
+            .toEqual([['size.cpu', undefined], ['size.memoryBytes', undefined]]);
+        const choices = MachineProvisionerOptionsResultV1Schema.parse(await h.action(`${prefix}-options`)({ runtimeId: launch.runtimeId, imageId: launch.imageId, size }, h.context));
+        const selected = select(choices);
+        expect(selected).toMatchObject({ kind: 'ready', launch });
         const { diskBytes: _imageDisk, ...withoutDisk } = size;
-        expect(await h.action(`${prefix}-options`)({ runtimeId: launch.runtimeId, imageId: launch.imageId, size: withoutDisk }, h.context))
-            .toMatchObject({ choices: [{ available: true, launch }] });
-        const parsed = choices as { choices: { launch: unknown }[] };
-        expect(CuaLocalLaunchV1Schema.parse(parsed.choices[0].launch)).toEqual(launch);
+        expect(select(MachineProvisionerOptionsResultV1Schema.parse(await h.action(`${prefix}-options`)(
+            { runtimeId: launch.runtimeId, imageId: launch.imageId, size: withoutDisk }, h.context))))
+            .toMatchObject({ kind: 'ready', launch });
+        if (selected.kind !== 'ready') throw new Error('Expected complete native selection');
+        expect(CuaLocalLaunchV1Schema.parse(selected.launch)).toEqual(launch);
         expect(h.requests.every(request => !(request.args ?? []).includes('create'))).toBe(true);
     });
     it('recovers original host correlation by lookup after the process lost its first operation report', async () => {
@@ -186,20 +504,89 @@ describe('consumed Cua local provisioner roles', () => {
         expect(requests.filter(request => request.args?.includes('create'))).toHaveLength(runtimeId === 'runc' ? 1 : 0);
         expect(requests.some(request => request.args?.includes('add'))).toBe(false);
     });
-    it.each(['wrong-image', 'unavailable'])('refuses pending Space deletion when native identity qualification is %s', async condition => {
+    it.each(['sandbox', 'space'] as const)('settles repeated pending %s cleanup after losing the native rm reply', async prefix => {
         const requests: PluginExecSpawnRequest[] = [];
-        const pendingResource = { kind: 'space', spaceId: 'local:owned', sandboxId: 'local:owned', runtimeId: 'qemu' };
+        let present = true;
+        const pendingResource = prefix === 'sandbox' ? resource : { kind: 'space', spaceId: 'local:owned',
+            sandboxId: 'local:owned', runtimeId: 'qemu' };
+        const h = await activated(true, async request => {
+            requests.push(request);
+            const args = request.args ?? [];
+            if (args.includes('info')) return present
+                ? result({ id: 'local:owned', name: 'owned', location: 'local', runtime: 'qemu', kind: 'vm',
+                    image: launch.imageId, status: 'ready', state: 'running', ephemeral: false })
+                : { ...result(null), termination: { observed: { kind: 'exit', exitCode: 3 }, requestedBy: { kind: 'none' } } };
+            if (args.includes('ls')) return result({ spaces: [] });
+            if (args.includes('sandbox') && args.includes('rm')) {
+                present = false;
+                throw new Error('Native rm completed but its reply was lost');
+            }
+            throw new Error('Unexpected native effect');
+        });
+        const input = { nativeOperation: { resource: pendingResource, imageId: launch.imageId } };
+        expect(await h.action(`${prefix}-destroy`)(input, h.context)).toMatchObject({ kind: 'unknown' });
+        expect(await h.action(`${prefix}-destroy`)(input, h.context)).toEqual({ kind: 'confirmed' });
+        expect(requests.filter(request => request.args?.includes('sandbox') && request.args.includes('rm'))).toHaveLength(1);
+    });
+    it.each(['retained', 'reply-lost'] as const)('settles repeated pending Space cleanup after registry removal is %s', async failure => {
+        const remainingCompute = new Set(['local:owned', 'local:neighbor']);
+        const registrations = new Set(['local:owned', 'local:neighbor']);
+        let firstRemoval = true;
+        const h = await activated(true, async request => {
+            const args = request.args ?? [];
+            if (args.includes('info')) return remainingCompute.has('local:owned')
+                ? result({ id: 'local:owned', name: 'owned', location: 'local', runtime: 'qemu', kind: 'vm',
+                    image: null, status: 'ready', state: 'running', ephemeral: false })
+                : { ...result(null), termination: { observed: { kind: 'exit', exitCode: 3 }, requestedBy: { kind: 'none' } } };
+            if (args.includes('sandbox') && args.includes('rm')) {
+                remainingCompute.delete(args[args.indexOf('rm') + 1]);
+                return result({ deleted: 'local:owned', missing: false });
+            }
+            if (args.includes('ls')) return result({ spaces: [...registrations].map(id => ({ id, provider: 'local', image: launch.imageId })) });
+            if (args.includes('spaces') && args.includes('rm')) {
+                if (!firstRemoval || failure === 'reply-lost') registrations.delete(args[args.indexOf('rm') + 1]);
+                if (firstRemoval) {
+                    firstRemoval = false;
+                    throw new Error('Native registry removal reply unavailable');
+                }
+                return result({ removed: { id: 'local:owned', provider: 'local' } });
+            }
+            throw new Error('Unexpected native effect');
+        });
+        const input = { nativeOperation: { resource: { kind: 'space', spaceId: 'local:owned',
+            sandboxId: 'local:owned', runtimeId: 'qemu' }, imageId: launch.imageId } };
+        const first = await h.action('space-destroy')(input, h.context);
+        expect(first).toMatchObject({ kind: failure === 'retained' ? 'unknown' : 'confirmed' });
+        if (failure === 'retained') {
+            expect(await h.action('space-inspect')({ resource: input.nativeOperation.resource }, h.context))
+                .toMatchObject({ availability: 'unavailable' });
+        }
+        expect(await h.action('space-destroy')(input, h.context)).toEqual({ kind: 'confirmed' });
+        expect([...remainingCompute]).toEqual(['local:neighbor']);
+        expect([...registrations]).toEqual(['local:neighbor']);
+    });
+    it.each([
+        ['sandbox', 'wrong-image'], ['sandbox', 'unavailable'], ['space', 'wrong-image'], ['space', 'unavailable'],
+        ['space', 'wrong-registry-image'], ['space', 'registry-unavailable'],
+    ] as const)('refuses pending %s deletion when native identity qualification is %s', async (prefix, condition) => {
+        const requests: PluginExecSpawnRequest[] = [];
+        const pendingResource = prefix === 'sandbox' ? resource : { kind: 'space', spaceId: 'local:owned', sandboxId: 'local:owned', runtimeId: 'qemu' };
         const h = await activated(true, async request => {
             requests.push(request);
             if (request.args?.includes('info')) {
                 if (condition === 'unavailable') throw new Error('Native read unavailable');
                 return result({ id: 'local:owned', name: 'owned', location: 'local', runtime: 'qemu', kind: 'vm',
-                    image: 'other-image', status: 'ready', state: 'running', ephemeral: false });
+                    image: condition === 'wrong-registry-image' || condition === 'registry-unavailable' ? null : 'other-image',
+                    status: 'ready', state: 'running', ephemeral: false });
             }
-            if (request.args?.includes('ls')) return result({ spaces: [] });
+            if (request.args?.includes('ls')) {
+                if (condition === 'registry-unavailable') throw new Error('Registry read unavailable');
+                return result({ spaces: [{ id: 'local:owned', provider: 'local',
+                    image: condition === 'wrong-registry-image' ? 'other-image' : launch.imageId }] });
+            }
             throw new Error('No cleanup effect is qualified');
         });
-        expect(await h.action('space-destroy')({ nativeOperation: { resource: pendingResource, imageId: launch.imageId } }, h.context))
+        expect(await h.action(`${prefix}-destroy`)({ nativeOperation: { resource: pendingResource, imageId: launch.imageId } }, h.context))
             .toMatchObject({ kind: 'unknown' });
         expect(requests.some(request => request.args?.includes('rm'))).toBe(false);
     });
@@ -248,10 +635,18 @@ describe('consumed Cua local provisioner roles', () => {
             contributionRef: { pluginId: 'happier.machine.cua', localId: 'local-sandbox' }, schemaVersion: 1,
         } });
     });
+    it.each(['local-sandbox', 'local-space'] as const)('reports retained storage for suspended %s so Protocol can admit wake', async (localId) => {
+        const h = harness(false, 'qemu', 'suspended');
+        const provider = createCuaLocalProvisioner(createCuaNativeClient({ exec: { run: h.run },
+            executable: { kind: 'systemTool', id: 'cua' } }), localId, 10);
+        const target = localId === 'local-space' ? { kind: 'space', runtimeId: resource.runtimeId,
+            sandboxId: resource.sandboxId, spaceId: resource.sandboxId } : resource;
+        expect(await provider.inspect(target)).toMatchObject({ availability: 'present', power: 'suspended', storage: 'retained' });
+    });
     it('returns complete options only from reviewed size selectors and reopens stored additions through the SDK owner', async () => {
         const h = harness();
-        expect(await h.provider.options({ size })).toMatchObject({ choices: [{ available: true, launch }] });
-        expect(await h.provider.inspectStored({ ...resource, future: true })).toEqual({ observedAt: 10, availability: 'present', power: 'running',
+        expect(select(await h.provider.options({ size }))).toMatchObject({ kind: 'ready', launch });
+        expect(await h.provider.inspectStored({ ...resource, future: true })).toEqual({ observedAt: 10, availability: 'present', power: 'running', storage: 'retained',
             billing: { location: 'local', stoppedBilling: 'not-billed' } });
         await expect(h.provider.inspectStored({ ...resource, runtimeId: 'cloud' })).rejects.toThrow();
     });
@@ -305,8 +700,8 @@ describe('consumed Cua local provisioner roles', () => {
         });
         const options = MachineProvisionerOptionsResultV1Schema.parse(
             await h.action(`${prefix}-options`)({ runtimeId: 'gvisor', imageId: launch.imageId, size }, h.context));
-        expect(options).toMatchObject({ choices: [{ available: false }] });
-        expect(options.choices[0]).not.toHaveProperty('launch');
+        expect(select(options)).toMatchObject({ kind: 'unavailable' });
+        expect(select(options)).not.toHaveProperty('launch');
         expect(await h.action(`${prefix}-acquire`)({ launch: { ...launch, runtimeId: 'gvisor' }, managedId }, h.context))
             .toEqual({ kind: 'rejected', code: 'invalid_request' });
         // Cost/safety contract: an unusable choice creates no resource, even via direct acquire.
@@ -340,7 +735,7 @@ describe('consumed Cua local provisioner roles', () => {
         const detachedArgv = ['sh', '-c', "exec env '/home/cua/.happier/cli/current/happier' 'daemon' 'start' '--json'"];
         const processConfig = { environment: { HOME: '/home/cua', HAPPIER_HOME_DIR: '/home/cua/.happier' },
             detachedDaemonStartArgv: detachedArgv };
-        const first = await activated(true, run, new AbortController().signal, '0.5.0', undefined, 'runc');
+        const first = await activated(true, run, new AbortController().signal, '0.27.5', undefined, 'runc');
         let settled = false;
         const configured = first.action('sandbox-exec')({ resource: runc, argv, processConfig }, first.context)
             .then((value) => { settled = true; return value; });
@@ -355,37 +750,23 @@ describe('consumed Cua local provisioner roles', () => {
         expect(requests.some(({ request }) => request.args?.at(-1)?.includes('host-owned foreground invocation'))).toBe(false);
 
         const notReady = await activated(true, async (request) => request.args?.at(-1) === detachedCommand
-            ? result({ ok: true, status: 'starting' }) : native.run(request), new AbortController().signal, '0.5.0', undefined, 'runc');
+            ? result({ ok: true, status: 'starting' }) : native.run(request), new AbortController().signal, '0.27.5', undefined, 'runc');
         await expect(notReady.action('sandbox-exec')({ resource: runc, argv, processConfig }, notReady.context))
             .rejects.toMatchObject({ code: 'cua_guest_daemon_hold_unavailable' });
     });
     it('refuses a foreground hold whose home is not the home the guest shell actually runs in', async () => {
-        const h = await activated(true, undefined, new AbortController().signal, '0.5.0', undefined, 'runc');
+        const h = await activated(true, undefined, new AbortController().signal, '0.27.5', undefined, 'runc');
         const processConfig = { environment: { HOME: '/root', HAPPIER_HOME_DIR: '/root/.happier' },
             detachedDaemonStartArgv: ['true'] };
         await expect(h.action('sandbox-exec')({ resource: { ...resource, runtimeId: 'runc' }, argv: ['true'], processConfig }, h.context))
             .rejects.toMatchObject({ code: 'cua_guest_daemon_hold_unavailable' });
     });
     it('returns the existing unavailable reason when a runtime cannot own detached daemon startup', async () => {
-        const h = await activated(true, undefined, new AbortController().signal, '0.5.0', undefined, 'gvisor');
+        const h = await activated(true, undefined, new AbortController().signal, '0.27.5', undefined, 'gvisor');
         const processConfig = { environment: { HOME: '/home/cua', HAPPIER_HOME_DIR: '/home/cua/.happier' },
             detachedDaemonStartArgv: ['true'] };
         await expect(h.action('sandbox-exec')({ resource: { ...resource, runtimeId: 'gvisor' }, argv: ['true'], processConfig }, h.context))
             .rejects.toMatchObject({ code: 'cua_guest_daemon_hold_unavailable' });
-    });
-    it('qualifies the installed cua CLI against the oldest release that has every flag called, failing at check and before any native effect', async () => {
-        // 0.3.0 is the first release containing the pinned vendor commit (trycua/cua@2bce4442) all flags were read from.
-        const old = await activated(true, undefined, undefined, '0.2.9');
-        expect(await old.action('sandbox-check')({}, old.context)).toMatchObject({ available: false, code: 'cua_native_outdated',
-            status: { key: 'machineCua.presentation.cua_native_outdated' } });
-        expect(await old.action('sandbox-acquire')({ launch, managedId }, old.context)).toEqual({ kind: 'rejected', code: 'provider_unavailable' });
-        expect(old.requests).toEqual([]);
-        for (const version of ['0.3.0', '0.10.1']) {
-            const current = await activated(true, undefined, undefined, version);
-            expect(await current.action('sandbox-check')({}, current.context)).toMatchObject({ available: true });
-        }
-        const unreadable = await activated(true, undefined, undefined, 'unknown');
-        expect(await unreadable.action('space-check')({}, unreadable.context)).toMatchObject({ available: false, code: 'cua_native_outdated' });
     });
     it('rejects unavailable native setup before acquisition without inventing a recovery resource', async () => {
         const h = await activated(false);

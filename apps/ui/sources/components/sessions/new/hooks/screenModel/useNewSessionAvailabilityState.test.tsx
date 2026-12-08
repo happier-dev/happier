@@ -2,14 +2,17 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { act } from 'react-test-renderer';
+import { CODEX_ACP_DEP_ID, INSTALLABLE_KEYS } from '@happier-dev/protocol/installables';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 installNewSessionScreenModelCommonModuleMocks({ storage: async (importOriginal) => importOriginal() });
 
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
+const { useServerScopedLaunchMachine } = await import('@/sync/store/hooks');
 const { getMachineCapabilitiesCacheState } = await import('@/hooks/server/useMachineCapabilitiesCache');
 const { resolveDaemonCapabilitiesCacheKeySalt } = await import('@/hooks/server/useDaemonScopedMachineCapabilitiesCache');
 const { useNewSessionAvailabilityState } = await import('./useNewSessionAvailabilityState');
@@ -17,7 +20,6 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { EMPTY_MACHINE_AGENTS } = await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
-const { readMachineOnlineGraceMsFromEnv } = await import('@/utils/sessions/machineUtils');
 const machineAgents = { ...EMPTY_MACHINE_AGENTS, refresh: async () => {} };
 
 beforeEach(() => {
@@ -34,26 +36,211 @@ afterEach(async () => {
 afterAll(() => network.dispose());
 
 describe('machine launch readiness', () => {
-    it('ages launch admission with the roster at the same presence deadline', async () => {
+    it('carries the picker’s deleted lifecycle through one exact enrolled-Machine read without probing the daemon', async () => {
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const home = await network.addHome('https://deleted-availability.test', 'member', { serverIdentityId: 'srv_deleted' });
+        const machine = createMachineFixture({ id: 'deleted-guest', active: false, activeAt: 1 });
+        const managed = ManagedMachineV1Schema.parse({ id: 'native', homeId: 'srv_deleted', custodianAccountId: 'owner',
+            enrolledMachineId: machine.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1,
+                name: 'devbox', choices: {} }, allocation: 'confirmed-absent', creationState: 'active',
+            desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const reads: unknown[] = [];
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path !== '/v1/machines/managed/actions/list') return null;
+            reads.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
+            return Response.json({ machines: [managed] });
+        });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents, selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
+            backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
+            setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().selectedMachineManagedPresence?.offline?.state).toBe('resource_absent'));
+            expect(reads).toEqual([expect.objectContaining({ enrolledMachineId: machine.id })]);
+            await hook.rerender();
+            expect(reads).toHaveLength(1);
+            expect(network.requests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('does no availability computation for unrelated settings and updates declared Account carriers', async () => {
+        const catalog = await import('@/agents/catalog/catalog');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const home = await network.addHome('https://availability-settings.example.test', 'availability-settings-owner');
+        storage.getState().applySettings(settingsParse({ ...settingsDefaults, codexBackendMode: 'mcp' }), 1);
+        const compute = vi.spyOn(catalog, 'getNewSessionRelevantInstallableDepKeys');
+        const machine = createMachineFixture({ id: 'availability-settings', active: true, activeAt: Date.now() });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents, selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+            staticAgentId: 'codex', machineProbesEnabled: false, externalSessionsFeatureEnabled: false,
+            pluginProjectionV2: { familiesById: { managedDependencies: { family: 'managedDependencies', entriesById: {
+                [INSTALLABLE_KEYS.CODEX_ACP]: {
+                    id: INSTALLABLE_KEYS.CODEX_ACP, key: INSTALLABLE_KEYS.CODEX_ACP, capabilityId: CODEX_ACP_DEP_ID,
+                    sourceKind: 'github_release_binary', display: { name: 'Codex ACP' }, experimental: false,
+                    defaultPolicy: { autoInstallWhenNeeded: true, autoUpdateMode: 'auto' },
+                },
+            } } } },
+            settings: settingsDefaults, resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {},
+            resolvedBackendEntries: [], selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        try {
+            expect(hook.getCurrent().wizardInstallableDeps).toEqual([]);
+            compute.mockClear();
+            for (let revision = 2; revision <= 4; revision++) {
+                await act(async () => {
+                    const current = storage.getState();
+                    current.applySettings({ ...current.settings, showLineNumbers: !current.settings.showLineNumbers }, revision);
+                });
+            }
+            expect(compute).toHaveBeenCalledTimes(0);
+            await act(async () => {
+                storage.getState().applySettings(settingsParse({ ...storage.getState().settings, codexBackendMode: 'acp' }), 5);
+            });
+            expect(compute.mock.calls.length).toBeGreaterThan(0);
+            expect(hook.getCurrent().wizardInstallableDeps.map(dep => dep.entry.key)).toEqual([INSTALLABLE_KEYS.CODEX_ACP]);
+        } finally {
+            compute.mockRestore();
+            await hook.unmount();
+        }
+    });
+    it('uses inventory offline and recovery status for the Agent picker availability callbacks', async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const [entry] = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] });
+        if (!entry) throw new Error('Expected bundled Codex catalog entry');
+        const home = await network.addHome('https://agent-picker-offline.example.test', 'agent-picker-owner');
+        const machine = createMachineFixture({ id: 'agent-picker-machine', active: true, activeAt: Date.now() });
+        storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
+        let status: 'offline' | 'loading' = 'offline';
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents: { ...machineAgents, status },
+            selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+            resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [entry],
+            selectedBackendEntry: entry, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        try {
+            expect(hook.getCurrent().isBackendEntrySelectable(entry)).toBe(false);
+            expect(hook.getCurrent().getBackendEntryUnavailabilityReason(entry)).toBe('agent-not-ready:codex');
+            expect(hook.getCurrent().isAgentSelectable('codex')).toBe(false);
+            status = 'loading';
+            await hook.rerender();
+            expect(hook.getCurrent().isBackendEntrySelectable(entry)).toBe(true);
+            expect(hook.getCurrent().getBackendEntryUnavailabilityReason(entry)).toBeNull();
+            expect(hook.getCurrent().isAgentSelectable('codex')).toBe(true);
+        } finally {
+            await hook.unmount();
+        }
+    });
+    it('explains Account Project restrictions until the chosen folder is an accepted Project', async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const home = await network.addHome('https://project-reach.example.test', 'project-reach-owner', { serverIdentityId: 'srv_project_reach' });
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const resolution = await resolveServerCredentialAccountScope(home.id);
+        if (resolution.kind !== 'bound') throw new Error('Expected an admitted Home credential');
+        const scope = resolution.scope;
+        const pluginId = 'example.project-reach';
+        const machine = createMachineFixture({ id: 'project-reach-machine', active: true, activeAt: Date.now() });
+        const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
+        const restricted = { ...entry, agentCatalogEntry: { ...entry.agentCatalogEntry!, identity: { pluginId, localId: 'agent' } } };
+        const previousScope = storage.getState().profileScope;
+        storage.setState({ profileScope: scope });
+        const feedProjects = (rootPath: string) => storage.getState().applyProjectAccountRowsForScope(scope,
+            createProjectAccountRowsFixture(scope, { workspaceRefs: [{
+                id: 'known-checkout', projectKey: 'chosen-project', serverId: scope.serverId, machineId: machine.id,
+                rootPath, label: null, createdAtMs: 1,
+            }] }));
+        storage.getState().activateProjectAccountRowsScope(scope);
+        feedProjects('/other');
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, snapshots: [], materializations: [],
+            intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+                availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [],
+                intent: { pluginId, enabled: true, desiredVersion: null, writableCollections: [], revision: '1',
+                    offlineUiHosting: 'disabled', projectScope: { kind: 'only', projectKeys: ['chosen-project'] } },
+            }) }] } });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents: { ...machineAgents, status: 'loading' },
+            selectedMachineId: machine.id, selectedMachine: machine, projectDirectory: '/checkout', capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+            resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [restricted],
+            selectedBackendEntry: restricted, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        try {
+            expect(readPluginAccountAvailability(scope).readCurrentAccountIntent(pluginId)?.projectScope)
+                .toEqual({ kind: 'only', projectKeys: ['chosen-project'] });
+            await vi.waitFor(() => expect(hook.getCurrent().getBackendEntryUnavailabilityReason(restricted))
+                .toBe('plugin_limited_to_other_projects'));
+            expect(hook.getCurrent().isBackendEntrySelectable(entry)).toBe(true);
+            await act(async () => { feedProjects('/checkout'); });
+            expect(hook.getCurrent().isBackendEntrySelectable(restricted)).toBe(true);
+            expect(network.requests).toEqual([]);
+        } finally {
+            await hook.unmount();
+            clearPluginAccountAvailabilityProjection();
+            storage.setState({ profileScope: previousScope });
+        }
+    });
+
+    it('keeps pending capability detection in the single unknown readiness state', async () => {
+        const home = await network.addHome('https://pending-readiness.example.test', 'pending-readiness-owner');
+        const machine = createMachineFixture({ id: 'pending-readiness', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
+        storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
+        let releaseDetection!: (value: unknown) => void;
+        const detection = new Promise<unknown>(resolve => { releaseDetection = resolve; });
+        network.setRpcResponder(async request => request.method === 'capabilities.detect'
+            ? detection : { protocolVersion: 1, results: {} });
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents,
+            selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+            externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
+            backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
+            setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+        }));
+        try {
+            await network.waitForRpcRequest(request => request.method === 'capabilities.detect');
+            expect(hook.getCurrent().selectedMachineCapabilities.status).toBe('loading');
+            expect(hook.getCurrent().selectedMachineSpawnReadiness.status).toBe('unknown');
+            await act(async () => { releaseDetection({ protocolVersion: 1, results: {} }); });
+            await vi.waitFor(() => expect(hook.getCurrent().selectedMachineSpawnReadiness.status).toBe('ready'));
+        } finally {
+            releaseDetection({ protocolVersion: 1, results: {} });
+            await hook.unmount();
+        }
+    });
+    it('keeps roster and launch admission active until the authoritative withdrawal push', async () => {
         const home = await network.addHome('https://presence-deadline.example.test', 'presence-owner');
         vi.useFakeTimers();
-        const machine = createMachineFixture({ id: 'presence-deadline', active: true,
-            activeAt: Date.now() - readMachineOnlineGraceMsFromEnv() + 10 });
+        const machine = createMachineFixture({ id: 'presence-deadline', active: true, presenceProtocolVersion: 1,
+            activeAt: Date.now() - 59_990 });
         storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
-        const hook = await renderHook(() => ({
-            roster: useMachinePresenceSummary(home.id, machine.id),
-            launch: useNewSessionAvailabilityState({
-                machineAgents, selectedMachineId: machine.id, selectedMachine: machine,
-                capabilityServerId: home.id, machineProbesEnabled: false,
-                externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
-                backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
-                setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
-            }),
-        }), { flushOptions: { advanceTimersMs: 0 } });
+        const hook = await renderHook(() => {
+            const selectedMachine = useServerScopedLaunchMachine(home.id, machine.id);
+            return {
+                roster: useMachinePresenceSummary(home.id, machine.id),
+                launch: useNewSessionAvailabilityState({
+                    machineAgents, selectedMachineId: machine.id, selectedMachine,
+                    capabilityServerId: home.id, machineProbesEnabled: false,
+                    externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
+                    backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
+                    setBackendTarget: vi.fn(), machines: selectedMachine ? [selectedMachine] : [], allProfiles: [],
+                }),
+            };
+        }, { flushOptions: { advanceTimersMs: 0 } });
         try {
             expect(hook.getCurrent().roster.reachability).toBe('reachable');
             expect(hook.getCurrent().launch.selectedMachineReachability).toBe('reachable');
-            await act(async () => { await vi.advanceTimersByTimeAsync(11); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+            expect(hook.getCurrent().roster.reachability).toBe('reachable');
+            expect(hook.getCurrent().launch.selectedMachineReachability).toBe('reachable');
+            await act(async () => storage.getState().applyMachines([{ ...machine, active: false, activeAt: Date.now() }], false, { sourceServerId: home.id }));
             expect(hook.getCurrent().roster.reachability).toBe('unreachable');
             expect(hook.getCurrent().launch.selectedMachineReachability).toBe('unreachable');
             expect(hook.getCurrent().launch.selectedMachineSpawnReadiness.status).toBe('offline');
@@ -95,6 +282,7 @@ describe('machine launch readiness', () => {
     it.each([false, true])('loads Windows Terminal facts on picker demand or selected launch (selected: %s)', async (selected) => {
         const machine = createMachineFixture({ id: `windows-terminal-demand-${selected}`, active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, platform: 'win32' } });
+        publishMachineActivityForTest([machine]);
         const home = await network.addHome(`https://windows-terminal-demand-${selected}.example.test`, 'windows-terminal-owner');
         storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
         network.respond('capabilities.detect', { protocolVersion: 1, results: {} });
@@ -122,6 +310,7 @@ describe('machine launch readiness', () => {
     it.each([false, true])('requests only selected launch facts (external dependency: %s)', async (hasDependency) => {
         const { publishProjectedAgentUiBehaviorDescriptors, clearProjectedAgentUiBehaviorDescriptors } = await import('@/agents/registry/agentUiBehaviorProjection');
         const machine = createMachineFixture({ id: `selected-dependencies-${hasDependency}`, active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
         const home = await network.addHome(`https://selected-dependencies-${hasDependency}.example.test`, 'selected-dependencies-owner');
         storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
         const agentId = 'acme.tools/agent';
@@ -157,7 +346,7 @@ describe('machine launch readiness', () => {
     });
 
     it('keeps current cached Agent resume facts without probing a passive embedded composer', async () => {
-        const { PluginProjectionV2Schema } = await import('@happier-dev/protocol');
+        const { PluginProjectionV2Schema} = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
         const { useDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/useDaemonMergedProjectionInputs');
         const home = await network.addHome('https://passive-availability.example.test', 'passive-owner');
@@ -168,7 +357,7 @@ describe('machine launch readiness', () => {
                 capabilities: { surfaces: ['terminal'], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } } },
         } });
         network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1, projection });
-        const warmer = await renderHook(() => useDaemonMergedProjectionInputs({ machineId: machine.id, serverId: home.id }));
+        const warmer = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: machine.id, serverId: home.id }));
         await vi.waitFor(() => expect(warmer.getCurrent().phase).toBe('ready'));
         expect(warmer.getCurrent().inputs?.pluginProjectionV2?.agentsById['acme.resume/resume']?.capabilities?.sessions?.open).toContain('resume');
         const requestsBefore = network.requests.length;
@@ -192,6 +381,7 @@ describe('machine launch readiness', () => {
             'tool.tmux': { ok: true, checkedAt: Date.now(), data: { available: true } },
         } });
         const machine = createMachineFixture({ id: 'launch-hydration', activeAt: Date.now(), daemonStateVersion: 0 });
+        publishMachineActivityForTest([machine]);
         const home = await network.addHome('https://launch-hydration.example.test', 'launch-account');
         const serverId = home.id;
         storage.getState().applyMachines([machine], false, { sourceServerId: serverId });

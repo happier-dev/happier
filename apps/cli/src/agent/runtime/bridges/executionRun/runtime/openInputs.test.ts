@@ -3,6 +3,11 @@ import { ProviderBoundModelRefSchema, buildBackendTargetKeyV2, readBackendTarget
 
 import { buildExecutionRunConfiguration, resolveExecutionRunChildSelection } from './openInputs';
 import type { ExecutionRunAppliedParentSelection } from './openInputs';
+import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { findCatalogEntry } from '@/agent/catalog/registry';
+import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from '../retainedState';
+import { resolveExecutionRunResumeBackendOptions } from '../resolveExecutionRunResumeBackendOptions';
 
 const codexTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
 const claudeTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
@@ -23,6 +28,32 @@ const appliedParent: ExecutionRunAppliedParentSelection = {
     },
 };
 
+it('admits the runner model for an engine without retargeting the engine', () => {
+    const runnerAgentTarget = { kind: 'agent' as const,
+        identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const input = { backendTarget: { kind: 'builtInAgent' as const, agentId: 'deepsec' },
+        runnerAgentTarget, modelSelection: providerSelection, modelId: providerSelection.modelId,
+        connectedServices: null, lifecycle: 'independent' as const };
+    expect(resolveExecutionRunChildSelection(input)).toMatchObject({ modelSelection: providerSelection });
+    expect(buildExecutionRunConfiguration({ ...input, permissionMode: 'read_only', updatedAtMs: 1 }))
+        .toMatchObject({ modelSelection: providerSelection, configuration: { model: { value: providerSelection.modelId } } });
+    expect(input.backendTarget.agentId).toBe('deepsec');
+});
+
+it.each([null, { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' as const } } }])(
+    'keeps decoded own sign-in out of an applied parent pool (%j)', connectedServices => {
+        const selector = decodeScmDiffSummaryModelOverride(encodeScmDiffSummaryModelOverride({
+            backendTargetKey: providerSelection.agentTargetKey, modelId: 'gpt-6-luna', connectedServices,
+        }));
+        const resolved = resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
+            parent: appliedParent, modelId: selector?.modelId, modelSelection: selector?.modelSelection,
+            connectedServices: selector?.connectedServices });
+        expect(resolved).toMatchObject({ modelId: 'gpt-6-luna', connectedServices });
+        expect(projectExecutionRunResolvedSelection({ ...resolved, source: resolved.selectionSource }))
+            .toMatchObject({ modelId: 'gpt-6-luna', connectedServices });
+        expect(resolved.connectedServices?.bindingsByServiceId['happier.agent.codex/openai-codex']).not.toMatchObject({ source: 'connected', selection: 'group' });
+    });
+
 it('delivers a native model keyed by the admitted installed Agent without requiring a global runner catalog', () => {
     const target = { kind: 'backend' as const, backendId: 'acme.snapshot/parent' };
     const selection = ProviderBoundModelRefSchema.parse({
@@ -37,7 +68,57 @@ it('delivers a native model keyed by the admitted installed Agent without requir
         modelSelection: selection, permissionMode: 'read_only', updatedAtMs: 1 })).toThrow();
 });
 
+it('resumes an explicitly selected Connected Account route after losing the Run host', () => {
+    const modelSelection = {
+        source: 'connected_account',
+        purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
+        endpointTemplateId: 'messages', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'anthropic/claude-sonnet',
+    } as const;
+    const resolved = resolveExecutionRunChildSelection({ backendTarget: claudeTarget, lifecycle: 'attached', modelSelection,
+        parent: { status: 'unavailable' } });
+    const state = projectRetainedExecutionRunState({
+        runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1', sessionId: 'session-1', depth: 0,
+        backendTarget: claudeTarget, backendId: 'claude', intent: 'task', instructions: 'A task',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        status: 'running', startedAtMs: 1,
+        launch: { modelSelection: resolved.modelSelection, modelId: resolved.modelId, selectionSource: resolved.selectionSource },
+    });
+    const recovered = RetainedExecutionRunRecordSchema.parse(JSON.parse(JSON.stringify({ ownerPid: 1, state })));
+    const resumed = resolveExecutionRunResumeBackendOptions({ run: recovered.state });
+    expect(resumed).toMatchObject({ modelSelection, modelId: modelSelection.modelId });
+    expect(buildExecutionRunConfiguration({ backendTarget: claudeTarget, ...resumed,
+        permissionMode: 'read_only', updatedAtMs: 1 })).toMatchObject({ modelSelection });
+    expect(projectExecutionRunResolvedSelection({ ...resolved, source: resolved.selectionSource })).toMatchObject({ modelSelection });
+});
+
 describe('resolveExecutionRunChildSelection', () => {
+    it('inherits a supported Account through the captured child declaration absent from the global catalog', () => {
+        const child = resolveExecutionRunChildSelection({
+            backendTarget: { kind: 'backend', backendId: 'acme.snapshot/child' },
+            agentCatalogEntry: findCatalogEntry('codex'),
+            lifecycle: 'attached', modelId: 'child-model',
+            parent: { ...appliedParent, modelSelection: { ...providerSelection, providerConnectionId: null } },
+        });
+        expect(child.connectedServices).toEqual({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'parent-pool' },
+        } });
+        expect(() => resolveExecutionRunChildSelection({
+            backendTarget: { kind: 'backend', backendId: 'acme.snapshot/child' },
+            agentCatalogEntry: null,
+            lifecycle: 'attached', modelId: 'child-model',
+            parent: { ...appliedParent, modelSelection: { ...providerSelection, providerConnectionId: null } },
+        })).toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
+    });
+    it.each([undefined, 'chosen/custom'] as const)('carries resolved child provenance into the native configuration for %s', modelId => {
+        const child = resolveExecutionRunChildSelection({ backendTarget: claudeTarget, lifecycle: 'attached',
+            parent: { ...appliedParent, connectedServices: null }, ...(modelId ? { modelId } : {}) });
+        const opened = buildExecutionRunConfiguration({ backendTarget: claudeTarget, ...child,
+            permissionMode: 'read_only', updatedAtMs: 999 });
+        expect(opened.configuration.model).toMatchObject({ value: modelId ?? 'applied-model',
+            selectionSource: modelId ? 'explicit' : 'inherited' });
+        expect(child.inheritedFromDifferentAgent).toBe(true);
+    });
+
     it('inherits omitted Connected authentication independently of an explicit native model reference', () => {
         const modelSelection = { ...providerSelection, providerConnectionId: null, modelId: 'chosen-model' };
         const resolved = resolveExecutionRunChildSelection({ backendTarget: codexTarget,
@@ -53,25 +134,13 @@ describe('resolveExecutionRunChildSelection', () => {
             .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
     });
 
-    it('inherits a known parent before the summary default, and uses that default when the parent is unavailable', () => {
-        const summaryDefault = ProviderBoundModelRefSchema.parse({ agentTargetKey: providerSelection.agentTargetKey,
-            providerConnectionId: 'pc_summary_default', modelId: 'summary-model' });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: appliedParent, fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'applied-model', modelSelection: providerSelection, selectionSource: 'inherited',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'unavailable' }, fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'summary-model', modelSelection: summaryDefault, selectionSource: 'independent',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'applied', backendTarget: codexTarget, modelId: null, connectedServices: null },
-            fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'summary-model', modelSelection: summaryDefault, selectionSource: 'independent',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'unavailable' }, modelId: 'chosen-model', fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'chosen-model', modelSelection: { ...summaryDefault, modelId: 'chosen-model' },
+    it('does not infer an attached child route from a chosen model when the parent is unavailable', () => {
+        const request = { backendTarget: codexTarget, lifecycle: 'attached', parent: { status: 'unavailable' },
+            modelId: 'chosen-model' } as const;
+        expect(() => resolveExecutionRunChildSelection(request))
+            .toThrow(expect.objectContaining({ code: 'execution_run_parent_selection_unavailable' }));
+        expect(resolveExecutionRunChildSelection({ ...request, connectedServices: null })).toMatchObject({
+            modelId: 'chosen-model', connectedServices: null, selectionSource: 'explicit',
         });
     });
     it('uses the child Agent Account default only after an explicit choice, without inheriting parent credentials', () => {
@@ -81,6 +150,11 @@ describe('resolveExecutionRunChildSelection', () => {
             childSelection: 'agentDefault', agentDefaultSelection: childDefault });
         expect(result).toMatchObject({ modelSelection: childDefault, modelId: 'default-model', selectionSource: 'explicit' });
         expect(result.connectedServices).toBeUndefined();
+        const nativeDefault = resolveExecutionRunChildSelection({ backendTarget: claudeTarget, lifecycle: 'attached', parent: appliedParent,
+            childSelection: 'agentDefault', agentDefaultSelection: null });
+        expect(buildExecutionRunConfiguration({ backendTarget: claudeTarget, ...nativeDefault,
+            permissionMode: 'read_only', updatedAtMs: 999 }).configuration.model)
+            .toEqual({ value: null, updatedAtMs: 0, selectionSource: 'explicit' });
     });
     it('returns actionable default/explicit choices when another Agent cannot inherit native routing', () => {
         try {
@@ -147,9 +221,23 @@ describe('resolveExecutionRunChildSelection', () => {
 
     it.each(['independent', 'retained'] as const)('keeps %s choices independent of live parent edits', (lifecycle) => {
         const resolved = resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle, parent: appliedParent });
+        expect(resolved.selectionSource).toBe(lifecycle);
         expect(resolved.modelSelection).toBeUndefined();
         expect(resolved.modelId).toBeUndefined();
         expect(resolved.connectedServices).toBeUndefined();
+    });
+
+    it.each(['independent', 'retained'] as const)('preserves actual explicit model inputs in a %s Run', lifecycle => {
+        const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
+            expectedResourceRevision: 2, agentTargetKey: providerSelection.agentTargetKey, modelId: 'custom/team', deliveryMode: 'brokered' as const };
+        for (const choice of [{ modelId: 'custom/native' }, { modelSelection: { ...providerSelection, modelId: 'custom/provider' } },
+            { teamCredentialModel }]) {
+            const resolved = resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle, ...choice });
+            expect(resolved.selectionSource).toBe(lifecycle);
+            expect(resolved).toHaveProperty('modelSelectionSource', 'explicit');
+            expect(buildExecutionRunConfiguration({ backendTarget: codexTarget, ...resolved, permissionMode: 'read_only', updatedAtMs: 999 })
+                .configuration.model).toMatchObject({ selectionSource: 'explicit', value: resolved.modelId });
+        }
     });
 
     it('preserves explicit Account-default requests without inheriting a parent pool', () => {
@@ -182,6 +270,19 @@ describe('resolveExecutionRunChildSelection', () => {
     it('refuses unavailable applied state instead of choosing defaults', () => {
         expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent: { status: 'unavailable' } }))
             .toThrow(expect.objectContaining({ code: 'execution_run_parent_selection_unavailable' }));
+    });
+
+    it('requires a child choice when the applied read proves direct custody', () => {
+        const parent = { status: 'unavailable', reason: 'direct_custody' } as const;
+        expect(() => resolveExecutionRunChildSelection({
+            backendTarget: codexTarget, lifecycle: 'attached', parent, fallbackSelection: providerSelection,
+        }))
+            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required', details: {
+                childChoice: expect.objectContaining({ parentRouteCompatibility: 'incompatible' }),
+            } }));
+        expect(() => resolveExecutionRunChildSelection({
+            backendTarget: codexTarget, lifecycle: 'attached', parent, connectedServices: null,
+        })).toThrow(expect.objectContaining({ code: 'execution_run_parent_selection_unavailable' }));
     });
 
     it('refuses an omitted model when only native auth is explicit and applied model is unavailable', () => {
@@ -228,6 +329,30 @@ describe('resolveExecutionRunChildSelection', () => {
             expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent }))
                 .toMatchObject({ teamCredentialModel: parent.status === 'applied' ? parent.teamCredentialModel : undefined });
         }
+    });
+
+    it('projects only the brokered Team model source out of the same-Agent native Connected Services', () => {
+        const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
+            expectedResourceRevision: 2, agentTargetKey: providerSelection.agentTargetKey, modelId: 'team-model', deliveryMode: 'brokered' as const };
+        const supported = { source: 'connected', selection: 'group', groupId: 'parent-pool' } as const;
+        const otherResource = { source: 'team_resource', resourceId: 'other-resource', deliveryMode: 'brokered' } as const;
+        const input = {
+            backendTarget: codexTarget, lifecycle: 'attached', agentCatalogEntry: findCatalogEntry('codex'),
+            parent: { status: 'applied', backendTarget: codexTarget, modelId: 'team-model', teamCredentialModel,
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.muse/muse-account': { ...otherResource, resourceId: teamCredentialModel.resourceId },
+                    'happier.agent.codex/openai-codex': supported,
+                    'acme.provider/other': otherResource,
+                } } },
+        } as const;
+        const child = resolveExecutionRunChildSelection(input);
+        expect(child.teamCredentialModel).toEqual(teamCredentialModel);
+        expect(child.connectedServices?.bindingsByServiceId).toEqual({
+            'happier.agent.codex/openai-codex': supported,
+            'acme.provider/other': otherResource,
+        });
+        expect(() => resolveExecutionRunChildSelection({ ...input, modelId: 'other-model' }))
+            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
     });
 
     it('rejects conflicting explicit target/model before inheritance', () => {
@@ -290,7 +415,7 @@ describe('buildExecutionRunConfiguration', () => {
             },
             configuration: {
                 mode: { value: 'plan', updatedAtMs: 11 },
-                model: { value: 'gpt-5.1-codex', updatedAtMs: 11 },
+                model: { value: 'gpt-5.1-codex', updatedAtMs: 11, selectionSource: 'inherited' },
                 permissionIntent: { value: 'read-only', updatedAtMs: 11 },
                 options: {
                     reasoning_effort: { value: 'high', updatedAtMs: 7 },

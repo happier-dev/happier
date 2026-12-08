@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryRoute';
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
 import { createTeamInvitationInTx } from '@/app/teams/invitations/invitationLifecycle';
@@ -23,6 +24,7 @@ import {
 } from '@/app/teams/invitations/postAuthContinuation';
 
 import { resolveAuthEntry } from './resolveAuthEntry';
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const INVITATION_TOKEN = 'a'.repeat(43);
 const MANAGED_OIDC_CONFIG = {
@@ -141,7 +143,9 @@ describe('resolveAuthEntry', () => {
                 method: 'POST', url: '/v1/auth/entry', remoteAddress,
                 payload: { v: 1, scope: { kind: 'home' } },
             });
-            const privateEntry = await entry('127.0.0.1');
+            const { result: privateEntry, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("HomeGovernancePolicy", () =>
+                entry('127.0.0.1'));
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 2, writeTransactions: 0 });
             expect(privateEntry.statusCode, privateEntry.body).toBe(200);
             expect(privateEntry.headers['cache-control']).toBe('no-store');
             expect(privateEntry.json()).toMatchObject({ state: 'ready', scope: { kind: 'home' } });
@@ -157,12 +161,11 @@ describe('resolveAuthEntry', () => {
     it('discloses membership only to an eligible ordinary Account bearer through the real public route', async () => {
         const team = await db.team.create({ data: { name: 'Private membership' } });
         const account = await member(team.id);
-        await db.account.update({ where: { id: account.id }, data: { terminalPresentUserPolicy: 'disallowed' } });
-        const ordinary = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ordinary = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const restricted = [
-            await auth.createToken(account.id, undefined, { kind: 'account_directory', authority: 'present_user' }),
-            await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }),
-            (await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: 'Restricted entry' })).token,
+            await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account_directory', authority: 'present_user' }),
+            await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
+            (await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Restricted entry') })).token,
             'invalid-bearer',
         ];
         const app = routeApp();
@@ -204,6 +207,10 @@ describe('resolveAuthEntry', () => {
             },
         });
 
+        let policyReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === "HomeGovernancePolicy" && action === "findUnique") policyReads++;
+        } });
         const projection = await resolveAuthEntry(
             { v: 1, scope: { kind: 'team', teamId: team.id } },
             {
@@ -212,7 +219,8 @@ describe('resolveAuthEntry', () => {
                     HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
                 },
             },
-        );
+        ).finally(stop);
+        expect(policyReads).toBe(1);
 
         expect(projection).toMatchObject({
             v: 1,

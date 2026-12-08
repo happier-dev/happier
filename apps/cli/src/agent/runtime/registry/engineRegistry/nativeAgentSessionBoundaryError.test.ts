@@ -3,8 +3,11 @@ import {
     registerSensitiveDiagnosticValues,
 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginActionHandlerNotStartedError } from '@happier-dev/plugin-sdk/host/registration';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { describe, expect, it } from 'vitest';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -19,6 +22,74 @@ import {
 } from './nativeAgentSessionBoundaryError';
 
 describe('native Agent session boundary error sanitization', () => {
+    it.each([false, true])('retains the public PluginError Action cause after native redaction (forced=%s)', forceSafeShape => {
+        const secret = 'private-native-action-refusal';
+        const redaction = registerSensitiveDiagnosticValues([secret]);
+        const failureCause = projectActionFailureCauseV1(
+            Object.assign(new Error('Permission refused'), { code: 'EACCES' }), 'agent.runtime.open',
+        );
+        const message = `Native Action refused: ${secret}`;
+        const data = { code: 'plugin_action_refused', message, retryable: false, failureCause };
+        const local = new PluginError(data);
+        const foreign = Object.assign(new Error(message), { name: 'PluginError',
+            code: data.code, retryable: data.retryable, data: { name: 'PluginError' as const, ...data } });
+        try {
+            for (const error of [local, foreign]) {
+                const sanitized = sanitizeNativeAgentSessionBoundaryError(error, forceSafeShape);
+                expect(isPluginError(sanitized)).toBe(true);
+                if (!isPluginError(sanitized)) throw new Error('The native boundary lost the PluginError ABI');
+                expect(sanitized.data.failureCause).toEqual(failureCause);
+                expect(normalizeActionExecutorThrownError(sanitized).failureCause).toEqual(failureCause);
+                expect(sanitized.message).not.toContain(secret);
+                expect(JSON.stringify(sanitized)).not.toContain(secret);
+            }
+        } finally { redaction.close(); }
+    });
+
+    it.each([false, true])('redacts a secret carried only in the PluginError Action cause (forced=%s)', forceSafeShape => {
+        const secret = 'private.native.action';
+        const redaction = registerSensitiveDiagnosticValues([secret]);
+        try {
+            const failureCause = projectActionFailureCauseV1(
+                Object.assign(new Error('Permission refused'), { code: 'EACCES' }), secret,
+            );
+            const error = new PluginError({ code: 'plugin_action_refused', message: 'Native Action refused',
+                retryable: false, failureCause });
+            // Keep the stack safe so the unforced case reaches the original-error fast path.
+            error.stack = error.message;
+            const sanitized = sanitizeNativeAgentSessionBoundaryError(error, forceSafeShape);
+            expect(isPluginError(sanitized)).toBe(true);
+            expect(JSON.stringify(sanitized)).not.toContain(secret);
+            expect(normalizeActionExecutorThrownError(sanitized).failureCause).toEqual({
+                phase: 'dispatch', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null,
+            });
+        } finally { redaction.close(); }
+    });
+
+    it.each([false, true])('retains the strict ACP startup diagnostic through boundary reconstruction (forced=%s)', forceSafeShape => {
+        const secret = 'private-startup-diagnostic';
+        const redaction = registerSensitiveDiagnosticValues([secret]);
+        try {
+            const error = Object.assign(new Error('Required MCP server failed to start'), {
+                code: -32602, data: { privatePayload: secret }, diagnostic: {
+                    code: 'acp_session_start_failed', severity: 'error',
+                    message: `Required MCP server failed to start: ${secret}`,
+                    details: { requestErrorCode: -32602, cause: { reason: secret } },
+                },
+            });
+            const sanitized = sanitizeNativeAgentSessionBoundaryError(error, forceSafeShape);
+            expect(sanitized).toMatchObject({ diagnostic: {
+                code: 'acp_session_start_failed', severity: 'error',
+                message: 'Required MCP server failed to start: [REDACTED]',
+                details: { requestErrorCode: -32602, cause: { reason: '[REDACTED]' } },
+            } });
+            expect(sanitized).not.toHaveProperty('data');
+            expect(JSON.stringify(sanitized)).not.toContain(secret);
+            const malformed = Object.assign(new Error('Startup failed'), { diagnostic: { ...error.diagnostic, raw: secret } });
+            expect(sanitizeNativeAgentSessionBoundaryError(malformed, true)).not.toHaveProperty('diagnostic');
+        } finally { redaction.close(); }
+    });
+
     it('preserves only host-proven startup input refusal through forced sanitization', () => {
         const refusal = new SessionStartupInputRefusalError({
             code: 'native_agent_session_mode_unavailable', message: 'The selected native Agent mode is unavailable.',
@@ -60,6 +131,71 @@ describe('native Agent session boundary error sanitization', () => {
                 outcomeUnknown,
             ),
         ).toBe('outcome_unknown_after_dispatch');
+    });
+
+    it.each(['authority_unavailable_before_effect', 'outcome_unknown_after_dispatch'] as const)(
+        'preserves native refusal semantics through the public PluginError projection (%s)', kind => {
+            const original = createNativeAgentSessionEffectBoundaryError(kind);
+            original.message = 'PRIVATE_NATIVE_ERROR_TEXT';
+            const projected = projectNativeAgentSessionHostServiceError(original);
+            expect(isPluginError(projected)).toBe(true);
+            expect(projected).toMatchObject({ code: original.code, retryable: original.retryable });
+            expect(classifyNativeAgentSessionEffectBoundaryError(projected)).toBe(kind);
+            expect(projectActionFailureCauseV1(projected)).toMatchObject({ errorCode: original.code });
+            expect(JSON.stringify(projected)).not.toContain('PRIVATE_NATIVE_ERROR_TEXT');
+        },
+    );
+
+    it('preserves ordinary exception identity without promoting its private code', () => {
+        const error = Object.assign(new Error('PRIVATE_NATIVE_ERROR_TEXT'), { code: 'PRIVATE_NATIVE_CODE' });
+        const projected = projectNativeAgentSessionHostServiceError(error);
+        expect(projected).toBe(error);
+        expect(isPluginError(projected)).toBe(false);
+        expect(projectActionFailureCauseV1(projected).errorCode).toBeNull();
+    });
+
+    it('preserves distinct authored Action and Session causes through native refusal public projection', () => {
+        const actionCause = projectActionFailureCauseV1(
+            Object.assign(new Error('Permission refused'), { code: 'EACCES' }), 'native.host.effect',
+        );
+        const sessionCause = { phase: 'turn_start', failureReason: 'unknown', actionCause,
+            requestId: 'native-request' } as const;
+        for (const cause of [actionCause, sessionCause]) {
+            const original = Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+                failureCause: cause,
+            });
+            const projected = projectNativeAgentSessionHostServiceError(original);
+            expect(isPluginError(projected)).toBe(true);
+            if (!isPluginError(projected)) throw new Error('The native refusal lost its public error carrier');
+            expect(projected.data.failureCause).toEqual(actionCause);
+            expect(projectActionFailureCauseV1(projected)).toEqual(actionCause);
+            if (cause === sessionCause) expect(readSessionRuntimeFailureCause(projected)).toEqual(sessionCause);
+        }
+    });
+
+    it('preserves admitted preparation evidence through native refusal public projection', () => {
+        const preparationCause = { code: 'triage_account_storage_unavailable', stage: 'dispatch',
+            requestId: 'native-preparation-request' } as const;
+        const original = Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+            preparationCause,
+        });
+        const projected = projectNativeAgentSessionHostServiceError(original);
+        expect(isPluginError(projected)).toBe(true);
+        expect(projected).toMatchObject({ details: { cause: preparationCause } });
+    });
+
+    it('excludes raw vendor prose and vendor code from native refusal Session cause projection', () => {
+        const privateText = 'PRIVATE_NATIVE_VENDOR_SENTINEL';
+        const original = Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+            failureCause: { phase: 'turn_start', failureReason: 'unknown', providerErrorMessage: privateText,
+                providerErrorCode: privateText, requestId: 'native-request' },
+        });
+        const projected = projectNativeAgentSessionHostServiceError(original);
+        expect(isPluginError(projected)).toBe(true);
+        expect(readSessionRuntimeFailureCause(projected)).toEqual({
+            phase: 'turn_start', failureReason: 'unknown', requestId: 'native-request',
+        });
+        expect(JSON.stringify(projected)).not.toContain(privateText);
     });
 
     it('preserves safe own string codes without invoking accessors or Proxy get traps', () => {

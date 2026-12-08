@@ -6,7 +6,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, deriveAutomationTriggerEvi
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import type { AccountScopedBlobKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -48,6 +48,7 @@ export function isAccountEncryptionMigrationAutomationContentPlain(
 export function readAccountEncryptionMigrationPlainAutomationTarget(
     templateCiphertext: string,
 ): Readonly<{ existingSessionId: string | null }> | null {
+    if (parseAutomationObservationOnlyDefinitionV1(templateCiphertext)) return { existingSessionId: null };
     const definition = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
     if (definition.kind === 'available') return definition.recipe.template.t === 'plain'
         ? { existingSessionId: definition.recipe.target.kind === 'existingSession' ? definition.recipe.target.sessionId : null }
@@ -66,6 +67,8 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     historicalMaterial?: AccountScopedCryptoMaterial;
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<string> {
+    const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
+    if (observationOnly) return JSON.stringify({ ...observationOnly, templateVersion: observationOnly.templateVersion + 1 });
     const envelope = tryDecodeAutomationTemplateEnvelope(params.templateCiphertext);
     if (!envelope) throw new Error(`Invalid automation template envelope (${params.id})`);
     if (params.toMode === 'e2ee' && envelope.kind === AUTOMATION_TEMPLATE_ENVELOPE_KIND) return params.templateCiphertext;
@@ -93,6 +96,7 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     }
     return encodeAutomationTemplateForTransport({ accountMode: params.toMode, template,
         ...(params.targetMaterial ? { encryptRaw: async (payload: unknown) => sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'automation_template_payload', material: params.targetMaterial!, payload, randomBytes: getRandomBytes,
         }) } : {}),
     });
@@ -178,13 +182,48 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
     };
     const seal = (payload: unknown, kind: AccountScopedBlobKind): string => JSON.stringify(
         params.toMode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind, material: targetMaterial!.material, payload, randomBytes: getRandomBytes,
         }) },
     );
     const convert = (serialized: string | null, kind: AccountScopedBlobKind) => serialized === null ? null : seal(open(serialized, kind), kind);
+    const convertCurrentDefinition = (templateCiphertext: string): string | null => {
+        const serializeJson = (value: unknown): string => {
+            const serialized = JSON.stringify(value);
+            if (serialized === undefined) throw new Error('automation_stored_content_unavailable');
+            return serialized;
+        };
+        const convertTemplateEnvelope = (envelope: unknown) => {
+            const converted = convert(serializeJson(envelope), 'automation_template_payload');
+            if (converted === null) throw new Error('automation_stored_content_unavailable');
+            return JSON.parse(converted);
+        };
+        const replaceRecipeEnvelope = (field: 'template' | 'workflow'): string => {
+            let raw: unknown;
+            try {
+                raw = JSON.parse(templateCiphertext);
+            } catch {
+                throw new Error('automation_stored_content_unavailable');
+            }
+            if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+                throw new Error('automation_stored_content_unavailable');
+            }
+            const recipe = raw as Record<string, unknown>;
+            return serializeJson({ ...recipe, [field]: convertTemplateEnvelope(recipe[field]) });
+        };
+        const action = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
+        if (action.kind === 'available') {
+            return replaceRecipeEnvelope('template');
+        }
+        const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
+        if (workflow.kind === 'available') {
+            return replaceRecipeEnvelope('workflow');
+        }
+        return null;
+    };
     const templates = await Promise.all(params.inventory.templates.map(async row => ({
         automationId: row.automationId, expectedTemplateVersion: row.expectedTemplateVersion,
-        templateCiphertext: await convertAccountEncryptionMigrationTemplate({ id: row.automationId,
+        templateCiphertext: convertCurrentDefinition(row.templateCiphertext) ?? await convertAccountEncryptionMigrationTemplate({ id: row.automationId,
             templateCiphertext: row.templateCiphertext, toMode: params.toMode,
             decryptRaw: sourceMaterial ? async ciphertext => openAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
                 material: sourceMaterial.material, ciphertext })?.value ?? null : undefined,

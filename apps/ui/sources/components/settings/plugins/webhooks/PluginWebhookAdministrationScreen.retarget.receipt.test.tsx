@@ -3,9 +3,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPackageAssetArchiveV1, PluginAccountAvailabilityIntentReadResponseV1Schema, PluginMachineMaterializationV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { Modal } from '@/modal';
+import { HappyError } from '@/utils/errors/errors';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -21,6 +24,8 @@ const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabili
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/useTargetSelection');
 const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes/pluginDomain');
 
 afterEach(async () => {
     standardCleanup();
@@ -28,7 +33,95 @@ afterEach(async () => {
     await account.reset();
 });
 
-it('publishes the acknowledged retarget with real origin admission while queue status revalidates', async () => {
+it('refreshes mounted webhook readiness and queue facts after their Home publication and reconnect recovery', async () => {
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'plugins', true)).toBe(true);
+    expect(tryWriteServerEnabledBitInPlace(features, 'plugins.webhooks', true)).toBe(true);
+    await account.restore({ accountId: 'webhook-status-observer', features });
+    const scope = getActiveServerAccountScope();
+    if (!scope) throw new Error('Expected the restored Account scope');
+    const endpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const initial = PluginWebhookAccountStatusResultV1Schema.parse({ endpoints: [{
+        webhookEndpointId: endpointId, revision: 1,
+        contribution: { pluginId: 'acme.github', localId: 'issues' },
+        targetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'acme.github' },
+        sourceInstanceId: 'source-1', routing: 'accountEndpoint', readiness: 'ready', targetStatus: 'current',
+        publicUrl: 'https://server.example/v1/plugins/webhooks/opaque', createdAt: 1,
+        queue: { queued: 0, retrying: 0, claimed: 0, deadLetter: 0, oldestPendingAtMs: null },
+    }], nextEndpointCursor: null, deadLetters: [] });
+    let current = initial;
+    let failRead = false;
+    // The administration HTTP leaf changes; the mounted query, Home publication and UI stay real.
+    const client: PluginWebhookAdministrationHttpClient = {
+        readStatus: vi.fn(async () => {
+            if (failRead) throw new Error('Transport unavailable');
+            return current;
+        }),
+        executeAction: vi.fn(async () => ({ kind: 'unavailable' as const })),
+        replayDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
+        discardDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
+    };
+    const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+    const endpointTitle = () => screen.findAllByTestId(`settings.plugins.webhooks.endpoint.${endpointId}.status`)
+        .find(node => typeof node.props.title === 'string')?.props.title;
+    await vi.waitFor(() => expect(endpointTitle()).toContain('"readiness":"ready"'));
+    expect(screen.getTextContent()).toContain('"queued":0');
+    const readsBeforeWake = vi.mocked(client.readStatus).mock.calls.length;
+    const changedEntity = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'webhook', pluginId: 'acme.github' });
+    current = PluginWebhookAccountStatusResultV1Schema.parse({ ...initial, endpoints: [{
+        ...initial.endpoints[0]!, revision: 2, readiness: 'routeUnavailable', revokedAt: 2,
+        queue: { ...initial.endpoints[0]!.queue, queued: 2, oldestPendingAtMs: 2 },
+    }] });
+    await act(async () => {
+        publishHomeAccountChange('other-home', [changedEntity], { source: 'socket', changeKinds: ['pluginDomain'] });
+        publishHomeAccountChange(scope.serverId, ['unrelated-session'], { source: 'socket', changeKinds: ['session'] });
+    });
+    expect(client.readStatus).toHaveBeenCalledTimes(readsBeforeWake);
+    expect(endpointTitle()).toContain('"readiness":"ready"');
+    const beforeUnrelated = vi.mocked(client.readStatus).mock.calls.length;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [
+            buildPluginDomainAccountChangeEntityId({ pluginDomain: 'settings', pluginId: 'acme.other', scope: 'account', revision: 1 }),
+        ], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect.soft(vi.mocked(client.readStatus).mock.calls.length - beforeUnrelated, 'unrelated plugin reads').toBe(0);
+    const beforeExact = vi.mocked(client.readStatus).mock.calls.length;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [changedEntity], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    await vi.waitFor(() => expect(endpointTitle()).toContain('"readiness":"routeUnavailable"'));
+    expect(screen.getTextContent()).toContain('"queued":2');
+    expect(vi.mocked(client.readStatus).mock.calls.length - beforeExact, 'exact webhook reads').toBe(1);
+    const availabilityEntity = (pluginId: string) => buildPluginDomainAccountChangeEntityId({
+        pluginDomain: 'availability', pluginId,
+    });
+    const beforeAvailability = vi.mocked(client.readStatus).mock.calls.length;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [availabilityEntity('acme.other')], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect(client.readStatus).toHaveBeenCalledTimes(beforeAvailability);
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [availabilityEntity('acme.github')], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect(client.readStatus).toHaveBeenCalledTimes(beforeAvailability + 1);
+
+    failRead = true;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [changedEntity], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    await vi.waitFor(() => expect(screen.findAllByTestId('settings.plugins.webhooks.loadError').length).toBeGreaterThan(0));
+    failRead = false;
+    const beforeGap = vi.mocked(client.readStatus).mock.calls.length;
+    current = { ...current, endpoints: [{ ...current.endpoints[0]!, queue: { ...current.endpoints[0]!.queue, queued: 3 } }] };
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('"queued":3'));
+    expect(screen.findAllByTestId('settings.plugins.webhooks.loadError')).toHaveLength(0);
+    expect(vi.mocked(client.readStatus).mock.calls.length - beforeGap, 'reconnect webhook reads').toBe(1);
+});
+
+it.each([false, true])('retargets through the current origin and reports a typed conflict (refused=%s)', async refused => {
     const pluginId = 'acme.github';
     const serverIdentityId = 'srv_webhook_receipt';
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
@@ -55,12 +148,20 @@ it('publishes the acknowledged retarget with real origin admission while queue s
         archiveDigestSha256: availability.release!.archiveDigestSha256,
         sourceClass: 'registryPackage', portableRelease: true, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
     });
+    const snapshots = [{ serverIdentityId, machineId: machine.id, materializations: [materialization] }];
+    const intentReads = [{ pluginId, response: availability }];
+    const paths = PluginAvailabilityActionHttpPathsV1;
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.materializations.read']}`, {
+        body: { availabilityCursor: 1, snapshots, inventoryComplete: true, releases: [] },
+    });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [pluginId], intentReads, failedPluginIds: [] },
+    });
     // The Account projection binds the applied portable scope, not the transport profile alias.
     const appliedScope = getActiveServerAccountScope();
     if (!appliedScope || appliedScope.accountId !== scope.accountId) throw new Error('Expected the restored Account scope');
     replacePluginAccountAvailabilityProjection({ scope: appliedScope, snapshot: {
-        availabilityCursor: 1, intentReads: [{ pluginId, response: availability }], materializations: [materialization],
-        snapshots: [{ serverIdentityId, machineId: machine.id, materializations: [materialization] }],
+        availabilityCursor: 1, intentReads, materializations: [materialization], snapshots,
     } });
     expect(readPluginAccountAvailability(appliedScope).classifyRelease(materialization)).toMatchObject({
         releaseContent: 'matched', validation: { kind: 'admitted' },
@@ -85,18 +186,27 @@ it('publishes the acknowledged retarget with real origin admission while queue s
         replayDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
         discardDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
     };
+    if (refused) {
+        vi.mocked(client.executeAction).mockRejectedValueOnce(new HappyError('private diagnostic', false, { code: 'revision_conflict' }));
+        vi.mocked(client.readStatus).mockResolvedValue(initialStatus);
+        vi.mocked(Modal.alertAsync).mockClear();
+    }
     const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
     const id = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.retarget`;
     try {
         await vi.waitFor(() => {
             const control = screen.findHostByTestId(id);
             expect(control).not.toBeNull();
-            expect(Boolean(control!.props.disabled)).toBe(false);
+            expect(Boolean(control!.props.disabled), screen.getTextContent()).toBe(false);
         });
         await act(async () => screen.pressByTestId(id));
         await vi.waitFor(() => expect(client.executeAction).toHaveBeenCalledWith('plugin.webhook.endpoint.retarget', expect.objectContaining({
             expectedRevision: 1, targetMaterialization: target,
         })));
+        if (refused) {
+            await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'approvals.conflictFailure'));
+            return;
+        }
         await vi.waitFor(() => expect(client.readStatus).toHaveBeenCalledTimes(2));
         await act(async () => { await Promise.resolve(); });
         const control = screen.findHostByTestId(id)!;

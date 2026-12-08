@@ -12,6 +12,8 @@ import { Typography } from '@/constants/Typography';
 
 import { formatMachineAgentAction } from './machineAgentCopy';
 import {
+    canPerformMachineAgentAction,
+    isMachineAgentRowActionInOpenForm,
     resolveMachineAgentRowAction,
     resolveMachineAgentStatus,
     type MachineAgentRowAction,
@@ -29,6 +31,9 @@ export type MachineAgentRowProps = Readonly<{
     expanded?: boolean;
     onExpandedChange?: (expanded: boolean) => void;
     showDivider?: boolean;
+    canManage?: boolean;
+    /** The section already says the machine is offline; the row keeps only what it last reported. */
+    machineOfflineSaid?: boolean;
     testID: string;
 }>;
 
@@ -40,7 +45,12 @@ export type MachineAgentRowProps = Readonly<{
 export const MachineAgentRow = React.memo(function MachineAgentRow(props: MachineAgentRowProps) {
     const { agent, session, onAction } = props;
     const status = resolveMachineAgentStatus(agent, session);
-    const action = resolveMachineAgentRowAction(agent, session);
+    const resolvedAction = resolveMachineAgentRowAction(agent, session);
+    const open = props.expanded === true && props.form != null && props.onExpandedChange !== undefined;
+    const action = resolvedAction && (canPerformMachineAgentAction(agent, resolvedAction.kind, props.canManage !== false))
+        && !(open && isMachineAgentRowActionInOpenForm(resolvedAction))
+        ? resolvedAction
+        : null;
     const dim = agent.state === 'notInstalled' || agent.state === 'unsupported';
     const actionButton = action ? (
         <RoundButton
@@ -60,7 +70,7 @@ export const MachineAgentRow = React.memo(function MachineAgentRow(props: Machin
             title={agent.title}
             titleStyle={dim ? styles.dimTitle : undefined}
             titleAccessory={agent.version ? <Text style={styles.version}>{agent.version}</Text> : undefined}
-            subtitle={<MachineAgentStatusLine testID={`${props.testID}.status`} status={status} />}
+            subtitle={<MachineAgentStatusLine testID={`${props.testID}.status`} status={status} machineOfflineSaid={props.machineOfflineSaid} />}
             rightElement={actionButton}
             rightElementOutsidePressable
             showChevron={false}

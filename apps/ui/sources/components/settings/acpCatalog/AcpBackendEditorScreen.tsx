@@ -1,15 +1,16 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { AgentsAcpBackendsDeleteOutputV1Schema, AgentsAcpBackendsUpsertOutputV1Schema, applyAcpBackendUpsertV1, suggestAcpBackendIdV1, type AcpBackendUpsertResultV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AcpBackendDefinitionV1, AcpCatalogAuthSupportV1, AcpCatalogSupportHintV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { CapabilityMachineTruth, type CapabilityMachineTruthRow } from '@/components/capabilities/detail/CapabilityMachineTruth';
+import { listAgentMachines } from '@/components/settings/agents/detail/agentMachinesModel';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { useAgentAuthoringEntry } from '@/components/settings/agents/authoring/useAgentAuthoringEntry';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
@@ -27,6 +28,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { StringListField } from '@/components/ui/forms/StringListField';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEditorPage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -37,6 +39,10 @@ import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machines/administration/useTargetSelection';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
@@ -145,6 +151,13 @@ function createInitialState(existing: Draft | null, authority: DraftAuthority | 
  */
 export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen(props: Readonly<{
     backendId: string | null;
+    /**
+     * Hosted in a dialog (Add an agent → From a command): the host continues to the saved agent instead of
+     * the editor replacing its own route. Absent, the editor is the Agents collection's page.
+     */
+    onCreated?: (backendId: string) => void;
+    /** Hosted in a dialog: leaving the draft returns to the host instead of the Agents page. */
+    onDiscard?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -172,7 +185,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     const executeAction = React.useCallback<typeof action.execute>((actionId, input, operation) =>
         action.execute(actionId, input, { ...operation, signal: departure.current.signal }), [action.execute]);
     const secretCatalog = useSavedSecretCatalog({ scope: capturedScope, personalSecrets: NO_PERSONAL_SECRETS });
-    const secrets = React.useMemo(() => [...secretCatalog.materializedSecrets], [secretCatalog.materializedSecrets]);
+    const secrets = useSavedSecretNames(secretCatalog.entries);
     const settings = React.useMemo(() => ({ v: 2 as const, backends: snapshot?.data?.definitions ?? [] }), [snapshot?.data]);
     const [state, setState] = React.useState<EditorState>(() => createInitialState(
         props.backendId ? settings.backends.find((entry) => entry.id === props.backendId) ?? null : null,
@@ -279,14 +292,18 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
         let acknowledgedAuthority: DraftAuthority;
         try {
             const execution = await executeAction('agents.acp.backends.upsert', { backend: candidate, ...authority });
-            if (!execution.ok) throw new Error(execution.errorCode);
+            if (!execution.ok && isActionApprovalDeclinedErrorCode(execution.errorCode)) return false;
+            if (!execution.ok) throw createActionExecuteFailureError(execution);
             const receipt = AgentsAcpBackendsUpsertOutputV1Schema.parse(execution.result);
             if ('dryRun' in receipt) throw new Error('acp_backend_write_not_acknowledged');
             saved = receipt.backend;
             acknowledgedAuthority = { expectedRevision: receipt.revision };
         }
-        catch {
-            if (isEditorCurrent()) setState((current) => ({ ...current, errors: { ...current.errors, other: t('common.unavailable') } }));
+        catch (error) {
+            if (isEditorCurrent()) {
+                const other = resolveActionExecutionErrorMessage(error, t('common.unavailable'));
+                setState((current) => ({ ...current, errors: { ...current.errors, other } }));
+            }
             return false;
         }
         if (!isEditorCurrent()) return false;
@@ -295,11 +312,18 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                 ? { ...current.draft, id: saved.id, ...(!current.identifiersEdited ? { name: saved.name } : {}) }
                 : saved,
             identifiersEdited: true, errors: {}, authority: acknowledgedAuthority }));
-        if (isNew) setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
+        if (isNew) {
+            if (props.onCreated) props.onCreated(saved.id);
+            else setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
+        }
         return true;
-    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, settings, settingsLoaded]);
+    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, props.onCreated, settings, settingsLoaded]);
 
-    const leave = React.useCallback(() => setPendingHref(AGENTS_ROUTE), []);
+    const { onDiscard } = props;
+    const leave = React.useCallback(() => {
+        if (onDiscard) onDiscard();
+        else setPendingHref(AGENTS_ROUTE);
+    }, [onDiscard]);
     // Set by delete: the page is leaving, so its agent disappearing is not "not found".
     const deletedRef = React.useRef(false);
     const discard = React.useCallback(() => {
@@ -319,10 +343,15 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
         try {
             const execution = await executeAction('agents.acp.backends.delete', { backendId: existing.id, ...authority });
             if (!execution.ok && isActionApprovalDeclinedErrorCode(execution.errorCode)) return;
-            if (!execution.ok) throw new Error(execution.errorCode);
+            if (!execution.ok) throw createActionExecuteFailureError(execution);
             AgentsAcpBackendsDeleteOutputV1Schema.parse(execution.result);
         }
-        catch { if (isEditorCurrent()) Modal.alert(t('common.error'), t('common.unavailable')); return; }
+        catch (error) {
+            if (isEditorCurrent()) {
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('errors.operationFailed')));
+            }
+            return;
+        }
         if (!isEditorCurrent()) return;
         deletedRef.current = true;
         setState((current) => ({ ...current, draft: current.baseline, errors: {} }));
@@ -358,39 +387,39 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     }));
 
     return (
-        <ItemList keyboardShouldPersistTaps="handled">
-            <PageHeader
-                testID={`${TEST_ID}.header`}
-                alwaysShowTitle
-                title={draft.title.trim() || (isNew ? t('settingsAgents.customAcp.newTitle') : existing?.name ?? '')}
-                description={t('settingsAgents.customAcp.description')}
-                details={errors.other || errors.env ? (
+        // In Add an agent → From a command the dialog is the header: Save moves to its footer (AddDialogEditorPage).
+        <AddDialogEditorPage
+            keyboardShouldPersistTaps="handled"
+            footerTestID={`${TEST_ID}.footer`}
+            header={{
+                testID: `${TEST_ID}.header`,
+                alwaysShowTitle: true,
+                title: draft.title.trim() || (isNew ? t('settingsAgents.customAcp.newTitle') : existing?.name ?? ''),
+                description: t('settingsAgents.customAcp.description'),
+                details: errors.other || errors.env ? (
                     <Text
                         testID={`${TEST_ID}.error`}
                         accessibilityRole="alert"
                         accessibilityLiveRegion="polite"
-                        style={{ color: theme.colors.state.danger.foreground, fontSize: 13, lineHeight: 18 }}
+                        style={{ color: theme.colors.state.danger.textForeground, fontSize: 13, lineHeight: 18 }}
                     >
                         {errors.env ?? errors.other}
                     </Text>
-                ) : undefined}
-                leading={(
+                ) : undefined,
+                leading: (
                     <PageHeaderMarkSlot>
                         <CustomAcpMarkIcon />
                     </PageHeaderMarkSlot>
-                )}
-                primaryAction={{
+                ),
+                primaryAction: {
                     testID: `${TEST_ID}.save`,
                     title: t('common.save'),
                     disabled: !settingsLoaded || (!dirty && !isNew),
                     onPress: save,
-                }}
-                actions={(
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
-                        <PageHeaderMenu testID={`${TEST_ID}.menu`} actions={menuActions} />
-                    </View>
-                )}
-            />
+                },
+                menu: <PageHeaderMenu testID={`${TEST_ID}.menu`} actions={menuActions} />,
+            }}
+        >
 
             <ItemGroup
                 title={t('settingsAgents.customAcp.agentSection')}
@@ -420,7 +449,8 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                         ? t('settingsAgents.customAcp.idDerivedDescription')
                         : t('settingsAgents.customAcp.idFixedDescription')}
                     subtitleLines={0}
-                    detail={identifiersFollowName || !isNew ? (effectiveDraft.id || t('settingsAgents.customAcp.idPending')) : undefined}
+                    // Before a name exists the description already says where the ID comes from: no second copy of it.
+                    detail={(identifiersFollowName || !isNew) && effectiveDraft.id ? effectiveDraft.id : undefined}
                     // The generated ID and Edit action recompose together, just like the editable field.
                     accessoryLayout={isNew ? 'adaptive' : 'inline'}
                     showChevron={false}
@@ -542,6 +572,16 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                     onChange={(value) => update(null, (current) => ({ ...current, defaultModel: value }))}
                 />
             </ItemGroup>
+
+            {effectiveDraft.launch.kind === 'command' && capturedScope ? (
+                <AcpCommandMachinesCheck
+                    backend={effectiveDraft}
+                    scope={capturedScope}
+                    ready={settingsLoaded}
+                    execute={executeAction}
+                    isCurrent={isEditorCurrent}
+                />
+            ) : null}
 
             <ItemGroup
                 title={t('settingsAgents.customAcp.environmentSection')}
@@ -674,9 +714,65 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                     />
                 ))}
             </ItemGroup>
-        </ItemList>
+        </AddDialogEditorPage>
     );
 });
+
+/** Draft checks use the same Action and machine rows as saved Agents; no definition is written. */
+function AcpCommandMachinesCheck(props: Readonly<{
+    backend: Draft;
+    scope: ServerAccountScope;
+    ready: boolean;
+    execute: ReturnType<typeof useAcpCatalogActionExecution>['execute'];
+    isCurrent: () => boolean;
+}>) {
+    const pickerRows = useMachineAdministrationTargetPickerRows();
+    const machines = React.useMemo(() => listAgentMachines(pickerRows.filter(row =>
+        areServerProfileIdentifiersEquivalent(row.serverId, props.scope.serverId)
+        && (row.candidate.availability === 'online' || row.candidate.availability === 'offline'))), [pickerRows, props.scope.serverId]);
+    type Check = Extract<ReturnType<typeof AgentsAcpBackendsUpsertOutputV1Schema.parse>, { dryRun: true }>;
+    const [checked, setChecked] = React.useState<Readonly<{ draft: Draft; machines: Check['machines'] }> | null>(null);
+    const [busy, setBusy] = React.useState(false);
+    const [failed, setFailed] = React.useState(false);
+    const check = async () => {
+        if (busy || !props.ready || !props.isCurrent()) return;
+        setBusy(true);
+        setFailed(false);
+        try {
+            const result = await props.execute('agents.acp.backends.upsert', { backend: props.backend, dryRun: true });
+            if (!result.ok) throw new Error(result.errorCode);
+            const receipt = AgentsAcpBackendsUpsertOutputV1Schema.parse(result.result);
+            if (!('dryRun' in receipt)) throw new Error('acp_backend_check_not_acknowledged');
+            if (props.isCurrent()) setChecked({ draft: props.backend, machines: receipt.machines });
+        } catch {
+            if (props.isCurrent()) { setChecked(null); setFailed(true); }
+        } finally {
+            // Release the view's busy state even when its Account retires mid-check.
+            setBusy(false);
+        }
+    };
+    const facts = new Map((checked?.draft === props.backend ? checked.machines : []).map(row => [row.machineId, row]));
+    const rows: CapabilityMachineTruthRow[] = machines.map(machine => {
+        const fact = facts.get(machine.machineId);
+        return {
+            machineId: machine.machineId, machineName: machine.name, namePending: machine.namePending,
+            deviceIcon: 'hard-drives', os: machine.os ?? undefined, offline: !machine.online,
+            // An offline machine has no check of its own; the section's offline row says it is offline.
+            who: !machine.online ? null
+                : fact?.commandFound === true ? t('settingsAgents.customAcp.commandFound')
+                    : fact?.commandFound === false ? t('settingsAgents.customAcp.commandMissing') : t('common.unknown'),
+        };
+    });
+    return <CapabilityMachineTruth
+        testID={`${TEST_ID}.machines`}
+        presentation="list"
+        rows={rows}
+        summary=""
+        description={failed ? t('common.unavailable') : t('settingsAgents.customAcp.commandCheckDescription')}
+        sectionAction={props.ready && machines.length > 0 && props.backend.launch.kind === 'command' && props.backend.launch.command.trim().length > 0 && props.backend.title.trim().length > 0
+            ? { label: t('settingsAgents.detailPage.checkAgain'), busy, onPress: () => { void check(); } } : undefined}
+    />;
+}
 
 const CAPABILITY_ROWS = [
     { field: 'supportsModes', titleKey: 'settingsAgents.customAcp.supportsModes' },

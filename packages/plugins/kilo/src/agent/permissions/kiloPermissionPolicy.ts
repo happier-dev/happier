@@ -1,19 +1,10 @@
 import {
-  resolveAcpToolPermissionPolicy,
+  buildOpenCodeStyleMcpPermissionEntries,
+  resolveOpenCodeStylePermissions,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentPermissionIntent, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
-type OpenCodePermissionPolicy = ReturnType<typeof resolveAcpToolPermissionPolicy>;
-
 export const KILO_PERMISSION_ENV = 'KILO_PERMISSION';
-
-export function sanitizeKiloMcpName(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
-}
-
-export function resolveKiloOpenCodePermissionPolicy(permissionIntent: AgentPermissionIntent | null): OpenCodePermissionPolicy {
-  return resolveAcpToolPermissionPolicy(permissionIntent);
-}
 
 export function buildKiloOpenCodePermissionEnv(params: Readonly<{
   env?: Readonly<Record<string, string | undefined>>;
@@ -31,18 +22,11 @@ export function buildKiloOpenCodePermissionEnv(params: Readonly<{
   if (ambient === null || typeof ambient !== 'object' || Array.isArray(ambient)) throw new Error('Kilo permission environment must contain an object');
   const inherited = params.env?.[KILO_PERMISSION_ENV]
     ? ambient
-    : resolveKiloOpenCodePermissionPolicy(params.permissionIntent);
-  const mcpRules = Object.fromEntries(Object.entries(params.mcpToolPolicy ?? {}).filter(([server]) => server !== 'happier').flatMap(([server, entry]) => {
-      const alias = sanitizeKiloMcpName(server);
-      // Native Allow must remain revocable through the live host permission owner.
-      const action = (value: 'off' | 'allow' | 'ask' | 'deny') => value === 'off' || value === 'deny' ? 'deny' : 'ask';
-      const tools = new Map<string, 'deny' | 'ask'>();
-      for (const [tool, value] of Object.entries(entry.tools)) {
-        const name = `${alias}_${sanitizeKiloMcpName(tool)}`;
-        tools.set(name, tools.has(name) ? 'deny' : action(value));
-      }
-      return [[`${alias}_*`, action(entry.unlisted)], ...tools];
-    }));
+    : resolveOpenCodeStylePermissions(params.permissionIntent);
+  const mcpRules = Object.fromEntries(buildOpenCodeStyleMcpPermissionEntries(
+    params.mcpToolPolicy,
+    Object.keys(params.mcpToolPolicy ?? {}).map(name => ({ originalName: name, projectedName: name })),
+  ));
   const policy = Object.fromEntries([
     ...Object.entries(inherited).filter(([key]) => !Object.prototype.hasOwnProperty.call(mcpRules, key)),
     ...Object.entries(mcpRules),

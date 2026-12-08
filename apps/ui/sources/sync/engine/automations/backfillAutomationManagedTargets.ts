@@ -5,12 +5,12 @@ import { isDataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { listAutomationDefinitions, getAutomationDefinition, updateAutomationDefinition } from '@/sync/api/automations/apiAutomations';
+import { listAutomationDefinitionDetails, updateAutomationDefinition } from '@/sync/api/automations/apiAutomations';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
-/** One Account-bootstrap adapter; recipe semantics and CAS remain on the Protocol owner. */
+/** One adapter for the first Account catalog read; recipe semantics and CAS stay in Protocol. */
 export async function backfillAutomationManagedTargetsForAccount(lifetime: ServerAccountScopeLifetime) {
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
@@ -28,32 +28,44 @@ export async function backfillAutomationManagedTargetsForAccount(lifetime: Serve
         };
         assertCurrent();
         const context = { request: captured.request, serverId: captured.serverId };
+        const resolveEncryption = async (
+            readCurrentness: (signal?: AbortSignal) => ReturnType<typeof fetchAccountEncryptionCurrentness>,
+        ) => {
+            assertCurrent();
+            const current = await resolveValidatedAutomationAccountEncryptionV1({
+                signal: controller.signal,
+                resolveAccountEncryptionCurrentness: signal => readCurrentness(signal),
+                resolveAccountEncryptionMaterial: async () => createAccountScopedCryptoMaterialSnapshotV1({
+                    accountEncryptionMode: 'e2ee',
+                    material: resolveAccountScopedCryptoMaterialFromCredentials(captured.credentials),
+                    ...(isDataKeyAuthCredentials(captured.credentials)
+                        ? { dataKeyPublicKey: decodeBase64(captured.credentials.encryption.publicKey, 'base64') } : {}),
+                }),
+            });
+            assertCurrent();
+            if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+            return current;
+        };
+        let lastBorrowed: Awaited<ReturnType<typeof resolveEncryption>> | null = null;
         return await backfillAutomationManagedTargetsV1({
             signal: controller.signal,
             isCurrent,
             randomBytes: getRandomBytes,
             resolveEncryption: async () => {
-                assertCurrent();
-                const current = await resolveValidatedAutomationAccountEncryptionV1({
-                    signal: controller.signal,
-                    resolveAccountEncryptionCurrentness: signal => fetchAccountEncryptionCurrentness(captured.credentials,
-                        { request: captured.request, signal }),
-                    resolveAccountEncryptionMaterial: async () => createAccountScopedCryptoMaterialSnapshotV1({
-                        accountEncryptionMode: 'e2ee',
-                        material: resolveAccountScopedCryptoMaterialFromCredentials(captured.credentials),
-                        ...(isDataKeyAuthCredentials(captured.credentials)
-                            ? { dataKeyPublicKey: decodeBase64(captured.credentials.encryption.publicKey, 'base64') } : {}),
-                    }),
-                });
-                assertCurrent();
-                if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+                const current = await resolveEncryption(captured.readBorrowedAccountEncryptionCurrentness);
+                lastBorrowed = current;
                 return current;
             },
             automations: {
-                list: input => { assertCurrent(); return listAutomationDefinitions(captured.credentials, input, context); },
-                get: automationId => { assertCurrent(); return getAutomationDefinition(captured.credentials, automationId, context); },
+                listDetails: input => { assertCurrent(); return listAutomationDefinitionDetails(captured.credentials, input, context); },
                 patch: async (automationId, input, beforeWrite) => {
                     await beforeWrite?.();
+                    const exact = await resolveEncryption(signal => fetchAccountEncryptionCurrentness(captured.credentials,
+                        { request: captured.request, signal }));
+                    if (lastBorrowed && (exact.witness.mode !== lastBorrowed.witness.mode
+                        || exact.witness.contentKeyFingerprint !== lastBorrowed.witness.contentKeyFingerprint)) {
+                        throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+                    }
                     assertCurrent();
                     return await updateAutomationDefinition(captured.credentials, automationId, input, context);
                 },

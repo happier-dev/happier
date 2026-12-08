@@ -1,6 +1,11 @@
 export type {
     ConnectedAccountPurposeDeclarationsV1 as ConnectedAccountPurposeDeclarations,
 } from '@happier-dev/protocol/connect/connected-account-purposes';
+export type {
+    AgentConnectedAccountPurposeTeamResourceDefault,
+} from '@happier-dev/protocol/account/settings/connected-services';
+
+export { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import type {
     AuthCallbackCreateInput,
@@ -41,3 +46,5 @@ export type AuthCallbackCreateResult =
 export type AuthCallbackService = Readonly<{
     create(input: AuthCallbackCreateInput): Promise<AuthCallbackCreateResult>;
 }>;
+
+export { classifyConnectedAccountTokenEndpointFailure, parseConnectedAccountTokenEndpointFailure } from '@happier-dev/cli-common/connectedAccounts/tokenEndpointFailure';

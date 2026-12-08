@@ -14,9 +14,9 @@ import {
     getTemporaryComputerTeamAccessActionChipPlacement,
 } from '../definitions/agentInputActionChipPlacements';
 import { getCapabilitiesActionChipPlacement } from '@/components/sessions/capabilities/capabilitiesActionChipPlacement';
-import { getNewSessionSeededPlacementActionChipPlacement, getNewSessionTriggersActionChipPlacement } from '@/components/sessions/new/newSessionActionChipPlacements';
+import { getNewSessionSpaceActionChipPlacement, getNewSessionTriggersActionChipPlacement } from '@/components/sessions/new/newSessionActionChipPlacements';
 import { getExecutionRunReportChipPlacement, getExecutionRunStartChipDefinitions } from '@/components/sessions/runs/launcher/executionRunStartChipPlacements';
-import { getWorkflowContextChipDefinitions, getWorkflowStartVisibilityChipPlacement, getWorkflowStartWhereChipPlacement, getWorkflowStepOptionsChipPlacement } from '@/components/workflows/workflowComposerControlPlacements';
+import { getWorkflowContextChipDefinitions, getWorkflowStartVisibilityChipPlacement, getWorkflowStartFolderChipPlacement, getWorkflowStartWhereChipPlacement } from '@/components/workflows/workflowComposerControlPlacements';
 
 import { AGENT_INPUT_CONTROL_REGISTRY, AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, findAgentInputControlDescriptor, getAgentInputFieldAccessoryPlacement } from './agentInputControlRegistry';
 import {
@@ -71,7 +71,7 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
             ...placement,
             ...(menu ? { menu } : {}),
             controlId,
-            line: registry?.line ?? 'primary',
+            line: placement.line ?? registry?.line ?? 'primary',
             slot,
             defaultPlacement: (params.phone ? registry?.phoneDefaultPlacement : undefined)
                 ?? placement.defaultPlacement
@@ -134,11 +134,11 @@ function getStaticFactoryDefinitions(context: AgentInputPlacementContext): reado
         { controlId: 'shortcuts', placement: getMentionActionChipPlacement(), contexts: ['discussion'] },
         { controlId: 'shortcuts', placement: getBrowserContextActionChipPlacement(), contexts: ['session', 'newSession'] },
         { controlId: 'shortcuts', placement: getSessionSourceContextActionChipPlacement(), contexts: ['session'] },
-        { controlId: 'shortcuts', placement: getWorkflowStepOptionsChipPlacement(), contexts: ['workflow'] },
         { controlId: 'sessionAccess', placement: getTemporaryComputerTeamAccessActionChipPlacement(), contexts: ['newSession'] },
         { controlId: 'sessionAccess', placement: getWorkflowStartVisibilityChipPlacement(), contexts: ['workflow'] },
-        { controlId: 'path', placement: getNewSessionSeededPlacementActionChipPlacement(), contexts: ['newSession'] },
+        { controlId: 'organization', placement: getNewSessionSpaceActionChipPlacement(), contexts: ['newSession'] },
         { controlId: 'machine', placement: getWorkflowStartWhereChipPlacement(), contexts: ['workflow'] },
+        { controlId: 'path', placement: getWorkflowStartFolderChipPlacement(), contexts: ['workflow'] },
         { controlId: 'automation', placement: getNewSessionTriggersActionChipPlacement(), contexts: ['newSession'] },
     ];
     return definitions.filter(definition => definition.contexts?.includes(context));
@@ -177,7 +177,7 @@ type CatalogInput = Readonly<{
 }>;
 
 const WORKFLOW_CONTROL_IDS = new Set<AgentInputControlId>(['workflow', 'workflowInputs', 'workflowRoles', 'workflowTargets']);
-const NEW_SESSION_CONTROL_IDS = new Set<AgentInputControlId>(['server', 'storage', 'windowsRemoteSessionMode', 'checkout', 'organization', 'automation']);
+const NEW_SESSION_CONTROL_IDS = new Set<AgentInputControlId>(['server', 'storage', 'approvalProfile', 'windowsRemoteSessionMode', 'checkout', 'organization', 'automation']);
 
 export function buildAgentInputPlacementCatalog(params: CatalogInput = {}): readonly AgentInputPlacementDescriptor[] {
     const context = params.context ?? (params.newSession ? 'newSession' : 'session');

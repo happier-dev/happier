@@ -1,11 +1,11 @@
 import axios from 'axios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { logger } from '@/ui/logger';
 import { createSessionClientUsageObservationPublisher } from './createSessionClientUsageObservationPublisher';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { join } from 'node:path';
-import { getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { getActiveProjectAccountRowsSnapshot, holdSessionProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol';
 
 const input = {
@@ -33,23 +33,28 @@ describe('Session usage transport publisher', () => {
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' },
             } } } }), { headers: { 'content-type': 'application/json' } })));
             const key = { kind: 'workspace-ref' as const, serverId: 'home', id: 'accepted-checkout' };
-            const row = { key, revision: 0, content: { t: 'plain', v: { key, value: {
-                id: 'accepted-checkout', projectKey: 'accepted-project', serverId: 'home', machineId: 'machine',
+            const serverHttpBaseUrl = 'https://session-project.test';
+            const hold = holdSessionProjectAccountRows({ serverHttpBaseUrl, accountId: 'account' });
+            onTestFinished(() => hold.release());
+            let revision = 0;
+            let projectKey = 'accepted-project';
+            const row = () => ({ key, revision, content: { t: 'plain', v: { key, value: {
+                id: 'accepted-checkout', projectKey, serverId: 'home', machineId: 'machine',
                 rootPath: '/private/repository', createdAtMs: 1,
-            } } } };
+            } } } });
             // Actual HTTP boundary; Account mode, cipher, Project resolver and ingest mapper run real logic.
-            vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
+            const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
             const posted: unknown[] = [];
-            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-                if (url.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [row] } };
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                if (url.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [row()] } };
                 posted.push(body); return { data: { ok: true } };
             });
             const publisher = createSessionClientUsageObservationPublisher({ token,
-                transport: { serverId: 'home', serverUrl: 'https://session-project.test',
+                transport: { serverId: 'home', serverUrl: serverHttpBaseUrl,
                     createSessionSocketTransport: () => { throw new Error('unused'); } },
                 getSessionMetadata: () => ({ machineId: 'machine', path: '/agent/repository',
                     sessionWorkspaceLocationV1: { v: 1, machineId: 'machine', agentPath: '/agent/repository', machinePath: '/private/repository' } }),
-                getSocket: () => ({ connected: false, emit() {} }),
+                emitUsageEvent: () => null,
                 projectContext: { machineId: 'machine', signal: new AbortController().signal,
                     deviceLocalSecretKeyFile: join(directory, 'device.key'), readCredentials: async () => ({ token, encryption: null }) },
             });
@@ -57,6 +62,23 @@ describe('Session usage transport publisher', () => {
             expect(posted).toHaveLength(1);
             expect(UsageEventIngestRequestSchema.parse(posted[0])).toMatchObject({ turnId: 'host-paid-turn',
                 projectKey: 'accepted-project', workspaceId: 'accepted-checkout', machineId: 'machine' });
+            const rowLists = () => post.mock.calls.filter(([url]) => url.endsWith('/list')).length;
+            expect({ mode: get.mock.calls.length, rowLists: rowLists() }).toEqual({ mode: 1, rowLists: 1 });
+            await publisher.publish({ ...input, turnId: 'next-turn' });
+            expect(UsageEventIngestRequestSchema.parse(posted[1])).toMatchObject({
+                turnId: 'next-turn', projectKey: 'accepted-project', workspaceId: 'accepted-checkout',
+            });
+            expect({ mode: get.mock.calls.length, rowLists: rowLists() }).toEqual({ mode: 1, rowLists: 1 });
+
+            revision++;
+            projectKey = 'updated-project';
+            hold.invalidate();
+            await publisher.publish({ ...input, turnId: 'after-project-wake' });
+            expect(UsageEventIngestRequestSchema.parse(posted[2])).toMatchObject({
+                turnId: 'after-project-wake', projectKey: 'updated-project', workspaceId: 'accepted-checkout',
+            });
+            expect(rowLists()).toBe(2);
+
             expect(JSON.stringify(posted)).not.toContain('/private/repository');
             expect(JSON.stringify(posted)).not.toContain('/agent/repository');
             expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
@@ -72,7 +94,7 @@ describe('Session usage transport publisher', () => {
         const publisher = createSessionClientUsageObservationPublisher({ token: 'token',
             transport: { serverId: 'home', serverUrl: 'https://usage-request-proof.example.test', createSessionSocketTransport: () => { throw new Error('unused'); } },
             getSessionMetadata: () => ({ machineId: 'machine', connectedAccount: 'current-account' }),
-            getSocket: () => ({ connected: true, emit: vi.fn() }),
+            emitUsageEvent: () => null,
         });
         const attribution = { v: 1 as const, turnId: 'old-turn', source: { kind: 'native' as const,
             connectedAccount: { service: { pluginId: 'acme.accounts', localId: 'native' }, accountId: 'old-account' } } };
@@ -108,7 +130,7 @@ describe('Session usage transport publisher', () => {
             token: 'token',
             transport: { serverId: 'home', serverUrl: 'https://usage-dimensions.example.test', createSessionSocketTransport: () => { throw new Error('unused'); } },
             getSessionMetadata: () => metadata,
-            getSocket: () => ({ connected: true, emit: vi.fn() }),
+            emitUsageEvent: () => null,
         });
         await publisher.publish({ ...input, observation: { ...input.observation, modelId: 'model-1' }, observedAt: 42 });
         expect(posted[0]).toMatchObject({
@@ -139,7 +161,7 @@ describe('Session usage transport publisher', () => {
         expect(posted[4]).toMatchObject({ machineId: 'machine-2', projectKey: null, workspaceId: null });
     });
 
-    it('returns a failure and warns when the advertised HTTP transport fails', async () => {
+    it('returns a failure and warns when the HTTP transport fails', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
             features: {}, capabilities: { server: { usageAnalytics: {
                 version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
@@ -151,25 +173,11 @@ describe('Session usage transport publisher', () => {
         const publisher = createSessionClientUsageObservationPublisher({
             token: 'token',
             transport: { serverId: 'home', serverUrl: 'https://usage-failure.example.test', createSessionSocketTransport: () => { throw new Error('unused'); } },
-            getSocket: () => ({ connected: true, emit: vi.fn() }),
+            emitUsageEvent: () => null,
         });
 
         await expect(publisher.publish(input)).resolves.toEqual({ status: 'failed' });
         expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: 'usage network failed' }));
     });
 
-    it('reports a disconnected legacy socket as a failure without sending the report', async () => {
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
-        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-        const emit = vi.fn();
-        const publisher = createSessionClientUsageObservationPublisher({
-            token: 'token',
-            transport: { serverId: 'home', serverUrl: 'https://usage-offline.example.test', createSessionSocketTransport: () => { throw new Error('unused'); } },
-            getSocket: () => ({ connected: false, emit }),
-        });
-
-        await expect(publisher.publish(input)).resolves.toEqual({ status: 'failed' });
-        expect(warn).toHaveBeenCalled();
-        expect(emit).not.toHaveBeenCalled();
-    });
 });

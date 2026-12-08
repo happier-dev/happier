@@ -1,3 +1,4 @@
+import { tryReadGithubPositiveDecimal } from '../../observations/githubProviderContracts.js';
 import {
   MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
   MAX_TRIAGE_LOCATION_UTF8_BYTES_V1,
@@ -7,7 +8,7 @@ import {
   type TriageBoundedTextV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import type { GithubCheckObservationV1 } from '../checks.js';
+import type { GithubCheckObservationV1, GithubCheckActionsTargetV1 } from '../checks.js';
 import type { GithubPatchEvidenceV1 } from './contracts.js';
 import { readGithubAbsoluteWebUrl } from '../locator.js';
 import { readGithubChangedFileImportSpecifiers } from './files/orderChangedFiles.js';
@@ -93,15 +94,6 @@ function readTimestampMs(value: unknown): number | null {
 
 function readCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-function readNativeId(value: unknown): string | null {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 1 ? String(value) : null;
-  }
-  if (typeof value !== 'string') return null;
-  const candidate = value.trim();
-  return /^[1-9][0-9]*$/u.test(candidate) ? candidate : null;
 }
 
 /** Provider text becomes one bounded, single-line display value. */
@@ -344,9 +336,38 @@ function readTimelineSubject(raw: JsonRecord, kind: GithubTimelineKindV1): unkno
     }
     case 'reviewed':
       return raw['state'];
+    case 'referenced':
+      return raw['commit_id'];
+    case 'crossReferenced': {
+      const source = raw['source'];
+      const issue = isRecord(source) ? source['issue'] : null;
+      if (!isRecord(issue)) return null;
+      const number = tryReadGithubPositiveDecimal(issue['number']);
+      const title = readString(issue['title']);
+      return number === null ? title : title === null ? `#${number}` : `#${number} · ${title}`;
+    }
     default:
       return null;
   }
+}
+
+/** References name their destination on the provider's nested resource, not html_url. */
+function readTimelineWebUrl(raw: JsonRecord, kind: GithubTimelineKindV1): unknown {
+  if (kind === 'crossReferenced') {
+    const source = raw['source'];
+    const issue = isRecord(source) ? source['issue'] : null;
+    return isRecord(issue) ? issue['html_url'] : null;
+  }
+  if (kind === 'referenced') {
+    const commitUrl = readGithubAbsoluteWebUrl(raw['commit_url']);
+    if (commitUrl === null) return null;
+    const url = new URL(commitUrl);
+    const path = /^\/repos\/([^/]+)\/([^/]+)\/commits\/([0-9a-f]+)$/iu.exec(url.pathname);
+    return url.origin === 'https://api.github.com' && path !== null
+      ? `https://github.com/${path[1]}/${path[2]}/commit/${path[3]}`
+      : null;
+  }
+  return raw['html_url'];
 }
 
 function readTimelineIdentity(raw: JsonRecord, kind: GithubTimelineKindV1): string | null {
@@ -356,10 +377,22 @@ function readTimelineIdentity(raw: JsonRecord, kind: GithubTimelineKindV1): stri
       return `github-timeline-commit:${sha.trim()}`;
     }
   }
-  const id = readNativeId(raw['id']);
+  const id = tryReadGithubPositiveDecimal(raw['id']);
   if (id !== null) return `github-timeline-event:${id}`;
   const nodeId = readString(raw['node_id']);
-  return nodeId === null ? null : `github-timeline-node:${nodeId.trim()}`;
+  if (nodeId !== null) return `github-timeline-node:${nodeId.trim()}`;
+  // GitHub's cross-reference event has no event id. The source issue and the
+  // creation instant identify it; updated_at and the source title can change.
+  if (kind === 'crossReferenced') {
+    const source = raw['source'];
+    const issue = isRecord(source) && source['type'] === 'issue' ? source['issue'] : null;
+    const issueId = isRecord(issue) ? tryReadGithubPositiveDecimal(issue['id']) : null;
+    const createdAt = readTimestampMs(raw['created_at']);
+    if (issueId !== null && createdAt !== null) {
+      return `github-timeline-cross-reference:${issueId}:${createdAt}`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -416,7 +449,7 @@ export function projectGithubTimelineRows(
     const actor = normalizedOrNull(readTimelineActor(entry, kind));
     const summary = boundedOrNull(readTimelineSubject(entry, kind), bounds.textUtf8Bytes);
     const atMs = readTimelineTimestamp(entry);
-    const webUrl = boundedWebUrl(entry['html_url'], bounds);
+    const webUrl = boundedWebUrl(readTimelineWebUrl(entry, kind), bounds);
     const truncated = boundedId.truncated
       || boundedKind.truncated
       || (actor?.truncated ?? false)
@@ -437,7 +470,7 @@ export function projectGithubTimelineRows(
       // An event with no readable instant sorts last rather than to the epoch,
       // where it would claim to predate every dated event on the page.
       atMs: atMs ?? Number.MAX_SAFE_INTEGER,
-      ordinal: Number(readNativeId(entry['id']) ?? Number.MAX_SAFE_INTEGER),
+      ordinal: Number(tryReadGithubPositiveDecimal(entry['id']) ?? Number.MAX_SAFE_INTEGER),
     }));
   }
 
@@ -600,6 +633,8 @@ export type GithubProjectedCheckRowV1 = Readonly<{
   startedAtMs?: number;
   completedAtMs?: number;
   logExcerpt?: string;
+  annotationsCount?: number;
+  actions?: GithubCheckActionsTargetV1;
   truncated?: true;
 }>;
 
@@ -648,6 +683,8 @@ export function projectGithubCheckRows(
       ...(observation.startedAtMs === null ? {} : { startedAtMs: observation.startedAtMs }),
       ...(observation.completedAtMs === null ? {} : { completedAtMs: observation.completedAtMs }),
       ...(logExcerpt === null ? {} : { logExcerpt: logExcerpt.value }),
+      ...(observation.annotationsCount === undefined ? {} : { annotationsCount: observation.annotationsCount }),
+      ...(observation.actions === undefined ? {} : { actions: observation.actions }),
       ...(truncated ? { truncated: true as const } : {}),
     }));
   }

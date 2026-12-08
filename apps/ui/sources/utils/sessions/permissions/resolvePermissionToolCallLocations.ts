@@ -23,101 +23,149 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
     const out = new Map<string, PermissionToolCallMessageLocation | null>();
     if (pendingPermissionIds.size === 0) return out;
 
-    const topLevelToolCallIds = new Set<string>();
-    const childToRootParent = new Map<string, string>();
     const resolveRouteMessageId = (messageId: string, message: ToolCallMessage | undefined | null): string => {
         return params.resolveRouteMessageId?.(messageId, message) ?? messageId;
     };
 
-    const visitToolChildren = (rootParentRouteId: string, children: readonly Message[] | null | undefined) => {
-        if (!Array.isArray(children) || children.length === 0) return;
-        for (const child of children) {
-            if (!isToolCallMessage(child)) continue;
-            childToRootParent.set(child.id, rootParentRouteId);
-            visitToolChildren(rootParentRouteId, child.children ?? []);
-        }
-    };
-
-    for (const messageId of params.messageIdsOldestFirst) {
-        const m = params.messagesById[messageId];
-        if (!isToolCallMessage(m)) continue;
-        topLevelToolCallIds.add(m.id);
-        visitToolChildren(resolveRouteMessageId(m.id, m), m.children ?? []);
-    }
-
-    const resolveLocationForToolMessageId = (permissionId: string, toolMessageId: string): void => {
-        const msg = params.messagesById[toolMessageId];
-        const seq = msg ? normalizeSeq((msg as any).seq) : null;
-        const routeMessageId = isToolCallMessage(msg) ? resolveRouteMessageId(toolMessageId, msg) : toolMessageId;
-
-        if (topLevelToolCallIds.has(toolMessageId)) {
-            out.set(permissionId, { kind: 'top', messageId: routeMessageId, seq });
-            return;
-        }
-
-        const parentMessageId = childToRootParent.get(toolMessageId) ?? null;
-        if (parentMessageId) {
-            out.set(permissionId, { kind: 'nested', parentMessageId, messageId: routeMessageId, seq });
-            return;
-        }
-
-        out.set(permissionId, { kind: 'top', messageId: routeMessageId, seq });
-    };
-
     if (params.toolIdToMessageId && typeof params.toolIdToMessageId.get === 'function') {
+        // Group requested permission IDs by their indexed tool message ID.
+        const unresolvedByToolMessageId = new Map<string, string[]>();
         for (const permissionId of pendingPermissionIds) {
             const toolMessageId = params.toolIdToMessageId.get(permissionId) ?? null;
             if (!toolMessageId) continue;
-            resolveLocationForToolMessageId(permissionId, toolMessageId);
+            const list = unresolvedByToolMessageId.get(toolMessageId);
+            if (list) list.push(permissionId);
+            else unresolvedByToolMessageId.set(toolMessageId, [permissionId]);
+        }
+
+        if (unresolvedByToolMessageId.size > 0) {
+            // Fast path: scan top-level message IDs newest-to-oldest (pending prompts live at the tail).
+            // Comparing string IDs avoids touching `messagesById` or calling `resolveRouteMessageId` for unrelated rows.
+            for (let i = params.messageIdsOldestFirst.length - 1; i >= 0 && unresolvedByToolMessageId.size > 0; i -= 1) {
+                const messageId = params.messageIdsOldestFirst[i];
+                const permissionIdsForMessage = unresolvedByToolMessageId.get(messageId);
+                if (!permissionIdsForMessage) continue;
+                const msg = params.messagesById[messageId];
+                if (!isToolCallMessage(msg)) continue;
+                const location: PermissionToolCallMessageLocation = {
+                    kind: 'top',
+                    messageId: resolveRouteMessageId(messageId, msg),
+                    seq: normalizeSeq((msg as any).seq),
+                };
+                for (const permissionId of permissionIdsForMessage) out.set(permissionId, location);
+                unresolvedByToolMessageId.delete(messageId);
+            }
+
+            // Nested path: only if some indexed toolMessageIds were not top-level, search parents with children newest-to-oldest.
+            if (unresolvedByToolMessageId.size > 0) {
+                const searchChildren = (
+                    rootMessage: ToolCallMessage,
+                    getRootRouteId: () => string,
+                    children: readonly Message[] | null | undefined,
+                ): void => {
+                    if (!Array.isArray(children) || children.length === 0 || unresolvedByToolMessageId.size === 0) return;
+                    for (let c = children.length - 1; c >= 0 && unresolvedByToolMessageId.size > 0; c -= 1) {
+                        const child = children[c];
+                        if (!isToolCallMessage(child)) continue;
+                        const permissionIdsForChild = unresolvedByToolMessageId.get(child.id);
+                        if (permissionIdsForChild) {
+                            const location: PermissionToolCallMessageLocation = {
+                                kind: 'nested',
+                                parentMessageId: getRootRouteId(),
+                                messageId: resolveRouteMessageId(child.id, child),
+                                seq: normalizeSeq((child as any).seq),
+                            };
+                            for (const permissionId of permissionIdsForChild) out.set(permissionId, location);
+                            unresolvedByToolMessageId.delete(child.id);
+                        }
+                        if (unresolvedByToolMessageId.size > 0 && Array.isArray(child.children) && child.children.length > 0) {
+                            searchChildren(rootMessage, getRootRouteId, child.children);
+                        }
+                    }
+                };
+
+                for (let i = params.messageIdsOldestFirst.length - 1; i >= 0 && unresolvedByToolMessageId.size > 0; i -= 1) {
+                    const messageId = params.messageIdsOldestFirst[i];
+                    const m = params.messagesById[messageId];
+                    if (!isToolCallMessage(m) || !Array.isArray(m.children) || m.children.length === 0) continue;
+                    let cachedRootRouteId: string | null = null;
+                    const getRootRouteId = () => {
+                        if (cachedRootRouteId === null) cachedRootRouteId = resolveRouteMessageId(m.id, m);
+                        return cachedRootRouteId;
+                    };
+                    searchChildren(m, getRootRouteId, m.children);
+                }
+            }
+
+            // Any remaining toolMessageId present in toolIdToMessageId but absent from messageIdsOldestFirst / children defaults to 'top'.
+            for (const [toolMessageId, permissionIdsForMessage] of unresolvedByToolMessageId) {
+                const msg = params.messagesById[toolMessageId];
+                const location: PermissionToolCallMessageLocation = {
+                    kind: 'top',
+                    messageId: isToolCallMessage(msg) ? resolveRouteMessageId(toolMessageId, msg) : toolMessageId,
+                    seq: msg ? normalizeSeq((msg as any).seq) : null,
+                };
+                for (const permissionId of permissionIdsForMessage) out.set(permissionId, location);
+            }
         }
     }
 
     if (out.size < pendingPermissionIds.size) {
-        const visit = (
-            messages: ReadonlyArray<Message>,
-            rootToolMessageId: string | null,
+        const visitNested = (
+            children: readonly Message[] | null | undefined,
+            getRootRouteId: () => string,
         ): void => {
-            if (!Array.isArray(messages) || messages.length === 0) return;
-            for (const m of messages) {
-                if (!isToolCallMessage(m)) continue;
-                const toolMessage = m as ToolCallMessage;
-
-                const nextRootToolMessageId = rootToolMessageId ?? toolMessage.id;
+            if (!Array.isArray(children) || children.length === 0 || out.size >= pendingPermissionIds.size) return;
+            for (let c = children.length - 1; c >= 0 && out.size < pendingPermissionIds.size; c -= 1) {
+                const child = children[c];
+                if (!isToolCallMessage(child)) continue;
                 const permissionId =
-                    typeof toolMessage.tool?.permission?.id === 'string'
-                        ? toolMessage.tool.permission.id
+                    typeof child.tool?.permission?.id === 'string'
+                        ? child.tool.permission.id
                         : null;
-
                 if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId)) {
-                    if (rootToolMessageId) {
-                        out.set(permissionId, {
-                            kind: 'nested',
-                            parentMessageId: rootToolMessageId,
-                            messageId: resolveRouteMessageId(toolMessage.id, toolMessage),
-                            seq: normalizeSeq((toolMessage as any).seq),
-                        });
-                    } else {
-                        out.set(permissionId, {
-                            kind: 'top',
-                            messageId: resolveRouteMessageId(toolMessage.id, toolMessage),
-                            seq: normalizeSeq((toolMessage as any).seq),
-                        });
-                    }
+                    out.set(permissionId, {
+                        kind: 'nested',
+                        parentMessageId: getRootRouteId(),
+                        messageId: resolveRouteMessageId(child.id, child),
+                        seq: normalizeSeq((child as any).seq),
+                    });
                     if (out.size >= pendingPermissionIds.size) return;
                 }
-
-                visit(toolMessage.children ?? [], rootToolMessageId ?? resolveRouteMessageId(toolMessage.id, toolMessage));
-                if (out.size >= pendingPermissionIds.size) return;
+                if (Array.isArray(child.children) && child.children.length > 0) {
+                    visitNested(child.children, getRootRouteId);
+                }
             }
         };
 
-        const topLevelToolMessages: ToolCallMessage[] = [];
-        for (const messageId of params.messageIdsOldestFirst) {
+        // Fallback scan newest-to-oldest with lazy root route resolution and early exit.
+        for (let i = params.messageIdsOldestFirst.length - 1; i >= 0 && out.size < pendingPermissionIds.size; i -= 1) {
+            const messageId = params.messageIdsOldestFirst[i];
             const m = params.messagesById[messageId];
             if (!isToolCallMessage(m)) continue;
-            topLevelToolMessages.push(m);
+
+            const permissionId =
+                typeof m.tool?.permission?.id === 'string'
+                    ? m.tool.permission.id
+                    : null;
+            if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId)) {
+                out.set(permissionId, {
+                    kind: 'top',
+                    messageId: resolveRouteMessageId(m.id, m),
+                    seq: normalizeSeq((m as any).seq),
+                });
+                if (out.size >= pendingPermissionIds.size) break;
+            }
+
+            if (Array.isArray(m.children) && m.children.length > 0) {
+                let cachedRootRouteId: string | null = null;
+                const getRootRouteId = () => {
+                    if (cachedRootRouteId === null) cachedRootRouteId = resolveRouteMessageId(m.id, m);
+                    return cachedRootRouteId;
+                };
+                visitNested(m.children, getRootRouteId);
+            }
         }
-        visit(topLevelToolMessages, null);
     }
 
     for (const permissionId of pendingPermissionIds) {

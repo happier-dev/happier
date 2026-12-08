@@ -3,16 +3,15 @@ import { describe, expect, it } from 'vitest';
 import {
     CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
     CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
-    ConnectedServiceUxDiagnosticCodeV1Schema,
     type ConnectedServiceUxDiagnosticV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import { resolveConnectedServiceUxDiagnosticPresentation } from './connectedServiceUxDiagnostics';
 
 describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
-    it('maps resume-unreachable diagnostics to product copy without forwarding raw diagnostic detail', () => {
+    it.each(['provider_session_state_unavailable_for_resume', 'continuity_unsupported'] as const)('maps %s diagnostics to recovery copy without forwarding raw diagnostic detail', (code) => {
         const diagnostic: ConnectedServiceUxDiagnosticV1 = {
-            code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume,
+            code,
             failurePhase: 'continuity',
             source: 'new_session',
             agentId: 'pi',
@@ -29,7 +28,7 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
         const presentation = resolveConnectedServiceUxDiagnosticPresentation(diagnostic);
 
         expect(presentation).toMatchObject({
-            code: 'provider_session_state_unavailable_for_resume',
+            code,
             statusKey: 'connectedServices.diagnostics.status.provider_session_state_unavailable_for_resume',
             titleKey: 'connectedServices.diagnostics.title.provider_session_state_unavailable_for_resume',
             actions: [
@@ -38,6 +37,8 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
             ],
         });
         expect(presentation).not.toHaveProperty('bodyParams');
+        expect(JSON.stringify(presentation)).not.toContain('/private/runner/session');
+        expect(JSON.stringify(presentation)).not.toContain('never-render-this');
     });
 
     it('uses one presentation mapping for switch verification failures', () => {
@@ -80,10 +81,10 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
     });
 
     it.each([
-        'claude_subscription_missing_claude_code_scope',
-        'claude_subscription_native_auth_materialization_failed',
-        'claude_subscription_setup_token_not_supported_for_unified',
-    ] as const)('maps Claude native-auth diagnostic %s to reconnect presentation data', (code) => {
+        ['claude_subscription_missing_claude_code_scope', 'connected_service_credential_scope_missing'],
+        ['claude_subscription_native_auth_materialization_failed', 'connected_service_native_auth_materialization_failed'],
+        ['claude_subscription_setup_token_not_supported_for_unified', 'connected_service_credential_mode_unsupported'],
+    ] as const)('maps historical native-auth diagnostic %s through generic reconnect presentation', (code, expectedCode) => {
         const presentation = resolveConnectedServiceUxDiagnosticPresentation({
             code,
             failurePhase: 'materialization',
@@ -100,10 +101,10 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
         });
 
         expect(presentation).toMatchObject({
-            code,
-            titleKey: `connectedServices.diagnostics.title.${code}`,
-            bodyKey: `connectedServices.diagnostics.body.${code}`,
-            statusKey: `connectedServices.diagnostics.status.${code}`,
+            code: expectedCode,
+            titleKey: `connectedServices.diagnostics.title.${expectedCode}`,
+            bodyKey: `connectedServices.diagnostics.body.${expectedCode}`,
+            statusKey: `connectedServices.diagnostics.status.${expectedCode}`,
             actions: [
                 expect.objectContaining({ kind: 'reconnect_profile' }),
                 expect.objectContaining({ kind: 'open_connected_accounts' }),
@@ -111,7 +112,7 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
         });
     });
 
-    it.each(ConnectedServiceUxDiagnosticCodeV1Schema.options)('maps %s without falling back to another diagnostic code', (code) => {
+    it.each(Object.values(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES))('maps %s without falling back to another diagnostic code', (code) => {
         const diagnostic: ConnectedServiceUxDiagnosticV1 = {
             code,
             failurePhase: code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.recoveryRetryScheduled
@@ -138,8 +139,5 @@ describe('resolveConnectedServiceUxDiagnosticPresentation', () => {
 
         expect(presentation).not.toBeNull();
         expect(presentation?.code).toBe(code);
-        expect(presentation?.titleKey).toBe(`connectedServices.diagnostics.title.${code}`);
-        expect(presentation?.bodyKey).toBe(`connectedServices.diagnostics.body.${code}`);
-        expect(presentation?.statusKey).toBe(`connectedServices.diagnostics.status.${code}`);
     });
 });

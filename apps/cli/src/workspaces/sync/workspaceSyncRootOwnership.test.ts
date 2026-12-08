@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { reclaimJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
+import { reclaimJsonOwnerFileLockSnapshot, withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 
 const childFixturePath = join(dirname(fileURLToPath(import.meta.url)), 'workspaceSyncRootOwnership.child.ts');
@@ -52,6 +52,38 @@ async function waitForFile(path: string): Promise<void> {
 }
 
 describe('workspace root ownership', () => {
+  it.each(['cancelled', 'delayed'] as const)('settles a %s inventory wait without a local cutoff', async outcome => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-root-inventory-wait-'));
+    const lockDirectory = join(fixture, 'locks');
+    let publishHeld!: () => void;
+    const held = new Promise<void>(resolve => { publishHeld = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const owner = withJsonOwnerFileLock({ lockPath: join(lockDirectory, '.inventory.lock'), timeoutMs: Infinity,
+      errorCode: 'test_inventory_busy' }, async () => { publishHeld(); await released; });
+    try {
+      await Promise.race([owner, held]);
+      const cancellation = new AbortController();
+      const manager = createWorkspaceRootOwnershipManager({ lockDirectory });
+      const pending = manager.tryAcquire({ ownerId: 'waiter', canonicalRoot: fixture, operation: 'sync', signal: cancellation.signal });
+      if (outcome === 'cancelled') {
+        cancellation.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError', code: 'cancelled' });
+      } else {
+        const settlement = pending.catch((error: unknown) => error);
+        await new Promise(resolve => setTimeout(resolve, 5_200));
+        release();
+        const result = await settlement;
+        expect(result).toMatchObject({ owner: { ownerId: 'waiter' } });
+        if (result && typeof result === 'object' && 'release' in result && typeof result.release === 'function') await result.release();
+      }
+    } finally {
+      release();
+      await owner;
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 12_000);
+
   it('keeps bytes on release and refuses a replaced root under an existing removal handle', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-root-reviewed-removal-'));
     try {

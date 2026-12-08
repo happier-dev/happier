@@ -3,7 +3,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { Typography } from '@/constants/Typography';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { TOOLBAR_BUTTON_MD_HEIGHT_PX } from '@/components/ui/buttons/ToolbarButton';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_MARK_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX } from '../editor/workflowEditorStyles';
 
 /**
  * Text-labelled controls draw at the WCAG 2.2 pointer floor under every pointer; a finger reaches its
@@ -22,6 +24,33 @@ const MINIMUM_TARGET_SIZE = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
 export const workflowRunStyles = StyleSheet.create((theme) => ({
     scroll: {
         flex: 1,
+    },
+    /** A step's facts above its conversation: sized to its content, never more than half the pane. */
+    inspectorAboveConversation: {
+        flexGrow: 0,
+        flexShrink: 1,
+        maxHeight: '50%',
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: theme.colors.border.default,
+    },
+    /** A held result is what the reviewer came to read: above a conversation it may take most of the pane. */
+    reviewAboveConversation: {
+        maxHeight: '72%',
+    },
+    /** A held step's region: the value and facts scroll, the decision stays under them. */
+    reviewRegion: {
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s12,
+    },
+    /** The way back to a review once its conversation is showing: on the pane header's text edge. */
+    reopenReview: {
+        paddingHorizontal: theme.space.s16,
+    },
+    /** The same content in the phone's sheet: inset like the sheet's header, clear of its bottom edge. */
+    reviewSheet: {
+        paddingHorizontal: theme.space.s16,
+        paddingBottom: theme.space.s24,
     },
     /**
      * The outline and, on wide layouts, its neighbouring inspector. The grid
@@ -70,6 +99,10 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
+    // While a terminal Run's actions are undecided the row keeps the height they will take.
+    headerControlsHeld: {
+        minHeight: TOOLBAR_BUTTON_MD_HEIGHT_PX,
+    },
     /** The view switch hugs its labels at the start of its row rather than spanning the column. */
     viewSwitch: {
         flexDirection: 'row',
@@ -77,8 +110,31 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
         paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+        paddingVertical: HAPPIER_PAGE_METRICS.pageTabsGapPx,
+    },
+    /** The tabs size to themselves, so the view's own actions close the same row. */
+    viewTabs: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    /** Wide: this section's words start on the title's edge (lab round 1105 P1). */
+    onTitleEdge: {
+        paddingLeft: WORKFLOW_PAGE_TITLE_EDGE_PX,
+    },
+    /** Wide: a list whose marks hang in the gutter under the header's mark and whose names sit on the title's edge. */
+    documentInset: {
+        paddingLeft: WORKFLOW_DOCUMENT_INSET_PX,
+        paddingRight: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+    },
+    /** A phone's list rows sit on the page's text inset. */
+    documentInsetPhone: {
+        paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
     },
     // A phone gives the view switch the full width (lab phone-P1); the view's own actions sit under it.
+    /** Wide: the view switch starts on the mark edge, under the header's mark (owner 2026-11-06). */
+    viewSwitchOnMark: {
+        paddingLeft: WORKFLOW_PAGE_MARK_EDGE_PX,
+    },
     viewSwitchPhone: {
         flexDirection: 'column',
         alignItems: 'stretch',
@@ -89,7 +145,7 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s8,
-        minHeight: MINIMUM_TARGET_SIZE,
+        minHeight: TOOLBAR_BUTTON_MD_HEIGHT_PX,
     },
     /** Wide: the view's own actions close the tab row at its trailing edge (lab run-A); phones stack them. */
     viewActionsTrailing: {
@@ -105,30 +161,54 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
     pageSection: {
         paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
     },
+    pageSectionSheet: {
+        paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx,
+    },
+    /** A section title in a phone section that stands its sheet on the sheet edge: the title stays on the text edge. */
+    headingOnTextEdge: {
+        paddingHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+    },
+    /** A phone page's last header section when no view switch row follows it: the page's section gap before the Map. */
+    sectionBeforeView: {
+        marginBottom: HAPPIER_PAGE_METRICS.sectionGapPx,
+    },
     technicalToggle: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
     },
     /**
-     * The completion moment's visible half: a brief semantic success wash on
-     * the existing outcome surface, using only existing state color roles. It
-     * is what pairs with `hapticsLight`, and reduced motion omits it because
-     * the status change alone already tells the same truth.
+     * The completion moment's visible half: a brief semantic success wash behind
+     * the outcome's words, using only existing state color roles. It is a layer
+     * inside the region, never padding or margin on it, so the page's geometry
+     * never changes (07 §M1); it breathes a step past the words and stays inside
+     * the column's text inset. It pairs with `hapticsLight`; reduced motion never
+     * shows it because the status change alone already tells the same truth.
      */
-    outcomeCompleted: {
+    outcomeEmphasis: {
+        position: 'absolute',
+        top: -theme.space.s8,
+        bottom: -theme.space.s8,
+        left: HAPPIER_PAGE_METRICS.pageTextInsetPx - theme.space.s8,
+        right: HAPPIER_PAGE_METRICS.pageTextInsetPx - theme.space.s8,
         backgroundColor: theme.colors.state.success.background,
         borderRadius: theme.borderRadius.xl,
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s8,
-        marginHorizontal: -theme.space.s12,
-        marginVertical: -theme.space.s8,
+        pointerEvents: 'none',
+    },
+    /** Wide: the wash starts a step before the words on the title's edge, not at the column. */
+    outcomeEmphasisOnTitleEdge: {
+        left: WORKFLOW_PAGE_TITLE_EDGE_PX - theme.space.s8,
     },
     /** The Run's state mark leads its sentence, centred on the first line. */
     outcomeLine: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    /** The cross-fading slot that holds the sentence takes the line's remaining width. */
+    outcomeSentenceSlot: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     outcomeSentence: {
         ...Typography.variant('reading'),
@@ -140,12 +220,38 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
     },
-    outcomeWordFailed: {
-        color: theme.colors.state.danger.foreground,
-    },
     provenance: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+    },
+    /** A decided step's one line (a Wait continued): its mark, the decision, then who made it. */
+    decidedLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: theme.space.s6,
+    },
+    decidedWord: {
+        ...Typography.variant('body', 'semiBold'),
+        color: theme.colors.text.primary,
+    },
+    /** A step header's hold navigation gives way to the column; its Previous and Next always stay reachable. */
+    holdNavigation: {
+        flexShrink: 1,
+        minWidth: 0,
+        // Held to its column wherever it hangs (a phone sheet's subtitle sizes it to its content otherwise).
+        maxWidth: '100%',
+    },
+    /**
+     * The one-line pager (‹ 1 of 2 ›) and the line it shares with the step's own actions: one control, so its
+     * parts sit at the tighter control gap and the line holds at large text in a phone sheet.
+     */
+    holdPager: {
+        gap: theme.space.s8,
+    },
+    holdNavigationNext: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     /** A line that continues the outcome sentence starts under its words, not under its state mark (lab run-R1). */
     outcomeDetail: {

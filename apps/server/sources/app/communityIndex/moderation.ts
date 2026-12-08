@@ -1,0 +1,122 @@
+import type { z } from 'zod/mini';
+import type { CommunityIndexReportKindV1Schema } from '@happier-dev/protocol/registries';
+import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+
+import { writeAccountNotice } from '@/app/activity/writeAccountNotice';
+import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx, readHomeGovernanceChangeAccountIdsInTx } from '@/app/home/governance/governanceChanges';
+import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { log } from '@/utils/logging/log';
+
+type ReportKind = z.infer<typeof CommunityIndexReportKindV1Schema>;
+const notFound = { status: 404, body: { error: 'community_index_not_found' } } as const;
+const forbidden = { status: 403, body: { error: 'home_governance_forbidden' } } as const;
+const accepted = { status: 200, body: { ok: true } } as const;
+
+export async function submitCommunityIndexReport(input: Readonly<{
+    slug: string; reporterAccountId: string | null; kind: ReportKind; details: string;
+}>) {
+    const saved = await inTx(async tx => {
+        const listing = await tx.communityIndexListing.findUnique({
+            where: { slug: input.slug },
+            select: { id: true, publisherAccountId: true, status: true },
+        });
+        if (!listing) return notFound;
+        const admissible = input.kind === 'appeal_counter_notice'
+            ? listing.status === 'restricted' && !!input.reporterAccountId && listing.publisherAccountId === input.reporterAccountId
+            : listing.status === 'live' || listing.status === 'restricted';
+        if (!admissible) return notFound;
+        const report = await tx.communityIndexReport.create({
+            data: {
+                listingId: listing.id, reporterAccountId: input.reporterAccountId, details: input.details, kind: input.kind,
+            },
+            select: { id: true },
+        });
+        const operatorIds = await readHomeGovernanceChangeAccountIdsInTx(tx);
+        return { status: 201, body: report, operatorIds } as const;
+    }, { isolationLevel: 'ReadCommitted' });
+    if (saved.status !== 201) return saved;
+    const logModule = 'community-index-report-notice';
+    const body = AccountNoticeArtifactBodyV1Schema.parse({
+        v: 1, source: { kind: 'host', topic: 'community_index_report' }, type: 'update',
+        resolved: false, communityIndexReportId: saved.body.id,
+    });
+    // AccountNotice owns delivery and encryption. The stored report stays in
+    // the operator's queue even if the notification cannot be written.
+    const delivered = await Promise.allSettled(saved.operatorIds.map(accountId =>
+        writeAccountNotice({ accountId, title: 'Community Index report', body, logModule })));
+    if (delivered.some(notice => notice.status === 'rejected')) {
+        log({ module: logModule, level: 'warn', reason: 'notice_write_failed' }, 'Inbox notice skipped');
+    }
+    return { status: 201, body: saved.body } as const;
+}
+
+export async function readCommunityIndexOperatorReports(actorAccountId: string) {
+    return inReadSnapshot(async tx => {
+        const admission = await authorizeHomeGovernanceMutationInTx(tx, { actorAccountId, request: { operation: 'view' } });
+        if (admission.status === 'rejected') return forbidden;
+        const rows = await tx.communityIndexReport.findMany({
+            where: { status: { in: ['open', 'triaged'] } },
+            orderBy: [{ status: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            select: { id: true, kind: true, details: true, status: true, createdAt: true, listing: { select: { slug: true } } },
+        });
+        const reports = rows.map(({ listing, createdAt, ...report }) => ({
+            ...report, slug: listing.slug, createdAt: createdAt.getTime(),
+        }));
+        return { status: 200, body: { reports } } as const;
+    });
+}
+
+export async function moderateCommunityIndex(actorAccountId: string, input: Readonly<{
+    operation: 'restrict' | 'restore'; slug: string; reason: string;
+} | {
+    operation: 'dismiss'; reportId: string; reason: string;
+}>) {
+    return inTx(async tx => {
+        const lookup = input.operation === 'dismiss' ? await tx.communityIndexReport.findUnique({
+            where: { id: input.reportId }, select: { listingId: true },
+        }) : await tx.communityIndexListing.findUnique({ where: { slug: input.slug }, select: { id: true } });
+        const listingId = lookup && ('listingId' in lookup ? lookup.listingId : lookup.id);
+        const listing = listingId ? await tx.communityIndexListing.findUnique({
+            where: { id: listingId }, select: { id: true, slug: true, publisherAccountId: true },
+        }) : null;
+        await acquireHomeGovernanceAdmissionInTx(tx, {
+            accountIds: [actorAccountId, ...(listing?.publisherAccountId ? [listing.publisherAccountId] : [])], intent: 'exclusive',
+        });
+        const admission = await authorizeHomeGovernanceMutationInTx(tx, { actorAccountId,
+            request: { operation: 'manage_community_index', targetAccountId: listing?.publisherAccountId ?? null },
+        });
+        if (admission.status === 'rejected') return admission.code === 'home_account_not_found' ? notFound : forbidden;
+        if (!listing) return notFound;
+        const audit = {
+            actor: { kind: 'account', accountId: actorAccountId } as const,
+            target: { kind: 'community_index_listing', id: listing.id } as const,
+        };
+        const summary = { slug: listing.slug, reason: input.reason };
+        if (input.operation === 'dismiss') {
+            const result = await tx.communityIndexReport.updateMany({
+                where: { id: input.reportId, listingId: listing.id, status: { in: ['open', 'triaged'] } },
+                data: { status: 'dismissed' },
+            });
+            if (!result.count) return notFound;
+            await recordHomeAdministrationEventInTx(tx, {
+                ...audit, detail: { action: 'community_index.report.dismissed', summary: { ...summary, reportId: input.reportId } },
+            });
+        } else {
+            const restrict = input.operation === 'restrict';
+            const result = await tx.communityIndexListing.updateMany({
+                where: { id: listing.id, publisherAccountId: { not: null }, status: restrict ? 'live' : 'restricted' },
+                data: restrict
+                    ? { status: 'restricted', restrictionReason: input.reason, restrictedBy: actorAccountId, restrictedAt: new Date() }
+                    : { status: 'live', restrictionReason: null, restrictedBy: null, restrictedAt: null },
+            });
+            if (!result.count) return notFound;
+            await recordHomeAdministrationEventInTx(tx, {
+                ...audit, detail: { action: restrict ? 'community_index.listing.restricted' : 'community_index.listing.restored', summary },
+            });
+        }
+        await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
+        return accepted;
+    }, { isolationLevel: 'ReadCommitted' });
+}

@@ -10,13 +10,7 @@
  */
 
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type {
-  ActionsService,
-  PluginActionInputById,
-  PluginActionResultById,
-} from '@happier-dev/plugin-sdk/actions';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type {
   TriagePrepareReviewWorkspaceInputV1,
   TriagePrepareReviewWorkspaceResultV1,
@@ -24,7 +18,7 @@ import type {
   TriageVerifyReviewWorkspaceInputV1,
   TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { admitForgeRequestUrl } from '@happier-dev/triage-sources/runtime';
+import { admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 
 import { admitGitlabItemInvocation } from './admission.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
@@ -82,9 +76,9 @@ function readGitlabSourceProjectId(row: Readonly<Record<string, unknown>>): numb
 type GitlabPreparedSourceTipRead =
   | Readonly<{ kind: 'ok'; sourceTip: GitlabPreparedSourceTip }>
   /** GitLab named no reachable source project for this merge request. */
-  | Readonly<{ kind: 'refused' }>
+  | Readonly<{ kind: 'refused'; failure?: TriageSourceFailureV1 }>
   /** The configured account could not read the project GitLab named. */
-  | Readonly<{ kind: 'unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>;
 
 /**
  * Reads the editable source tip through the project the merge request names.
@@ -113,7 +107,9 @@ async function readGitlabPreparedSourceTip(
   if (read.kind === 'failed') {
     // A deleted or unreachable source repository is a refusal, not a fallback to
     // the target project: §3.10.3b forbids that substitution outright.
-    return read.failure.code === 'not-found' ? { kind: 'refused' } : { kind: 'unavailable' };
+    return read.failure.code === 'not-found'
+      ? { kind: 'refused', failure: read.failure }
+      : { kind: 'unavailable', failure: read.failure };
   }
 
   const sourceProject = readRecord(read.response.body);
@@ -168,52 +164,24 @@ type GitlabAuthorizedReviewWorkspace =
   | Readonly<{
     kind: 'authorized';
     sourceTip: GitlabPreparedSourceTip;
-    pullRequest: Readonly<{ number: number }>;
+    pullRequest: Readonly<{ number: number; title?: string }>;
   }>
   | Readonly<{ kind: 'unsupported' }>
-  | Readonly<{ kind: 'unavailable'; reason: 'account' }>
+  | Readonly<{ kind: 'unavailable'; reason: 'account'; failure?: TriageSourceFailureV1 }>
   | Readonly<{
     kind: 'refused';
     reason: 'instanceMoved' | 'pullRequestMoved' | 'observedHeadMoved';
+    failure?: TriageSourceFailureV1;
   }>;
-
-/**
- * One cancellation and transport-failure boundary for both SCM preparation
- * and verification. Action transport failures mean the canonical SCM owner is
- * unavailable; an abort remains cancellation and is never projected as a
- * retryable source result.
- */
-async function executeGitlabReviewWorkspaceScmAction(input: Readonly<{
-  actions: Pick<ActionsService, 'execute'>;
-  request: PluginActionInputById['scm.reviewWorkspace.materializePrepared'];
-  signal: AbortSignal;
-}>): Promise<PluginActionResultById['scm.reviewWorkspace.materializePrepared'] | null> {
-  try {
-    const result = await input.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      input.request,
-      { signal: input.signal },
-    );
-    input.signal.throwIfAborted();
-    // A policy deferral means the canonical SCM owner never ran; it joins the
-    // same typed source-unavailable result as a transport failure.
-    if (isPluginActionApprovalRequestCreated(result)) return null;
-    return result;
-  } catch (error) {
-    input.signal.throwIfAborted();
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    return null;
-  }
-}
 
 function projectAdmissionFailure(
   failure: TriageSourceFailureV1,
 ): Exclude<GitlabAuthorizedReviewWorkspace, Readonly<{ kind: 'authorized' }>> {
   if (failure.code === 'gitlab-kind-unsupported') return { kind: 'unsupported' };
   if (failure.class === 'unsupportedContract') {
-    return { kind: 'refused', reason: 'instanceMoved' };
+    return { kind: 'refused', reason: 'instanceMoved', failure };
   }
-  return { kind: 'unavailable', reason: 'account' };
+  return { kind: 'unavailable', reason: 'account', failure };
 }
 
 /** One provider authority path shared by initial preparation and final verification. */
@@ -241,8 +209,8 @@ async function authorizeGitlabReviewWorkspace(
   context.signal.throwIfAborted();
   if (reread.kind === 'failed') {
     return reread.failure.code === 'not-found'
-      ? { kind: 'refused', reason: 'pullRequestMoved' }
-      : { kind: 'unavailable', reason: 'account' };
+      ? { kind: 'refused', reason: 'pullRequestMoved', failure: reread.failure }
+      : { kind: 'unavailable', reason: 'account', failure: reread.failure };
   }
 
   const row = readRecord(reread.response.body);
@@ -283,13 +251,14 @@ async function authorizeGitlabReviewWorkspace(
     admitted.dependencies,
   );
   context.signal.throwIfAborted();
-  if (sourceTip.kind === 'unavailable') return { kind: 'unavailable', reason: 'account' };
-  if (sourceTip.kind !== 'ok') return { kind: 'refused', reason: 'pullRequestMoved' };
+  if (sourceTip.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', ...(sourceTip.failure === undefined ? {} : { failure: sourceTip.failure }) };
+  if (sourceTip.kind !== 'ok') return { kind: 'refused', reason: 'pullRequestMoved', ...(sourceTip.failure === undefined ? {} : { failure: sourceTip.failure }) };
 
   return Object.freeze({
     kind: 'authorized' as const,
     sourceTip: sourceTip.sourceTip,
-    pullRequest: Object.freeze({ number: pullRequestNumber }),
+    pullRequest: Object.freeze({ number: pullRequestNumber,
+      ...(typeof row.title === 'string' ? { title: row.title } : {}) }),
   });
 }
 
@@ -308,7 +277,7 @@ export async function prepareGitlabReviewWorkspace(
   if (authorized.kind !== 'authorized') return authorized;
   const { sourceTip, pullRequest } = authorized;
 
-  const materialized = await executeGitlabReviewWorkspaceScmAction({
+  const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: context.services.actions,
     request: {
       cwd: input.workspace.rootPath,
@@ -321,13 +290,14 @@ export async function prepareGitlabReviewWorkspace(
     return { kind: 'unavailable', reason: 'scmResolver' };
   }
   if (!materialized.success) {
+    const failure = projectTriageSourceInvocationFailureV1(materialized, 'COMMAND_FAILED');
     switch (materialized.errorCode) {
       case 'NOT_REPOSITORY':
       case 'INVALID_PATH':
       case 'REMOTE_NOT_FOUND':
-        return { kind: 'workspaceMismatch' };
+        return { kind: 'workspaceMismatch', failure };
       default:
-        return { kind: 'unavailable', reason: 'scmResolver' };
+        return { kind: 'unavailable', reason: 'scmResolver', failure };
     }
   }
   if ('verification' in materialized) {
@@ -346,7 +316,7 @@ export async function prepareGitlabReviewWorkspace(
 
 /**
  * Reauthorizes and rereads the selected merge request, then asks the canonical
- * SCM owner to compare the already prepared checkout's current local HEAD with
+ * SCM owner to compare the prepared or accepted checkout's current local HEAD with
  * the same provider-authoritative source tip. No provider or Git command is
  * reconstructed in Triage or in this source boundary.
  */
@@ -359,11 +329,15 @@ export async function verifyGitlabReviewWorkspace(
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
   if (authorized.kind !== 'authorized') return authorized;
-  if (!pluginJsonValuesEqual(input.prepared.pullRequest, authorized.pullRequest)) {
+  if (
+    !('kind' in input.prepared)
+    // Display metadata can change without moving the selected merge request.
+    && readRecord(input.prepared.pullRequest)?.number !== authorized.pullRequest.number
+  ) {
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
 
-  const verified = await executeGitlabReviewWorkspaceScmAction({
+  const verified = await executeTriageReviewWorkspaceActionV1({
     actions: context.services.actions,
     request: {
       cwd: input.workspace.rootPath,
@@ -377,13 +351,14 @@ export async function verifyGitlabReviewWorkspace(
     return { kind: 'unavailable', reason: 'scmResolver' };
   }
   if (!verified.success) {
+    const failure = projectTriageSourceInvocationFailureV1(verified, 'COMMAND_FAILED');
     switch (verified.errorCode) {
       case 'NOT_REPOSITORY':
       case 'INVALID_PATH':
       case 'REMOTE_NOT_FOUND':
-        return { kind: 'workspaceMismatch' };
+        return { kind: 'workspaceMismatch', failure };
       default:
-        return { kind: 'unavailable', reason: 'scmResolver' };
+        return { kind: 'unavailable', reason: 'scmResolver', failure };
     }
   }
   if (!('verification' in verified)) {

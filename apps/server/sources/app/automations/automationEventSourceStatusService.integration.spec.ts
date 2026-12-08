@@ -13,15 +13,19 @@ import {
 } from "@/app/plugins/webhooks/claimStore";
 import { retargetPluginWebhookEndpointV1 } from "@/app/plugins/webhooks/endpointStore";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import {
     AutomationEventSourceStatusReportError,
     reportAutomationEventSourceStatusV1,
 } from "./automationEventSourceStatusService";
-import { getAutomation } from "./automationCrudService";
+import { getAutomation, listAutomations } from "./automationCrudService";
+import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
 import { loadAutomationEventStatusProjections } from "./automationEventStatusProjection";
+import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import type { Fastify } from '@/app/api/types';
 
 const ACCOUNT_ID = "account-automation-source-status";
 const MACHINE_ID = "machine-automation-source-status";
@@ -343,27 +347,50 @@ describe("Automation Event source status", () => {
 
     it("writes one bounded source summary only for the exact current source watcher", async () => {
         await seed();
-
-        await expect(reportAutomationEventSourceStatusV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: {
-                kind: "source",
-                automationId: AUTOMATION_ID,
-                triggerId: TRIGGER_ID,
-                triggerRevision: TRIGGER_REVISION,
-                eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
-                sourceSelectorId: SOURCE_SELECTOR_ID,
-                state: "observing",
-                code: "none",
-                lastObservedAt: 1_723_247_200_000,
-                lastDispositionAt: 1_723_247_200_001,
-                nextRetryAt: null,
-                observedDelta: 2,
-                admittedDelta: 1,
-                skippedDelta: 1,
-            },
-        })).resolves.toEqual({});
+        let manifestBodyReads = 0;
+        const transaction = db.$transaction;
+        // Observe the actual persistence boundary; report/currentness logic and SQL stay real.
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
+            const callback = args[0];
+            if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
+            return Reflect.apply(target, receiver, [async (tx: Tx) => {
+                const findReleases = tx.accountPluginRelease.findMany;
+                tx.accountPluginRelease.findMany = new Proxy(findReleases, {
+                    apply(read, delegate, values: unknown[]) {
+                        const selection = values[0] as { select?: { normalizedManifest?: boolean } } | undefined;
+                        if (selection?.select?.normalizedManifest) manifestBodyReads++;
+                        return Reflect.apply(read, delegate, values);
+                    },
+                });
+                try { return await callback(tx); }
+                finally { tx.accountPluginRelease.findMany = findReleases; }
+            }, ...args.slice(1)]);
+        } });
+        try {
+            await expect(reportAutomationEventSourceStatusV1({
+                accountId: ACCOUNT_ID,
+                caller,
+                input: {
+                    kind: "source",
+                    automationId: AUTOMATION_ID,
+                    triggerId: TRIGGER_ID,
+                    triggerRevision: TRIGGER_REVISION,
+                    eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                    sourceSelectorId: SOURCE_SELECTOR_ID,
+                    state: "observing",
+                    code: "none",
+                    lastObservedAt: 1_723_247_200_000,
+                    lastDispositionAt: 1_723_247_200_001,
+                    nextRetryAt: null,
+                    observedDelta: 2,
+                    admittedDelta: 1,
+                    skippedDelta: 1,
+                },
+            })).resolves.toEqual({});
+        } finally {
+            db.$transaction = transaction;
+        }
+        expect(manifestBodyReads).toBe(1);
 
         await expect(db.automationEventSourceStatus.findUnique({
             where: { triggerId: TRIGGER_ID },
@@ -378,6 +405,113 @@ describe("Automation Event source status", () => {
             admittedCount: 1,
             skippedCount: 1,
         });
+    });
+
+    it('reads declared Event payload schemas for disabled editor triggers without widening summary reads', async () => {
+        await seed();
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { enabled: false } });
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { enabled: false } });
+        const automations = await listAutomations({ accountId: ACCOUNT_ID });
+        const summary = await loadAutomationEventStatusProjections({ automations });
+        expect(summary.get(TRIGGER_ID)).not.toHaveProperty('payloadSchema');
+        const editor = await loadAutomationEventStatusProjections({ automations, includePayloadSchemas: true });
+        expect(editor.get(TRIGGER_ID)).toMatchObject({ payloadSchema: { type: 'object', additionalProperties: false } });
+        const automation = automations[0]!;
+        const original = automation.triggers[0]!;
+        const mixed = await loadAutomationEventStatusProjections({ includePayloadSchemas: true, automations: [{ ...automation,
+            triggers: [original, { ...original, id: 'old-installation', watcherMachineInstallationId: 'old-installation' }] }] });
+        expect(mixed.get(TRIGGER_ID)).toHaveProperty('payloadSchema', { type: 'object', additionalProperties: false });
+        expect(mixed.get('old-installation')).toHaveProperty('payloadSchema', null);
+        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } },
+            data: { enabled: false } });
+        const retired = await loadAutomationEventStatusProjections({ automations, includePayloadSchemas: true });
+        expect(retired.get(TRIGGER_ID)).toHaveProperty('payloadSchema', null);
+    });
+
+    it('reads declared Event payload schemas for intended triggers through the Account query without saving', async () => {
+        await seed({ supportedObservationTransports: ['checkpointedPull', 'durablePush'] });
+        const route = createRouteTestBuilder({ method: 'POST', path: '/v3/automations/query',
+            registerRoutes: app => registerAutomationV3Routes(app as unknown as Fastify) });
+        const input = { triggerEventDeclarations: [{ kind: 'pluginEvent',
+            eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID,
+            } } }] };
+        const own = await route.invoke({ userId: ACCOUNT_ID, body: input });
+        expect(own.response).toEqual({ triggerEvents: [{ event: input.triggerEventDeclarations[0]!.eventRef,
+            payloadSchema: { type: 'object', additionalProperties: false } }] });
+        await seedCurrentDurablePushEndpoint();
+        const endpointInput = { triggerEventDeclarations: [{ kind: 'pluginEvent',
+            eventRef: input.triggerEventDeclarations[0]!.eventRef,
+            observationTransport: { kind: 'durablePush', webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID,
+                endpointMaterializationRef: { machineId: 'authored-placement', pluginId: PLUGIN_ID, materializationId: 'authored-placement' },
+                webhookRoutingSourceInstanceId: 'repository-source-status', setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' } } }] };
+        const endpoint = await route.invoke({ userId: ACCOUNT_ID, body: endpointInput });
+        expect(endpoint.response).toEqual(own.response);
+        await db.pluginWebhookEndpoint.update({ where: { id: DURABLE_PUSH_ENDPOINT_ID }, data: { targetMaterializationId: 'retargeted' } });
+        const moved = await route.invoke({ userId: ACCOUNT_ID, body: endpointInput });
+        expect(moved.response).toEqual({ triggerEvents: [{ event: input.triggerEventDeclarations[0]!.eventRef, payloadSchema: null }] });
+        const other = await route.invoke({ userId: 'another-account', body: input });
+        expect(other.response).toEqual({ triggerEvents: [{ event: input.triggerEventDeclarations[0]!.eventRef, payloadSchema: null }] });
+    });
+
+    it.each(["admissionUnavailable", "service_unavailable", "historyGap"] as const)("explains %s through the saved source list and detail projection", async (failureCode) => {
+        await seed();
+        const report = (state: "backingOff" | "observing", code: typeof failureCode | "none", nextRetryAt: number | null = null) => reportAutomationEventSourceStatusV1({
+            accountId: ACCOUNT_ID,
+            caller,
+            input: {
+                kind: "source",
+                automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID,
+                triggerRevision: TRIGGER_REVISION,
+                eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                sourceSelectorId: SOURCE_SELECTOR_ID,
+                state,
+                code,
+                lastObservedAt: 1_723_247_200_000,
+                lastDispositionAt: null,
+                nextRetryAt,
+                observedDelta: 1,
+                admittedDelta: 0,
+                skippedDelta: 0,
+            },
+        });
+        await report("backingOff", failureCode);
+
+        const automations = await listAutomations({ accountId: ACCOUNT_ID });
+        const statuses = await loadAutomationEventStatusProjections({ automations });
+        const listed = toAutomationDefinitionListItemApiDto(automations[0]!, null, statuses);
+        const explanation = failureCode === "historyGap" ? undefined : {
+            reason: failureCode,
+            requiredFact: "availableSourceObservationOrAdmission",
+            remedy: "restoreSourceRegistrationOrAdmission",
+            ...(failureCode === "admissionUnavailable" ? { underlyingCause: "notRecorded" } : {}),
+        };
+        expect(listed.triggers[0]).toMatchObject({ sourceStatus: {
+            state: failureCode === "admissionUnavailable" ? "attention" : "backingOff",
+            code: failureCode,
+            ...(explanation === undefined ? {} : { explanation }),
+            observedCount: 1,
+            admittedCount: 0,
+            lastDispositionAt: null,
+        } });
+        const listedTrigger = listed.triggers[0];
+        if (listedTrigger?.kind !== "pluginEvent") throw new Error("Expected the seeded plugin Event Trigger");
+        if (explanation === undefined) expect(listedTrigger.sourceStatus).not.toHaveProperty("explanation");
+        const detail = await getAutomation({ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID });
+        if (!detail) throw new Error("Expected seeded Automation");
+        const detailStatuses = await loadAutomationEventStatusProjections({ automations: [detail] });
+        expect(detailStatuses.get(TRIGGER_ID)?.sourceStatus).toEqual(statuses.get(TRIGGER_ID)?.sourceStatus);
+
+        await report("backingOff", failureCode, 1_723_247_200_001);
+        const scheduled = await loadAutomationEventStatusProjections({ automations });
+        expect(scheduled.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: "backingOff", nextRetryAt: 1_723_247_200_001 });
+
+        await report("observing", "none");
+        const recovered = await loadAutomationEventStatusProjections({ automations });
+        expect(recovered.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: "observing", code: null });
+        expect(recovered.get(TRIGGER_ID)?.sourceStatus).not.toHaveProperty("explanation");
     });
 
     it("keeps source status independent for two Event triggers on one Automation", async () => {
@@ -609,6 +743,24 @@ describe("Automation Event source status", () => {
             },
         });
 
+        // Earlier 0.3 development observers persisted the diagnostic-only late
+        // variant. Keep that history readable without carrying its deadline.
+        await db.automationEventSourceCatalogStatus.updateMany({
+            where: { accountId: ACCOUNT_ID },
+            data: { state: "reconciliationLate" },
+        });
+        const retained = await loadAutomationEventStatusProjections({ automations: [automation] });
+        expect(retained.get(TRIGGER_ID)?.sourceCatalogStatus).toEqual({
+            observedRevision: "7",
+            adoptedRevision: "6",
+            state: "reconciling",
+            scanStartedAt: 1_723_247_200_000,
+            nextRetryAt: 1_723_247_260_000,
+        });
+        expect(await db.automationEventSourceCatalogStatus.findFirst({
+            where: { accountId: ACCOUNT_ID }, select: { state: true },
+        })).toEqual({ state: "reconciliationLate" });
+
         await db.automationEventSourceStatus.update({
             where: { triggerId: TRIGGER_ID },
             data: { triggerRevision: TRIGGER_REVISION - 1 },
@@ -746,6 +898,12 @@ describe("Automation Event source status", () => {
             state: "observing",
             observedCount: 1,
         });
+
+        await db.pluginWebhookEndpoint.update({
+            where: { id: DURABLE_PUSH_ENDPOINT_ID }, data: { enabled: false, revokedAt: new Date() },
+        });
+        const fallback = await loadAutomationEventStatusProjections({ automations: [automation] });
+        expect(fallback.get(TRIGGER_ID)).toEqual(current.get(TRIGGER_ID));
 
         await db.pluginWebhookEndpoint.update({
             where: { id: DURABLE_PUSH_ENDPOINT_ID },
@@ -1258,7 +1416,7 @@ describe("Automation Event source status", () => {
         })]);
     });
 
-    it("rejoins catalog adoption status when its reporter materialization moves machines", async () => {
+    it("keeps catalog adoption status independent for the same Machine-local materialization on different Machines", async () => {
         await seed();
         const secondCaller = {
             pluginId: PLUGIN_ID,
@@ -1318,7 +1476,7 @@ describe("Automation Event source status", () => {
             input,
         });
 
-        await expect(db.automationEventSourceCatalogStatus.findMany({
+        const statuses = await db.automationEventSourceCatalogStatus.findMany({
             where: {
                 accountId: ACCOUNT_ID,
                 eventPluginId: PLUGIN_ID,
@@ -1331,37 +1489,49 @@ describe("Automation Event source status", () => {
                 reporterSourceCustody: true,
                 revision: true,
             },
-        })).resolves.toEqual([
+        });
+        expect(statuses).toHaveLength(2);
+        expect(statuses).toEqual(expect.arrayContaining([
+            {
+                reporterMachineId: caller.machineId,
+                reporterMachineInstallationId: caller.machineInstallationId,
+                reporterSourceCustody: caller.sourceCustody,
+                revision: 1,
+            },
             {
                 reporterMachineId: secondCaller.machineId,
                 reporterMachineInstallationId: secondCaller.machineInstallationId,
                 reporterSourceCustody: secondCaller.sourceCustody,
-                revision: 2,
+                revision: 1,
             },
-        ]);
+        ]));
     });
 
-    it("does not let the first catalog report create an absent catalog revision", async () => {
+    it("accepts a current revision-zero report without creating a catalog revision", async () => {
         await seed({ catalogState: false });
 
+        const input = {
+            kind: "catalogReconciliation",
+            scope: { kind: "checkpointedPull" },
+            observedRevision: "0",
+            adoptedRevision: "0",
+            state: "current",
+            scanStartedAt: 1_723_247_200_000,
+            nextRetryAt: null,
+        };
         await expect(reportAutomationEventSourceStatusV1({
             accountId: ACCOUNT_ID,
             caller,
-            input: {
-                kind: "catalogReconciliation",
-                scope: { kind: "checkpointedPull" },
-                observedRevision: "0",
-                adoptedRevision: "0",
-                state: "current",
-                scanStartedAt: 1_723_247_200_000,
-                nextRetryAt: null,
-            },
-        })).rejects.toMatchObject({ code: "catalog_state_unavailable" });
+            input: { ...input, observedRevision: "1", adoptedRevision: "1" },
+        })).rejects.toMatchObject({ code: "catalog_revision_ahead" });
+        await expect(reportAutomationEventSourceStatusV1({ accountId: ACCOUNT_ID, caller, input })).resolves.toEqual({});
 
-        await expect(db.automationEventSourceCatalogStatus.count()).resolves.toBe(0);
+        await expect(db.automationEventSourceCatalogStatus.findFirst({ where: { accountId: ACCOUNT_ID } }))
+            .resolves.toMatchObject({ observedRevision: 0n, adoptedRevision: 0n, state: "current" });
+        await expect(db.automationEventCatalogState.findUnique({ where: { accountId: ACCOUNT_ID } })).resolves.toBeNull();
     });
 
-    it("accepts durable-push source status from the current reporter and definition without delivery correspondence", async () => {
+    it.each(["active", "disabled", "revoked", "routeRevoked"] as const)("accepts durable-push source status from its current monitoring target while the route is %s", async availability => {
         await seed();
         const durableRelease = releaseFacts({ supportedObservationTransports: ["durablePush"] });
         await db.accountPluginRelease.update({
@@ -1375,6 +1545,17 @@ describe("Automation Event source status", () => {
             data: { normalizedManifest: durableRelease.normalizedManifest },
         });
         await seedCurrentDurablePushEndpoint();
+        if (availability === "disabled" || availability === "revoked") {
+            await db.pluginWebhookEndpoint.update({
+                where: { id: DURABLE_PUSH_ENDPOINT_ID },
+                data: availability === "disabled" ? { enabled: false } : { enabled: false, revokedAt: new Date() },
+            });
+        } else if (availability === "routeRevoked") {
+            await db.pluginWebhookRoute.update({
+                where: { accountEndpointId: DURABLE_PUSH_ENDPOINT_ID },
+                data: { enabled: false, revokedAt: new Date() },
+            });
+        }
         await db.automationTrigger.update({
             where: { id: TRIGGER_ID },
             data: {
@@ -1666,7 +1847,7 @@ describe("Automation Event source status", () => {
         await expect(db.automationEventSourceStatus.count()).resolves.toBe(1);
     });
 
-    it("records durable-push catalog reconciliation only for the current endpoint scope", async () => {
+    it.each([false, true])("records durable-push catalog reconciliation only for the current endpoint scope (revoked: %s)", async revoked => {
         await seed();
         const durableRelease = releaseFacts({ supportedObservationTransports: ["durablePush"] });
         await db.accountPluginRelease.update({
@@ -1680,6 +1861,9 @@ describe("Automation Event source status", () => {
             data: { normalizedManifest: durableRelease.normalizedManifest },
         });
         await seedCurrentDurablePushEndpoint();
+        if (revoked) await db.pluginWebhookEndpoint.update({
+            where: { id: DURABLE_PUSH_ENDPOINT_ID }, data: { enabled: false, revokedAt: new Date() },
+        });
         await expect(reportAutomationEventSourceStatusV1({
             accountId: ACCOUNT_ID,
             caller,

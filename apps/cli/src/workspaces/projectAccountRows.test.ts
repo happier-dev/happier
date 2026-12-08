@@ -4,17 +4,21 @@ import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/ac
 import { ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowMutationRequestV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createProjectAccountSnapshotMutation, readProjectAccountRows, readProjectAccountRowsObservation, mutateProjectAccountOrganization,
-  getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
+  getActiveProjectAccountRowsSnapshot, holdSessionProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
 import { updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type ProjectContextActionOwnerDepsV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readWorkspaceSyncWorkerTargetSnapshot } from './sync/workspaceSyncPreparation';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 // Prepare the real lazy Machine transport during collection; this fixture measures HTTP row work, not source transformation.
 await import('@/api/api');
@@ -24,6 +28,17 @@ const credentials = { token: 'project-token', encryption: null };
 const ref = { id: 'ref-a', serverId: 'home-a', machineId: 'machine-a', rootPath: '/work/a', createdAtMs: 1 };
 const key = { kind: 'workspace-ref' as const, serverId: 'home-a', id: ref.id };
 const graphKey = { kind: 'relationship-graph' as const };
+function mockWorkspaceMachineReads() {
+  vi.mocked(axios.get).mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    const [, id] = new URL(url).pathname.match(/^\/v1\/machines\/([^/]+)$/) ?? [];
+    if (!id) throw new Error(`Unexpected Workspace Machine read: ${url}`);
+    return { status: 200, data: { machine: { id, active: true, installationId: `installation-${id}`,
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+      metadata: encodePlainMachineStoredContent({ host: 'test', platform: 'linux', homeDir: '/home/test',
+        username: 'test', happyCliVersion: 'test', happyHomeDir: '/home/test/.happier' }) } } };
+  });
+}
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(settle => { resolve = settle; });
@@ -31,6 +46,246 @@ function deferred() {
 }
 
 describe('Project snapshot refresh availability', () => {
+  it('publishes requester mutation acknowledgements to the installed Account without a readback or foreign Account publication', async () => {
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref)];
+    const post = boundary(rows);
+    const serverId = configuration.activeServerId;
+    const installed = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'installed-account' })).toString('base64url')}.signature`, encryption: null };
+    const foreign = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'foreign-account' })).toString('base64url')}.signature`, encryption: null };
+    await readProjectAccountRows({ credentials: installed, serverId, publication: 'installed' });
+    const changes: unknown[] = [];
+    const release = subscribeActiveProjectAccountRowsSnapshot((_previous, next) => changes.push(next));
+    try {
+      const mutate = (credentials: typeof installed, accountId: string, home = serverId) => createProjectAccountSnapshotMutation({ credentials,
+        serverId: home, sessionCustody: { serverId: home, accountId, serverHttpBaseUrl: 'http://localhost:3005', isCurrent: async () => true } });
+      post.mockClear();
+      await mutate(installed, 'installed-account')(snapshot => ({ ...snapshot,
+        workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'acknowledged' })) }));
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([{ ...ref, label: 'acknowledged' }]);
+      expect(changes).toHaveLength(1);
+      expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list', 'mutate']);
+      post.mockClear();
+      await mutate(installed, 'installed-account')(snapshot => snapshot);
+      expect(changes).toHaveLength(1);
+      expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list']);
+      await mutate(foreign, 'foreign-account')(snapshot => ({ ...snapshot,
+        workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'foreign' })) }));
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([{ ...ref, label: 'acknowledged' }]);
+      expect(changes).toHaveLength(1);
+      await mutate(installed, 'installed-account', 'another-home')(snapshot => ({ ...snapshot,
+        workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'another-home' })) }));
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([{ ...ref, label: 'acknowledged' }]);
+      expect(changes).toHaveLength(1);
+      withdrawActiveProjectAccountRowsSnapshot();
+      await mutate(installed, 'installed-account')(snapshot => ({ ...snapshot,
+        workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'private' })) }));
+      expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+    } finally { release(); }
+  });
+  it('requires a finite reader to name its projection instead of silently opening the whole Account', async () => {
+    const post = boundary([createPlainProjectAccountRefRow(ref)]);
+    // Exercise an untyped/injected caller at the public owner, not a TypeScript-only contract.
+    // @ts-expect-error Untyped callers must not silently request the full census.
+    await expect(readProjectAccountRows({ credentials, serverId: ref.serverId }))
+      .rejects.toMatchObject({ code: 'project_account_rows_selection_required' });
+    expect(post).not.toHaveBeenCalled();
+    // @ts-expect-error An empty selector is a census, not a finite projection.
+    await expect(readProjectAccountRows({ credentials, serverId: ref.serverId, selection: {} }))
+      .rejects.toMatchObject({ code: 'project_account_rows_selection_required' });
+    expect(post).not.toHaveBeenCalled();
+  });
+  it('requires a finite reader to retain its selected observation currentness across installed changes', async () => {
+    const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'unrelated' };
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref), { key: organizationKey, revision: 0,
+      content: { t: 'plain', v: { key: organizationKey, value: {} } } }];
+    boundary(rows);
+    const installed = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    await readProjectAccountRows(installed);
+    const observation = await readProjectAccountRowsObservation({ credentials, serverId: ref.serverId,
+      selection: { kinds: ['workspace-ref'], serverId: ref.serverId } });
+    expect(await observation.isCurrent()).toBe(true);
+    rows[1] = { key: organizationKey, revision: 1,
+      content: { t: 'plain', v: { key: organizationKey, value: { pinned: true } } } };
+    await readProjectAccountRows({ ...installed, changedKeys: [organizationKey] });
+    expect(await observation.isCurrent()).toBe(true);
+    rows[0] = createPlainProjectAccountRefRow({ ...ref, rootPath: '/fresh-change' }, 1);
+    await readProjectAccountRows({ ...installed, changedKeys: [key] });
+    expect(await observation.isCurrent()).toBe(false);
+  });
+  it.each([
+    { event: 'changed', read: readProjectAccountRowsObservation, reader: 'observation' },
+    { event: 'withdrawn', read: readProjectAccountRowsObservation, reader: 'observation' },
+    { event: 'changed', read: readProjectAccountRows, reader: 'raw' },
+    { event: 'withdrawn', read: readProjectAccountRows, reader: 'raw' },
+  ] as const)('refuses a selected $reader when installed facts are $event during HTTP', async ({ event, read }) => {
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref)];
+    const post = boundary(rows);
+    const installed = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    await readProjectAccountRows(installed);
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const serve = post.getMockImplementation()!;
+    let hold = true;
+    post.mockImplementation(async (...args) => {
+      const response = await serve(...args);
+      if (hold) { hold = false; readStarted.resolve(); await releaseRead.promise; }
+      return response;
+    });
+    const pending = read({ credentials, serverId: ref.serverId,
+      selection: { kinds: ['workspace-ref'], serverId: ref.serverId } });
+    await readStarted.promise;
+    if (event === 'changed') {
+      rows[0] = createPlainProjectAccountRefRow({ ...ref, rootPath: '/changed-during-read' }, 1);
+      await readProjectAccountRows({ ...installed, changedKeys: [key] });
+    } else withdrawActiveProjectAccountRowsSnapshot();
+    releaseRead.resolve();
+    await expect(pending).rejects.toMatchObject({ code: 'project_account_rows_changed' });
+    if (event === 'changed') expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs)
+      .toEqual([{ ...ref, rootPath: '/changed-during-read' }]);
+    else expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+  });
+  it('keeps its own complete selected topology publication current without reopening organizations', async () => {
+    const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'unrelated' };
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref), { key: organizationKey, revision: 0,
+      content: { t: 'plain', v: { key: organizationKey, value: { pinned: true } } } }];
+    const post = boundary(rows);
+    const installed = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    const baseline = await readProjectAccountRows(installed);
+    rows[0] = createPlainProjectAccountRefRow({ ...ref, rootPath: '/fresh-own-publication' }, 1);
+    post.mockClear();
+    const observation = await readProjectAccountRowsObservation({ ...installed,
+      selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
+    expect(observation.snapshot.workspaceRefs).toEqual([{ ...ref, rootPath: '/fresh-own-publication' }]);
+    expect(await observation.isCurrent()).toBe(true);
+    expect(getActiveProjectAccountRowsSnapshot()?.organizations).toEqual(baseline.organizations);
+    expect(post.mock.calls.map(([, body]) => body)).toEqual([{ kinds: ['workspace-ref', 'relationship-graph'] }]);
+  });
+  it('requires a finite reader to leave installed graph publication to the complete topology owner', async () => {
+    const other = { ...ref, id: 'ref-b', rootPath: '/work/b' };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const relationship = { v: 1 as const, relationshipId: 'sync', controllerMachineId: ref.machineId,
+      alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: other.id, mode: 'keep_both_in_sync' as const, enabled: false,
+      createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref), createPlainProjectAccountRefRow(other),
+      { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }];
+    const post = boundary(rows);
+    const installed = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    const before = await readProjectAccountRows(installed);
+    rows[0] = { key, revision: 1, content: null };
+    rows[2] = { key: graphKey, revision: 1, content: { t: 'plain', v: { key: graphKey, value: { relationships: [] } } } };
+    post.mockClear();
+    const selected = await readProjectAccountRows({ credentials, serverId: ref.serverId,
+      selection: { kinds: ['workspace-ref'] } });
+    expect(selected.workspaceRefs).toEqual([other]);
+    expect(getActiveProjectAccountRowsSnapshot()).toBe(before);
+    expect(post.mock.calls.map(([, body]) => body)).toEqual([{ kinds: ['workspace-ref'] }]);
+    const updates: unknown[] = [];
+    const stop = subscribeActiveProjectAccountRowsSnapshot((_previous, next) => updates.push(next));
+    try {
+      const next = await readProjectAccountRows({ ...installed, changedKeys: [key, graphKey] });
+      expect(next.workspaceRefs).toEqual([other]);
+      expect(next.relationships).toEqual([]);
+      expect(updates).toEqual([next]);
+    } finally { stop(); }
+  });
+  it('mutates complete topology without opening 1,024 unrelated organizations', async () => {
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref), ...Array.from({ length: 1024 }, (_, index) => {
+      const key = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: `unrelated-${index}` };
+      return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+    })];
+    const post = boundary(rows);
+    const mutate = createProjectAccountSnapshotMutation({ credentials, serverId: ref.serverId });
+    const result = await mutate(snapshot => ({ ...snapshot,
+      workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'fresh label' })) }));
+    expect(result).toMatchObject({ status: 'applied', snapshot: { workspaceRefs: [{ ...ref, label: 'fresh label' }] } });
+    expect(post.mock.calls.filter(([url]) => url.endsWith('/list')).map(([, body]) => body))
+      .toEqual([{ kinds: ['workspace-ref', 'relationship-graph'] }]);
+  });
+  it('opens only the demanded topology domain and accepts a ref/graph removal atomically against admitted rows', async () => {
+    const other = { ...ref, id: 'ref-b', rootPath: '/work/b' };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const relationship = { v: 1 as const, relationshipId: 'sync', controllerMachineId: ref.machineId,
+      alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: other.id, mode: 'keep_both_in_sync' as const, enabled: false,
+      createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref), createPlainProjectAccountRefRow(other),
+      { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } },
+      ...Array.from({ length: 1024 }, (_, index) => {
+        const key = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+      })];
+    const post = boundary(rows);
+    const input = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    const initial = await readProjectAccountRows(input);
+    rows[0] = { key, revision: 1, content: null };
+    rows[2] = { key: graphKey, revision: 1, content: { t: 'plain', v: { key: graphKey, value: { relationships: [] } } } };
+    post.mockClear();
+    const published: unknown[] = [];
+    const stop = subscribeActiveProjectAccountRowsSnapshot((_previous, next) => published.push(next));
+    try {
+      // The endpoint hint can be on the following durable feed page.
+      const changed = { ...input, changedKeys: [graphKey, graphKey] };
+      const next = await readProjectAccountRows(changed);
+      expect(next.workspaceRefs).toEqual([other]);
+      expect(next.relationships).toEqual([]);
+      expect(next.organizations).toEqual(initial.organizations);
+      expect(published).toEqual([next]);
+      expect(post.mock.calls.map(([url, body]) => [new URL(url).pathname, body])).toEqual([
+        ['/v1/account/project-rows/list', { kinds: ['workspace-ref', 'relationship-graph'] }],
+      ]);
+    } finally { stop(); }
+  });
+  it('opens one changed organization without rereading topology or 1,024 unrelated organizations', async () => {
+    const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'changed' };
+    const organization = (revision: number, pinned: boolean) => ({ key: organizationKey, revision,
+      content: { t: 'plain' as const, v: { key: organizationKey, value: { pinned } } } });
+    const rows: unknown[] = [organization(0, false), createPlainProjectAccountRefRow(ref),
+      ...Array.from({ length: 1024 }, (_, index) => {
+        const key = { ...organizationKey, projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+      })];
+    const post = boundary(rows);
+    const input = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    const initial = await readProjectAccountRows(input);
+    let unrelatedPayloadReads = 0;
+    for (const row of initial.rows) {
+      if (row.key.kind !== 'project-organization' || row.key.projectKey === organizationKey.projectKey) continue;
+      const payload = row.payload;
+      // Observe already-admitted bodies without replacing any projection logic.
+      Object.defineProperty(row, 'payload', { configurable: true, enumerable: true,
+        get: () => { unrelatedPayloadReads++; return payload; } });
+    }
+    rows[0] = organization(1, true);
+    post.mockClear();
+    const next = await readProjectAccountRows({ ...input, changedKeys: [organizationKey, organizationKey] });
+    expect(unrelatedPayloadReads).toBe(0);
+    expect(next.organizations.filter((row, index) => row !== initial.organizations[index])).toHaveLength(1);
+    expect(next.workspaceRefs).toBe(initial.workspaceRefs);
+    expect(next.relationships).toBe(initial.relationships);
+    expect(next.workspaceRefs).toEqual([ref]);
+    expect(next.organizations.find(row => row.key.projectKey === organizationKey.projectKey)).toMatchObject({ revision: 1, value: { pinned: true } });
+    expect(post.mock.calls.map(([url, body]) => [new URL(url).pathname, body])).toEqual([
+      ['/v1/account/project-rows/read', { key: organizationKey }],
+    ]);
+  });
+  it.each(['cancelled', 'retired'] as const)('accepts no incremental reply after its authority is %s', async reason => {
+    const rows: unknown[] = [createPlainProjectAccountRefRow(ref)];
+    const post = boundary(rows);
+    const input = { credentials, serverId: ref.serverId, publication: 'installed' as const };
+    await readProjectAccountRows(input);
+    rows[0] = createPlainProjectAccountRefRow({ ...ref, rootPath: '/late' }, 1);
+    const controller = new AbortController();
+    let current = true;
+    const serve = post.getMockImplementation()!;
+    post.mockImplementation(async (...args) => {
+      expect(args[2]?.signal).toBe(controller.signal);
+      const response = await serve(...args);
+      if (reason === 'cancelled') controller.abort(); else current = false;
+      return response;
+    });
+    await expect(readProjectAccountRows({ ...input, changedKeys: [key], signal: controller.signal,
+      assertCurrentAuthority: async () => { if (!current) throw new Error('retired'); } })).rejects.toBeDefined();
+    expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs.some(value => value.rootPath === '/late') ?? false).toBe(false);
+  });
   it('publishes no unchanged row census to its consumers and retains immutable rows across a real change', async () => {
     const rows = Array.from({ length: 1001 }, (_, index) => createPlainProjectAccountRefRow({ ...ref,
       id: `ref-${index}`, rootPath: `/work/${index}` }));
@@ -72,12 +327,7 @@ describe('Project snapshot refresh availability', () => {
         return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
       })];
     const post = boundary(rows);
-    vi.mocked(axios.get).mockImplementation(async url => url.endsWith('/v1/account/encryption')
-      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
-      : { status: 200, data: { machine: { id: ref.machineId, active: true, installationId: 'installation-a',
-        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
-        metadata: encodePlainMachineStoredContent({ host: 'test', platform: 'linux', homeDir: '/home/test',
-          username: 'test', happyCliVersion: 'test', happyHomeDir: '/home/test/.happier' }) } } });
+    mockWorkspaceMachineReads();
     let loadedRows = 0;
     post.mockImplementation(async (_url, body) => {
       const filter = body as { kinds?: string[]; serverId?: string };
@@ -92,6 +342,23 @@ describe('Project snapshot refresh availability', () => {
     expect(result.workspaceRefs).toEqual([ref]);
     expect(result.organizations).toEqual([]);
     expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+  });
+
+  it('retains a failed controller observation during Sync target preparation', async () => {
+    const other = { ...ref, id: 'ref-b', machineId: 'machine-b', rootPath: '/work/b' };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const relationship = { v: 1 as const, relationshipId: 'sync', controllerMachineId: ref.machineId,
+      alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: other.id, mode: 'keep_both_in_sync' as const, enabled: true,
+      createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+    boundary([createPlainProjectAccountRefRow(ref), createPlainProjectAccountRefRow(other),
+      { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);
+    mockWorkspaceMachineReads();
+    const refusal = Object.assign(new Error('Controller observation timed out'), { code: 'ETIMEDOUT' });
+    const readRelationshipStatuses = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(refusal);
+    const input = { credentials, serverId: ref.serverId, serverHttpBaseUrl: 'https://home.example',
+      sourceWorkspaceRefId: ref.id, targetMachineId: other.machineId, readRelationshipStatuses };
+    await expect(readWorkspaceSyncWorkerTargetSnapshot(input)).resolves.toMatchObject({ relationshipStatuses: [] });
+    await expect(readWorkspaceSyncWorkerTargetSnapshot(input)).rejects.toBe(refusal);
   });
 
   it('reads one organization row without opening a 1,024-row Account census', async () => {
@@ -137,7 +404,7 @@ describe('Project snapshot refresh availability', () => {
           : { status: 200, data: { status: 'account-mode-mismatch' } });
       const mutate = vi.fn<Parameters<typeof mutateProjectAccountOrganization>[0]['mutate']>(value => value);
       const code = failure === 'mode authentication' ? 'project_account_mode_unavailable'
-        : failure === 'row authentication' ? 'project_account_rows_unavailable'
+        : failure === 'row authentication' ? 'access_denied'
           : failure === 'invalid content' ? 'project_account_mode_mismatch' : 'project_account_rows_account-mode-mismatch';
       await expect(mutateProjectAccountOrganization({ ...input, projectKey: 'project-a', mutate })).rejects.toMatchObject({ code });
       expect(mutate).not.toHaveBeenCalled();
@@ -157,6 +424,9 @@ describe('Project snapshot refresh availability', () => {
     const error: unknown = await mutateProjectAccountOrganization({ ...input, mutate: value => ({ ...value, hidden: true }) })
       .catch((failure: unknown) => failure);
     expect(classifyServerEndpointError(error)).toMatchObject({ retryable: true });
+    if (failure === 'row throttling') {
+      expect(error).toMatchObject({ code: 'throttled', failureCause: { errorCode: 'throttled', httpStatus: 429 } });
+    }
     expect(getActiveProjectAccountRowsSnapshot()).toBe(accepted);
     expect(await mutateProjectAccountOrganization({ ...input, expectedRevision: 2, mutate: value => ({ ...value, hidden: true }) }))
       .toMatchObject({ status: 'updated', revision: 3, value: { pinned: true, hidden: true } });
@@ -190,8 +460,8 @@ describe('Project snapshot refresh availability', () => {
   it('keeps cold failures unavailable and withdraws accepted rows on authentication failure', async () => {
     const post = boundary([{ key, revision: 1, content: { t: 'plain', v: { key, value: ref } } }]);
     const input = { credentials, serverId: 'home-a', publication: 'installed' as const };
-    post.mockResolvedValueOnce({ status: 503, data: { error: 'internal' } });
-    await expect(readProjectAccountRows(input)).rejects.toMatchObject({ code: 'project_account_rows_unavailable' });
+    post.mockResolvedValueOnce({ status: 503, data: { error: 'unstructured upstream error' } });
+    await expect(readProjectAccountRows(input)).rejects.toMatchObject({ response: { status: 503 }, code: 'project_account_rows_unavailable' });
     expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
     await readProjectAccountRows(input);
     vi.mocked(axios.get).mockResolvedValueOnce({ status: 401, data: { error: 'unauthorized' } });
@@ -228,6 +498,18 @@ describe('Project checkout retirement', () => {
     const rowKey = { ...key, serverId: value.serverId, id: value.id };
     return { key: rowKey, revision, content: { t: 'plain', v: { key: rowKey, value } } };
   };
+  it('prepares a fresh retirement from topology only, without opening unrelated organization bodies', async () => {
+    const post = boundary([row(), ...Array.from({ length: 1024 }, (_, index) => {
+      const key = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: `unrelated-${index}` };
+      return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+    })]);
+    const prepared = await createOwner().prepare({ rootPath: ref.rootPath });
+    await createOwner().assertCurrent(prepared.ownerData);
+    expect(post.mock.calls.map(([url, body]) => [new URL(url).pathname, body])).toEqual([
+      ['/v1/account/project-rows/list', { kinds: ['workspace-ref', 'relationship-graph'] }],
+      ['/v1/account/project-rows/list', { kinds: ['workspace-ref', 'relationship-graph'] }],
+    ]);
+  });
   it('retires the reviewed main and dependent refs together and exactly restores their identities through Undo', async () => {
     const dependent = { ...ref, id: 'external-worktree', rootPath: '/other/branch', projectKey: 'retained-project' };
     const nested = { ...ref, id: 'nested-project', rootPath: '/work/a/nested' };
@@ -246,11 +528,11 @@ describe('Project checkout retirement', () => {
     await owner.assertCurrent(retained);
     await owner.retire(retained);
     expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
-    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
+    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
     await owner.retire(retained);
     await owner.reinstate(retained, ref.rootPath);
     await owner.reinstate(retained, ref.rootPath);
-    const restored = await readProjectAccountRows({ credentials, serverId: ref.serverId });
+    const restored = await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref', 'project-organization'] } });
     expect(restored.workspaceRefs).toEqual([ref, dependent, nested, unrelated, ancestor, foreignMachine, independent]);
     expect(restored.organizations).toMatchObject([{ key: organizationKey, revision: 3, value: { pinned: true } }]);
   });
@@ -267,7 +549,7 @@ describe('Project checkout retirement', () => {
     await owner.retire(latest.ownerData);
     rows[0] = row({ ...ref, label: 'Recreated' }, 5);
     await expect(owner.reinstate(latest.ownerData, ref.rootPath)).rejects.toMatchObject({ code: 'changed_since_review' });
-    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId })).workspaceRefs).toEqual([{ ...ref, label: 'Recreated' }]);
+    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([{ ...ref, label: 'Recreated' }]);
   });
   it('blocks even a paused Sync endpoint before checkout retirement is prepared', async () => {
     const other = { ...ref, id: 'ref-b', rootPath: '/work/b' };
@@ -295,6 +577,9 @@ describe('Project checkout retirement', () => {
       }
       return result;
     });
+    // The installed startup owner, not finite retirement preparation, establishes
+    // the projection whose acknowledged/recovered changes this test observes.
+    await readProjectAccountRows({ credentials, serverId: ref.serverId, publication: 'installed' });
     const owner = createOwner();
     const prepared = await owner.prepare({ rootPath: ref.rootPath });
     await expect(owner.retire(prepared.ownerData)).rejects.toMatchObject({ code: 'project_account_row_outcome_unknown' });
@@ -358,6 +643,108 @@ describe('Project checkout retirement', () => {
     expect(rows).toEqual([row()]);
   });
 });
+describe('Session Project association bursts', () => {
+  it('shares one workspace-ref list across ten concurrent Sessions and re-reads once after a Project change', async () => {
+    const rows: unknown[] = [];
+    const post = boundary(rows);
+    const serverId = configuration.activeServerId;
+    const account = { accountId: 'burst-account', serverHttpBaseUrl: 'http://localhost:3005' };
+    const owners = Array.from({ length: 10 }, () => holdSessionProjectAccountRows(account));
+    const read = () => readProjectAccountRows({
+      credentials, serverId, selection: { kinds: ['workspace-ref'], serverId },
+      sessionCustody: { ...account, serverId, isCurrent: async () => true },
+    });
+    const burst = () => Promise.all(owners.map(read));
+    const lists = () => post.mock.calls.filter(([url]) => url.endsWith('/list')).length;
+    try {
+      expect((await burst()).every(snapshot => snapshot.workspaceRefs.length === 0)).toBe(true);
+      const first = lists();
+      rows.push(createPlainProjectAccountRefRow({ ...ref, serverId }));
+      owners[0]!.invalidate();
+      expect((await burst()).every(snapshot => snapshot.workspaceRefs[0]?.id === ref.id)).toBe(true);
+      const changed = lists();
+      await burst();
+      expect([first, changed - first, lists() - changed]).toEqual([1, 1, 0]);
+    } finally {
+      for (const owner of owners) owner.release();
+    }
+  });
+
+  it('keeps a shared list alive for another Session after its first caller aborts', async () => {
+    const post = boundary([]);
+    const reply = post.getMockImplementation()!;
+    const started = deferred();
+    const release = deferred();
+    post.mockImplementation(async (url, body, config) => {
+      started.resolve();
+      await release.promise;
+      if (config?.signal?.aborted) throw new Error('shared request was aborted');
+      return reply(url, body, config);
+    });
+    const serverId = configuration.activeServerId;
+    const account = { accountId: 'abort-account', serverHttpBaseUrl: 'http://localhost:3005' };
+    const owner = holdSessionProjectAccountRows(account);
+    const read = (signal?: AbortSignal) => readProjectAccountRows({
+      credentials, serverId, signal, selection: { kinds: ['workspace-ref'], serverId },
+      sessionCustody: { ...account, serverId, isCurrent: async () => true },
+    });
+    try {
+      const controller = new AbortController();
+      const first = read(controller.signal);
+      const peer = read();
+      await started.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const reason = new Error('stopped Session turn');
+      const cancelled = expect(first).rejects.toBe(reason);
+      controller.abort(reason);
+      await cancelled;
+      release.resolve();
+      expect((await peer).workspaceRefs).toEqual([]);
+      expect(post.mock.calls.filter(([url]) => url.endsWith('/list'))).toHaveLength(1);
+    } finally {
+      release.resolve();
+      owner.release();
+    }
+  });
+
+  it('starts a new list on a Project wake while a previous list is still in flight', async () => {
+    const rows: unknown[] = [];
+    const post = boundary(rows);
+    const reply = post.getMockImplementation()!;
+    const started = deferred();
+    const release = deferred();
+    post.mockImplementationOnce(async (url, body, config) => {
+      const oldResponse = await reply(url, body, config);
+      started.resolve();
+      await release.promise;
+      return oldResponse;
+    });
+    const serverId = configuration.activeServerId;
+    const account = { accountId: 'wake-account', serverHttpBaseUrl: 'http://localhost:3005' };
+    const owner = holdSessionProjectAccountRows(account);
+    const read = () => readProjectAccountRows({
+      credentials, serverId, selection: { kinds: ['workspace-ref'], serverId },
+      sessionCustody: { ...account, serverId, isCurrent: async () => true },
+    });
+    try {
+      const oldRead = read();
+      await started.promise;
+      rows.push(createPlainProjectAccountRefRow({ ...ref, serverId }));
+      owner.invalidate();
+      const currentRead = read();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      release.resolve();
+      await oldRead;
+      expect((await currentRead).workspaceRefs[0]?.id).toBe(ref.id);
+      expect((await read()).workspaceRefs[0]?.id).toBe(ref.id);
+      expect(post.mock.calls.filter(([url]) => url.endsWith('/list'))).toHaveLength(2);
+    } finally {
+      release.resolve();
+      owner.release();
+    }
+  });
+});
+
 describe('Project Account row transport', () => {
   it.each(['empty', 'foreign'] as const)('keeps a private observation current without publishing over an %s installed scope', async installedScope => {
     boundary([]);
@@ -366,6 +753,7 @@ describe('Project Account row transport', () => {
     let current = true;
     const observation = await readProjectAccountRowsObservation({
       credentials: { token: 'private-requester', encryption: null }, serverId: 'home-a',
+      selection: { kinds: ['workspace-ref', 'relationship-graph'] },
       assertCurrentAuthority: async () => { if (!current) throw new Error('Requester retired'); },
     });
     expect(await observation.isCurrent()).toBe(true);
@@ -373,6 +761,46 @@ describe('Project Account row transport', () => {
     current = false;
     expect(await observation.isCurrent()).toBe(false);
     expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
+  });
+
+  it.each(['new guest', 'same guest'] as const)('reconciles a %s using the exact namespace under a local profile', async scenario => {
+    await withTempDir('project-rows-home-', async homeDir => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      try {
+        const serverUrl = 'https://profile.example.test';
+        const profile = await addServerProfile({ name: 'local', serverUrl, webappUrl: serverUrl, use: true });
+        const serverId = 'srv_managed_open';
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: serverUrl }] } });
+        const controller = { machineId: 'controller', installationId: 'controller-installation' };
+        const workspace: ManagedWorkspaceRefV2 = {
+          v: 2, kind: 'managed', id: 'opened-guest', serverId, managedId: 'guest', controller,
+          rootPath: '/home/coder/project', createdAtMs: 1,
+        };
+        const rows = [
+          createPlainProjectAccountRefRow({ ...ref, serverId: profile.id, machineId: controller.machineId,
+            rootPath: workspace.rootPath }),
+          createPlainProjectAccountRefRow({ ...workspace, id: 'retained-guest', serverId: profile.id,
+            managedId: scenario === 'same guest' ? workspace.managedId : 'other-guest' }),
+        ];
+        const post = boundary(rows);
+        const mutate = createProjectAccountSnapshotMutation({ credentials, serverId: profile.id, serverHttpBaseUrl: serverUrl });
+        const outcome = mutate(snapshot => ({ ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, workspace] }));
+        if (scenario === 'same guest') {
+          await expect(outcome).rejects.toMatchObject({ code: 'project_home_reconciliation_required' });
+          expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list']);
+        } else {
+          await expect(outcome).resolves.toMatchObject({ status: 'applied', snapshot: { workspaceRefs: expect.arrayContaining([workspace]) } });
+        }
+      } finally {
+        env.restore();
+        reloadConfiguration();
+      }
+    });
   });
 
   it('keeps published observations across equivalent reprojected topology but refuses changed or withdrawn topology', async () => {
@@ -398,28 +826,28 @@ describe('Project Account row transport', () => {
     let publications = 0;
     const release = subscribeActiveProjectAccountRowsSnapshot(() => publications++);
     try {
-      const privateSnapshot = await readProjectAccountRows(requester);
+      const privateSnapshot = await readProjectAccountRows({ ...requester, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
       expect(privateSnapshot.scopeKey).not.toBe(installed.scopeKey);
       expect(await createProjectAccountSnapshotMutation(requester)(snapshot => ({ ...snapshot, workspaceRefs: [ref] })))
         .toMatchObject({ status: 'applied', snapshot: { workspaceRefs: [ref] } });
       expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
       post.mockRejectedValueOnce(new Error('Requester Home unavailable'));
-      await expect(readProjectAccountRows(requester)).rejects.toThrow('Requester Home unavailable');
+      await expect(readProjectAccountRows({ ...requester, selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).rejects.toThrow('Requester Home unavailable');
       expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
-      await readProjectAccountRows({ credentials, serverId: 'home-a', publication: 'installed',
+      await readProjectAccountRows({ credentials, serverId: 'home-a', selection: { kinds: ['workspace-ref', 'relationship-graph'] },
         sessionCustody: { serverId: 'home-a', accountId: 'installed-account', serverHttpBaseUrl: 'https://installed-home.invalid',
           isCurrent: async () => true } });
       expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
       expect(publications).toBe(0);
       // An ordinary installed refresh still publishes and can recover after withdrawal.
-      await readProjectAccountRows({ credentials, serverId: 'home-a' });
+      await readProjectAccountRows({ credentials, serverId: 'home-a', publication: 'installed' });
       expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([ref]);
       expect(publications).toBe(1);
       withdrawActiveProjectAccountRowsSnapshot();
       await readProjectAccountRows({ credentials, serverId: 'home-a', publication: 'installed' });
       expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([ref]);
       withdrawActiveProjectAccountRowsSnapshot();
-      await readProjectAccountRows(requester);
+      await readProjectAccountRows({ ...requester, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
       expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
     } finally { release(); }
   });
@@ -458,7 +886,7 @@ describe('Project Account row transport', () => {
     expect(getActiveProjectAccountRowsSnapshot()).toBe(daemonSnapshot);
     current = false;
     transport.mockClear();
-    await expect(readProjectAccountRows(input)).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+    await expect(readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
     expect(transport).not.toHaveBeenCalled();
   });
   it('does not resurrect a deleted ref or older graph when an earlier complete read arrives last', async () => {
@@ -538,8 +966,8 @@ describe('Project Account row transport', () => {
   it('refuses missing or unusable E2EE material even when the Account currently has no Project rows', async () => {
     const transport = boundary([]);
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
-    await expect(readProjectAccountRows({ credentials })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' });
-    await expect(readProjectAccountRows({ credentials: { token: 'bad-key', encryption: { type: 'legacy', secret: new Uint8Array(31) } } }))
+    await expect(readProjectAccountRows({ credentials, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' });
+    await expect(readProjectAccountRows({ credentials: { token: 'bad-key', encryption: { type: 'legacy', secret: new Uint8Array(31) } }, selection: { kinds: ['workspace-ref'] } }))
       .rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' });
     expect(transport).not.toHaveBeenCalled();
   });
@@ -595,14 +1023,47 @@ describe('Project Account row transport', () => {
     expect(transport.mock.calls.every(([url]) => !url.includes('/account/settings'))).toBe(true);
   });
 
+  it.each([100, 1000])('diffs an actual ref edit in linear work and ignores its equal replay at %i refs', async refCount => {
+    const workspaceRefs = Array.from({ length: refCount }, (_, index) => ({
+      ...ref, id: `cost-ref-${index}`, rootPath: `/workspace-${index}`,
+    }));
+    const first = workspaceRefs[0]!;
+    const transport = boundary(workspaceRefs.map(value => createPlainProjectAccountRefRow(value, 3)));
+    const mutate = createProjectAccountSnapshotMutation(credentials);
+    const rename: Parameters<typeof mutate>[0] = snapshot => ({ ...snapshot,
+      workspaceRefs: snapshot.workspaceRefs.map(value => value.id === first.id ? { ...value, label: 'Renamed' } : value),
+    });
+
+    let refIdReads = 0;
+    const trim = String.prototype.trim;
+    const instrument = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      if (this.startsWith('cost-ref-')) refIdReads += 1;
+      return trim.call(this);
+    });
+    let applied: Awaited<ReturnType<typeof mutate>>;
+    try {
+      applied = await mutate(rename);
+    } finally {
+      instrument.mockRestore();
+    }
+    expect(applied).toMatchObject({ status: 'applied' });
+    expect(refIdReads).toBeLessThanOrEqual(64 * refCount);
+    expect(await mutate(rename)).toMatchObject({ status: 'unchanged' });
+    const writes = transport.mock.calls.filter(([url]) => url.endsWith('/mutate'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[1]).toMatchObject({ topologyChange: false, expectedRefs: [], mutations: [
+      { key: { ...key, id: first.id }, expectedRevision: 3 },
+    ] });
+  });
+
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const c = sealAccountScopedBlobCiphertext({ kind: 'project_account_row', material: { type: 'legacy', secret },
+    const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'project_account_row', material: { type: 'legacy', secret },
       payload: { key: { ...key, id: 'ref-b' }, value: { ...ref, id: 'ref-b' } }, randomBytes: n => new Uint8Array(n).fill(3) });
     const post = boundary([{ key, revision: 0, content: { t: 'encrypted', c } }]);
-    await expect(readProjectAccountRows({ credentials })).rejects.toMatchObject({ code: 'project_account_mode_mismatch' });
+    await expect(readProjectAccountRows({ credentials, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_mode_mismatch' });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
-    await expect(readProjectAccountRows({ credentials: { token: 't', encryption: { type: 'legacy', secret } } })).rejects.toMatchObject({ code: 'project_account_row_invalid' });
+    await expect(readProjectAccountRows({ credentials: { token: 't', encryption: { type: 'legacy', secret } }, selection: { kinds: ['workspace-ref'] } })).rejects.toMatchObject({ code: 'project_account_row_invalid' });
     expect(post.mock.calls.every(([url]) => url.endsWith('/list'))).toBe(true);
   });
 
@@ -613,16 +1074,27 @@ describe('Project Account row transport', () => {
     const relationship = { v: 1 as const, relationshipId: 'rel-ab', controllerMachineId: ref.machineId,
       alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: target.id, mode: 'keep_both_in_sync' as const, enabled: true,
       createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
-    const transport = boundary([...[ref, target, unrelated].map(value => {
+    const rows: unknown[] = [...[ref, target, unrelated].map(value => {
       const rowKey = { kind: 'workspace-ref' as const, serverId: value.serverId, id: value.id };
       return { key: rowKey, revision: 2, content: { t: 'plain', v: { key: rowKey, value } } };
-    }), { key: graphKey, revision: 3, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);
-    expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot,
+    }), { key: graphKey, revision: 3, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }];
+    let changeTargetRevision = false;
+    const transport = boundary(rows, { beforeMutation: () => {
+      if (changeTargetRevision) rows[1] = createPlainProjectAccountRefRow({ ...target, label: 'Concurrent rename' }, 3);
+    } });
+    const mutate = createProjectAccountSnapshotMutation(credentials);
+    expect(await mutate(snapshot => ({ ...snapshot,
       relationships: snapshot.relationships.map(value => ({ ...value, enabled: false, updatedAtMs: 2 })),
     }))).toMatchObject({ status: 'applied', version: 4 });
     const request = transport.mock.calls.find(([url]) => url.endsWith('/mutate'))?.[1] as ProjectAccountRowMutationRequestV1;
     expect(request.expectedRefs).toEqual([{ key, expectedRevision: 2 }, { key: { ...key, id: target.id }, expectedRevision: 2 }]);
     expect(request.mutations).toHaveLength(1);
+
+    changeTargetRevision = true;
+    expect(await mutate(snapshot => ({ ...snapshot,
+      relationships: snapshot.relationships.map(value => ({ ...value, enabled: true, updatedAtMs: 3 })),
+    }))).toEqual({ status: 'conflict' });
+    expect(rows[3]).toMatchObject({ revision: 4, content: { v: { value: { relationships: [{ enabled: false }] } } } });
   });
 
   it('returns a graph conflict without publishing or reporting partial ref success', async () => {
@@ -636,4 +1108,20 @@ describe('Project Account row transport', () => {
       : { status: 200, data: { status: 'conflict', key: graphKey, revision: 5 } });
     expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [] }))).toEqual({ status: 'conflict' });
   });
+  it('prepares protected detail before selecting its pointer through the existing organization CAS', async () => {
+    const rows: unknown[] = [];
+    const post = boundary(rows);
+    const detail = deferred();
+    const update = mutateProjectAccountOrganization({ credentials, serverId: 'home-a', projectKey: 'project',
+      expectedRevision: 'absent', mutate: async value => {
+        await detail.promise;
+        return { ...value, setupContent: { artifactId: 'prepared-detail', headerVersion: 1, bodyVersion: 1 } };
+      } });
+    detail.resolve();
+    expect(await update).toMatchObject({ status: 'updated', value: {
+      setupContent: { artifactId: 'prepared-detail', headerVersion: 1, bodyVersion: 1 },
+    } });
+    expect(post.mock.calls.filter(([url]) => url.endsWith('/mutate'))).toHaveLength(1);
+  });
+
 });

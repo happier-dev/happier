@@ -24,6 +24,7 @@ import { recordNativeCryptoWorkerProbe } from './nativeCryptoWorkerTelemetry';
 import {
     reportNativeCryptoWorkerFallback,
     reportNativeCryptoWorkerRoutingDecline,
+    reportRequiredNativeCryptoWorkerFailure,
 } from './nativeCryptoWorkerFallbackReport';
 
 export type NativeCryptoWorkerMode = 'off' | 'auto' | 'require';
@@ -60,6 +61,7 @@ type RunNativeCryptoWorkerBatchOptions<T> = Readonly<{
     itemCount: number;
     payloadBytes: number;
     capabilityCacheKey?: object;
+    opensXWing?: boolean;
     signal?: AbortSignal;
     telemetry?: SyncPerformanceTelemetry;
     now?: () => number;
@@ -152,6 +154,9 @@ function whenAborted(signal: AbortSignal | undefined): Promise<void> {
     });
 }
 
+/** The standard long-task threshold: normal timer jitter stays below it, a blocked thread does not. */
+const JS_LONG_TASK_MS = 50;
+
 async function runWithDispatchLifetime<T>(fn: (signal?: AbortSignal) => Promise<T>, timeoutMs: number | null, signal?: AbortSignal): Promise<T> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
@@ -164,7 +169,17 @@ async function runWithDispatchLifetime<T>(fn: (signal?: AbortSignal) => Promise<
         return await Promise.race([
             pending,
             new Promise<never>((_, reject) => {
-                timeout = setTimeout(() => reject(new Error('native crypto worker timed out')), timeoutMs);
+                const arm = () => {
+                    const deadline = defaultNow() + timeoutMs;
+                    timeout = setTimeout(() => {
+                        // This bound detects a hung worker, but it runs on the thread that delivers the
+                        // worker's reply. Firing late proves that thread was blocked at the deadline, so
+                        // the reply may be queued behind this callback: only an on-time firing convicts.
+                        if (defaultNow() - deadline > JS_LONG_TASK_MS) arm();
+                        else reject(new Error('native crypto worker timed out'));
+                    }, timeoutMs);
+                };
+                arm();
             }),
         ]);
     } finally {
@@ -254,18 +269,29 @@ export async function runNativeCryptoWorkerBatch<T>(
     options: RunNativeCryptoWorkerBatchOptions<T>,
 ): Promise<NativeCryptoWorkerBatchResult<T>> {
     const routing = normalizeNativeCryptoWorkerRouting(options.routing);
-    // Web envelope opening is a measured main-thread bottleneck, including one
-    // envelope. Native bridge amortization floors do not apply.
-    const webEnvelope = Platform.OS === 'web'
-        && options.operation === NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1;
+    // A fixed-size envelope does asymmetric work even for a singleton. Both
+    // the Web Worker and the iOS bridge pay off at one item.
+    const envelope = options.operation === NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1;
+    const webEnvelope = envelope && Platform.OS === 'web';
+    const requiresNativeXWing = options.opensXWing === true
+        && (Platform.OS === 'ios' || Platform.OS === 'android')
+        && (typeof __DEV__ === 'undefined' || !__DEV__);
+    const mode = requiresNativeXWing ? 'require' : routing.mode;
+    const failNativeXWing = (
+        reason: NativeCryptoWorkerFallbackReason,
+        failureReason: NativeCryptoWorkerCapability['failureReason'],
+    ): never => {
+        reportRequiredNativeCryptoWorkerFailure({ operation: options.operation, reason, failureReason });
+        throw new NativeCryptoWorkerUnavailableError(failureReason);
+    };
     if (isAbortSignalAborted(options.signal)) {
         return { status: 'cancelled', source: 'cancelled', items: [] };
     }
-    const declineReason: NativeCryptoWorkerRoutingDeclineReason | null = routing.mode === 'off'
+    const declineReason: NativeCryptoWorkerRoutingDeclineReason | null = mode === 'off'
         ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.routingDisabled
-        : !webEnvelope && options.itemCount < routing.minBatchSize
+        : !envelope && options.itemCount < routing.minBatchSize
             ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.belowMinBatchSize
-            : !webEnvelope && options.payloadBytes < routing.minPayloadBytes
+            : !envelope && options.payloadBytes < routing.minPayloadBytes
                 ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.belowMinPayloadBytes
                 : null;
     if (declineReason !== null) {
@@ -315,14 +341,20 @@ export async function runNativeCryptoWorkerBatch<T>(
     } catch (error) {
         invalidateNativeCryptoWorkerCapability(options.capabilityCacheKey);
         if (!webEnvelope) degradeNativeCryptoWorkerCapability(options.capabilityCacheKey, getNativeWorkerFailureReason(error));
-        if (routing.mode === 'require') {
-            throw error;
+        if (isAbortSignalAborted(options.signal)) {
+            return { status: 'cancelled', source: 'cancelled', items: [] };
         }
+        if (requiresNativeXWing) failNativeXWing(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.probeFailed, getNativeWorkerFailureReason(error));
+        if (mode === 'require') throw error;
         reportFallback(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.probeFailed, getNativeWorkerFailureReason(error), error);
         return runReference(options.referenceRun);
     }
+    if (isAbortSignalAborted(options.signal)) {
+        return { status: 'cancelled', source: 'cancelled', items: [] };
+    }
     if (!capability.available) {
-        if (routing.mode === 'require') {
+        if (requiresNativeXWing) failNativeXWing(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.unavailable, capability.failureReason);
+        if (mode === 'require') {
             throw new NativeCryptoWorkerUnavailableError(capability.failureReason);
         }
         reportFallback(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.unavailable, capability.failureReason);
@@ -331,11 +363,10 @@ export async function runNativeCryptoWorkerBatch<T>(
     // The web adapter contributes envelope opening only. Other operations keep
     // their canonical reference implementation rather than dispatching an absent op.
     if (capability.supportedOperations && !capability.supportedOperations.includes(options.operation)) {
-        if (routing.mode === 'require') throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+        const failureReason = NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing;
+        if (requiresNativeXWing) failNativeXWing(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.unavailable, failureReason);
+        if (mode === 'require') throw new NativeCryptoWorkerUnavailableError(failureReason);
         return runReference(options.referenceRun);
-    }
-    if (isAbortSignalAborted(options.signal)) {
-        return { status: 'cancelled', source: 'cancelled', items: [] };
     }
 
     // `timeoutMs` bounds a dispatch, not the time the app spends backgrounded. The
@@ -373,9 +404,8 @@ export async function runNativeCryptoWorkerBatch<T>(
         } else {
             degradeNativeCryptoWorkerCapability(options.capabilityCacheKey, getNativeWorkerFailureReason(error));
         }
-        if (routing.mode === 'require') {
-            throw error;
-        }
+        if (requiresNativeXWing) failNativeXWing(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.nativeRunFailed, getNativeWorkerFailureReason(error));
+        if (mode === 'require') throw error;
         reportFallback(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.nativeRunFailed, getNativeWorkerFailureReason(error), error);
         return runReference(options.referenceRun);
     }

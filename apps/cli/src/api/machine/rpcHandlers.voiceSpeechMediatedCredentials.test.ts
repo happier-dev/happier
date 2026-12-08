@@ -1,13 +1,12 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as undici from 'undici';
 
 import {
   accountSettingsParse,
   SavedSecretSchema,
-  createRecipientContractDigestV1,
   type VoiceProviderContribution,
 } from '@happier-dev/protocol';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { VoiceCredentialBindingV1Schema } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
@@ -15,15 +14,25 @@ import type { SpeechProviderRuntime } from '@happier-dev/plugin-sdk/voice/speech
 
 import { readCanonicalPluginManifest } from '../../plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '../../plugins/testkit/manifestV2Fixture';
-import { createVoiceProviderRecipientContract } from '@/plugins/voiceProviderRecipientContract';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+// Genuine network boundary; retain Undici's real Agent and TLS adapters.
+vi.mock('undici', async importOriginal => {
+  const runtime = await importOriginal<typeof import('undici')>();
+  return { ...runtime, fetch: vi.fn(runtime.fetch) };
+});
+
 const transportMocks = { request: vi.fn<typeof globalThis.fetch>() };
-beforeEach(() => { vi.stubGlobal('fetch', transportMocks.request); });
+beforeEach(() => {
+  vi.stubGlobal('fetch', transportMocks.request);
+  // Node uses Undici fetch; the global stub covers Bun.
+  vi.mocked(undici.fetch).mockImplementation(transportMocks.request as unknown as typeof undici.fetch);
+});
 
 import { registerMachineVoiceSpeechRpcHandlers } from './rpcHandlers.voiceSpeech';
+import type { PluginPermissionGrantListReader } from '@/plugins/runtime/credentials/rawCredentialMaterializer';
 
 const ORIGIN = 'https://speech.example.test';
 const SECRET = 'external-account-speech-secret';
@@ -85,6 +94,7 @@ function mediatedOnlySpeechManifest(options: Readonly<{
   declareProjection?: boolean;
   declareUnprojectedOperation?: boolean;
   declareRawAlternative?: boolean;
+  declareSavedSecretRaw?: boolean;
   connectedAccountMediation?: boolean;
 }> = {}) {
   const parsed = readCanonicalPluginManifest(createPluginManifestV2Fixture({
@@ -104,6 +114,7 @@ function mediatedOnlySpeechManifest(options: Readonly<{
             ...(options.connectedAccountMediation ? [] : [{
               kind: 'savedSecret',
               secretKinds: ['apiKey'],
+              ...(options.declareSavedSecretRaw ? { rawGrants: [rawSpeechGrant] } : {}),
               ...(options.declareProjection === false
                 ? {}
                 : {
@@ -165,7 +176,6 @@ function mediatedOnlySpeechManifest(options: Readonly<{
 
 function accountSnapshot(options: Readonly<{
   contribution: SpeechContribution;
-  approvedRecipientContractDigest?: string;
   credentialSource?: 'savedSecret' | 'connectedAccount' | 'none';
   settingsVersion?: number;
   includeUnrelatedProvider?: boolean;
@@ -205,7 +215,6 @@ function accountSnapshot(options: Readonly<{
           contribution: { ...target },
           credentialSlotId: 'api_key',
           credentialSource: { kind: options.credentialSource ?? 'savedSecret' },
-          ...(options.approvedRecipientContractDigest ? { approvedRecipientContractDigest: options.approvedRecipientContractDigest } : {}),
           credentialBindings: { account: { api_key: 'external-speech-key' } },
         }],
       },
@@ -253,6 +262,7 @@ async function registerCatalog(options: Readonly<{
   snapshot?: ReturnType<typeof accountSnapshot>;
   readSnapshot?: () => ReturnType<typeof accountSnapshot>;
   materializeAccount?: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'];
+  grants?: PluginPermissionGrantListReader;
 }>) {
   const { handlers, registrar } = manager();
   const contribution = options.manifest.contributes.voiceProviders?.[0];
@@ -260,21 +270,9 @@ async function registerCatalog(options: Readonly<{
     throw new Error('mediated speech fixture must include its speech contribution');
   }
   const snapshot = options.snapshot ?? accountSnapshot({ contribution });
-  const readUnapprovedSnapshot = options.readSnapshot ?? (() => snapshot);
-  let approvedRecipientContractDigest: string;
+  const readSettingsSnapshot = options.readSnapshot ?? (() => snapshot);
   const readSnapshot = () => {
-    const current = readUnapprovedSnapshot();
-    const voice = current.settings.voiceSettingsV1;
-    if (!voice || typeof voice !== 'object' || Array.isArray(voice) || !('credentialBindings' in voice)
-      || !Array.isArray(voice.credentialBindings)) throw new Error('Expected fixture Voice credential bindings');
-    setActiveAccountSettingsSnapshot({ ...current, settings: accountSettingsParse({ ...current.settings,
-      voiceSettingsV1: { ...voice,
-        credentialBindings: voice.credentialBindings.map((rawBinding) => {
-          const binding = VoiceCredentialBindingV1Schema.parse(rawBinding);
-          return { ...binding, approvedRecipientContractDigest: binding.approvedRecipientContractDigest ?? approvedRecipientContractDigest };
-        }),
-      },
-    }) });
+    setActiveAccountSettingsSnapshot(readSettingsSnapshot());
     const admitted = getActiveAccountSettingsSnapshot();
     if (!admitted) throw new Error('Expected admitted Account snapshot');
     return admitted;
@@ -313,17 +311,14 @@ async function registerCatalog(options: Readonly<{
     }],
   });
   admittedFixtures.push(fixture);
-  const admittedProvider = fixture.registry.contributes.voiceProviders?.find((provider) => provider.pluginId === target.pluginId && provider.identity.localId === target.localId);
-  if (!admittedProvider) throw new Error('Expected admitted speech declaration');
-  const contract = createVoiceProviderRecipientContract(admittedProvider);
-  if (!contract) throw new Error('Expected declared recipient contract');
-  approvedRecipientContractDigest = createRecipientContractDigestV1(contract);
   readSnapshot();
   const registration = registerMachineVoiceSpeechRpcHandlers({
     rpcHandlerManager: registrar,
     machineId: 'machine-a',
     resolveRawCredentialDependencies: async () => ({
-      grants: { list: async () => ({ grants: [], pendingRequests: [] }) },
+      grants: options.grants ?? { list: async () => ({ grants: [], pendingRequests: [] }) },
+      // The daemon installation record is an OS/persistence boundary.
+      readCurrentGrantAuthoritySource: async () => ({ kind: 'machine_installation', machineId: 'machine-a', installationId: 'installation-a' }),
       getAccountSettingsSnapshot: readSnapshot,
     }),
   });
@@ -335,6 +330,36 @@ function jsonResponse(body: unknown) {
 }
 
 describe('daemon speech host-mediated Voice Account operations', () => {
+  it('inherits the shared link grant for an own speech key with zero grant reads and refuses the next acquisition after unlink', async () => {
+    const manifest = mediatedOnlySpeechManifest({ declareProjection: false, declareSavedSecretRaw: true });
+    const contribution = manifest.contributes.voiceProviders?.[0];
+    if (!contribution || contribution.kind !== 'speech') throw new Error('Expected speech declaration');
+    let current = accountSnapshot({ contribution });
+    const listGrants = vi.fn(async () => ({ grants: [], pendingRequests: [] }));
+    let materialized = false;
+    const { handlers, registration } = await registerCatalog({ manifest, readSnapshot: () => current,
+      grants: { list: listGrants },
+      list: async (_request, context) => {
+        const raw = await context.credentials.raw!.materialize({ kind: 'httpHeaders', origin: ORIGIN,
+          headerNames: ['authorization'] }, { signal: context.signal });
+        materialized = raw.kind === 'httpHeaders' && raw.headers.authorization === SECRET;
+        return [];
+      },
+    });
+    try {
+      await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({ target, catalog: 'models' }))
+        .resolves.toMatchObject({ ok: true, items: [] });
+      expect(materialized).toBe(true);
+      expect(listGrants).not.toHaveBeenCalled();
+      current = accountSnapshot({ contribution, credentialSource: 'none', settingsVersion: 2 });
+      materialized = false;
+      const refused = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({ target, catalog: 'models' });
+      expect(refused).toMatchObject({ ok: false });
+      expect(materialized).toBe(false);
+      expect(JSON.stringify(refused)).not.toContain(SECRET);
+      expect(listGrants).not.toHaveBeenCalled();
+    } finally { await registration.dispose(); }
+  });
   it('selects a Connected Account by slot purpose and materializes it for the distinct operation purpose', async () => {
     transportMocks.request.mockReset();
     transportMocks.request.mockResolvedValueOnce(jsonResponse({
@@ -576,6 +601,54 @@ describe('daemon speech host-mediated Voice Account operations', () => {
     await registration.dispose();
   });
 
+  it('publishes an admitted mediated catalog receipt after source withdrawal and refuses fresh acquisition', async () => {
+    transportMocks.request.mockReset();
+    const manifest = mediatedOnlySpeechManifest();
+    const contribution = manifest.contributes.voiceProviders?.[0];
+    if (!contribution || contribution.kind !== 'speech') throw new Error('fixture');
+    const selected = accountSnapshot({ contribution });
+    const cleared = accountSnapshot({ contribution, credentialSource: 'none', settingsVersion: 2 });
+    let current = selected;
+    transportMocks.request.mockImplementationOnce(async () => {
+      current = cleared;
+      return jsonResponse({ models: [{ id: 'retained-model', name: 'Retained model' }] });
+    });
+    let nextAcquisitionCode: unknown;
+    const { handlers, registration } = await registerCatalog({
+      manifest,
+      readSnapshot: () => current,
+      list: async (_request, context) => {
+        const result = await context.credentials.mediated!.request({
+          operationId: 'list-models', parameters: {}, signal: context.signal,
+        });
+        try {
+          await context.credentials.mediated!.request({
+            operationId: 'list-models', parameters: {}, signal: context.signal,
+          });
+        } catch (error) {
+          nextAcquisitionCode = (error as Readonly<{ code?: unknown }>).code;
+        }
+        const decoded = JSON.parse(new TextDecoder().decode(result.body)) as Readonly<{
+          models: readonly Readonly<{ id: string; name: string }>[];
+        }>;
+        return decoded.models.map(model => ({ ...model, metadata: {} }));
+      },
+    });
+    try {
+      const response = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({
+        target, catalog: 'models',
+      });
+      expect(transportMocks.request).toHaveBeenCalledOnce();
+      expect(response, JSON.stringify(response)).toMatchObject({ ok: true, items: [{ id: 'retained-model', name: 'Retained model' }] });
+      expect(nextAcquisitionCode).toBe('plugin_voice_credential_unavailable');
+      await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({
+        target, catalog: 'models',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
+    } finally {
+      await registration.dispose();
+    }
+  });
+
   it('keeps a mediated operation current across an unrelated Account Settings update', async () => {
     transportMocks.request.mockReset();
     transportMocks.request.mockResolvedValueOnce(jsonResponse({
@@ -659,8 +732,11 @@ describe('daemon speech host-mediated Voice Account operations', () => {
     await registration.dispose();
   });
 
-  it('refuses the operation when the approved recipient contract no longer matches the declaration', async () => {
+  it('uses a linked own secret without a Voice recipient contract approval', async () => {
     transportMocks.request.mockReset();
+    transportMocks.request.mockResolvedValue(new Response('{"data":[]}', {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
     let observedCode: unknown = null;
     const manifest = mediatedOnlySpeechManifest();
     const contribution = manifest.contributes.voiceProviders?.[0];
@@ -669,7 +745,6 @@ describe('daemon speech host-mediated Voice Account operations', () => {
       manifest,
       snapshot: accountSnapshot({
         contribution,
-        approvedRecipientContractDigest: `sha256:${'0'.repeat(64)}`,
       }),
       list: async (_request, context) => {
         try {
@@ -687,8 +762,8 @@ describe('daemon speech host-mediated Voice Account operations', () => {
 
     await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)?.({ target, catalog: 'models' });
 
-    expect(observedCode).toBe('plugin_voice_credential_unavailable');
-    expect(transportMocks.request).not.toHaveBeenCalled();
+    expect(observedCode).toBeNull();
+    expect(transportMocks.request).toHaveBeenCalledOnce();
     await registration.dispose();
   });
 

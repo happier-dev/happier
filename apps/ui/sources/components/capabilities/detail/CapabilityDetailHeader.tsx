@@ -21,19 +21,25 @@ export function CapabilityDetailHeader(props: Readonly<{
     title: string;
     purpose?: string;
     facts: Omit<CapabilityFactsProps, 'presentation'>;
+    /** Lines that belong to the identity (what is left out of an import), on the header's own text edge. */
+    details?: React.ReactNode;
     status?: CapabilityStatus | null;
     /** Rare operations behind ⋯ (Duplicate, Copy install link). */
     menuItems?: readonly PageHeaderMenuAction[];
     /** An identifier under the facts, in mono (a registry id). */
     mono?: string;
+    /** The registry verified the publisher of that identifier: a shield leads it. */
+    monoVerified?: boolean;
     /** Unsaved edits on the page (Save). */
     primaryAction?: PageHeaderPrimaryAction;
     testID: string;
 }>): React.ReactElement {
     const meta = React.useMemo(() => {
         const facts = buildCapabilityHeaderMeta(props.facts);
-        return props.mono ? [...facts, { key: 'mono', text: props.mono, mono: true }] : facts;
-    }, [props.facts, props.mono]);
+        return props.mono
+            ? [...facts, { key: 'mono', text: props.mono, mono: true, ...(props.monoVerified ? { icon: 'shield-check' as const } : {}) }]
+            : facts;
+    }, [props.facts, props.mono, props.monoVerified]);
     const speaks = props.status ? doesHappierCapabilityStatusSpeak(props.status, 'header') : false;
     return (
         <PageHeader
@@ -44,12 +50,15 @@ export function CapabilityDetailHeader(props: Readonly<{
             descriptionLines={PURPOSE_MAX_LINES}
             meta={meta}
             leading={props.mark ? <PageHeaderMarkSlot>{props.mark}</PageHeaderMarkSlot> : undefined}
+            // A listing's icon row is its mark and name; its purpose and facts read from the content edge.
+            markSpan="title"
             titleAccessory={speaks && props.status ? <CapabilityStatusChip status={props.status} placement="header" testID={`${props.testID}.status`} /> : undefined}
-            actions={props.menuItems && props.menuItems.length > 0
+            menu={props.menuItems && props.menuItems.length > 0
                 ? <PageHeaderMenu testID={`${props.testID}.menu`} actions={props.menuItems} />
                 : undefined}
             actionsPlacement="page"
             primaryAction={props.primaryAction}
+            {...(props.details ? { details: props.details, detailsPlacement: 'column' as const } : {})}
         />
     );
 }

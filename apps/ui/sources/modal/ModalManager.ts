@@ -1,10 +1,9 @@
 import { Platform, Alert } from 'react-native';
 import { t } from '@/text';
-import type { FocusReturnRef } from '@/keyboard/focusReturn';
-import { AlertButton, ModalConfig, CustomModalConfig, IModal, type ConfirmModalConfig, type CustomModalShowConfig, type CustomModalComponentType, type CustomModalInjectedProps, type CustomModalCallerProps } from './types';
+import { AlertButton, type ModalShowConfig, CustomModalConfig, IModal, type CustomModalShowConfig, type CustomModalComponentType, type CustomModalInjectedProps, type CustomModalCallerProps, type ConfirmModalToggle, type ConfirmModalToggleDecision } from './types';
 
 type ModalProviderFunctions = Readonly<{
-    showModal: (config: Omit<ModalConfig, 'id'>) => string;
+    showModal: (config: ModalShowConfig) => string;
     hideModal: (id: string) => void;
     hideAllModals: () => void;
     updateCustomModalProps: (id: string, props: Record<string, unknown>) => void;
@@ -15,19 +14,38 @@ type ModalProviderRegistration = Readonly<{
     functions: ModalProviderFunctions;
 }>;
 
+type ConfirmOptions = Parameters<IModal['confirm']>[2];
+type ConfirmWithToggleOptions = NonNullable<ConfirmOptions> & { toggle: ConfirmModalToggle };
+
 class ModalManagerClass implements IModal {
-    private showModalFn: ((config: Omit<ModalConfig, 'id'>) => string) | null = null;
+    private showModalFn: ((config: ModalShowConfig) => string) | null = null;
     private hideModalFn: ((id: string) => void) | null = null;
     private hideAllModalsFn: (() => void) | null = null;
-    private updateCustomModalPropsFn: ((id: string, props: Record<string, unknown>) => void) | null = null;
     private providerRegistrations: ModalProviderRegistration[] = [];
     private nextProviderRegistrationId = 0;
-    private confirmResolvers: Map<string, (value: boolean) => void> = new Map();
+    private confirmResolvers: Map<string, (confirmed: boolean, checked: boolean) => void> = new Map();
     private promptResolvers: Map<string, (value: string | null) => void> = new Map();
     private alertResolvers: Map<string, () => void> = new Map();
 
+    constructor() {
+        // Public methods are also passed directly as callbacks (for example Modal.alert).
+        this.setFunctions = this.setFunctions.bind(this);
+        this.registerProvider = this.registerProvider.bind(this);
+        this.alert = this.alert.bind(this);
+        this.alertAsync = this.alertAsync.bind(this);
+        this.confirm = this.confirm.bind(this);
+        this.prompt = this.prompt.bind(this);
+        this.show = this.show.bind(this);
+        this.update = this.update.bind(this);
+        this.hide = this.hide.bind(this);
+        this.hideAll = this.hideAll.bind(this);
+        this.resolveConfirm = this.resolveConfirm.bind(this);
+        this.resolveAlert = this.resolveAlert.bind(this);
+        this.resolvePrompt = this.resolvePrompt.bind(this);
+    }
+
     setFunctions(
-        showModal: (config: Omit<ModalConfig, 'id'>) => string,
+        showModal: (config: ModalShowConfig) => string,
         hideModal: (id: string) => void,
         hideAllModals: () => void,
         updateCustomModalProps: (id: string, props: Record<string, unknown>) => void = () => {},
@@ -77,12 +95,11 @@ class ModalManagerClass implements IModal {
         this.showModalFn = currentRegistration?.functions.showModal ?? null;
         this.hideModalFn = currentRegistration?.functions.hideModal ?? null;
         this.hideAllModalsFn = currentRegistration?.functions.hideAllModals ?? null;
-        this.updateCustomModalPropsFn = currentRegistration?.functions.updateCustomModalProps ?? null;
     }
 
-    alert(title: string, message?: string, buttons?: AlertButton[]): void {
-        if (Platform.OS === 'web') {
-            // Show custom web modal
+    alert(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alert']>[3]): void {
+        if (Platform.OS === 'web' || options?.commandBridge) {
+            // Scoped commands use the existing hosted dialog on every platform.
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
@@ -92,16 +109,17 @@ class ModalManagerClass implements IModal {
                 type: 'alert',
                 title,
                 message,
-                buttons: buttons || [{ text: t('common.ok') }]
-            } as Omit<ModalConfig, 'id'>);
+                buttons: buttons || [{ text: t('common.ok') }],
+                commandBridge: options?.commandBridge,
+            } as ModalShowConfig);
         } else {
             // Use native alert
             Alert.alert(title, message, buttons);
         }
     }
 
-    async alertAsync(title: string, message?: string, buttons?: AlertButton[]): Promise<void> {
-        if (Platform.OS === 'web') {
+    async alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alertAsync']>[3]): Promise<void> {
+        if (Platform.OS === 'web' || options?.commandBridge) {
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
@@ -112,7 +130,8 @@ class ModalManagerClass implements IModal {
                 title,
                 message,
                 buttons: buttons || [{ text: t('common.ok') }],
-            } as Omit<ModalConfig, 'id'>);
+                commandBridge: options?.commandBridge,
+            } as ModalShowConfig);
 
             return new Promise<void>((resolve) => {
                 this.alertResolvers.set(modalId, resolve);
@@ -142,26 +161,25 @@ class ModalManagerClass implements IModal {
         });
     }
 
+    confirm(title: string, message: string | undefined, options: ConfirmWithToggleOptions): Promise<ConfirmModalToggleDecision>;
+    confirm(title: string, message?: string, options?: ConfirmOptions): Promise<boolean>;
     async confirm(
         title: string,
         message?: string,
-        options?: {
-            cancelText?: string;
-            confirmText?: string;
-            destructive?: boolean;
-            messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
-            focusReturnRef?: FocusReturnRef;
-            signal?: AbortSignal;
-        }
-    ): Promise<boolean> {
+        options?: ConfirmOptions | ConfirmWithToggleOptions,
+    ): Promise<boolean | ConfirmModalToggleDecision> {
         const signal = options?.signal;
-        if (signal?.aborted) return false;
-        if (Platform.OS === 'web' || options?.messageParagraphs || signal) {
+        const toggle = options && 'toggle' in options ? options.toggle : undefined;
+        const decision = (confirmed: boolean, checked = false) => toggle
+            ? { confirmed, checked: confirmed && checked }
+            : confirmed;
+        if (signal?.aborted) return decision(false);
+        if (Platform.OS === 'web' || toggle || options?.messageParagraphs || options?.facts || signal || options?.commandBridge) {
             // Native alerts cannot be dismissed by their invocation's cancellation owner.
             // The existing app dialog owns cancellable and structured confirmations everywhere.
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
-                return false;
+                return decision(false);
             }
 
             const hideModal = this.hideModalFn;
@@ -170,20 +188,23 @@ class ModalManagerClass implements IModal {
                 title,
                 message,
                 messageParagraphs: options?.messageParagraphs,
+                facts: options?.facts,
+                toggle,
                 cancelText: options?.cancelText,
                 confirmText: options?.confirmText,
                 destructive: options?.destructive,
                 focusReturnRef: options?.focusReturnRef,
-            } as Omit<ModalConfig, 'id'>);
+                commandBridge: options?.commandBridge,
+            } as ModalShowConfig);
 
-            return new Promise<boolean>((resolve) => {
+            return new Promise<boolean | ConfirmModalToggleDecision>((resolve) => {
                 const abort = () => {
                     this.resolveConfirm(modalId, false);
                     hideModal?.(modalId);
                 };
-                this.confirmResolvers.set(modalId, value => {
+                this.confirmResolvers.set(modalId, (confirmed, checked) => {
                     signal?.removeEventListener('abort', abort);
-                    resolve(value);
+                    resolve(decision(confirmed, checked));
                 });
                 signal?.addEventListener('abort', abort, { once: true });
                 if (signal?.aborted) abort();
@@ -203,6 +224,9 @@ class ModalManagerClass implements IModal {
                         {
                             text: options?.confirmText || t('common.ok'),
                             style: options?.destructive ? 'destructive' : 'default',
+                            // The affirmative choice is the alert's primary, as the app dialog's is; a
+                            // destructive one never is, so the safe choice stays the easy one.
+                            isPreferred: !options?.destructive,
                             onPress: () => resolve(true)
                         }
                     ],
@@ -223,19 +247,21 @@ class ModalManagerClass implements IModal {
             ...(config as unknown as Omit<CustomModalConfig<CustomModalInjectedProps>, 'id' | 'type'>),
         };
 
-        return this.showModalFn(modalConfig as Omit<ModalConfig, 'id'>);
+        return this.showModalFn(modalConfig as ModalShowConfig);
     }
 
     update<P extends CustomModalInjectedProps>(
         id: string,
         props: Partial<CustomModalCallerProps<P>>,
     ): void {
-        if (!this.updateCustomModalPropsFn) {
+        if (this.providerRegistrations.length === 0) {
             console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
             return;
         }
 
-        this.updateCustomModalPropsFn(id, props as Record<string, unknown>);
+        for (const registration of this.providerRegistrations) {
+            registration.functions.updateCustomModalProps(id, props as Record<string, unknown>);
+        }
     }
 
     hide(id: string): void {
@@ -244,7 +270,9 @@ class ModalManagerClass implements IModal {
             return;
         }
 
-        this.hideModalFn(id);
+        for (const registration of this.providerRegistrations) {
+            registration.functions.hideModal(id);
+        }
     }
 
     hideAll(): void {
@@ -256,10 +284,10 @@ class ModalManagerClass implements IModal {
         this.hideAllModalsFn();
     }
 
-    resolveConfirm(id: string, value: boolean): void {
+    resolveConfirm(id: string, confirmed: boolean, checked = false): void {
         const resolver = this.confirmResolvers.get(id);
         if (resolver) {
-            resolver(value);
+            resolver(confirmed, checked);
             this.confirmResolvers.delete(id);
         }
     }
@@ -283,13 +311,7 @@ class ModalManagerClass implements IModal {
     async prompt(
         title: string,
         message?: string,
-        options?: {
-            placeholder?: string;
-            defaultValue?: string;
-            cancelText?: string;
-            confirmText?: string;
-            inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
-        }
+        options?: Parameters<IModal['prompt']>[2]
     ): Promise<string | null> {
         // Use custom modal everywhere (iOS/Android/web) so behavior is consistent.
         if (!this.showModalFn) {
@@ -305,8 +327,11 @@ class ModalManagerClass implements IModal {
             defaultValue: options?.defaultValue,
             cancelText: options?.cancelText,
             confirmText: options?.confirmText,
-            inputType: options?.inputType
-        } as Omit<ModalConfig, 'id'>);
+            inputType: options?.inputType,
+            commandBridge: options?.commandBridge,
+            onConfirmContext: options?.onConfirmContext,
+            onAnswer: options?.onAnswer,
+        } as ModalShowConfig);
 
         return new Promise<string | null>((resolve) => {
             this.promptResolvers.set(modalId, resolve);

@@ -8,6 +8,7 @@ import { createSessionFileNativeTransferBoundary } from '../sessionFileNativeTra
 installSessionFilesViewBoundaries();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let diffVersion = 1;
+let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
 const diff = (version: number) => 'diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-old\n+new-' + version + '\n';
 const snapshot = (pendingAdded: number) => fileViewSnapshot({ fetchedAt: pendingAdded ? 1 : 2, entries: [{
     path: 'src/a.txt', kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
@@ -17,10 +18,11 @@ const snapshot = (pendingAdded: number) => fileViewSnapshot({ fetchedAt: pending
 
 // Load the shared runtime graph during collection, outside this file-refresh operation's budget.
 await prepareSessionFilesViewTestkit();
+const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
 beforeEach(async () => {
     standardCleanup();
     diffVersion = 1;
-    const transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode('file-content'), name: 'a.txt' });
+    transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode('file-content'), name: 'a.txt' });
     fixture = await createSessionFilesViewFixture({
         serverIdentityId: 'srv_scm_refresh',
         machineCarrierOrigin: 'http://127.0.0.1:48126', request: transfer.request,
@@ -36,6 +38,97 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('SessionFileDetailsView (SCM refresh)', () => {
+    it('opens a repository-relative captured file under its retained base when the Session cwd is nested', async () => {
+        const metadata = fixture.session.metadata;
+        if (!metadata) throw new Error('The nested Session fixture must have workspace metadata');
+        fixture.storage.getState().applySessions([{ ...fixture.session, metadata: { ...metadata, path: '/repo/nested' } }]);
+        const { WorkspaceFileOpenInputSchema } = await import('@happier-dev/protocol/actions/workspaceActionFamily');
+        const { buildWorkspaceFileLink, readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { parseSessionPaneUrlState, createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const file = WorkspaceFileOpenInputSchema.parse({ target: { kind: 'session', sessionId: fixture.session.id, serverId: fixture.scope.serverId },
+            path: 'nested/a.ts', rootPath: '/repo', view: 'view' });
+        const url = new URL(buildWorkspaceFileLink(file), 'https://happier.test');
+        const target = parseSessionPaneUrlState(Object.fromEntries(url.searchParams))!.details!;
+        const tab = createSessionPaneDetailsTab(target)!;
+        const view = readWorkspaceFileLinkView(tab.resource);
+        const screen = await fixture.render(<SessionFileDetailsView sessionId={fixture.session.id} serverId={fixture.scope.serverId}
+            scopeId="session:nested-open" filePath={file.path} initialView={view} />);
+        expect(screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope).toMatchObject({ rootPath: '/repo' });
+        await vi.waitFor(() => expect(fixture.requests.some(request => request.method === 'daemon.filesystem.readFile')).toBe(true));
+        const reads = fixture.requests.filter(request => request.method === 'daemon.filesystem.readFile');
+        expect(reads.map(request => request.payload)).toEqual(expect.arrayContaining([expect.objectContaining({ path: '/repo/nested/a.ts' })]));
+        expect(JSON.stringify(reads.map(request => request.payload))).not.toContain('/repo/nested/nested/a.ts');
+    });
+
+    it('prepares an image preview from only that file revision, preserving fresh bytes', async () => {
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
+        const marker = 'fileopen-unrelated-image-path';
+        const imageEntry = { ...snapshot(1).entries[0]!, path: 'asset.png', stats: { ...snapshot(1).entries[0]!.stats, isBinary: true } };
+        const largeSnapshot = fileViewSnapshot({ entries: [imageEntry, ...Array.from({ length: 2_000 }, (_, index) => ({
+            ...imageEntry, path: `${marker}/${index}.txt`,
+        }))] });
+        fixture.setSnapshot(largeSnapshot);
+        const stringify = JSON.stringify;
+        let serializedUnrelatedPathCharacters = 0;
+        const serialization = vi.spyOn(JSON, 'stringify').mockImplementation((...args) => {
+            const value: unknown = args[0];
+            if (Array.isArray(value)) for (const entry of value) {
+                if (typeof entry === 'string' && entry.includes(marker)) serializedUnrelatedPathCharacters += entry.length;
+            }
+            return Reflect.apply(stringify, JSON, args);
+        });
+        try {
+            const screen = await fixture.render(<WorkspaceFileDetailsView scope={fixture.scope} scopeId="project:fileopen-image-cost"
+                filePath="asset.png" initialView={{ view: 'view' }} />);
+            await vi.waitFor(() => expect(screen.tree.root.findByType(FileViewerBody).props.source.enabled).toBe(true));
+            await vi.waitFor(() => expect(transfer.prepares).toHaveLength(1));
+            expect(serializedUnrelatedPathCharacters).toBe(0);
+            await act(async () => {
+                transfer.setPayload(new TextEncoder().encode('updatedimage'), 'asset.png');
+                fixture.setSnapshot({ ...largeSnapshot, fetchedAt: 2, entries: [{ ...imageEntry,
+                    stats: { ...imageEntry.stats, pendingAdded: 0 } }, ...largeSnapshot.entries.slice(1)] });
+            });
+            await flushHookEffects({ cycles: 20 });
+            await vi.waitFor(() => expect(transfer.prepares).toHaveLength(2));
+            expect(serializedUnrelatedPathCharacters).toBe(0);
+        } finally { serialization.mockRestore(); }
+    });
+
+    it('opens a text file without constructing a repository-sized media preview identity', async () => {
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
+        const marker = 'fileopen-text-page-cost';
+        const largeSnapshot = fileViewSnapshot({ entries: [...snapshot(1).entries, ...Array.from({ length: 2_000 }, (_, index) => ({
+            ...snapshot(1).entries[0]!, path: `${marker}/${index}.txt`,
+        }))] });
+        fixture.setSnapshot(largeSnapshot);
+        const stringify = JSON.stringify;
+        let serializedMediaRevisionCharacters = 0;
+        const serialization = vi.spyOn(JSON, 'stringify').mockImplementation((...args) => {
+            const value: unknown = args[0];
+            if (Array.isArray(value) && value[0] === 'src/a.txt' && typeof value[2] === 'string' && value[2].includes(marker)) {
+                serializedMediaRevisionCharacters += value[2].length;
+            }
+            return Reflect.apply(stringify, JSON, args);
+        });
+        try {
+            const screen = await fixture.render(<WorkspaceFileDetailsView scope={fixture.scope} scopeId="project:fileopen-cost"
+                filePath="src/a.txt" initialView={{ view: 'changes' }} />);
+            await vi.waitFor(() => expect(screen.tree.root.findByType(FileContentPanel).props.diffContent).toBe(diff(1)));
+            expect(serializedMediaRevisionCharacters).toBe(0);
+            await act(async () => {
+                diffVersion = 2;
+                fixture.setSnapshot({ ...largeSnapshot, fetchedAt: 2, entries: largeSnapshot.entries.map((entry, index) => index === 0
+                    ? { ...entry, stats: { ...entry.stats, pendingAdded: 0 } } : entry) });
+            });
+            await flushHookEffects({ cycles: 20 });
+            await vi.waitFor(() => expect(screen.tree.root.findByType(FileContentPanel).props.diffContent).toBe(diff(2)));
+            expect(serializedMediaRevisionCharacters).toBe(0);
+        } finally { serialization.mockRestore(); }
+    });
+
     it('refreshes diff content in-place when SCM entry fingerprint changes', async () => {
         const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
         const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
@@ -49,6 +142,7 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
             fixture.setSnapshot(snapshot(0));
         });
         await flushHookEffects({ cycles: 20 });
+        expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entries[0]?.stats.pendingAdded).toBe(0);
         expect(screen.tree.root.findAllByType(FileContentPanel)).toHaveLength(1);
         await vi.waitFor(() => expect(screen.tree.root.findByType(FileContentPanel).props.diffContent).toBe(diff(2)));
         expect(screen.tree.root.findAllByType(FileLoadingState)).toHaveLength(0);

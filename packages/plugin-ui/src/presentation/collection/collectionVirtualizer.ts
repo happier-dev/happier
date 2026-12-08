@@ -7,6 +7,8 @@ export type CollectionVirtualizerHandle = Readonly<{
   reveal(location: Readonly<{ index: number; sectionIndex?: number }>): void;
   scrollToOffset(offset: number): void;
   scrollToEnd(): void;
+  /** Resolve one physical viewport of navigation; absent until the adapter knows its viewport. */
+  resolvePageTarget?(location: Readonly<{ index: number; sectionIndex?: number }>, direction: -1 | 1): Readonly<{ index: number; sectionIndex?: number }> | null;
 }>;
 
 type CollectionVirtualizerBase<Item> = Readonly<{
@@ -20,7 +22,7 @@ type CollectionVirtualizerBase<Item> = Readonly<{
   accessibilityLabel?: string;
   rowCount?: number;
   multiSelectable?: boolean;
-  nativeCollection?: Readonly<{ rowCount: number; columnCount: number }>;
+  nativeCollection?: Readonly<{ rowCount: number; columnCount: number; hierarchical: boolean }>;
   style?: HappierStyleProp;
   contentContainerStyle?: HappierStyleProp;
   testID?: string;
@@ -35,12 +37,31 @@ type CollectionVirtualizerBase<Item> = Readonly<{
 
 /** The already-filtered List window, its semantic cells and platform presentation facts. */
 export type CollectionVirtualizerRequest<Item> = CollectionVirtualizerBase<Item> & (
-  | Readonly<{ kind: 'flat'; items: readonly Item[] }>
+  | Readonly<{
+      kind: 'flat';
+      items: readonly Item[];
+      /**
+       * A page list draws its rows on one sheet; windowed rows and their spacers stand inside it. The sheet's own rows
+       * element then carries the collection's role and name (its totals close the sheet beside it), not the root.
+       */
+      renderRows?(rows: ReactNode): ReactNode;
+    }>
   | Readonly<{
       kind: 'sections';
-      sections: readonly Readonly<{ key: string; title?: string; data: readonly Item[] }>[];
-      /** Section headers share the rows' scroller and remain sticky. */
+      /**
+       * `section`: consecutive sections naming one page section (a part) share one sheet under its heading when the
+       * list draws sheets (`renderSectionRows`). Each section's header then stands inside that sheet, before its rows.
+       */
+      sections: readonly Readonly<{ key: string; title?: string; data: readonly Item[]; section?: Readonly<{ key: string; title: string }> }>[];
+      /** Section headers share the rows' scroller and stay pinned where they can paint their ground (not inside a translucent material). */
       renderSectionHeader(sectionIndex: number): ReactNode;
+      /**
+       * A page list draws each section's rows on its own sheet, or a part's groups on their one sheet (`sectionIndex`
+       * is the part's first section); windowed rows and their spacers stand inside it.
+       */
+      renderSectionRows?(sectionIndex: number, rows: ReactNode): ReactNode;
+      /** A part's heading, above its sheet (`sectionIndex` is the part's first section). */
+      renderPartHeading?(sectionIndex: number): ReactNode;
     }>
 );
 

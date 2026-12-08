@@ -1148,7 +1148,7 @@ def('painted', {
 def('haze', {
   label: 'Haze',
   group: 'image',
-  note: 'monocode’s haze: two blurred copies that take over down the band (7 and 18 px), a veil toward the page and 1-in-3 px scanlines.',
+  note: 'A layered haze: two blurred copies that take over down the band (7 and 18 px), a veil toward the page and 1-in-3 px scanlines.',
   params: [
     { id: 'blur', min: 0.4, max: 2, step: 0.05, default: 1 },
     { id: 'veil', min: 0, max: 1, step: 0.05, default: 0.55 },
@@ -1161,7 +1161,7 @@ def('haze', {
       b2 = wideBlur(src, W, H, (18 * c.dpr * P.blur) / 1.7);
     const lp = Math.max(2, Math.round(3 * c.dpr)),
       lw = Math.max(1, Math.round(c.dpr));
-    // monocode's stops, as fractions of the band: soft blur 18→60 %, strong 28→76 %, veil 16/38/55/75 % at 0/26/55/78 %
+    // Haze stops, as fractions of the band: soft blur 18→60 %, strong 28→76 %, veil 16/38/55/75 % at 0/26/55/78 %
     const veil = (v) =>
       v < 0.16
         ? 0
@@ -1653,6 +1653,13 @@ function cellAvg(d, W, H, x0, y0, cw, ch) {
 /* The one ripple ring (transition style 'ripple' and the Atmos.ripple overlay): a ring of typed digits leaves (ox, oy)
    over 0..1. Digit, space on the 6 × 9 lattice; a crisp leading edge, a soft trailing one. On a picture the cell lifts
    toward the page first; as an overlay only the digits are written. In light the ring keeps a minimum ink. */
+export function rippleRingGeometry(progress, reach, rowHeight, dpr) {
+  return {
+    radius: (1 - Math.pow(1 - progress, 2.2)) * reach,
+    band: Math.max(rowHeight * 2.4, 30 * dpr),
+    fade: Math.pow(1 - progress, 0.9),
+  };
+}
 function drawRippleRing(R, p) {
   const {
     buf,
@@ -1671,9 +1678,7 @@ function drawRippleRing(R, p) {
     colourAt,
   } = R;
   if (p >= 1) return;
-  const r = (1 - Math.pow(1 - p, 2.2)) * Rmax,
-    band = Math.max(L.ch * 2.4, 30 * dpr),
-    fade = Math.pow(1 - p, 0.9);
+  const { radius: r, band, fade } = rippleRingGeometry(p, Rmax, L.ch, dpr);
   const c0 = Math.max(0, Math.floor((ox - r) / L.cw) - 1),
     c1 = Math.min(L.cols - 1, Math.ceil((ox + r) / L.cw) + 1),
     r0 = Math.max(0, Math.floor((oy - r) / L.ch) - 1),

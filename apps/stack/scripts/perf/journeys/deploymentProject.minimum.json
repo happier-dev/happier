@@ -1,0 +1,33 @@
+{
+  "basis": "Project deployments (/deployments/:projectSourceId?serverId=:serverId) on a warm authenticated document with one seeded Project Source and Environment.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "project-source-header",
+      "consumer": "ProjectSourceShellHeaderHost / ProjectDeploymentsBody (useProjectSource)",
+      "reason": "feature",
+      "why": "Read the selected Project Source metadata once for the Project header.",
+      "http": [
+        { "endpoint": "GET /v1/projects/sources/:id", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "project-environments",
+      "consumer": "ProjectDeploymentsBody (useDeploymentCollection)",
+      "reason": "feature",
+      "why": "Read the selected Project's Environments once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "project-environment-artifacts",
+      "consumer": "ProjectDeploymentsBody (deploymentReadTransport artifact hydration)",
+      "reason": "feature",
+      "why": "Hydrate the Project's Environment content artifacts in one batch.",
+      "http": [
+        { "endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 8192 }
+      ]
+    }
+  ]
+}

@@ -72,6 +72,7 @@ export function sealProfileRecordContentV1(input: Readonly<{
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
   return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, material: input.material,
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes,
   }) };

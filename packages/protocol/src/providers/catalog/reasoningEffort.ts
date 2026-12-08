@@ -1,7 +1,23 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import type { AgentModelOption, ProviderModelDescriptorV1 } from '../../models/descriptor.js';
+import { AgentModelOptionValueIdSchema, type AgentModelOption, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
+
+export const REASONING_EFFORT_NOT_ALLOWED = 'reasoning_effort_not_allowed' as const;
+export const ReasoningEffortValuesV1Schema = lazyZodSchema(() => z.array(AgentModelOptionValueIdSchema));
+export const TeamReasoningEffortRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  allowedValues: ReasoningEffortValuesV1Schema.check(z.minLength(1)),
+  runnableValues: ReasoningEffortValuesV1Schema,
+}));
+export type TeamReasoningEffortRefusalV1 = z.infer<typeof TeamReasoningEffortRefusalV1Schema>;
+
+export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRefusalV1, agentTitle = 'this Agent'): string {
+  const allowed = refusal.allowedValues.map(formatReasoningEffortTierLabel).join(', ');
+  const runnable = refusal.runnableValues.map(formatReasoningEffortTierLabel).join(', ');
+  return runnable
+    ? `This Team allows only ${allowed} effort for this model, and ${agentTitle} can run ${runnable}.`
+    : `This Team allows only ${allowed} effort for this model, and ${agentTitle} cannot apply any reasoning effort for it.`;
+}
 
 export const PROVIDER_REASONING_EFFORT_OPTION_ID = 'reasoning_effort' as const;
 
@@ -16,13 +32,30 @@ export function readProviderReasoningEffortOption(
   return values.size === option.options.length && values.has(option.currentValue) ? option : null;
 }
 
+type AgentReasoningSupport = Pick<AgentProviderRequirementsV1, 'supportsReasoningEffort' | 'reasoningEffortValues'>;
+
+/** The Agent's native transport may accept fewer effort tiers than a Provider exposes. */
+export function canAgentApplyProviderReasoningEffort(agent: AgentReasoningSupport, effort: unknown): boolean {
+  return agent.supportsReasoningEffort === true
+    && (agent.reasoningEffortValues === undefined || agent.reasoningEffortValues.some(value => value === effort));
+}
+
 /** Agent declarations govern application; source descriptors retain their model-owned facts. */
 export function projectProviderModelReasoningForAgent<TModel extends ProviderModelDescriptorV1>(
   model: TModel,
-  agent: Pick<AgentProviderRequirementsV1, 'supportsReasoningEffort'>,
+  agent: AgentReasoningSupport,
 ): TModel {
-  if (!model.modelOptions
-    || agent.supportsReasoningEffort === true && readProviderReasoningEffortOption(model) !== null) return model;
+  if (!model.modelOptions) return model;
+  const effort = readProviderReasoningEffortOption(model);
+  if (effort && agent.supportsReasoningEffort === true && agent.reasoningEffortValues === undefined) return model;
+  const options = effort?.options?.filter(option => canAgentApplyProviderReasoningEffort(agent, option.value));
+  if (effort && options?.length) {
+    if (options.length === effort.options!.length) return model;
+    const currentValue = options.some(option => option.value === effort.currentValue)
+      ? effort.currentValue : options[0]!.value;
+    return { ...model, modelOptions: model.modelOptions.map(option => option === effort
+      ? { ...effort, currentValue, options } : option) };
+  }
   const retained = model.modelOptions.filter(option => option.id !== PROVIDER_REASONING_EFFORT_OPTION_ID
     && option.overridesWhenOn?.optionIds.includes(PROVIDER_REASONING_EFFORT_OPTION_ID) !== true);
   if (retained.length === model.modelOptions.length) return model;
@@ -44,12 +77,21 @@ export const ProviderReasoningEffortLevelsV1Schema = lazyZodSchema(() => z.array
 ));
 
 export function formatProviderReasoningEffortLevelLabel(level: ProviderReasoningEffortLevelV1): string {
-  switch (level) {
+  return formatReasoningEffortTierLabel(level);
+}
+
+/**
+ * The one name for an Agent's or Provider's effort tier id ("xhigh" → "XHigh", "minimal" → "Minimal").
+ * Agents add tiers over time (`ultra`, `minimal`); a tier without a word here still reads as a name.
+ */
+export function formatReasoningEffortTierLabel(tier: string): string {
+  switch (tier) {
     case 'low': return 'Low';
     case 'medium': return 'Medium';
     case 'high': return 'High';
     case 'xhigh': return 'XHigh';
     case 'max': return 'Max';
+    default: return tier.length > 0 ? tier.charAt(0).toUpperCase() + tier.slice(1) : tier;
   }
 }
 

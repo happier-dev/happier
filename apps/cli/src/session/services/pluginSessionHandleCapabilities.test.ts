@@ -228,6 +228,7 @@ describe('createPluginSessionHandleCapabilitiesFactory', () => {
       toolName: 'shell',
       input: { command: 'pwd' },
       source: 'test',
+      requireExplicitApproval: true,
     }, { acknowledgeDecisionApplication })).resolves.toEqual({
       decision: 'approved',
       answers: {
@@ -241,6 +242,7 @@ describe('createPluginSessionHandleCapabilitiesFactory', () => {
       { command: 'pwd' },
       expect.objectContaining({
         owner: { kind: 'plugin', pluginId: 'acme.plugin', runtimeId: 'runtime-a' },
+        requireExplicitApproval: 'provider',
         source: 'test',
         signal: expect.any(AbortSignal),
         acknowledgeDecisionApplication,
@@ -822,6 +824,8 @@ describe('SessionHandle System Records capability', () => {
       activeAt: 1,
       encryptionMode: 'e2ee',
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionDataKey,
         recipientPublicKey: publicKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),

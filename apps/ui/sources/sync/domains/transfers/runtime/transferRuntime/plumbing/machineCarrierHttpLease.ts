@@ -1,20 +1,25 @@
 import { mintFiniteAccountClientTransferHandshake, readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { requestPeerRouteGrantV2, resolveTargetServer } from '@/sync/domains/machines/peer/mediation/stream/productionRouteHttp';
 import { readPeerEndpointForServerScope } from '@/sync/domains/machines/peer/mediation/readPeerEndpointForServerScope';
+import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { createServerAccountScope, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
-import { getIrohApplicationEndpoint, probeIrohMachineTransferLifecycleAvailability, startIrohMachineTransferTunnel } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
+import { getIrohApplicationEndpoint, probeIrohMachineTransferLifecycleAvailability, startIrohMachineTransferTunnel, type IrohApplicationEndpoint } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
 import { resolveBrowserIrohHostDecision } from '@/sync/runtime/browserIroh/hostEligibility';
 import { readHomeApplicationCarrierEligibility } from '@/sync/runtime/homeCarrierPolicy';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { parseToken } from '@/utils/auth/parseToken';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { isMachineDaemonFiniteTransferApplicationSupported, isMachineDaemonIrohTransferApplicationSupported } from '../availability/machineDaemonTransferState';
-import { isMachineFiniteTransferRpcDeclared, readCurrentMachineIrohEndpoint, resolveMachineCarrierHostEligibility, resolveMachineCarrierPreselection } from '../routing/resolveMachineCarrierPreselection';
+import { isMachineFiniteTransferRpcDeclared, readCurrentMachineIrohEndpoint, resolveMachineCarrierHostEligibility, resolveMachineCarrierPreselection, type MachineCarrierRequirements } from '../routing/resolveMachineCarrierPreselection';
 import { createMachineCarrierServerRpcRequester } from './machineCarrierServerRpc';
 
 /** Stable user-facing failure copy for an operation pinned to machine/1. */
@@ -24,8 +29,13 @@ export const MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE = 'machine_carrier_tran
 export const MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE = 'machine_carrier_unavailable' as const;
 
 export function createMachineCarrierTransportFailure(cause: unknown): Error & Readonly<{
-    errorCode: typeof MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE;
+    errorCode: typeof MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE | typeof MACHINE_RPC_TIMEOUT_ERROR_CODE;
 }> {
+    // A request's deadline is not evidence that its selected carrier broke.
+    // Preserve the canonical timeout and its original cause through flattening.
+    if (cause instanceof Error && isMachineRpcTimeoutError(cause)) {
+        return Object.assign(cause, { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE } as const);
+    }
     if (
         cause instanceof Error
         && 'errorCode' in cause
@@ -43,7 +53,10 @@ export type MachineCarrierHttpRequester = (
     init?: RequestInit,
 ) => Promise<Response>;
 
-export type MachineCarrierHttpLease = Readonly<
+export type MachineCarrierHttpLease = Readonly<{
+    /** Independent authority retained from the selected transfer carrier. */
+    finiteAdmission?: FiniteCarrierAdmission;
+} & (
     | {
         kind: 'native_http';
         localOrigin: string;
@@ -58,8 +71,10 @@ export type MachineCarrierHttpLease = Readonly<
         kind: 'server_rpc';
         request: MachineCarrierHttpRequester;
         release: () => Promise<void>;
+        /** Rebinds capability verification to the daemon-minted transferId/uploadId after overlapped prepare. */
+        bindOperationId?: (operationId: string) => void;
     }
->;
+)>;
 
 export type AcquireMachineCarrierHttpLease = (input: Readonly<{
     operationId: string;
@@ -108,26 +123,47 @@ export function isIrohMachineCarrierRoute(
 }
 
 /** The canonical route owner alone may fall back before any transfer phase is sent. */
-export async function resolveMachineCarrierRoute(machineId: string, serverId?: string | null): Promise<MachineCarrierRoute> {
+export async function resolveMachineCarrierRoute(machineId: string, serverId?: string | null,
+    requirements: MachineCarrierRequirements = {}): Promise<MachineCarrierRoute> {
     const applicationCarrierEligibility = readHomeApplicationCarrierEligibility();
     const server = resolveTargetServer(serverId);
     if (!server) {
         return { kind: 'unavailable', error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
     }
-    const targetEndpoint = readTargetIrohEndpoint(server.serverId, machineId);
-    const machineProjection = readPeerEndpointForServerScope({
-        state: storage.getState(),
-        serverId: server.serverId,
-        machineId,
-        select: (machine) => ({
-            kind: machine.kind,
-            active: machine.active,
-            revokedAt: machine.revokedAt,
-            daemonState: machine.daemonState,
-            operationProtocolCapabilities: machine.operationProtocolCapabilities,
-            operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision,
-        }),
+    const retainedMachine = readPeerEndpointForServerScope({
+        state: storage.getState(), serverId: server.serverId, machineId, select: machine => machine,
     });
+    const hasSettledMachine = Boolean(retainedMachine && readMachineInventoryRowReadiness(retainedMachine) !== 'pending');
+    const settledTargetEndpoint = hasSettledMachine && retainedMachine ? readCurrentMachineIrohEndpoint({
+        capabilities: retainedMachine.operationProtocolCapabilities,
+        revision: retainedMachine.operationProtocolCapabilitiesRevision,
+        active: retainedMachine.active,
+        revokedAt: retainedMachine.revokedAt,
+    }) : null;
+    const initialHost = resolveMachineCarrierHostEligibility({ browserIroh: resolveBrowserIrohHostDecision(), nativeLifecycleAvailable: false });
+    const shouldProbeNativeLifecycle = initialHost.kind === 'native'
+        && applicationCarrierEligibility !== 'standard_only'
+        && (!hasSettledMachine || Boolean(settledTargetEndpoint));
+
+    // Consume inventory readiness before reading the daemon declaration. Only
+    // cold or pending content demands Sync; settled rows remain local reads.
+    const [machineProjection, probedNativeLifecycle, serverFeatures] = await Promise.all([
+        hasSettledMachine
+            ? Promise.resolve(retainedMachine)
+            : getSyncSingleton().ensureMachineInventoryTarget({ serverId: server.serverId, machineId }),
+        shouldProbeNativeLifecycle
+            ? probeIrohMachineTransferLifecycleAvailability()
+            : Promise.resolve(false),
+        getReadyServerFeatures({ serverId: server.serverId }),
+    ]);
+    const targetEndpoint = hasSettledMachine
+        ? settledTargetEndpoint
+        : (machineProjection ? readCurrentMachineIrohEndpoint({
+            capabilities: machineProjection.operationProtocolCapabilities,
+            revision: machineProjection.operationProtocolCapabilitiesRevision,
+            active: machineProjection.active,
+            revokedAt: machineProjection.revokedAt,
+        }) : null);
     const machineDaemonState = machineProjection?.daemonState;
     // A Runner publishes no daemon state at all, so its reachability comes from
     // the strict Machine declaration; persistent daemons declare their current
@@ -144,12 +180,11 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     if (!finiteTransferApplicationSupported) {
         return { kind: 'unavailable', error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
     }
-    let host = resolveMachineCarrierHostEligibility({ browserIroh: resolveBrowserIrohHostDecision(), nativeLifecycleAvailable: false });
-    if (host.kind === 'native' && targetEndpoint && applicationCarrierEligibility !== 'standard_only') {
-        host = { kind: 'native', lifecycleAvailable: await probeIrohMachineTransferLifecycleAvailability() };
-    }
-    const serverFeatures = await getReadyServerFeatures({ serverId: server.serverId });
+    const host = initialHost.kind === 'native' && targetEndpoint && applicationCarrierEligibility !== 'standard_only'
+        ? { kind: 'native' as const, lifecycleAvailable: probedNativeLifecycle }
+        : initialHost;
     const preselection = resolveMachineCarrierPreselection({
+        ...requirements,
         applicationCarrierEligibility,
         serverFeatures,
         targetEndpoint,
@@ -161,14 +196,32 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     if (preselection.kind === 'unavailable') {
         return { kind: 'unavailable', error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
     }
+    const acquireHome: Extract<MachineCarrierRoute, { kind: 'server_rpc' }>['acquire'] = async input => {
+        input.signal?.throwIfAborted();
+        if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
+        const homeId = resolvePortableServerIdentityForRoutingId(server.serverId);
+        const credentials = homeId && !input.accountLifetime
+            ? await TokenStorage.getCredentialsForServerUrl(server.serverUrl, { serverId: server.serverId }) : null;
+        const accountId = input.accountLifetime?.scope.accountId ?? (credentials ? parseToken(credentials.token) : null);
+        input.signal?.throwIfAborted();
+        if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
+        let boundOperationId = input.operationId;
+        return { kind: 'server_rpc',
+            get finiteAdmission() { return homeId && accountId ? { homeId, accountId, grantId: boundOperationId } : undefined; },
+            request: createMachineCarrierServerRpcRequester({
+                ...input,
+                machineId,
+                serverId: server.serverId,
+                ...(accountId ? { accountId } : {}),
+                resolveOperationId: () => boundOperationId,
+            }),
+            bindOperationId: (operationId: string) => { boundOperationId = operationId; },
+            release: async () => {} };
+    };
     if (preselection.kind === 'server_rpc') {
         return {
             kind: 'server_rpc', carrierKind: 'server_rpc', serverId: server.serverId,
-            acquire: async input => ({
-                kind: 'server_rpc',
-                request: createMachineCarrierServerRpcRequester({ ...input, machineId, serverId: server.serverId }),
-                release: async () => {},
-            }),
+            acquire: acquireHome,
         };
     }
     if (preselection.carrierKind === 'browser_stream') {
@@ -185,13 +238,7 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
                     });
                 } catch (error) {
                     if (readRpcRequestDisposition(error) === 'notSent') {
-                        input.signal?.throwIfAborted();
-                        if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
-                        return {
-                            kind: 'server_rpc',
-                            request: createMachineCarrierServerRpcRequester({ ...input, machineId, serverId: server.serverId }),
-                            release: async () => {},
-                        };
+                        return await acquireHome(input);
                     }
                     throw createMachineCarrierTransportFailure(error);
                 }
@@ -214,6 +261,9 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
                     serverId: server.serverId,
                 });
             } catch (error) {
+                if (requirements.homeRpcFallback === 'required' && readRpcRequestDisposition(error) === 'notSent') {
+                    return await acquireHome(input);
+                }
                 throw createMachineCarrierTransportFailure(error);
             }
         },
@@ -226,6 +276,7 @@ export type SignedMachineCarrierHandshake = Readonly<{
     /** Newest descriptor hints observed for the signed target after minting. */
     currentTargetDirectAddresses: readonly string[];
     currentTargetRelayUrls: readonly string[];
+    finiteAdmission?: FiniteCarrierAdmission;
 }>;
 
 /**
@@ -272,8 +323,10 @@ export async function mintSignedMachineCarrierHandshake(input: Readonly<{
                 if (!granted.ok) throw new Error(granted.reasonCode);
                 return granted.value;
             } });
+        const homeId = resolvePortableServerIdentityForRoutingId(server.serverId);
         return { handshakeJson: JSON.stringify(minted.handshake), signedTargetEndpointId: minted.endpoint.endpointId,
-            currentTargetDirectAddresses: minted.endpoint.directAddresses ?? [], currentTargetRelayUrls: minted.endpoint.relayUrls ?? [] };
+            currentTargetDirectAddresses: minted.endpoint.directAddresses ?? [], currentTargetRelayUrls: minted.endpoint.relayUrls ?? [],
+            ...(homeId ? { finiteAdmission: { homeId, accountId: accountScope.accountId, grantId: minted.handshake.grant.payload.grantId } } : {}) };
     } finally {
         await authority.release();
     }
@@ -288,12 +341,14 @@ export const acquireMachineCarrierHttpLease: AcquireMachineCarrierHttpLease = as
     if (readHomeApplicationCarrierEligibility() === 'standard_only') {
         throw new Error(MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR);
     }
+    let resolvedApplicationEndpoint: IrohApplicationEndpoint | undefined;
     const minted = await mintSignedMachineCarrierHandshake({
         machineId: input.machineId,
         serverId: input.serverId,
         accountLifetime: input.accountLifetime,
         resolveInitiatorEndpointId: async (relayUrls) => {
             const applicationEndpoint = await getIrohApplicationEndpoint({ relayUrls });
+            resolvedApplicationEndpoint = applicationEndpoint;
             return applicationEndpoint.endpointId;
         },
     });
@@ -303,8 +358,9 @@ export const acquireMachineCarrierHttpLease: AcquireMachineCarrierHttpLease = as
         directAddresses: minted.currentTargetDirectAddresses,
         relayUrls: minted.currentTargetRelayUrls,
         handshakeJson: minted.handshakeJson,
+        ...(resolvedApplicationEndpoint ? { applicationEndpoint: resolvedApplicationEndpoint } : {}),
     });
-    return { kind: 'native_http', ...lease };
+    return { kind: 'native_http', ...lease, ...(minted.finiteAdmission ? { finiteAdmission: minted.finiteAdmission } : {}) };
 };
 
 /**
@@ -357,6 +413,7 @@ export const acquireBrowserMachineCarrierHttpLease: AcquireMachineCarrierHttpLea
 
     return {
         kind: 'browser_stream',
+        ...(streamLease.finiteAdmission ? { finiteAdmission: streamLease.finiteAdmission } : {}),
         request: connection.request,
         release: () => {
             if (released) return Promise.resolve();

@@ -4,23 +4,83 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { getMachineSocketRoom, getUserMachinesSocketRoom } from '@/app/api/socketRooms';
 import type { MachineDaemonPresenceSocketServer } from "../machineDaemonPresence";
-import type { MachinePoolCreateInputV1 } from "@happier-dev/protocol";
+import type { MachinePoolCreateInputV1, MachinePoolPrivateLabelStoredV1, MachinePoolUpdateInputV1 } from "@happier-dev/protocol";
+import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
-    createMachinePool,
+    createMachinePool as createMachinePoolService,
     deleteMachinePool,
     getMachinePool,
     getMachinePoolCandidateSnapshot,
     getMachinePoolCandidateSnapshots,
     listMachinePools,
     resolveMachinePool,
-    updateMachinePool,
+    updateMachinePool as updateMachinePoolService,
 } from "./machinePoolService";
-
-vi.mock("@/app/events/connectionEventRouter", () => ({ eventRouter: { emitUpdate: vi.fn() } }));
+import { getMachinePoolMemberEligibility } from './machinePoolMemberAdmission';
 
 const ownerId = "pool-owner";
 const otherId = "pool-other";
 const poolId = "99d55938-f860-4af8-8023-01fecec86f35";
+
+type TestMachinePoolLabel = MachinePoolPrivateLabelStoredV1 | string;
+type TestMachinePoolCreateInput = Omit<MachinePoolCreateInputV1, 'name' | 'description'> & Readonly<{
+    name: TestMachinePoolLabel;
+    description?: TestMachinePoolLabel | null;
+}>;
+type TestMachinePoolUpdateInput = Omit<MachinePoolUpdateInputV1, 'name' | 'description'> & Readonly<{
+    name: TestMachinePoolLabel;
+    description?: TestMachinePoolLabel | null;
+}>;
+
+function plainPoolLabel(value: string): MachinePoolPrivateLabelStoredV1 {
+    return { content: { t: 'plain', v: value }, recipients: [] };
+}
+
+function storedPlainPoolLabel(value: string): string {
+    return serializePrivateLabelStoredV1(plainPoolLabel(value));
+}
+
+function projectedPlainPoolLabel(value: string) {
+    return { kind: 'available' as const, label: { content: { t: 'plain' as const, v: value }, recipientEnvelope: null } };
+}
+
+function normalizedPoolLabel(label: TestMachinePoolLabel): MachinePoolPrivateLabelStoredV1 {
+    return typeof label === 'string' ? plainPoolLabel(label.trim()) : label;
+}
+
+function normalizedPoolDescription(description: TestMachinePoolLabel | null | undefined): MachinePoolPrivateLabelStoredV1 | null | undefined {
+    if (description === undefined || description === null) return description;
+    if (typeof description !== 'string') return description;
+    const value = description.trim();
+    return value ? plainPoolLabel(value) : null;
+}
+
+function toCreateInput(input: TestMachinePoolCreateInput): MachinePoolCreateInputV1 {
+    const description = normalizedPoolDescription(input.description);
+    return {
+        ...input,
+        name: normalizedPoolLabel(input.name),
+        ...(description === undefined ? {} : { description }),
+    };
+}
+
+function toUpdateInput(input: TestMachinePoolUpdateInput): MachinePoolUpdateInputV1 {
+    const description = normalizedPoolDescription(input.description);
+    return {
+        ...input,
+        name: normalizedPoolLabel(input.name),
+        ...(description === undefined ? {} : { description }),
+    };
+}
+
+/** Existing membership tests retain their plain authoring fixtures while the service receives canonical labels. */
+async function createMachinePool(params: Omit<Parameters<typeof createMachinePoolService>[0], 'input'> & Readonly<{ input: TestMachinePoolCreateInput }>) {
+    return await createMachinePoolService({ ...params, input: toCreateInput(params.input) });
+}
+
+async function updateMachinePool(params: Omit<Parameters<typeof updateMachinePoolService>[0], 'input'> & Readonly<{ input: TestMachinePoolUpdateInput }>) {
+    return await updateMachinePoolService({ ...params, input: toUpdateInput(params.input) });
+}
 
 function io(machineIds: readonly string[] = []): MachineDaemonPresenceSocketServer {
     return {
@@ -63,6 +123,41 @@ describe("machinePoolService (SQLite integration)", () => {
         ] });
     }
 
+    it("reports the same pool admission eligibility for owned, foreign, missing and retired Machines", async () => {
+        await seed();
+        await db.machine.createMany({ data: [
+            { id: "m-temporary", accountId: ownerId, metadata: "{}", kind: "ephemeral_session_runner" },
+            { id: "m-revoked", accountId: ownerId, metadata: "{}", revokedAt: new Date() },
+            { id: "m-replaced", accountId: ownerId, metadata: "{}", replacedByMachineId: "m-fast" },
+        ] });
+        const machineIds = ["m-fast", "m-foreign", "m-missing", "m-temporary", "m-revoked", "m-replaced"];
+        const result = await getMachinePoolMemberEligibility({ accountId: ownerId, machineIds });
+        expect(result).toEqual([
+            { machineId: "m-fast", eligible: true },
+            { machineId: "m-foreign", eligible: false, reason: "not_owned_or_missing" },
+            { machineId: "m-missing", eligible: false, reason: "not_owned_or_missing" },
+            { machineId: "m-temporary", eligible: false, reason: "temporary" },
+            { machineId: "m-revoked", eligible: false, reason: "revoked" },
+            { machineId: "m-replaced", eligible: false, reason: "replaced" },
+        ]);
+        await expect(createMachinePool({ accountId: ownerId, io: io(), input: {
+            poolId: crypto.randomUUID(), name: "Mixed admission",
+            members: machineIds.map(machineId => ({ machineId, enabled: true, priorityTier: 0 })),
+        } })).resolves.toEqual({
+            ok: false,
+            error: {
+                code: "member_machine_not_eligible",
+                machineIds: ["m-foreign", "m-missing", "m-temporary", "m-revoked", "m-replaced"],
+            },
+        });
+        for (const member of result) {
+            const created = await createMachinePool({ accountId: ownerId, io: io(), input: {
+                poolId: crypto.randomUUID(), name: "Admission", members: [{ machineId: member.machineId, enabled: true, priorityTier: 0 }],
+            } });
+            expect(created.ok).toBe(member.eligible);
+        }
+    });
+
     it("does not select worker purposes through the server-only Session resolver", async () => {
         await seed();
         await createMachinePool({ accountId: ownerId,
@@ -74,27 +169,9 @@ describe("machinePoolService (SQLite integration)", () => {
         } })).resolves.toMatchObject({ ok: false, error: { code: "invalid_request" } });
     });
 
-    it("rejects ephemeral members and never selects an ephemeral Machine from a stored Pool", async () => {
-        await seed();
-        await db.machine.update({ where: { id: "m-fast" }, data: { kind: "ephemeral_session_runner" } });
-        const input: MachinePoolCreateInputV1 = {
-            poolId, name: "Persistent only", members: [{ machineId: "m-fast", priorityTier: 0, enabled: true }],
-        };
-        await expect(createMachinePool({ accountId: ownerId, input, io: io(["m-fast"]) })).resolves.toMatchObject({
-            ok: false, error: { code: "member_machine_not_eligible", machineIds: ["m-fast"] },
-        });
-        expect(await db.machinePool.count()).toBe(0);
-        await db.machinePool.create({ data: {
-            id: poolId, accountId: ownerId, name: input.name,
-            members: { create: input.members },
-        } });
-        await expect(resolveMachinePool({ accountId: ownerId, input: { poolId, requestKey: "request" }, io: io(["m-fast"]) }))
-            .resolves.toMatchObject({ ok: true, value: { kind: "unavailable", reason: "no_available_machine" } });
-    });
-
     it("atomically creates, replays, conflicts, mutates by revision, and marks actual changes", async () => {
         await seed();
-        const input: MachinePoolCreateInputV1 = {
+        const input: TestMachinePoolCreateInput = {
             poolId,
             name: " Fast pool ",
             description: "   ",
@@ -107,7 +184,7 @@ describe("machinePoolService (SQLite integration)", () => {
         expect(created).toMatchObject({
             ok: true,
             value: {
-                pool: { name: "Fast pool", description: null, revision: 0 },
+                pool: { name: projectedPlainPoolLabel("Fast pool"), description: null, revision: 0 },
                 availability: { state: "known", connectedCount: 1, enabledCount: 2 },
             },
         });
@@ -119,14 +196,14 @@ describe("machinePoolService (SQLite integration)", () => {
             accountId: ownerId,
             input: { ...input, name: "Different" },
             io: io(),
-        })).resolves.toMatchObject({ ok: false, error: { code: "pool_changed", current: { pool: { name: "Fast pool" } } } });
+        })).resolves.toMatchObject({ ok: false, error: { code: "pool_changed", current: { pool: { name: projectedPlainPoolLabel("Fast pool") } } } });
 
         const updated = await updateMachinePool({
             accountId: ownerId,
             input: { ...input, expectedRevision: 0, name: "Updated", members: input.members },
             io: io(),
         });
-        expect(updated).toMatchObject({ ok: true, value: { pool: { revision: 1, name: "Updated" } } });
+        expect(updated).toMatchObject({ ok: true, value: { pool: { revision: 1, name: projectedPlainPoolLabel("Updated") } } });
         await expect(updateMachinePool({
             accountId: ownerId,
             input: {
@@ -141,7 +218,7 @@ describe("machinePoolService (SQLite integration)", () => {
             where: { id: poolId },
             include: { members: { orderBy: { machineId: "asc" } } },
         })).resolves.toMatchObject({
-            name: "Updated",
+            name: storedPlainPoolLabel("Updated"),
             revision: 1,
             members: [
                 { machineId: "m-fast", priorityTier: 0, enabled: true },
@@ -164,7 +241,7 @@ describe("machinePoolService (SQLite integration)", () => {
         await expect(db.machinePool.findUniqueOrThrow({
             where: { id: poolId },
             include: { members: true },
-        })).resolves.toMatchObject({ name: "Updated", revision: 1, members: expect.arrayContaining([
+        })).resolves.toMatchObject({ name: storedPlainPoolLabel("Updated"), revision: 1, members: expect.arrayContaining([
             expect.objectContaining({ machineId: "m-fast", priorityTier: 0 }),
             expect.objectContaining({ machineId: "m-slow", priorityTier: 2 }),
         ]) });
@@ -190,8 +267,57 @@ describe("machinePoolService (SQLite integration)", () => {
             accountId: ownerId,
             input: { poolId, expectedRevision: 1 },
             io: io(),
-        })).resolves.toEqual({ ok: true, value: { poolId, deleted: true } });
+        })).resolves.toEqual({ ok: false, error: { code: 'pool_not_found' } });
         expect(await db.account.findUniqueOrThrow({ where: { id: ownerId }, select: { seq: true } })).toEqual({ seq: 3 });
+    });
+
+    it('stores tagged label envelopes and retains raw labels without rewriting their routing rows', async () => {
+        await seed();
+        const name = plainPoolLabel('Private Pool');
+        const description = plainPoolLabel('Private description');
+        const created = await createMachinePoolService({
+            accountId: ownerId,
+            input: {
+                poolId,
+                name,
+                description,
+                members: [{ machineId: 'm-fast', priorityTier: 0, enabled: true }],
+            },
+            io: io(['m-fast']),
+        });
+        expect(created).toMatchObject({
+            ok: true,
+            value: {
+                pool: {
+                    name: projectedPlainPoolLabel('Private Pool'),
+                    description: projectedPlainPoolLabel('Private description'),
+                },
+            },
+        });
+        const persisted = await db.machinePool.findUniqueOrThrow({ where: { id: poolId } });
+        expect(persisted.name).toBe(serializePrivateLabelStoredV1(name));
+        expect(persisted.description).toBe(serializePrivateLabelStoredV1(description));
+        expect(JSON.parse(persisted.name)).toEqual(name);
+
+        const legacyPoolId = 'e2d34ecf-c2d9-4b8e-a6de-30cf8b795ee8';
+        await db.machinePool.create({ data: {
+            id: legacyPoolId,
+            accountId: ownerId,
+            name: 'Untyped retained label',
+            members: { create: { machineId: 'm-fast', priorityTier: 0, enabled: true } },
+        } });
+        const legacy = (await listMachinePools({ accountId: ownerId, io: io(['m-fast']) }))
+            .pools.find((view) => view.pool.id === legacyPoolId);
+        expect(legacy).toMatchObject({ pool: { name: { kind: 'available', label: { content: { t: 'plain', v: 'Untyped retained label' }, recipientEnvelope: null, legacyPlaintext: true } }, description: null } });
+        expect((await db.machinePool.findUniqueOrThrow({ where: { id: legacyPoolId } })).name).toBe('Untyped retained label');
+        await expect(resolveMachinePool({
+            accountId: ownerId,
+            input: { poolId: legacyPoolId, requestKey: 'retained-row' },
+            io: io(['m-fast']),
+        })).resolves.toEqual({
+            ok: true,
+            value: { kind: 'resolved', poolId: legacyPoolId, machineId: 'm-fast', priorityTier: 0 },
+        });
     });
 
     it("does not disclose or admit foreign Machines and pool ids", async () => {
@@ -215,7 +341,7 @@ describe("machinePoolService (SQLite integration)", () => {
             accountId: ownerId,
             input: { poolId, expectedRevision: 0 },
             io: io(),
-        })).resolves.toEqual({ ok: true, value: { poolId, deleted: true } });
+        })).resolves.toEqual({ ok: false, error: { code: 'pool_not_found' } });
         expect(await db.machinePool.findUnique({ where: { id: poolId } })).toMatchObject({ accountId: otherId });
         expect(await db.accountChange.count({ where: { accountId: ownerId, kind: "machinePool" } })).toBe(0);
     });
@@ -381,7 +507,7 @@ describe("machinePoolService (SQLite integration)", () => {
 
         await expect(pendingResolve).resolves.toEqual({
             ok: true,
-            value: { kind: "resolved", poolId, machineId: "m-slow", priorityTier: 7 },
+            value: { kind: "resolved", poolId, machineId: "m-fast", priorityTier: 0 },
         });
         await expect(resolveMachinePool({
             accountId: ownerId,
@@ -401,43 +527,23 @@ describe("machinePoolService (SQLite integration)", () => {
         });
     });
 
-    it('rereads Pool policy after the conditional census and keeps newly added members unknown', async () => {
+    it('resolves Pool candidate snapshot in a single DB read and single presence census without post-presence DB re-read', async () => {
         await seed();
-        await createMachinePool({ accountId: ownerId, input: { poolId, name: 'Moving twice',
+        await createMachinePool({ accountId: ownerId, input: { poolId, name: 'Single pass',
             members: [{ machineId: 'm-fast', priorityTier: 0, enabled: true }] }, io: io() });
-        let firstStarted!: () => void;
-        let secondStarted!: () => void;
-        const firstStart = new Promise<void>(resolve => { firstStarted = resolve; });
-        const secondStart = new Promise<void>(resolve => { secondStarted = resolve; });
-        let releaseFirst!: () => void;
-        let releaseSecond!: () => void;
-        const first = new Promise<void>(resolve => { releaseFirst = resolve; });
-        const second = new Promise<void>(resolve => { releaseSecond = resolve; });
         const queriedRooms: (string | string[])[] = [];
-        const pending = getMachinePoolCandidateSnapshot({ accountId: ownerId, poolId, io: {
+        const snapshot = await getMachinePoolCandidateSnapshot({ accountId: ownerId, poolId, io: {
             in: room => ({ fetchSockets: async () => {
                 queriedRooms.push(room);
-                const machineId = queriedRooms.length === 1 ? 'm-fast' : 'm-slow';
-                if (queriedRooms.length === 1) { firstStarted(); await first; }
-                else if (queriedRooms.length === 2) { secondStarted(); await second; }
-                else throw new Error('A changed Pool must settle without a discovery loop');
-                return [{ data: { userId: ownerId, clientType: 'machine-scoped', machineId } }];
+                return [{ data: { userId: ownerId, clientType: 'machine-scoped', machineId: 'm-fast' } }];
             } }),
         } });
-        await firstStart;
-        await updateMachinePool({ accountId: ownerId, input: { poolId, expectedRevision: 0, name: 'Moving twice',
-            members: [{ machineId: 'm-slow', priorityTier: 7, enabled: true }] }, io: io() });
-        releaseFirst();
-        await secondStart;
-        await updateMachinePool({ accountId: ownerId, input: { poolId, expectedRevision: 1, name: 'Moving twice',
-            members: [{ machineId: 'm-fast', priorityTier: 9, enabled: true }] }, io: io() });
-        releaseSecond();
-        expect(await pending).toMatchObject({ ok: true, value: {
-            revision: 2,
-            members: [{ machineId: 'm-fast', priorityTier: 9, enabled: true }],
-            presenceState: 'partial', availableMachineIds: new Set(),
+        expect(snapshot).toMatchObject({ ok: true, value: {
+            revision: 0,
+            members: [{ machineId: 'm-fast', priorityTier: 0, enabled: true }],
+            presenceState: 'known', availableMachineIds: new Set(['m-fast']),
         } });
-        expect(queriedRooms).toEqual([`machine:m-fast:${ownerId}`, `machine:m-slow:${ownerId}`]);
+        expect(queriedRooms).toEqual([`machine:m-fast:${ownerId}`]);
     });
 
     it('shares one exact enabled-member union across many requested Pools and never widens empty demand', async () => {
@@ -481,34 +587,23 @@ describe("machinePoolService (SQLite integration)", () => {
         expect(rooms).toEqual([]);
     });
 
-    it('reads final bulk Pool definitions after a second exact census without looping for newly added members', async () => {
+    it('reads bulk Pool definitions in one DB query and one exact presence census without post-presence re-reads', async () => {
         await seed();
         const secondPoolId = crypto.randomUUID();
-        await db.machine.create({ data: { id: 'm-final', accountId: ownerId, metadata: '{}' } });
         for (const id of [poolId, secondPoolId]) await db.machinePool.create({ data: {
-            id, accountId: ownerId, name: 'Moving bulk Pool', members: { create: { machineId: 'm-fast', priorityTier: 0, enabled: true } },
+            id, accountId: ownerId, name: 'Single-pass bulk Pool', members: { create: { machineId: 'm-fast', priorityTier: 0, enabled: true } },
         } });
         const rooms: string[][] = [];
         const transport: MachineDaemonPresenceSocketServer = { in: room => ({ fetchSockets: async () => {
             rooms.push(typeof room === 'string' ? [room] : room);
-            if (rooms.length === 1) {
-                await db.machinePoolMember.deleteMany({ where: { poolId: { in: [poolId, secondPoolId] } } });
-                await db.machinePoolMember.createMany({ data: [poolId, secondPoolId].map(id => ({ poolId: id, machineId: 'm-slow', priorityTier: 7, enabled: true })) });
-                await db.machinePool.updateMany({ where: { id: { in: [poolId, secondPoolId] } }, data: { revision: 1 } });
-                return [{ data: { clientType: 'machine-scoped', userId: ownerId, machineId: 'm-fast' } }];
-            }
-            if (rooms.length !== 2) throw new Error('Bulk Pool discovery must settle without a retry loop');
-            await db.machinePoolMember.deleteMany({ where: { poolId } });
-            await db.machinePoolMember.create({ data: { poolId, machineId: 'm-final', priorityTier: 9, enabled: true } });
-            await db.machinePool.update({ where: { id: poolId }, data: { revision: 2 } });
-            return [{ data: { clientType: 'machine-scoped', userId: ownerId, machineId: 'm-slow' } }];
+            return [{ data: { clientType: 'machine-scoped', userId: ownerId, machineId: 'm-fast' } }];
         } }) };
         const snapshots = await getMachinePoolCandidateSnapshots({ accountId: ownerId, poolIds: [poolId, secondPoolId], io: transport });
-        expect(rooms).toEqual([[getMachineSocketRoom(ownerId, 'm-fast')], [getMachineSocketRoom(ownerId, 'm-slow')]]);
-        expect(snapshots.get(poolId)).toMatchObject({ revision: 2, presenceState: 'partial', availableMachineIds: new Set(),
-            members: [{ machineId: 'm-final', priorityTier: 9, enabled: true }] });
-        expect(snapshots.get(secondPoolId)).toMatchObject({ revision: 1, presenceState: 'known', availableMachineIds: new Set(['m-slow']),
-            members: [{ machineId: 'm-slow', priorityTier: 7, enabled: true }] });
+        expect(rooms).toEqual([[getMachineSocketRoom(ownerId, 'm-fast')]]);
+        expect(snapshots.get(poolId)).toMatchObject({ revision: 0, presenceState: 'known', availableMachineIds: new Set(['m-fast']),
+            members: [{ machineId: 'm-fast', priorityTier: 0, enabled: true }] });
+        expect(snapshots.get(secondPoolId)).toMatchObject({ revision: 0, presenceState: 'known', availableMachineIds: new Set(['m-fast']),
+            members: [{ machineId: 'm-fast', priorityTier: 0, enabled: true }] });
     });
 
     it("resolves empty and all-disabled pools as empty without consulting presence", async () => {
@@ -617,7 +712,7 @@ describe("machinePoolService (SQLite integration)", () => {
             value: {
                 pool: {
                     revision: 1,
-                    name: "Renamed despite temporary member",
+                    name: projectedPlainPoolLabel("Renamed despite temporary member"),
                     members: [{ machineId: "m-fast", enabled: true, state: "temporary" }],
                 },
                 availability: { state: "known", enabledCount: 1, connectedCount: 0 },
@@ -685,8 +780,8 @@ describe("machinePoolService (SQLite integration)", () => {
         const stored = await db.machinePool.findUniqueOrThrow({ where: { id: poolId }, include: { members: true } });
         expect(stored.revision).toBe(1);
         expect([
-            { name: "Left", members: [{ machineId: "m-fast", priorityTier: 10 }] },
-            { name: "Right", members: [{ machineId: "m-slow", priorityTier: 20 }] },
+            { name: storedPlainPoolLabel("Left"), members: [{ machineId: "m-fast", priorityTier: 10 }] },
+            { name: storedPlainPoolLabel("Right"), members: [{ machineId: "m-slow", priorityTier: 20 }] },
         ]).toContainEqual({
             name: stored.name,
             members: stored.members.map(({ machineId, priorityTier }) => ({ machineId, priorityTier })),
@@ -704,10 +799,10 @@ describe("machinePoolService (SQLite integration)", () => {
             ],
         });
 
-        await expect(listMachinePools({ accountId: ownerId, io: io() })).resolves.toMatchObject([
+        await expect(listMachinePools({ accountId: ownerId, io: io() })).resolves.toMatchObject({ pools: [
             { pool: { id: "00000000-0000-4000-8000-000000000000" } },
             { pool: { id: "ffffffff-ffff-4fff-8fff-ffffffffffff" } },
-        ]);
+        ] });
     });
 
     it("atomically saves an aggregate beyond SQLite's historical bind boundary", async () => {

@@ -4,9 +4,53 @@ import {
   patchHappierActionInputPath,
   readHappierActionInputPath,
   resolveHappierActionFieldPresentation,
+  resolveHappierChoiceControl,
 } from './actionInputFields.js';
 
 describe('shared Action form semantics', () => {
+  it('displays an empty JSON array as blank and preserves array round trips when cleared', () => {
+    for (const value of [[], [{ location: '/work', writable: true }]]) {
+      const field = resolveHappierActionFieldPresentation({ widget: 'json' }, value);
+      if (field.kind !== 'text') throw new Error('Expected JSON text field');
+      expect.soft(field.value).toBe(value.length === 0 ? '' : JSON.stringify(value, null, 2));
+      expect.soft(field.parseText(field.value)).toEqual(value);
+      expect.soft(field.parseText('')).toEqual([]);
+      expect(field.parseText('[{"location":"/shared"}]')).toEqual([{ location: '/shared' }]);
+      expect(field.parseText('[')).toBe('[');
+    }
+    const unset = resolveHappierActionFieldPresentation({ widget: 'json' }, undefined);
+    expect(unset.kind === 'text' && unset.parseText('')).toBe('');
+    expect(resolveHappierActionFieldPresentation({ widget: 'json' }, {})).toMatchObject({ value: '{}' });
+  });
+  it('leaves incompatible literal values blank without coercing objects into scalar controls', () => {
+    const opaque = { relative: '30days' };
+    Object.setPrototypeOf(opaque, null);
+    expect.soft(() => resolveHappierActionFieldPresentation({ widget: 'number' }, opaque))
+      .not.toThrow();
+    expect.soft(() => resolveHappierActionFieldPresentation({ widget: 'integer', unit: 'bytes' }, opaque))
+      .not.toThrow();
+    expect.soft(() => resolveHappierActionFieldPresentation({ widget: 'text_list' }, ['kept', opaque]))
+      .not.toThrow();
+    expect.soft(resolveHappierActionFieldPresentation({ widget: 'text' }, 2)).toMatchObject({ value: '' });
+    expect.soft(resolveHappierActionFieldPresentation({ widget: 'number' }, [1, 2])).toMatchObject({ value: '' });
+    expect.soft(resolveHappierActionFieldPresentation({ widget: 'number' }, null)).toMatchObject({ value: '' });
+
+    expect.soft(resolveHappierActionFieldPresentation({ widget: 'number' }, 2)).toMatchObject({ value: '2' });
+    expect.soft(resolveHappierActionFieldPresentation({ widget: 'number' }, '1e')).toMatchObject({ value: '1e' });
+    expect(resolveHappierActionFieldPresentation({ widget: 'json' }, opaque)).toMatchObject({ value: JSON.stringify(opaque, null, 2) });
+  });
+
+  it('draws up to six short ordinal steps as one segmented control and keeps the four-choice cap otherwise', () => {
+    const single = { kind: 'select', value: 'medium', multiple: false } as const;
+    const levels = (names: readonly string[]) => names.map((label) => ({ label }));
+    const five = levels(['Low', 'Medium', 'High', 'XHigh', 'Max']);
+    expect.soft(resolveHappierChoiceControl(single, five, { ordinal: true })).toBe('segmented');
+    expect.soft(resolveHappierChoiceControl(single, five)).toBe('list');
+    expect.soft(resolveHappierChoiceControl(single, levels(['Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra']), { ordinal: true })).toBe('segmented');
+    expect.soft(resolveHappierChoiceControl(single, levels(['None', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra']), { ordinal: true })).toBe('list');
+    expect.soft(resolveHappierChoiceControl(single, levels(['Low', 'Medium', 'High', 'XHigh', 'A much longer step']), { ordinal: true })).toBe('list');
+    expect(resolveHappierChoiceControl({ ...single, multiple: true }, five, { ordinal: true })).toBe('list');
+  });
   it('keeps an array-valued single choice as one admitted selection', () => {
     const choice = ['source', 'machine'];
     expect(resolveHappierActionFieldPresentation({ widget: 'select' }, choice, choice))
@@ -61,6 +105,21 @@ describe('shared Action form semantics', () => {
     expect(raw.kind === 'text' && raw.parseText('8')).toBe(8);
   });
 
+  it('edits stored millisecond durations in hours, including durations shorter than an hour', () => {
+    for (const [milliseconds, hours] of [[86_400_000, '24'], [2_700_000, '0.75'], [0, '0']] as const) {
+      const field = resolveHappierActionFieldPresentation({ widget: 'integer', unit: 'milliseconds' }, milliseconds);
+      if (field.kind !== 'text') throw new Error('Expected a duration editor');
+      expect(field.value).toBe(hours);
+      expect(field.parseText(field.value)).toBe(milliseconds);
+      expect(field.parseText('1.5')).toBe(5_400_000);
+      expect(field.parseText('1.')).toBe('1.');
+      expect(field.parseText('')).toBeUndefined();
+    }
+    const subHour = resolveHappierActionFieldPresentation({ widget: 'integer', unit: 'milliseconds' }, 60_000);
+    if (subHour.kind !== 'text') throw new Error('Expected a duration editor');
+    expect(subHour.parseText(subHour.value)).toBe(60_000);
+  });
+
   it('preserves incomplete numeric edits until they become admissible finite numbers', () => {
     const integer = resolveHappierActionFieldPresentation(
       { widget: 'integer' },
@@ -73,7 +132,10 @@ describe('shared Action form semantics', () => {
 
     expect(integer.parseText?.('-')).toBe('-');
     expect(integer.parseText?.('-5')).toBe(-5);
-    expect(integer.parseText?.('1.5')).toBe('1.5');
+    // A whole-number field keeps digits only (the shared field-draft rule): letters and a decimal point never land.
+    expect(integer.parseText?.('1.5')).toBe(15);
+    expect(integer.parseText?.('abc')).toBeUndefined();
+    expect(integer.parseText?.('2a')).toBe(2);
     expect(number.parseText?.('1.')).toBe('1.');
     expect(number.parseText?.('1.5')).toBe(1.5);
     expect(number.parseText?.('1e')).toBe('1e');

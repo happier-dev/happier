@@ -1,3 +1,5 @@
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+
 export type SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient = never> = Readonly<{
     snapshotClient?: TSnapshotClient;
     watchClient?: TWatchClient;
@@ -34,12 +36,14 @@ export type SharedSubscriptionRefreshParams<TInput, TState, TSnapshotClient> = R
  * answer. Both re-arm with the same cursor; the daemon window or transport deadline owns the
  * cadence, without a client timer. `unavailable` retires the watch until a user refresh, fresh
  * publication, foreground invalidation or a subscribed transport recovery restarts it.
+ * `closed` also retires, and leaves the last admitted state available.
  */
 export type SharedSubscriptionWatchOutcome<TSnapshot> =
     | Readonly<{ status: 'changed'; snapshot: TSnapshot }>
     | Readonly<{ status: 'idle' }>
     | Readonly<{ status: 'retry' }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable' }>
+    | Readonly<{ status: 'closed' }>;
 
 /**
  * Async transport preparation may finish after the watch client returns its reply promise.
@@ -109,8 +113,10 @@ export type SharedSubscriptionStoreConfig<
      * without any interval. Domains that do not supply it keep the pull-only lifecycle.
      */
     defaultWatchClient?: TWatchClient;
+    /** Optional cancellation-owned producer demand spanning the entire series of watch replies. */
+    observeWatch?: (params: SharedSubscriptionWatchParams<TInput, TState, TWatchClient>) => Promise<void>;
     watch?: (
-        params: SharedSubscriptionWatchParams<TInput, TState, TWatchClient>,
+        params: SharedSubscriptionWatchParams<TInput, TState, TWatchClient> & Readonly<{ publish(snapshot: TSnapshot): void }>,
     ) => Promise<SharedSubscriptionWatchOutcome<TSnapshot>> | SharedSubscriptionWatchRequest<TSnapshot>;
 }>;
 
@@ -136,12 +142,14 @@ export type SharedSubscriptionStore<
         options?: SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient>,
     ): () => void;
     invalidate(input: TInput): void;
+    /** Change a demanded facet at the same resource key, retiring its old transport but keeping content. */
+    reconfigure(input: TInput, options?: Readonly<{ refresh: false }>): void;
     publish(input: TInput, snapshot: TSnapshot, options?: Readonly<{ resumeWatch?: boolean }>): void;
     reset(): void;
 }>;
 
 type SharedSubscriptionStoreEntry<TInput, TState, TSnapshotClient, TWatchClient> = {
-    readonly input: TInput;
+    input: TInput;
     state: TState;
     snapshotClient: TSnapshotClient;
     watchClient: TWatchClient;
@@ -150,11 +158,13 @@ type SharedSubscriptionStoreEntry<TInput, TState, TSnapshotClient, TWatchClient>
     readonly acquiredReads: Map<string, AcquiredRead>;
     refreshing: boolean;
     refCount: number;
+    releasePending: boolean;
     inFlight: Promise<void> | null;
     refreshRequested: boolean;
     readStarted: boolean;
     abortController: AbortController | null;
     watchAbortController: AbortController | null;
+    observationAbortController: AbortController | null;
     watching: boolean;
     watchRetired: boolean;
     watchRecoveryRequested: boolean;
@@ -218,11 +228,13 @@ export function createSharedSubscriptionStore<
                 acquiredReads: new Map(),
                 refreshing: false,
                 refCount: 0,
+                releasePending: false,
                 inFlight: null,
                 refreshRequested: false,
                 readStarted: false,
                 abortController: null,
                 watchAbortController: null,
+                observationAbortController: null,
                 watching: false,
                 watchRetired: false,
                 watchRecoveryRequested: false,
@@ -280,32 +292,48 @@ export function createSharedSubscriptionStore<
                 setState(entry, config.failRefresh(entry.state, entry.input, entry.nowMs, error));
             }
         } finally {
-            entry.inFlight = null;
             if (entry.abortController === abortController) {
+                entry.inFlight = null;
                 entry.abortController = null;
-            }
-            setRefreshing(entry, false);
-            // A mutation or source update during this read must not be swallowed by
-            // single-flight sharing. Coalesce those invalidations into one subsequent read.
-            if (entry.refreshRequested && entry.refCount > 0 && !abortController?.signal.aborted) {
-                const refresh = runRefresh(entry);
-                if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
-            } else if (config.watchAfterRefresh && !abortController?.signal.aborted) {
-                // Direct reads also own the wake if an old watch answered while
-                // they were pending; there may be no subscribe/invalidate waiter.
-                void runWatchLoop(entry);
+                setRefreshing(entry, false);
+                // A mutation during this read coalesces into one subsequent read.
+                // A retired read must not settle or re-arm its replacement.
+                if (entry.refreshRequested && entry.refCount > 0 && !abortController?.signal.aborted) {
+                    const refresh = runRefresh(entry);
+                    if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
+                } else if (config.watchAfterRefresh && !abortController?.signal.aborted) {
+                    void runWatchLoop(entry);
+                }
             }
         } })();
         entry.inFlight = promise;
         return promise;
     };
 
-    // The push half. Exactly one watch is outstanding per entry with subscribers; every answer
-    // re-arms the next one, so the cadence is the daemon's park window and there is no timer here.
+    // The push half shares one value-watch series per subscribed entry. Answers re-arm
+    // that series within its optional observation lifetime, without a renewal timer.
     // An unavailable watch retires until invalidation, publication or transport recovery.
-    const retireWatch = (entry: Entry): void => {
+    const retireWatch = (entry: Entry, failed = true): void => {
         entry.watchRetired = !entry.watchRecoveryRequested;
-        if (entry.watchRetired && config.failWatch) setState(entry, config.failWatch(entry.state, entry.input));
+        if (entry.watchRetired) stopWatch(entry);
+        if (failed && entry.watchRetired && config.failWatch) setState(entry, config.failWatch(entry.state, entry.input));
+    };
+    const runObservation = (entry: Entry): void => {
+        if (!entry.watching || !config.observeWatch || entry.observationAbortController
+            || typeof AbortController === 'undefined') return;
+        const observationController = new AbortController();
+        entry.observationAbortController = observationController;
+        const observationEnded = () => {
+            if (observationController.signal.aborted || entry.observationAbortController !== observationController) return;
+            retireWatch(entry);
+            // A recovery that preceded the old transport's terminal reply renews once.
+            if (!entry.watchRetired) {
+                stopWatch(entry);
+                void runWatchLoop(entry);
+            }
+        };
+        void config.observeWatch({ input: entry.input, state: entry.state, watchClient: entry.watchClient,
+            nowMs: entry.nowMs, signal: observationController.signal }).then(observationEnded, observationEnded);
     };
     const runWatchLoop = (entry: Entry): Promise<void> => {
         const watch = config.watch;
@@ -318,6 +346,7 @@ export function createSharedSubscriptionStore<
         entry.watching = true;
         entry.watchRecoveryRequested = false;
         entry.watchRecoveryNeedsRefresh = false;
+        runObservation(entry);
         const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
         entry.watchAbortController = abortController;
         let dispatched = Promise.resolve();
@@ -329,6 +358,13 @@ export function createSharedSubscriptionStore<
                     state: entry.state,
                     watchClient: entry.watchClient,
                     nowMs: entry.nowMs,
+                    publish(snapshot) {
+                        if (entry.watchAbortController !== abortController || abortController?.signal.aborted || entry.refCount <= 0) return;
+                        const previous = entry.state;
+                        entry.state = config.applySnapshot(previous, snapshot);
+                        config.onWatchSnapshot?.(entry.input, snapshot, previous);
+                        if (entry.state !== previous) notify(entry);
+                    },
                     ...(abortController ? { signal: abortController.signal } : {}),
                 });
                 if ('outcome' in request) dispatched = request.dispatched;
@@ -336,8 +372,8 @@ export function createSharedSubscriptionStore<
                 if (abortController?.signal.aborted || entry.refCount <= 0) {
                     return;
                 }
-                if (outcome.status === 'unavailable') {
-                    retireWatch(entry);
+                if (outcome.status === 'unavailable' || outcome.status === 'closed') {
+                    retireWatch(entry, outcome.status === 'unavailable');
                 }
                 if (outcome.status === 'changed') {
                     const previous = entry.state;
@@ -372,6 +408,8 @@ export function createSharedSubscriptionStore<
     };
 
     const stopWatch = (entry: Entry): void => {
+        entry.observationAbortController?.abort();
+        entry.observationAbortController = null;
         entry.watchAbortController?.abort();
         entry.watchAbortController = null;
         entry.watching = false;
@@ -395,6 +433,24 @@ export function createSharedSubscriptionStore<
         setRefreshing(entry, false);
         entry.listeners.clear();
         entry.refreshListeners.clear();
+    };
+
+    const releaseEntry = (key: string, entry: Entry): void => {
+        entry.releasePending = false;
+        entry.unsubscribeRecovery?.();
+        entry.unsubscribeRecovery = null;
+        entry.abortController?.abort();
+        entry.abortController = null;
+        entry.inFlight = null;
+        entry.readStarted = false;
+        entry.refreshRequested = false;
+        setRefreshing(entry, false);
+        stopWatch(entry);
+        if (!config.retainState) {
+            entry.unsubscribeRetirement?.();
+            entry.unsubscribeRetirement = null;
+            entries.delete(key);
+        }
     };
 
     return {
@@ -458,11 +514,25 @@ export function createSharedSubscriptionStore<
         subscribe(input, listener, options) {
             const normalized = config.normalizeInput(input);
             const key = config.storeKey(normalized);
+            const previous = entries.get(key);
+            // A resource key may cover several facets. Adopt only the same complete
+            // request, including injected transports and its observation clock.
+            const adopting = previous?.releasePending === true
+                && (previous.readStarted || previous.watching)
+                && retainDeep(previous.input, normalized) === previous.input
+                && (options?.snapshotClient === undefined || options.snapshotClient === previous.snapshotClient)
+                && (options?.watchClient === undefined || options.watchClient === previous.watchClient)
+                && (options?.nowMs === undefined || options.nowMs === previous.nowMs);
+            if (previous?.releasePending && !adopting) {
+                releaseEntry(key, previous);
+                previous.input = normalized;
+            }
             const entry = ensureEntry(key, normalized, options);
+            entry.releasePending = false;
             let subscribed = true;
             entry.listeners.add(listener);
             entry.refCount += 1;
-            if (entry.refCount === 1) {
+            if (entry.refCount === 1 && !adopting) {
                 entry.unsubscribeRecovery = config.subscribeRecovery?.(entry.input, revalidate => {
                     if (entry.refCount <= 0) return;
                     // Recovery may precede the old transport's final failed reply. Allow that
@@ -503,18 +573,43 @@ export function createSharedSubscriptionStore<
                 if (entries.get(key) !== entry) return;
                 entry.refCount -= 1;
                 if (entry.refCount <= 0) {
-                    entry.unsubscribeRecovery?.();
-                    entry.unsubscribeRecovery = null;
-                    entry.abortController?.abort();
-                    setRefreshing(entry, false);
-                    stopWatch(entry);
-                    if (!config.retainState) {
-                        entry.unsubscribeRetirement?.();
-                        entry.unsubscribeRetirement = null;
-                        entries.delete(key);
-                    }
+                    entry.releasePending = true;
+                    // React commits cleanup and acquisition synchronously. Release after
+                    // that stack, letting a same-commit consumer adopt the in-flight work.
+                    queueMicrotask(() => {
+                        if (entries.get(key) === entry && entry.releasePending && entry.refCount === 0) {
+                            releaseEntry(key, entry);
+                        }
+                    });
                 }
             };
+        },
+        reconfigure(input, options) {
+            const normalized = config.normalizeInput(input);
+            const entry = entries.get(config.storeKey(normalized));
+            if (!entry || entry.input === normalized) return;
+            entry.input = normalized;
+            if (options?.refresh === false) {
+                // Observation metadata does not change the snapshot or its cursor.
+                entry.observationAbortController?.abort();
+                entry.observationAbortController = null;
+                runObservation(entry);
+                return;
+            }
+            entry.abortController?.abort();
+            entry.abortController = null;
+            entry.inFlight = null;
+            entry.readStarted = false;
+            entry.refreshRequested = false;
+            stopWatch(entry);
+            entry.watchRetired = false;
+            entry.watchRecoveryRequested = false;
+            entry.watchRecoveryNeedsRefresh = false;
+            if (entry.refCount > 0) {
+                const refresh = runRefresh(entry);
+                if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
+                else runWatchLoop(entry);
+            } else setRefreshing(entry, false);
         },
         invalidate(input) {
             const normalized = config.normalizeInput(input);
@@ -535,11 +630,12 @@ export function createSharedSubscriptionStore<
             const normalized = config.normalizeInput(input);
             const matchesPublish = config.matchesPublish;
             const snapshotCoversEntry = config.snapshotCoversEntry;
-            for (const entry of entries.values()) {
-                const matches = matchesPublish
-                    ? matchesPublish(entry.input, input)
-                    : config.storeKey(entry.input) === config.storeKey(normalized);
-                if (!matches) {
+            // Entries are keyed by `storeKey` of their input (reconfigure keeps the key), so a keyed
+            // publication reaches its one entry directly; only a broader matcher scans the entries.
+            const keyed = matchesPublish ? undefined : entries.get(config.storeKey(normalized));
+            const targets = matchesPublish ? entries.values() : keyed ? [keyed] : [];
+            for (const entry of targets) {
+                if (matchesPublish && !matchesPublish(entry.input, input)) {
                     continue;
                 }
                 if (snapshotCoversEntry && !snapshotCoversEntry(entry.input, snapshot, input)) {

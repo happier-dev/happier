@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 
-import { McpServerToolsSection } from './McpServerToolsSection';
+import { describeMcpToolAgents, McpServerToolsSection } from './McpServerToolsSection';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import {
   pressTestInstanceAsync,
   renderScreen,
@@ -88,6 +89,9 @@ const list = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1[
     },
   ],
   tokens: 2270,
+  loading: 'every_turn',
+  effectivePromptTokens: 2270,
+  savedPromptTokens: 0,
   perAgent: {
     status: 'ready',
     agents: [
@@ -133,6 +137,9 @@ async function mount(
       agentNames={(ids) => ids.map((id) => NAMES[id] ?? id)}
       installedAgentIds={installedAgentIds}
       onChange={onChange}
+      loading={list.loading}
+      settledTokensPerTurn={list.tokens}
+      onLoadingChange={async () => null}
     />,
   );
   return { screen, onChange };
@@ -148,6 +155,14 @@ const label = (
     .find((value) => typeof value === 'string');
 
 describe('McpServerToolsSection', () => {
+  it('applies host tool rules across installed agents when the server moves on demand', () => {
+    const agents = ['claude', 'codex', 'kilo'];
+    expect(describeMcpToolAgents(list.perAgent, ids => ids, agents, 'every_turn').notApply).toEqual(['codex']);
+    expect(describeMcpToolAgents(list.perAgent, ids => ids, agents, 'on_demand')).toEqual({
+      onDemand: agents, notApply: [], blocked: [], hidden: [],
+    });
+  });
+
   it.each(['ask', 'allow_read_only', 'allow_all'] as const)('projects %s through the canonical default-mode decision, including unknown annotations', async serverDefault => {
     const tools = [
       { name: 'read', annotations: { readOnlyHint: true } },
@@ -159,7 +174,8 @@ describe('McpServerToolsSection', () => {
       tools: tools.map(tool => ({ ...tool, tokens: 1, setting: 'inherit', source: 'server_default' })),
     });
     const screen = await renderScreen(<McpServerToolsSection testID="projection" status="ready" list={projected}
-      agentNames={ids => ids} installedAgentIds={[]} onChange={async () => null} />);
+      agentNames={ids => ids} installedAgentIds={[]} onChange={async () => null}
+      loading={projected.loading} settledTokensPerTurn={projected.tokens} onLoadingChange={async () => null} />);
     for (const tool of tools) {
       const decision = resolveMcpToolDecisionV1({ policy: { default: serverDefault, overrides: {} },
         toolName: tool.name, annotations: tool.annotations, permissionMode: 'default' });
@@ -240,5 +256,47 @@ describe('McpServerToolsSection', () => {
     );
     expect(empty.screen.getTextContent()).not.toContain('new Claude sessions');
     expect(empty.screen.getTextContent()).not.toContain('Claude loads');
+  });
+
+  it('hoists useWindowDimensions once for the section and keeps SegmentedChoiceItem options referentially stable', async () => {
+    const rn = await import('react-native');
+    const dimsSpy = vi.spyOn(rn, 'useWindowDimensions');
+    try {
+      const onChange = vi.fn(async () => null);
+      const onLoadingChange = vi.fn(async () => null);
+      const agentNames = (ids: readonly string[]) => ids.map((id) => NAMES[id] ?? id);
+      const installedAgentIds = ['claude', 'codex', 'kilo'] as const;
+      const element = (nextList: typeof list) => (
+        <McpServerToolsSection
+          testID="tools"
+          status="ready"
+          list={nextList}
+          agentNames={agentNames}
+          installedAgentIds={installedAgentIds}
+          onChange={onChange}
+          loading={nextList.loading}
+          settledTokensPerTurn={nextList.tokens}
+          onLoadingChange={onLoadingChange}
+        />
+      );
+      const screen = await renderScreen(element(list));
+      // 9 visible tool rows must share one section-level useWindowDimensions call instead of 9 per-row calls.
+      expect(dimsSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      const defaultBefore = screen.findAllByType(SegmentedChoiceItem).find(
+        (node) => node.props.testID === 'tools:default',
+      );
+      expect(defaultBefore).toBeTruthy();
+      const optionsBefore = defaultBefore!.props.options;
+      const onChangeBefore = defaultBefore!.props.onChange;
+
+      await screen.update(element({ ...list, revision: list.revision + 1 }));
+      const defaultAfter = screen.findAllByType(SegmentedChoiceItem).find(
+        (node) => node.props.testID === 'tools:default',
+      );
+      expect(defaultAfter!.props.options).toBe(optionsBefore);
+      expect(defaultAfter!.props.onChange).toBe(onChangeBefore);
+    } finally {
+      dimsSpy.mockRestore();
+    }
   });
 });

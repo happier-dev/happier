@@ -1,19 +1,36 @@
+import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
+import { connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { runSessionAgentTransitionOnMachine } from '@/sync/ops/sessionAgentTransition';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRoutingSchema, type SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
+import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
 import { presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
-import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 
 import type {
-    ConnectedAccountServiceKey,
-    ConnectedServiceUxDiagnosticV1,
-    PluginProjectedAgentConnectedAccountPurposeV2,
-    PluginContributionIdentityV1,
-} from '@happier-dev/protocol';
+    ConnectedAccountServiceKey, ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
+import {
+    CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
+    type ConnectedServiceUxDiagnosticV1} from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { isMachineRpcTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type {
-    SessionTeamCredentialBindingIntentListV1,
+    PluginProjectedAgentConnectedAccountPurposeV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type {
+    PluginContributionIdentityV1,
+} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
     TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -28,26 +45,26 @@ import {
     type ConnectedServiceUxDiagnosticPresentation,
 } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { buildConnectedServiceUxDiagnosticAlertButtons } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnosticAlertActions';
-import {
-    resolveConnectedServiceProfileActionRoute,
-} from '@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
+import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
 import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
 import { buildConnectedServicesBindingsPayload } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
-import { buildNewSessionConfigurationDraft, buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
+import { buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { resolveConnectedServicesAuthLabel, resolveConnectedServicesAuthWarningTranslationKey } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
+import { SurfaceStateCard } from '@/components/ui/surfaces';
+import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
 import { buildConnectedAccountPurposeTargetChoices } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import type { Settings } from '@/sync/domains/settings/settings';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
@@ -68,16 +85,18 @@ import {
     resolveProjectedConnectedAccountServiceKeys,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import {
-    type setSessionConnectedServiceAuthBinding,
+    readSessionConnectedServiceAuthOptions,
     type SessionConnectedServiceAuthSwitchErrorCode,
     type SessionConnectedServiceAuthSwitchResult as DaemonSessionConnectedServiceAuthSwitchResult,
 } from '@/sync/ops/connectedServices/sessionAuthSwitch';
 import { useProfile } from '@/sync/store/hooks';
-import { t, type TranslationKey } from '@/text';
+import { t } from '@/text';
+import { presentSessionAuthSwitchFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
     createManualAuthSwitchRestartSignal,
     resolveSessionIntentionalRestartState,
-    SESSION_INTENTIONAL_RESTART_FAILSAFE_MS,
     type SessionIntentionalRestartSignal,
     type SessionIntentionalRestartState,
 } from './sessionIntentionalRestartSignal';
@@ -134,7 +153,12 @@ type ProviderSessionUnavailableDiagnosticActionState = Readonly<{
     failureServiceId: string;
 }> | null;
 
+type SwitchInput = PublicActionInputById[typeof SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1];
+type SwitchRouting = SwitchInput['routing'];
+const SWITCH_OPTIONS_FIELD = { path: 'routing', optionsSourceId: SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID } as const;
+
 type SetBindingForServiceOptions = Readonly<{
+    routing?: SwitchRouting;
     rematerializeServiceId?: ConnectedAccountServiceKey;
     /** The user already confirmed this exact Retry/Revert action. */
     skipConfirm?: boolean;
@@ -212,48 +236,6 @@ function buildPassiveProviderRecoveryDiagnostic(serviceId: ConnectedAccountServi
     };
 }
 
-function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
-    errorCode: SessionConnectedServiceAuthSwitchErrorCode | undefined,
-): TranslationKey {
-    switch (errorCode) {
-        case 'provider_state_sharing_required':
-            return 'connectedServices.authSwitch.errors.providerStateSharingRequired';
-        case 'group_generation_conflict':
-            return 'connectedServices.authSwitch.errors.groupGenerationConflict';
-        case 'not_group_selection':
-            return 'connectedServices.authSwitch.errors.notGroupSelection';
-        case 'connected_service_required':
-            return 'connectedServices.authSwitch.errors.connectedServiceRequired';
-        case 'profile_action_required':
-            return 'connectedServices.authSwitch.errors.profileActionRequired';
-        case 'provider_state_sharing_unavailable':
-            return 'connectedServices.authSwitch.errors.providerStateSharingUnavailable';
-        case 'profile_disconnected':
-            return 'connectedServices.authSwitch.errors.profileDisconnected';
-        case 'profile_missing':
-            return 'connectedServices.authSwitch.errors.profileMissing';
-        case 'group_missing':
-            return 'connectedServices.authSwitch.errors.groupMissing';
-        case 'metadata_update_failed':
-            return 'connectedServices.authSwitch.errors.metadataUpdateFailed';
-        case 'restart_failed':
-            return 'connectedServices.authSwitch.errors.restartFailed';
-        case 'hot_apply_failed':
-            return 'connectedServices.authSwitch.errors.hotApplyFailed';
-        case 'provider_account_adoption_mismatch':
-        case 'post_switch_verification_failed':
-            return 'connectedServices.authSwitch.switchFailed';
-        case 'agent_mismatch':
-            return 'connectedServices.authSwitch.errors.agentMismatch';
-        case 'session_not_found':
-            return 'connectedServices.authSwitch.errors.sessionNotFound';
-        case 'unsupported_service':
-            return 'connectedServices.authSwitch.errors.unsupportedService';
-        default:
-            return 'connectedServices.authSwitch.switchFailed';
-    }
-}
-
 function resolveSessionConnectedServiceAuthSwitchActionableState(
     result: Readonly<{
         errorCode: SessionConnectedServiceAuthSwitchErrorCode;
@@ -316,46 +298,6 @@ type SessionConnectedServicesAuthSwitchRetryState = Readonly<{
     expectedBindingsByServiceId: Readonly<Record<string, ConnectedServicesServiceBinding>>;
 }>;
 
-const RESTART_TIMEOUT_RECONCILIATION_BUDGET_MS = 30_000;
-
-export function buildExistingSessionConnectedServiceCredentialBindingIntents(input: Readonly<{
-    agentIdentity: PluginContributionIdentityV1;
-    connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
-    serviceId: string;
-    binding: ConnectedServicesServiceBinding | undefined;
-    resources: readonly TeamCredentialResourceCatalogEntryV1[];
-}>): SessionTeamCredentialBindingIntentListV1 | undefined {
-    const declarations = input.connectedAccounts.filter((declaration) => (
-        buildQualifiedPluginContributionKey(declaration.service) === input.serviceId
-    ));
-    if (declarations.length === 0) return undefined;
-    const requestedTeamBinding = input.binding?.source === 'team_resource' ? input.binding : null;
-    const resource = requestedTeamBinding
-        ? input.resources.find((candidate) => (
-            candidate.id === requestedTeamBinding.resourceId
-            && candidate.connectedServiceSelections.some((selection) => (
-                selection.resourceId === requestedTeamBinding.resourceId
-                && teamResourceConnectedServiceSelectionKey(selection) === teamResourceConnectedServiceSelectionKey(requestedTeamBinding)
-            ))
-        ))
-        : undefined;
-    if (requestedTeamBinding && !resource) return undefined;
-    return declarations.map((declaration) => ({
-        v: 1,
-        slot: {
-            kind: 'connected_service_purpose',
-            purpose: { consumer: input.agentIdentity, purpose: declaration.purpose },
-        },
-        ...(resource
-            ? {
-                resourceId: resource.id,
-                expectedResourceRevision: resource.resourceRevision,
-                deliveryMode: requestedTeamBinding!.deliveryMode,
-            }
-            : { resourceId: null }),
-    }));
-}
-
 function areServiceBindingsEqual(
     left: ConnectedServicesServiceBinding | undefined,
     right: ConnectedServicesServiceBinding | undefined,
@@ -383,7 +325,12 @@ function areBindingsEqual(
 ): boolean {
     const serviceIds = new Set([...Object.keys(left), ...Object.keys(right)]);
     for (const serviceId of serviceIds) {
-        if (!areServiceBindingsEqual(left[serviceId], right[serviceId])) return false;
+        const leftBinding = left[serviceId];
+        const rightBinding = right[serviceId];
+        if (!areServiceBindingsEqual(leftBinding, rightBinding)) return false;
+        if (leftBinding?.source === 'connected' && leftBinding.selection === 'group'
+            && rightBinding?.source === 'connected' && rightBinding.selection === 'group'
+            && leftBinding.appliedProfileId !== rightBinding.appliedProfileId) return false;
     }
     return true;
 }
@@ -424,19 +371,161 @@ function isNonTerminalRestartTimeoutError(value: unknown): boolean {
     return readErrorTokens(value).some((token) => token.toLowerCase().includes('timeout'));
 }
 
-function buildExpectedGroupGenerationByServiceId(params: Readonly<{
-    bindingsByServiceId: Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>;
-    groupOptionsByServiceId: Readonly<Record<string, ReadonlyArray<{ groupId: string; generation?: number }>>>;
-}>): Readonly<Record<string, number>> | undefined {
-    const out: Record<string, number> = {};
-    for (const [serviceId, binding] of Object.entries(params.bindingsByServiceId)) {
-        if (binding?.source !== 'connected' || binding.selection !== 'group' || !binding.groupId) continue;
-        const group = params.groupOptionsByServiceId[serviceId]?.find((candidate) => candidate.groupId === binding.groupId);
-        if (typeof group?.generation === 'number' && Number.isInteger(group.generation) && group.generation >= 0) {
-            out[serviceId] = group.generation;
+function findSwitchRouting(options: readonly SwitchRouting[], serviceId: string, binding: ConnectedServicesServiceBinding): SwitchRouting | undefined {
+    return options.find(option => option.selectedServiceId === serviceId
+        && areServiceBindingsEqual(option.bindings.bindingsByServiceId[serviceId], binding));
+}
+
+type PinnedPoolOptions = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    pin: MultiProviderPoolPinV1;
+    onChoose: () => void;
+}>;
+
+type ManualPinnedLegs = NonNullable<Extract<SessionConnectedServiceAuthSwitchOptionsResult, { ok: true }>['manualPinnedLegs']>;
+
+function usePinnedSessionAuthOptions(lifetime: ServerAccountScopeLifetime | undefined, machineId: string | null | undefined, sessionId: string) {
+    const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [loaded, setLoaded] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        machineId: string;
+        sessionId: string;
+        attempt: number;
+        published: InputFieldOptionsState;
+        legs?: ManualPinnedLegs;
+    }>>();
+    React.useEffect(() => {
+        if (!lifetime?.isCurrent() || !machineId) return;
+        const cancel = new AbortController();
+        const retirement = lifetime.onRetire(() => cancel.abort());
+        const requestId = randomUUID();
+        const settle = (published: InputFieldOptionsState, legs?: ManualPinnedLegs) => {
+            if (!cancel.signal.aborted && lifetime.isCurrent()) {
+                setLoaded({ lifetime, machineId, sessionId, attempt, published, legs });
+            }
+        };
+        const fail = (errorCode: string) => settle({ status: 'failed', options: EMPTY_INPUT_OPTIONS, errorCode, requestId });
+        void readSessionConnectedServiceAuthOptions({
+            machineId, sessionId, ...lifetime.scope, includeManualPinnedLegs: true,
+        }, { surface: 'ui', signal: cancel.signal, actionRequestId: requestId }).then(raw => {
+            const parsed = SessionConnectedServiceAuthSwitchOptionsResultSchema.safeParse(raw);
+            if (!parsed.success) return fail('invalid_response');
+            if (!parsed.data.ok) return fail(parsed.data.errorCode);
+            settle({ status: 'ready', options: parsed.data.options.map(({ routing, label }) => ({ label, value: routing })) },
+                parsed.data.manualPinnedLegs);
+        }, error => fail(isMachineRpcTimeoutError(error) ? 'timeout' : readRpcErrorCode(error) ?? 'unavailable'));
+        return () => { cancel.abort(); retirement.dispose(); };
+    }, [lifetime, machineId, sessionId, attempt]);
+    const current = loaded && loaded.lifetime === lifetime && loaded.machineId === machineId
+        && loaded.sessionId === sessionId && loaded.attempt === attempt && lifetime?.isCurrent() ? loaded : undefined;
+    return { published: current?.published ?? INPUT_OPTIONS_LOADING, legs: current?.legs, retry };
+}
+
+function PinnedPoolLegChoices({ legs, lifetime, onChoose, machineId, sessionId }: Readonly<{
+    legs: ManualPinnedLegs;
+    lifetime: ServerAccountScopeLifetime;
+    onChoose: () => void;
+    machineId: string;
+    sessionId: string;
+}>) {
+    if (legs.choices.length === 0) return null;
+    const { agentId } = legs;
+    return <ActionListSection title={legs.label} actions={legs.choices.map(({ legIndex, serviceId }) => ({
+        id: `provider-pool-leg-${legIndex}`,
+        testID: `provider-pool-leg-${legIndex}`,
+        label: connectedServicePoolServiceLabel(serviceId),
+        onPress: () => {
+            if (!lifetime.isCurrent()) return;
+            onChoose();
+            fireAndForget(runSessionAgentTransitionOnMachine({
+                machineId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                request: { v: 1, sessionId, expectedCurrentAgentId: agentId,
+                    selection: { v: 1, agentId, multiProviderPoolLegIndex: legIndex } },
+            }).then(result => {
+                if (!lifetime.isCurrent() || !('ok' in result) && result.type === 'accepted') return;
+                const message = 'ok' in result ? resolveActionExecutionFailureMessage(result, result.error)
+                    : 'errorDetail' in result && result.errorDetail ? result.errorDetail.message
+                        : 'code' in result ? result.code : undefined;
+                Modal.alert(t('common.requestFailed'), message ?? t('common.requestFailed'));
+            }), { tag: 'session-provider-pool-switch' });
+        },
+    }))} />;
+}
+
+function SessionConnectedServicesSwitchSelection({
+    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, ...props
+}: React.ComponentProps<typeof NewSessionConnectedServicesSelectionContent> & Readonly<{
+    sessionId: string;
+    machineId?: string | null;
+    serverId?: string | null;
+    applyRouting: (serviceId: string, binding: ConnectedServicesServiceBinding, routing: SwitchRouting) => void;
+    presentIdentity: ConnectedAccountIdentityPresenter;
+    pinnedPool?: PinnedPoolOptions;
+}>) {
+    const request = { actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, field: SWITCH_OPTIONS_FIELD };
+    const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool, machineId, sessionId, serverId });
+    const pinned = usePinnedSessionAuthOptions(pinnedPool?.lifetime, machineId, sessionId);
+    const published = pinnedPool ? pinned.published : ordinary.state(SWITCH_OPTIONS_FIELD);
+    const retry = pinnedPool ? pinned.retry : ordinary.retry;
+    const accountOptionsNotice = !machineId ? (
+        <SurfaceStateCard kind="error" size="line" lineDensity="menu" title={t('session.collaboration.readiness.cause.machineMissing')} />
+    ) : published.status === 'loading' ? (
+        <SurfaceStateCard kind="loading" size="line" lineDensity="menu" title={t('common.loading')} />
+    ) : published.status === 'failed' ? (
+        <SurfaceStateCard testID="session-auth-switch-options" kind="error" size="line"
+            title={t('workflows.start.choicesFailed')} diagnosticCode={published.errorCode} diagnosticDetail={published.requestId}
+            action={{ label: t('common.retry'), onPress: () => retry() }} />
+    ) : undefined;
+    const { options, profileOptionsByServiceId } = React.useMemo(() => {
+        const options: SwitchRouting[] = [];
+        const profiles: Record<string, ConnectedServicesProfileOption[]> = {};
+        const presentation = Object.fromEntries(Object.entries(props.profileOptionsByServiceId).map(([serviceId, rows]) =>
+            [serviceId, new Map(rows.map(row => [row.profileId, row]))]));
+        for (const option of published.options) {
+            const parsed = SessionConnectedServiceAuthSwitchRoutingSchema.safeParse(option.value);
+            if (!parsed.success) continue;
+            const routing = parsed.data;
+            options.push(routing);
+            const serviceId = routing.selectedServiceId;
+            if (!serviceId) continue;
+            const binding = routing.bindings.bindingsByServiceId[serviceId];
+            if (binding?.source !== 'connected' || binding.selection !== 'profile') continue;
+            const profileId = binding.profileId;
+            // The daemon admits Session routes. Account rows only supply presentation metadata.
+            const row = presentation[serviceId]?.get(profileId);
+            const label = row?.label ?? presentIdentity({
+                label: option.label, labelKind: option.label === profileId ? 'accountId' : 'providerName',
+            }).label;
+            (profiles[serviceId] ??= []).push({ profileId, label, providerEmail: row?.providerEmail, status: 'connected' });
         }
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
+        return { options, profileOptionsByServiceId: profiles };
+    }, [published.options, props.profileOptionsByServiceId, presentIdentity]);
+    const canChoose = (service: string, binding: ConnectedServicesServiceBinding) => Boolean(findSwitchRouting(options, service, binding));
+    return (
+        <NewSessionConnectedServicesSelectionContent
+            {...props}
+            accountOptionsNotice={accountOptionsNotice}
+            accountOptionsHeader={pinnedPool && pinned.legs && machineId
+                ? <PinnedPoolLegChoices legs={pinned.legs} lifetime={pinnedPool.lifetime}
+                    onChoose={pinnedPool.onChoose} machineId={machineId} sessionId={sessionId} /> : undefined}
+            profileOptionsByServiceId={profileOptionsByServiceId}
+            groupOptionsByServiceId={Object.fromEntries(Object.entries(props.groupOptionsByServiceId).map(([service, groups]) =>
+                [service, groups.filter(group => canChoose(service, { source: 'connected', selection: 'group', groupId: group.groupId }))]))}
+            teamCredentialResources={props.teamCredentialResources?.flatMap(resource => {
+                const service = resource.sourcePresentation?.kind === 'connected_service'
+                    ? buildQualifiedPluginContributionKey(resource.sourcePresentation.service) : undefined;
+                const selections = service ? resource.connectedServiceSelections.filter(selection => canChoose(service, selection)) : [];
+                return selections.length ? [{ ...resource, connectedServiceSelections: selections }] : [];
+            })}
+            resolveOptionAvailability={input => canChoose(input.serviceId, input.binding)
+                ? props.resolveOptionAvailability?.(input) ?? {}
+                : { disabled: true, subtitle: t('common.unavailable') }}
+            setBindingForService={(serviceId, binding) => {
+                const routing = findSwitchRouting(options, serviceId, binding);
+                if (routing) applyRouting(serviceId, binding, routing);
+            }}
+        />
+    );
 }
 
 export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
@@ -451,6 +540,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     machineId: string | null | undefined;
     serverId?: string | null;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
+    connectedToNativeSwitchUnsupported?: true;
     agentIdentity?: PluginContributionIdentityV1 | null;
     armedContinuationAgent?: Readonly<{
         agentId: string;
@@ -463,24 +553,32 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         agentIdentity: PluginContributionIdentityV1;
         connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     }> | null;
+    armedBindings?: ConnectedServiceBindingsV2;
+    setArmedBinding?: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
-    teamCredentialResourceCurrentKeys?: ReadonlySet<string>;
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
+    teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
     teamNameById?: Readonly<Record<string, string>>;
     sessionMetadata: unknown;
     settings: {
         connectedServicesDefaultProfileByServiceId: Record<string, string | undefined>;
         connectedServicesProviderStateSharingSettingsV1?: unknown;
-        connectedServicesDefaultAuthByAgentIdV1?: Settings['connectedServicesDefaultAuthByAgentIdV1'];
-        connectedServicesAdditionalDefaultAuthByAgentIdV1?: Settings['connectedServicesAdditionalDefaultAuthByAgentIdV1'];
     };
     switchingDisabledReason: SessionConnectedServicesAuthSwitchDisabledReason | null;
+    pinnedPool?: Omit<PinnedPoolOptions, 'onChoose'>;
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
+    intentionalRestartRecoveryEvidenceAtMs?: number | null;
     /** Passive Provider runtime failures enter the existing generic recovery owner. */
     passiveProviderRecoveryServiceId?: ConnectedAccountServiceKey | null;
-    applyBinding: typeof setSessionConnectedServiceAuthBinding;
+    applyBinding: (input: SwitchInput) => Promise<DaemonSessionConnectedServiceAuthSwitchResult>;
+    readRoutingOptions: () => Promise<readonly SwitchRouting[]>;
 }>): SessionConnectedServicesAuthSwitchResult {
-    const accountProfile = useProfile();
+    // Only the connected-account facts auth switching reads; a timestamp-only Account update leaves it still.
+    const accountProfile = useProfile(profile => ({
+        connectedAccountsV4: profile?.connectedAccountsV4,
+        connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
+    }));
     const { present } = useConnectedAccountIdentityPrivacy();
     const armedTarget = params.armedAuthoringTarget === undefined ? params.armedContinuationAgent : params.armedAuthoringTarget;
     const needsConnectedLabels = params.connectedAccounts.length > 0 || Boolean(armedTarget?.connectedAccounts.length);
@@ -496,12 +594,12 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     const teamCredentialContextRef = React.useRef({
         serverId: params.serverId ?? null,
         resources: params.teamCredentialResources ?? [],
-        currentResourceKeys: params.teamCredentialResourceCurrentKeys,
+        resourceStatusByKey: params.teamCredentialResourceStatusByKey,
     });
     teamCredentialContextRef.current = {
         serverId: params.serverId ?? null,
         resources: params.teamCredentialResources ?? [],
-        currentResourceKeys: params.teamCredentialResourceCurrentKeys,
+        resourceStatusByKey: params.teamCredentialResourceStatusByKey,
     };
     const accountGroupsFeatureEnabled = useFeatureEnabled('connectedServices.accountGroups', {
         scopeKind: 'spawn',
@@ -511,7 +609,6 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     const [pendingRestart, setPendingRestart] = React.useState<SessionConnectedServicesAuthSwitchPendingRestart | null>(null);
     const [restartRetryState, setRestartRetryState] = React.useState<SessionConnectedServicesAuthSwitchRetryState | null>(null);
     const [manualRestartSignal, setManualRestartSignal] = React.useState<SessionIntentionalRestartSignal | null>(null);
-    const [restartClockMs, setRestartClockMs] = React.useState(() => Date.now());
     const [partialApplicationNotice, setPartialApplicationNotice] =
         React.useState<PartialAuthSwitchApplicationNotice | null>(null);
     const [actionableState, setActionableState] =
@@ -550,6 +647,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             agentId: params.agentId ?? '',
         })?.bindingsByServiceId ?? {}
     ), [params.agentId, params.sessionMetadata]);
+    const unavailableNativeSignInServiceIds = React.useMemo(() => resolveUnavailableNativeSignInServiceIds(
+        params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
+    ), [params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
     const [optimisticBindingsByServiceId, setOptimisticBindingsByServiceId] = React.useState(metadataBindingsByServiceId);
     const lastMetadataBindingsByServiceIdRef = React.useRef(metadataBindingsByServiceId);
     // Metadata objects may be recreated by the session projection on each render;
@@ -590,19 +690,17 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         ));
     }, [metadataBindingsByServiceId]);
 
-    const resolveProfileActionRoute = React.useCallback(
-        (serviceId: string, profileId?: string) => resolveConnectedServiceProfileActionRoute(
-            { serviceId, profileId },
-            connectedServicesRegistry.entries,
-        ),
-        [connectedServicesRegistry.entries],
-    );
+    const openConnectSheet = React.useCallback((serviceId: string, accountId?: string | null) => {
+        const service = parseQualifiedPluginContributionKey(serviceId) ?? undefined;
+        return presentConnectSheet({ scope: binding?.scope ?? null, service, intent: 'link',
+            ...(service && accountId ? { intent: 'reconnect', account: { service, accountId } } : {}) });
+    }, [binding]);
 
     const freshSessionConfiguration = params.sessionConfiguration && readSessionOwnerMetadataView(params.sessionConfiguration)
         ? params.sessionConfiguration
         : null;
 
-    const startFreshUnderSelectedAccount = React.useCallback((serviceId: string, selectedBinding: ConnectedServicesServiceBinding) => {
+    const startFreshUnderSelectedAccount = React.useCallback(async (serviceId: string, selectedBinding: ConnectedServicesServiceBinding) => {
         const lifetime = binding ?? captureActiveServerAccountScopeLifetime();
         const source = freshSessionConfiguration;
         if (!lifetime?.isCurrent() || !source || source.id !== params.sessionId || !params.machineId) return;
@@ -619,15 +717,12 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             emitWhenAllNative: true,
         });
         if (!bindings) return;
-        const targetKey = buildBackendTargetKeyV2(configuration.agentTarget);
-        const outcome = seedAndOpenNewSession({
+        const outcome = await openSessionAuthoringSeed({
             seed: { placement: { kind: 'exactTarget', serverId: lifetime.scope.serverId, machineId: params.machineId,
                 ...(configuration.directory ? { directory: configuration.directory } : {}) } },
-            configurationDraft: buildNewSessionConfigurationDraft({ ...configuration,
-                backendNewSessionOptionStateByTargetKey: { ...configuration.backendNewSessionOptionStateByTargetKey,
-                    [targetKey]: { ...configuration.backendNewSessionOptionStateByTargetKey?.[targetKey], connectedServices: bindings } },
-            }),
-            scope: lifetime.scope, isCurrent: lifetime.isCurrent,
+            sourceSession: { serverId: lifetime.scope.serverId, sessionId: source.id },
+            connectedServices: bindings,
+            accountLifetime: lifetime, scope: lifetime.scope, isCurrent: lifetime.isCurrent,
             navigateToNewSession: ({ draftId }) => router.push({ pathname: '/new',
                 params: buildNewSessionLaunchRouteParams({ draftId, targetServerId: lifetime.scope.serverId }) }),
         });
@@ -640,14 +735,31 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         profileOptionsByServiceId, router, supportedConnectedServiceIds]);
 
     const setBindingForService = React.useCallback((serviceId: string, binding: ConnectedServicesServiceBinding, options?: SetBindingForServiceOptions) => {
-        const agentId = typeof params.agentId === 'string' ? params.agentId.trim() : '';
         const machineId = params.machineId;
         const rematerializeServiceId = options?.rematerializeServiceId;
         const forceReapply = options?.forceReapply ?? false;
-        if (!machineId || !agentId) return;
+        if (!machineId) return;
         if (!forceReapply && !rematerializeServiceId && areServiceBindingsEqual(optimisticBindingsByServiceId[serviceId], binding)) return;
         void (async () => {
-            let teamVisibilityGrantConsent: Readonly<{ teamId: string }> | undefined;
+            const readRouting = async (selection: ConnectedServicesServiceBinding) => {
+                try {
+                    return findSwitchRouting(await params.readRoutingOptions(), serviceId, selection);
+                } catch (error) {
+                    const code = error instanceof WorkflowActionError ? error.rawCode : readRpcErrorCode(error) ?? null;
+                    alertActionFailure({
+                        code,
+                        reason: presentSessionAuthSwitchFailure(code ?? undefined),
+                        ...(error instanceof WorkflowActionError ? { requestId: error.requestId } : {}),
+                    });
+                    return null;
+                }
+            };
+            let routing = options?.routing ?? await readRouting(binding);
+            if (routing === null) return;
+            if (!routing) {
+                Modal.alert(t('common.error'), t('common.unavailable'));
+                return;
+            }
             if (!options?.skipConfirm && binding.source === 'team_resource') {
                 const requestedTeamBinding = binding;
                 const startedServerId = teamCredentialContextRef.current.serverId;
@@ -664,11 +776,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     deliveryMode: requestedTeamBinding.deliveryMode,
                     selection: requestedTeamBinding,
                     isCurrent: () => teamCredentialContextRef.current.serverId === startedServerId
-                        && (teamCredentialContextRef.current.currentResourceKeys === undefined
-                            || teamCredentialContextRef.current.currentResourceKeys.has(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`))
+                        && (teamCredentialContextRef.current.resourceStatusByKey === undefined
+                            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
                         && teamCredentialContextRef.current.resources.some((resource) => (
                             resource.id === requestedTeamBinding.resourceId
-                            && resource.readiness.kind === 'available'
+                            && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
                             && resource.connectedServiceSelections.some((selection) => (
                                 selection.resourceId === requestedTeamBinding.resourceId
                                 && teamResourceConnectedServiceSelectionKey(selection) === teamResourceConnectedServiceSelectionKey(requestedTeamBinding)
@@ -676,21 +788,24 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                         )),
                 });
                 if (outcome.kind !== 'continue') return;
-                binding = outcome.selection;
-                if (selectedResource.sessionUsePolicy === 'team_visibility_required') {
+                if (!areServiceBindingsEqual(binding, outcome.selection)) {
+                    routing = await readRouting(outcome.selection);
+                    if (!routing) return;
+                    binding = outcome.selection;
+                }
+                if (routing.teamVisibilityGrantConsent) {
                     const confirmed = await Modal.confirm(
                         t('teams.credentials.usePolicy.title'),
                         t('teams.credentials.usePolicy.visibilityNote'),
                         { confirmText: t('common.continue'), cancelText: t('common.cancel') },
                     );
-                    if (!confirmed || (teamCredentialContextRef.current.currentResourceKeys !== undefined
-                        && !teamCredentialContextRef.current.currentResourceKeys.has(`${selectedResource.teamId}:${selectedResource.id}`))
+                    if (!confirmed || (teamCredentialContextRef.current.resourceStatusByKey !== undefined
+                        && !(teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${selectedResource.id}`)?.kind === 'current'))
                         || !teamCredentialContextRef.current.resources.some((resource) => (
                         resource.id === selectedResource.id
                         && resource.resourceRevision === selectedResource.resourceRevision
-                        && resource.readiness.kind === 'available'
+                        && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
                     ))) return;
-                    teamVisibilityGrantConsent = { teamId: selectedResource.teamId };
                 }
             }
         const previousBindings = optimisticBindingsByServiceId;
@@ -698,18 +813,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             ...optimisticBindingsByServiceId,
             [serviceId]: binding,
         };
-        const bindings = buildConnectedServicesBindingsPayload({
-            supportedConnectedServiceIds,
-            connectedServiceProfileOptionsByServiceId: profileOptionsByServiceId,
-            connectedServiceAccountGroupOptionsByServiceId: groupOptionsByServiceId,
-            connectedServicesBindingsByServiceId: nextBindings,
-            defaultProfileByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
-            accountGroupsFeatureEnabled,
-            emitWhenAllNative: true,
-        });
-        if (!bindings) return;
         const attemptId = switchAttemptIdRef.current + 1;
         switchAttemptIdRef.current = attemptId;
+        const startedAtMs = Date.now();
         const pendingRestartForAttempt = {
             attemptId,
             expectedBindingsByServiceId: {
@@ -725,51 +831,26 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         setProviderSessionDiagnosticActionState(null);
         setOptimisticBindingsByServiceId(nextBindings);
 
-        const expectedGroupGenerationByServiceId = buildExpectedGroupGenerationByServiceId({
-            bindingsByServiceId: nextBindings,
-            groupOptionsByServiceId,
-        });
-        const agentIdentity = params.agentIdentity ?? parseQualifiedPluginContributionKey(agentId);
-        const teamCredentialBindings = agentIdentity
-            ? buildExistingSessionConnectedServiceCredentialBindingIntents({
-                agentIdentity,
-                connectedAccounts: params.connectedAccounts,
-                serviceId,
-                binding,
-                resources: teamCredentialContextRef.current.resources,
-            })
-            : undefined;
-        const previousTeamCredentialBindings = agentIdentity
-            ? buildExistingSessionConnectedServiceCredentialBindingIntents({
-                agentIdentity,
-                connectedAccounts: params.connectedAccounts,
-                serviceId,
-                binding: previousBindings[serviceId],
-                resources: teamCredentialContextRef.current.resources,
-            })
-            : undefined;
-        if (binding.source === 'team_resource' && !teamCredentialBindings) {
-            setOptimisticBindingsByServiceId(previousBindings);
-            return;
-        }
+        const presentFailure = (errorCode: string | undefined, failureServiceId = serviceId) => {
+            Modal.alert(t('common.error'), presentSessionAuthSwitchFailure(errorCode),
+                buildConnectedServiceUxDiagnosticAlertButtons({
+                    actions: [{ kind: CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.openConnectedAccounts, labelKey: 'connectedServices.title' }],
+                    handlers: {
+                        openConnectedAccounts: () => fireAndForget(openConnectSheet(failureServiceId),
+                            { tag: 'SessionAuthSwitch.connect' }),
+                        dismiss: () => {},
+                    },
+                    translate: t,
+                }));
+        };
         void params.applyBinding({
-            sessionId: params.sessionId,
-            agentId,
-            machineId,
-            serverId: params.serverId ?? null,
-            bindings,
-            ...(rematerializeServiceId ? { rematerializeServiceId } : {}),
-            ...(expectedGroupGenerationByServiceId ? { expectedGroupGenerationByServiceId } : {}),
-            ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
-            ...(previousTeamCredentialBindings ? { previousTeamCredentialBindings } : {}),
-            ...(teamVisibilityGrantConsent ? { teamVisibilityGrantConsent } : {}),
+            sessionId: params.sessionId, machineId, serverId: params.serverId ?? null,
+            routing: { ...routing, ...(rematerializeServiceId ? { rematerializeServiceId } : {}) },
         }).then((result) => {
             if (result.ok) {
                 if (switchAttemptIdRef.current === attemptId) {
-                    const nowMs = Date.now();
-                    setRestartClockMs(nowMs);
                     setManualRestartSignal(result.action === 'restart_requested'
-                        ? createManualAuthSwitchRestartSignal({ attemptId, startedAtMs: nowMs })
+                        ? createManualAuthSwitchRestartSignal({ attemptId, startedAtMs })
                         : null);
                     setPendingRestart(result.action === 'restart_requested' ? pendingRestartForAttempt : null);
                     setPartialApplicationNotice(null);
@@ -820,16 +901,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                                     ? () => startFreshUnderSelectedAccount(serviceId, binding)
                                     : undefined,
                                 resumeCurrentAccount: dismiss,
-                                openConnectedAccounts: () => router.push('/(app)/settings/connected-services'),
+                                openConnectedAccounts: () => {
+                                    fireAndForget(openConnectSheet(diagnosticServiceId ?? failureServiceId),
+                                        { tag: 'SessionAuthSwitch.connect' });
+                                },
                                 reconnectProfile: () => {
-                                    if (diagnosticProfileId) {
-                                        router.push(resolveProfileActionRoute(
-                                            failureServiceId,
-                                            diagnosticProfileId,
-                                        ));
-                                        return;
-                                    }
-                                    router.push('/(app)/settings/connected-services');
+                                    fireAndForget(openConnectSheet(failureServiceId, diagnosticProfileId),
+                                        { tag: 'SessionAuthSwitch.reconnect' });
                                 },
                                 enableStateSharing: () => router.push('/(app)/settings/connected-services/provider-state-sharing'),
                                 dismiss,
@@ -839,12 +917,12 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     return;
                 }
                 if (nextActionableState.kind === 'reconnect_profile') {
-                    router.push(resolveProfileActionRoute(
-                        result.serviceId ?? serviceId,
-                        nextActionableState.profileId,
-                    ));
-                } else if ('route' in nextActionableState) {
+                    fireAndForget(openConnectSheet(result.serviceId ?? serviceId, nextActionableState.profileId),
+                        { tag: 'SessionAuthSwitch.reconnect' });
+                } else if (nextActionableState.kind === 'provider_state_sharing_required') {
                     router.push(nextActionableState.route);
+                } else {
+                    fireAndForget(openConnectSheet(result.serviceId ?? serviceId), { tag: 'SessionAuthSwitch.connect' });
                 }
                 return;
             }
@@ -868,16 +946,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                         ? () => startFreshUnderSelectedAccount(serviceId, binding)
                         : undefined,
                     resumeCurrentAccount: dismiss,
-                    openConnectedAccounts: () => router.push('/(app)/settings/connected-services'),
+                    openConnectedAccounts: () => {
+                        fireAndForget(openConnectSheet(diagnosticServiceId ?? failureServiceId),
+                            { tag: 'SessionAuthSwitch.connect' });
+                    },
                     reconnectProfile: () => {
-                        if (diagnosticProfileId) {
-                            router.push(resolveProfileActionRoute(
-                                failureServiceId,
-                                diagnosticProfileId,
-                            ));
-                            return;
-                        }
-                        router.push('/(app)/settings/connected-services');
+                        fireAndForget(openConnectSheet(failureServiceId, diagnosticProfileId),
+                            { tag: 'SessionAuthSwitch.reconnect' });
                     },
                     enableStateSharing: () => router.push('/(app)/settings/connected-services/provider-state-sharing'),
                     dismiss,
@@ -889,16 +964,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             // Suppress the generic one-shot error alert so the failure is not
             // double-surfaced and stays recoverable.
             if (partialNotice) return;
-            Modal.alert(
-                t('common.error'),
-                t(resolveSessionConnectedServiceAuthSwitchErrorMessageKey(result.errorCode)),
-            );
+            presentFailure(result.errorCode, result.serviceId ?? serviceId);
         }).catch((error) => {
             if (switchAttemptIdRef.current !== attemptId) return;
             if (isNonTerminalRestartTimeoutError(error)) {
-                const nowMs = Date.now();
-                setRestartClockMs(nowMs);
-                setManualRestartSignal(createManualAuthSwitchRestartSignal({ attemptId, startedAtMs: nowMs }));
+                setManualRestartSignal(createManualAuthSwitchRestartSignal({ attemptId, startedAtMs }));
                 setPendingRestart({
                     ...pendingRestartForAttempt,
                     timedOut: true,
@@ -912,14 +982,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             setActionableState(null);
             setProviderSessionDiagnosticActionState(null);
             setOptimisticBindingsByServiceId(previousBindings);
-            Modal.alert(t('common.error'), t('connectedServices.authSwitch.switchFailed'));
+            presentFailure(readRpcErrorCode(error));
         });
         })();
     }, [
         coordinateTeamCredentialSelection,
-        accountGroupsFeatureEnabled,
-        groupOptionsByServiceId,
         optimisticBindingsByServiceId,
+        params.readRoutingOptions,
         params.applyBinding,
         params.agentId,
         params.machineId,
@@ -929,7 +998,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         params.sessionActive,
         params.settings.connectedServicesDefaultProfileByServiceId,
         profileOptionsByServiceId,
-        resolveProfileActionRoute,
+        openConnectSheet,
         router,
         supportedConnectedServiceIds,
         startFreshUnderSelectedAccount,
@@ -973,8 +1042,16 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     }>) => {
         const changesBinding = !areServiceBindingsEqual(optimisticBindingsByServiceId[optionParams.serviceId], optionParams.binding);
         if (!changesBinding) return {};
-        if (!params.machineId) return { disabled: true };
-        if (params.switchingDisabledReason) return { disabled: true };
+        if (!params.machineId) return {
+            disabled: true, availability: 'available' as const,
+            subtitle: t('session.collaboration.readiness.cause.machineMissing'),
+        };
+        if (params.switchingDisabledReason) return {
+            disabled: true, availability: 'available' as const,
+            subtitle: t(params.switchingDisabledReason === 'active_turn'
+                ? 'connectedServices.authSwitch.activeTurnDisabled'
+                : 'connectedServices.authSwitch.readOnlyDisabled'),
+        };
         return {};
     }, [
         optimisticBindingsByServiceId,
@@ -987,7 +1064,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         armedNote?: string | null,
         appliedRoute?: ReturnType<typeof resolveSessionRoutePresentation>['applied'],
     ) => (
-        <NewSessionConnectedServicesSelectionContent
+        <SessionConnectedServicesSwitchSelection
+            sessionId={params.sessionId}
+            machineId={params.machineId}
+            serverId={params.serverId}
+            presentIdentity={present}
+            pinnedPool={params.pinnedPool && !params.switchingDisabledReason
+                ? { ...params.pinnedPool, onChoose: requestClose } : undefined}
             armedNote={armedNote}
             routeSources={params.routeSources}
             nativeAgentTargetKey={params.nativeAgentTargetKey ?? undefined}
@@ -997,7 +1080,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             groupOptionsByServiceId={groupOptionsByServiceId}
             bindingsByServiceId={optimisticBindingsByServiceId}
             teamCredentialResources={params.teamCredentialResources}
-            teamCredentialResourceCurrentKeys={params.teamCredentialResourceCurrentKeys}
+            teamCredentialDisplayNames={params.teamCredentialDisplayNames}
+            teamCredentialResourceStatusByKey={params.teamCredentialResourceStatusByKey}
             teamNameById={params.teamNameById}
             onRecoverTeamCredentialResource={(resource) => {
                 requestClose();
@@ -1008,27 +1092,45 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 requestClose();
                 setBindingForService(serviceId, binding);
             }}
+            applyRouting={(serviceId, binding, routing) => {
+                requestClose();
+                setBindingForService(serviceId, binding, { routing });
+            }}
             defaultProfileIdByServiceId={params.settings.connectedServicesDefaultProfileByServiceId}
             resolveOptionAvailability={resolveOptionAvailability}
+            unavailableNativeSignInServiceIds={unavailableNativeSignInServiceIds}
             onOpenSettings={(serviceId) => {
                 requestClose();
-                router.push(resolveProfileActionRoute(serviceId));
+                fireAndForget(openConnectSheet(serviceId).then((result) => {
+                    if (result.kind === 'dismissed') return;
+                    setBindingForService(buildQualifiedPluginContributionKey(result.account.service), {
+                        source: 'connected', selection: 'profile', profileId: result.account.accountId,
+                    });
+                }), { tag: 'SessionAuthSwitch.connectAndSelect' });
             }}
             maxHeight={maxHeight}
         />
     ), [
         groupOptionsByServiceId,
         optimisticBindingsByServiceId,
+        unavailableNativeSignInServiceIds,
         params.settings.connectedServicesDefaultProfileByServiceId,
         params.teamCredentialResources,
-        params.teamCredentialResourceCurrentKeys,
+        params.teamCredentialDisplayNames,
+        params.teamCredentialResourceStatusByKey,
         params.teamNameById,
+        params.machineId,
         params.serverId,
+        params.sessionId,
         params.routeSources,
         params.nativeAgentTargetKey,
+        params.pinnedPool,
+        params.switchingDisabledReason,
+        params.agentId,
         profileOptionsByServiceId,
+        present,
         resolveOptionAvailability,
-        resolveProfileActionRoute,
+        openConnectSheet,
         router,
         setBindingForService,
         freshSessionConfiguration,
@@ -1052,13 +1154,15 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
             resolveServiceTitle, nativeLabel: t('connectedServices.authChip.nativeLabel'),
             formatConnectedCountLabel: count => t('connectedServices.authChip.connectedCountLabel', { count }),
+            teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
         return {
             label: label.label, connectedCount: label.connectedCount,
             authSource: label.connectedCount === 0 ? 'native' as const : label.connectedCount === supportedConnectedServiceIds.length ? 'connected' as const : 'mixed' as const,
         };
     }, [params.settings.connectedServicesDefaultProfileByServiceId, supportedConnectedServiceIds,
-        metadataBindingsByServiceId, profileOptionsByServiceId, groupOptionsByServiceId, accountGroupsFeatureEnabled, resolveServiceTitle]);
+        metadataBindingsByServiceId, profileOptionsByServiceId, groupOptionsByServiceId, accountGroupsFeatureEnabled, resolveServiceTitle,
+        params.teamCredentialResources, params.teamCredentialDisplayNames, params.teamNameById]);
     const routePresentation = React.useMemo(() => params.route
         ? resolveSessionRoutePresentation({ ...params.route, native: appliedNativeRoute })
         : null, [appliedNativeRoute, params.route]);
@@ -1076,12 +1180,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             const unavailableLabel = armedPurposeCatalog.status === 'loading' ? t('common.loading') : t('common.unavailable');
             const defaults = target.agentIdentity && armedPurposeCatalog.value ? resolveAgentConnectedAccountPurposeDefaults({
                     purposeBindings: armedPurposeCatalog.value,
-                    settings: defaultsReady ? params.settings : {},
-                    agentId: target.agentId,
                     consumer: target.agentIdentity,
                     declarations: target.connectedAccounts,
                 }) : [];
-            const bindings = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults);
+            const bindingsByServiceId = {
+                ...projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults)?.bindingsByServiceId,
+                ...params.armedBindings?.bindingsByServiceId,
+            };
             const teamResourceChoicesByServiceId = Object.fromEntries(defaults.flatMap((selected) => {
                 if (!selected.teamResource) return [];
                 const serviceId = buildQualifiedPluginContributionKey(selected.service);
@@ -1096,28 +1201,31 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     presentIdentity: present,
                     resolveAuthentication: getConnectedAccountAuthentication,
                     teamResources: params.teamCredentialResources,
-                    teamResourceCurrentKeys: params.teamCredentialResourceCurrentKeys,
+                    teamResourceDisplayNames: params.teamCredentialDisplayNames,
+                    teamResourceStatusByKey: params.teamCredentialResourceStatusByKey,
                     teamNameById: params.teamNameById,
                 }).find((candidate) => candidate.current);
                 return choice ? [[serviceId, choice]] : [];
             }));
-            const label = resolveConnectedServicesAuthLabel({
-                supportedServiceIds: serviceIds,
-                bindingsByServiceId: bindings?.bindingsByServiceId ?? {},
-                profileOptionsByServiceId: applyProjectedCredentialKindRestrictions({
-                    optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
-                        accounts: accountProfile?.connectedAccountsV4 ?? [],
-                        supportedServiceIds: serviceIds,
-                        labelsByKey,
-                        presentIdentity: present,
-                    }),
-                    connectedAccounts: target.connectedAccounts,
-                }),
-                accountGroupOptionsByServiceId: buildQualifiedConnectedAccountGroupOptionsByServiceId({
-                    groups: accountProfile?.connectedAccountGroupsV4 ?? [],
+            const targetProfileOptions = applyProjectedCredentialKindRestrictions({
+                optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
+                    accounts: accountProfile?.connectedAccountsV4 ?? [],
                     supportedServiceIds: serviceIds,
                     labelsByKey,
+                    presentIdentity: present,
                 }),
+                connectedAccounts: target.connectedAccounts,
+            });
+            const targetGroupOptions = buildQualifiedConnectedAccountGroupOptionsByServiceId({
+                groups: accountProfile?.connectedAccountGroupsV4 ?? [],
+                supportedServiceIds: serviceIds,
+                labelsByKey,
+            });
+            const label = resolveConnectedServicesAuthLabel({
+                supportedServiceIds: serviceIds,
+                bindingsByServiceId,
+                profileOptionsByServiceId: targetProfileOptions,
+                accountGroupOptionsByServiceId: targetGroupOptions,
                 accountGroupsEnabled: accountGroupsFeatureEnabled,
                 defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
                 bindingPresentation: 'requested',
@@ -1129,7 +1237,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             const warningKey = resolveConnectedServicesAuthWarningTranslationKey(label.warningCodes[0]);
             const qualifiedLabel = label.connectedCount === 0 ? t('connectedServices.authChip.nativeLabel')
                 : serviceIds.map((serviceId) => {
-                    const binding = bindings?.bindingsByServiceId[serviceId];
+                    const binding = bindingsByServiceId[serviceId];
                     const serviceTitle = resolveServiceTitle(serviceId);
                     if (binding?.source === 'connected') {
                         const service = parseQualifiedPluginContributionKey(serviceId);
@@ -1155,10 +1263,29 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 ? qualifiedLabel : unavailableLabel;
             return createConnectedServicesAuthActionChip({
                 label: displayLabel,
+                pending: true,
                 connectedCount: label.connectedCount,
                 authSource: !defaultsReady ? 'unknown'
                     : label.connectedCount === 0 ? 'native' : label.connectedCount === serviceIds.length ? 'connected' : 'mixed',
-                popoverContent: () => <ActionListSection actions={[{
+                popoverContent: params.setArmedBinding && defaultsReady
+                    ? ({ requestClose, maxHeight }) => <NewSessionConnectedServicesSelectionContent
+                        supportedServiceIds={serviceIds}
+                        profileOptionsByServiceId={targetProfileOptions}
+                        groupOptionsByServiceId={accountGroupsFeatureEnabled ? targetGroupOptions : {}}
+                        bindingsByServiceId={bindingsByServiceId}
+                        includeNativeAuthOption
+                        allowDefaultProfileFallback={false}
+                        setBindingForService={(serviceId, binding) => {
+                            params.setArmedBinding?.(serviceId, binding);
+                            requestClose();
+                        }}
+                        onOpenSettings={(serviceId) => {
+                            requestClose();
+                            fireAndForget(openConnectSheet(serviceId), { tag: 'SessionContinuation.connectAccount' });
+                        }}
+                        maxHeight={maxHeight}
+                    />
+                    : () => <ActionListSection actions={[{
                     id: 'armed-agent-auth-default', label: displayLabel,
                     subtitle: !defaultsReady ? unavailableLabel : warningKey ? t(warningKey) : undefined,
                     disabled: true,
@@ -1178,6 +1305,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             resolveServiceTitle,
             nativeLabel: t('connectedServices.authChip.nativeLabel'),
             formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
+            teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
 
         const authSource = label.connectedCount === 0
@@ -1195,6 +1323,10 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         const armedNote = armedSource ? t('connectedServices.authChip.armedNote', { source: armedSource }) : null;
         return createConnectedServicesAuthActionChip({
             label: routeChip?.label ?? label.label,
+            pending: routePresentation?.pending != null || pendingRestart !== null || partialApplicationNotice !== null
+                || actionableState !== null || providerSessionDiagnosticActionState !== null || label.warningCodes.length > 0
+                || supportedConnectedServiceIds.some((serviceId) => !areServiceBindingsEqual(
+                    optimisticBindingsByServiceId[serviceId], metadataBindingsByServiceId[serviceId])),
             connectedCount: label.connectedCount,
             authSource,
             popoverContent: (args: AgentInputContentPopoverRenderArgs) => popoverContent(args, armedNote, routePresentation?.applied),
@@ -1204,21 +1336,30 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     }, [
         armedTarget,
         params.armedAuthoringTarget,
+        params.armedBindings,
+        params.setArmedBinding,
+        openConnectSheet,
         armedPurposeCatalog.value,
         armedPurposeCatalog.status,
         armedPurposeCatalog.stale,
-        params.settings.connectedServicesDefaultAuthByAgentIdV1,
-        params.settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
         labelsByKey,
         params.teamCredentialResources,
-        params.teamCredentialResourceCurrentKeys,
+        params.teamCredentialDisplayNames,
+        params.teamCredentialResourceStatusByKey,
         params.teamNameById,
-        accountProfile,
+        // Only these profile members are read: a profile refresh restamps the whole profile.
+        accountProfile?.connectedAccountsV4,
+        accountProfile?.connectedAccountGroupsV4,
         present,
         accountGroupsFeatureEnabled,
         groupOptionsByServiceId,
         optimisticBindingsByServiceId,
+        metadataBindingsByServiceId,
         params.settings.connectedServicesDefaultProfileByServiceId,
+        pendingRestart,
+        partialApplicationNotice,
+        actionableState,
+        providerSessionDiagnosticActionState,
         popoverContent,
         profileOptionsByServiceId,
         resolveServiceTitle,
@@ -1227,15 +1368,23 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         supportedConnectedServiceIds,
     ]);
 
+    const restartState = React.useMemo(() => resolveSessionIntentionalRestartState({
+        signals: [manualRestartSignal, ...(params.intentionalRestartSignals ?? [])],
+        recoveryEvidenceAtMs: params.intentionalRestartRecoveryEvidenceAtMs,
+    }), [manualRestartSignal, params.intentionalRestartSignals, params.intentionalRestartRecoveryEvidenceAtMs]);
+
     React.useEffect(() => {
-        if (!pendingRestart || params.sessionActive !== true) return;
-        if (arePendingRestartBindingsApplied(pendingRestart, metadataBindingsByServiceId)) {
+        if (!pendingRestart) return;
+        const failed = restartState?.status === 'failed';
+        const recovered = manualRestartSignal !== null && restartState === null;
+        if (!failed && !recovered && params.sessionActive !== true) return;
+        if (!failed && arePendingRestartBindingsApplied(pendingRestart, metadataBindingsByServiceId)) {
             setPendingRestart(null);
             setRestartRetryState(null);
             setManualRestartSignal(null);
             return;
         }
-        if (pendingRestart.timedOut) {
+        if (failed || recovered || pendingRestart.timedOut) {
             setPendingRestart(null);
             setManualRestartSignal(null);
             setOptimisticBindingsByServiceId(metadataBindingsByServiceId);
@@ -1244,7 +1393,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 expectedBindingsByServiceId: pendingRestart.expectedBindingsByServiceId,
             });
         }
-    }, [metadataBindingsByServiceId, params.sessionActive, pendingRestart]);
+    }, [manualRestartSignal, metadataBindingsByServiceId, params.sessionActive, pendingRestart, restartState]);
 
     React.useEffect(() => {
         if (!restartRetryState) return;
@@ -1253,43 +1402,6 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             setManualRestartSignal(null);
         }
     }, [metadataBindingsByServiceId, restartRetryState]);
-
-    React.useEffect(() => {
-        if (!pendingRestart?.timedOut) return;
-        const handle = setTimeout(() => {
-            setPendingRestart((current) => {
-                if (!current?.timedOut || current.attemptId !== pendingRestart.attemptId) {
-                    return current;
-                }
-                setManualRestartSignal(null);
-                setOptimisticBindingsByServiceId(metadataBindingsByServiceId);
-                setRestartRetryState({
-                    attemptId: current.attemptId,
-                    expectedBindingsByServiceId: current.expectedBindingsByServiceId,
-                });
-                return null;
-            });
-        }, RESTART_TIMEOUT_RECONCILIATION_BUDGET_MS);
-        return () => clearTimeout(handle);
-    }, [metadataBindingsByServiceId, pendingRestart]);
-
-    const restartState = React.useMemo(() => resolveSessionIntentionalRestartState({
-        signals: [
-            manualRestartSignal,
-            ...(params.intentionalRestartSignals ?? []),
-        ],
-        nowMs: restartClockMs,
-    }), [manualRestartSignal, params.intentionalRestartSignals, restartClockMs]);
-
-    React.useEffect(() => {
-        if (restartState?.status !== 'restarting') return undefined;
-        const expiresAtMs = restartState.startedAtMs + SESSION_INTENTIONAL_RESTART_FAILSAFE_MS;
-        const delayMs = Math.max(0, expiresAtMs - restartClockMs);
-        const handle = setTimeout(() => {
-            setRestartClockMs(Date.now());
-        }, delayMs);
-        return () => clearTimeout(handle);
-    }, [restartClockMs, restartState]);
 
     const statusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
         if (actionableState?.kind === 'provider_session_state_unavailable_for_resume') {
@@ -1331,16 +1443,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                                 )
                                 : undefined,
                             resumeCurrentAccount: dismiss,
-                            openConnectedAccounts: () => router.push('/(app)/settings/connected-services'),
+                            openConnectedAccounts: () => {
+                                fireAndForget(openConnectSheet(diagnosticServiceId ?? providerDiagnosticActionState.failureServiceId),
+                                    { tag: 'SessionAuthSwitch.connect' });
+                            },
                             reconnectProfile: () => {
-                                if (diagnosticProfileId) {
-                                    router.push(resolveProfileActionRoute(
-                                        providerDiagnosticActionState.failureServiceId,
-                                        diagnosticProfileId,
-                                    ));
-                                    return;
-                                }
-                                router.push('/(app)/settings/connected-services');
+                                fireAndForget(openConnectSheet(providerDiagnosticActionState.failureServiceId, diagnosticProfileId),
+                                    { tag: 'SessionAuthSwitch.reconnect' });
                             },
                             enableStateSharing: () => router.push('/(app)/settings/connected-services/provider-state-sharing'),
                             dismiss,
@@ -1378,7 +1487,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         partialApplicationNotice,
         pendingRestart,
         providerSessionDiagnosticActionState,
-        resolveProfileActionRoute,
+        openConnectSheet,
         restartRetryState,
         freshSessionConfiguration,
         startFreshUnderSelectedAccount,

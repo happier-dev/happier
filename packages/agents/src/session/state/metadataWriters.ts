@@ -1,3 +1,17 @@
+import { z } from 'zod/mini';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
+import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { SessionPromptStackV1Schema, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
+import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type {
   RuntimeDescriptorV1,
   ProviderBoundModelRef,
@@ -7,7 +21,7 @@ import type {
   SessionStateFieldValue,
 } from '@happier-dev/protocol';
 import { ProviderBoundModelRefSchema, SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 
 import type { SessionStateFieldWriteValue } from './_types.js';
@@ -17,13 +31,16 @@ import {
   writeAcpSessionModeIntentToMetadata,
   writeModelIntentToMetadata,
   readModelIntentFromMetadata,
+  readModelIntentUpdatedAtFromMetadata,
   writePermissionModeIntentToMetadata,
 } from './bindings/intent.js';
+import { MODEL_OVERRIDE_KEY, MODEL_SELECTION_INTENT_KEY } from './bindings/metadataKeys.js';
 import { writeRuntimeDescriptorSessionState } from './bindings/runtimeDescriptor.js';
 import { summaryTextBinding } from './bindings/summaryText.js';
 import { writeProviderSessionIdSessionState, type ProviderSessionIdMetadataKey } from './bindings/providerSessionId.js';
 import {
   clearSessionStateFieldFromMetadata,
+  createSessionStateFieldMetadataUpdater,
   hasSessionStateFieldMetadataBinding,
   publishSessionStateFieldMutationToMetadata,
   publishSessionStateFieldToMetadata,
@@ -32,6 +49,7 @@ import {
 
 export {
   clearSessionStateFieldFromMetadata,
+  createSessionStateFieldMetadataUpdater,
   hasSessionStateFieldMetadataBinding,
   publishSessionStateFieldMutationToMetadata,
   publishSessionStateFieldToMetadata,
@@ -132,6 +150,16 @@ export function applyModelIntentSessionMetadata<TMetadata extends SessionMetadat
   }) as TMetadata;
 }
 
+/** The stored V1 intent (and its legacy projection) is exactly what writing `selection` would store. */
+function holdsExactModelIntent(metadata: SessionMetadata, selection: ProviderBoundModelRef, updatedAt: number): boolean {
+  const record = metadata as Readonly<Record<string, unknown>>;
+  if (updatedAt <= 0 || record.modelSelectionIntentV2 !== undefined) return false;
+  const { [MODEL_SELECTION_INTENT_KEY]: _intent, [MODEL_OVERRIDE_KEY]: _legacy, ...rest } = record;
+  const rewritten = writeModelIntentToMetadata(rest as SessionMetadata, { v: 1, selection, updatedAt }) as Readonly<Record<string, unknown>>;
+  return JSON.stringify(rewritten[MODEL_SELECTION_INTENT_KEY]) === JSON.stringify(record[MODEL_SELECTION_INTENT_KEY])
+    && JSON.stringify(rewritten[MODEL_OVERRIDE_KEY] ?? null) === JSON.stringify(record[MODEL_OVERRIDE_KEY] ?? null);
+}
+
 export function createModelIntentMetadataCasCandidate(input: Readonly<{
   selection: ProviderBoundModelRef;
   nowMs?: () => number;
@@ -148,6 +176,8 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
   const selection = ProviderBoundModelRefSchema.parse(input.selection);
   const nowMs = input.nowMs ?? Date.now;
   let updatedAt: number | null = null;
+  /** Set when the stored intent already held this selection: nothing was written. */
+  let heldUpdatedAt: number | null = null;
   let accepted = false;
   let refusal: 'conflict' | 'unsupported' | undefined;
   let reversal: Extract<SessionModelMutationReversalV1, { owner: 'inactive' }> | undefined;
@@ -155,6 +185,7 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
   return Object.freeze({
     update<TMetadata extends SessionMetadata>(metadata: TMetadata): TMetadata {
       accepted = false;
+      heldUpdatedAt = null;
       refusal = undefined;
       reversal = undefined;
       const canonicalBefore = SessionModelSelectionIntentV1Schema.safeParse(metadata.modelSelectionIntentV1);
@@ -196,12 +227,20 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
           return metadata;
         }
       }
-      const current = readModelIntentFromMetadata(metadata);
+      const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
+      // An ordinary write of the intent this Session already holds is no change: a prompt
+      // re-submits the Session's model every turn and must not mint a newer timestamp.
+      // Conditional/capture writes keep their explicit receipts.
+      if (!input.captureBefore && !input.expected && holdsExactModelIntent(metadata, selection, currentUpdatedAt)) {
+        accepted = true;
+        heldUpdatedAt = currentUpdatedAt;
+        return metadata;
+      }
       updatedAt ??= Math.max(
         nowMs(),
-        (current?.updatedAt ?? 0) + 1,
+        currentUpdatedAt + 1,
       );
-      if ((current?.updatedAt ?? 0) >= updatedAt) {
+      if (currentUpdatedAt >= updatedAt) {
         return metadata;
       }
       const next = writeModelIntentToMetadata(metadata, {
@@ -223,7 +262,7 @@ export function createModelIntentMetadataCasCandidate(input: Readonly<{
       }
       return next;
     },
-    readState: () => ({ accepted, updatedAt, ...(refusal ? { refusal } : {}), ...(reversal ? { reversal } : {}) }),
+    readState: () => ({ accepted, updatedAt: heldUpdatedAt ?? updatedAt, ...(refusal ? { refusal } : {}), ...(reversal ? { reversal } : {}) }),
   });
 }
 
@@ -249,12 +288,7 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
     update<TMetadata extends SessionMetadata>(metadata: TMetadata): TMetadata {
       accepted = false;
       const record = metadata as Record<string, unknown>;
-      const currentV2 = SessionModelSelectionV2Schema.safeParse(record.modelSelectionIntentV2);
-      const currentV1 = SessionModelSelectionIntentV1Schema.safeParse(record.modelSelectionIntentV1);
-      const currentUpdatedAt = Math.max(
-        currentV2.success ? currentV2.data.updatedAt : 0,
-        currentV1.success ? currentV1.data.updatedAt : 0,
-      );
+      const currentUpdatedAt = readModelIntentUpdatedAtFromMetadata(metadata);
       updatedAt ??= Math.max(nowMs(), currentUpdatedAt + 1);
       if (currentUpdatedAt >= updatedAt) return metadata;
 
@@ -353,3 +387,172 @@ export function clearAcpConfigOptionIntentSessionMetadata<TMetadata extends Sess
   if (expected) return clearMatchingAcpConfigOptionIntentFromMetadata(metadata, expected) as TMetadata;
   return clearSessionStateFieldFromMetadata(metadata, 'intent.acpConfigOption') as TMetadata;
 }
+
+
+type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>;
+
+export type CommittedLaunchMetadataOptionsV1 = Readonly<{
+  machineId?: string;
+  directoryKind?: 'path' | 'managed';
+  sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
+  placementOrigin?: MachinePoolSelectionOriginV1;
+  runtimeDescriptorV1?: RuntimeDescriptorV1;
+  connectedServices?: unknown;
+  connectedServicesUpdatedAt?: number;
+  initialSessionRolesV1?: SessionRolesV1;
+  capabilitySelection?: SessionCapabilitySelectionV1;
+  initialTitle?: string;
+  permissionMode?: SessionStateFieldWriteValue<'intent.permissionMode'>['permissionMode'];
+  permissionModeUpdatedAt?: number;
+  modelSelection?: SessionModelSelection;
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+  sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
+  allowedTools?: readonly string[];
+  unlistedTools?: 'ask' | 'deny';
+  workspaceWrites?: 'allow' | 'deny';
+  nativeSandbox?: 'on' | 'off';
+  identity?: SessionIdentityAdditions;
+  attestedContext?: SessionAttestedContextV1;
+  memoryEnabled?: boolean;
+  promptStack?: SessionPromptStackV1;
+  approvalProfileId?: string | null;
+  approvalProfileTeamOrGroupDerived?: boolean;
+  authoringOrigin?: PluginUiNewSessionSeedOriginV1;
+}>;
+
+/** All fresh row creators use the same birth facts; source metadata cannot choose a child's kind. */
+export function applyInitialSessionCreationFactsToMetadata<TMetadata extends SessionMetadata & Pick<SessionBirthMetadataFieldsV1, 'work' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>>(
+    metadata: TMetadata,
+    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
+        attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
+        authoringOrigin?: PluginUiNewSessionSeedOriginV1;
+        accountSettings?: Readonly<Record<string, unknown>> }>,
+): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & SessionIdentityAdditions
+    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
+    const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
+        approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
+        unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
+        nativeSandbox: _inheritedNativeSandbox,
+        attestedContext: _inheritedAttestation, work, ...base } = metadata;
+    const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
+    const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
+        : z.nullable(ApprovalProfileIdV1Schema).parse(facts.approvalProfileId);
+    const approvalProfileTeamOrGroupDerived = facts.approvalProfileTeamOrGroupDerived
+        ?? (facts.approvalProfileId === undefined ? inheritedApprovalProfileTeamOrGroupDerived : false);
+    const memorySetting = identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+    const memoryEnabled = facts.memoryEnabled ?? ACCOUNT_SETTING_DEFINITIONS[memorySetting].schema.parse(
+        facts.accountSettings && Object.prototype.propertyIsEnumerable.call(facts.accountSettings, memorySetting)
+            ? facts.accountSettings[memorySetting] : undefined,
+    );
+    return {
+        ...base,
+        ...identity,
+        ...(approvalProfileId === undefined ? {} : { approvalProfileId,
+            approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? false }),
+        ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),
+        ...(facts.allowedTools === undefined ? {} : { allowedTools: [...facts.allowedTools] }),
+        ...(facts.unlistedTools === undefined ? {} : { unlistedTools: facts.unlistedTools }),
+        ...(facts.workspaceWrites === undefined ? {} : { workspaceWrites: facts.workspaceWrites }),
+        ...(facts.nativeSandbox === undefined ? {} : { nativeSandbox: facts.nativeSandbox }),
+        work: { ...work,
+            ...(facts.authoringOrigin === undefined ? {} : { authoringOriginV1: PluginUiNewSessionSeedOriginV1Schema.parse(facts.authoringOrigin) }),
+            ...(facts.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(facts.promptStack) }),
+            memoryEnabled },
+    };
+}
+
+export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(
+    metadata: TMetadata,
+    overrides: AcpConfigOptionOverridesV1 | null,
+): TMetadata {
+    if (!overrides) return metadata;
+
+    let nextMetadata = metadata;
+    for (const [configId, entry] of Object.entries(overrides.overrides)) {
+        nextMetadata = applyAcpConfigOptionIntentSessionMetadata(nextMetadata, {
+            v: 1,
+            configId,
+            value: entry.value,
+            updatedAt: entry.updatedAt,
+        });
+    }
+
+    return nextMetadata;
+}
+
+export function generateConnectedServiceMaterializationIdentityV1(params: Readonly<{
+    now?: () => number;
+    randomBytes: (length: number) => Uint8Array;
+}>): ConnectedServiceMaterializationIdentityV1 {
+    const now = Math.max(0, Math.trunc(params.now?.() ?? Date.now()));
+    const hex = Array.from(params.randomBytes(8), byte => byte.toString(16).padStart(2, '0')).join('');
+    return { v: 1, id: `csm_${now}_${hex}`, createdAt: now, source: 'first_spawn' };
+}
+
+/** Birth intents an attaching runner preserves instead of taking from its process. */
+export function buildCommittedLaunchMetadata(input: Readonly<{
+    options: CommittedLaunchMetadataOptionsV1;
+    directory?: string;
+    host?: string;
+    agentModeId?: string;
+    agentModeUpdatedAt?: number;
+    materializationIdentity?: ConnectedServiceMaterializationIdentityV1;
+    accountSettings?: Readonly<Record<string, unknown>>;
+}>): SessionMetadata {
+    const { options } = input;
+    const machineId = options.machineId || options.sessionCreationCorrespondence?.recipe.execution.machineId;
+    let metadata: SessionMetadata = {
+        ...(input.directory !== undefined ? { path: input.directory, ...(input.host ? { host: input.host } : {}) } : {}),
+        // The private allocation is never a folder to show: say so at birth, not only once a runner starts.
+        ...(options.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}),
+        ...(machineId ? { machineId } : {}),
+        ...(options.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: options.sessionCreationCorrespondence } : {}),
+        ...buildVoiceConversationBirthMetadataV1(options.sessionCreationCorrespondence?.recipe),
+        ...(options.sessionCreationCorrespondence?.recipe.sideChatUiRouteV1
+            ? { sideChatUiRouteV1: options.sessionCreationCorrespondence.recipe.sideChatUiRouteV1 } : {}),
+        ...(options.sessionCreationCorrespondence?.recipe.checkout?.branchName !== undefined
+            ? { branch: options.sessionCreationCorrespondence.recipe.checkout.branchName } : {}),
+        ...(options.placementOrigin ? { placementOrigin: options.placementOrigin } : {}),
+        ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}),
+        ...(options.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(options.connectedServices) } : {}),
+        ...(options.connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt } : {}),
+        ...(input.materializationIdentity ? { connectedServiceMaterializationIdentityV1: input.materializationIdentity } : {}),
+        ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: SessionRolesV1Schema.parse(options.initialSessionRolesV1) } } : {}),
+    };
+    if (options.capabilitySelection !== undefined) metadata = writeSessionCapabilitySelectionToMetadataV1(
+        metadata, options.capabilitySelection, { sessionActive: false },
+    );
+    if (options.initialTitle) metadata = applyDisplayTitleSessionMetadata(metadata, {
+        title: options.initialTitle, staleBehavior: 'bump-if-value-changed',
+    });
+    const agentModeId = input.agentModeId?.trim();
+    if (agentModeId) metadata = applyAcpSessionModeIntentSessionMetadata(metadata, {
+        v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),
+    });
+    if (options.permissionMode) metadata = applyPermissionModeIntentSessionMetadata(metadata, {
+        v: 1, permissionMode: options.permissionMode, updatedAt: options.permissionModeUpdatedAt ?? Date.now(),
+    });
+    if (options.modelSelection) {
+        const model = options.modelSelection;
+        const teamBinding = options.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
+        // Commit the selected source with its binding. The runner's later startup
+        // merge replays this accepted intent rather than choosing a native source.
+        metadata = model.v === 2 ? { ...metadata, modelSelectionIntentV2: model }
+            : teamBinding?.resourceId && teamBinding.teamId && model.ref.providerConnectionId === null
+            ? { ...metadata, modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: model.updatedAt, ref: {
+                    source: 'team_resource', resourceId: teamBinding.resourceId, teamId: teamBinding.teamId,
+                    expectedResourceRevision: teamBinding.expectedResourceRevision, deliveryMode: teamBinding.deliveryMode,
+                    agentTargetKey: model.ref.agentTargetKey, modelId: model.ref.modelId,
+                    ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}),
+                } }) }
+            : applyModelIntentSessionMetadata(metadata, { v: 1, updatedAt: model.updatedAt, selection: model.ref });
+    }
+    return applySessionConfigOptionOverridesToMetadata(
+        applyInitialSessionCreationFactsToMetadata(metadata, { ...options, accountSettings: input.accountSettings }),
+        options.sessionConfigOptionOverrides
+            ? (() => { const parsed = AcpConfigOptionOverridesV1Schema.safeParse(options.sessionConfigOptionOverrides); return parsed.success ? parsed.data : null; })() : null,
+    );
+}
+

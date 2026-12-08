@@ -2,8 +2,8 @@ import * as React from 'react';
 
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import {
+    classifyUnavailablePluginRelease,
     useActivePluginAccountAvailabilityReader,
-    useActivePluginAccountAvailabilityReleaseClassifier,
 } from '@/sync/domains/plugins/availability/projection';
 import type { PluginMachineMaterializationAdmission } from '@/sync/domains/plugins/availability/reader';
 
@@ -20,18 +20,19 @@ const UNLOADED: PluginMachineMaterializationAdmission = Object.freeze({
  * machine inventory. It adds no fetch, refresh, or cache of its own.
  */
 export function usePluginMachineMatrix(params: Readonly<{
+    enabled?: boolean;
     pluginId?: string;
     /** Plugins that ship inside Happier (see `buildPluginMachineMatrix`). */
     includedWithHappierPluginIds?: ReadonlySet<string>;
 }> = {}): PluginMachineMatrixV1 {
-    const reader = useActivePluginAccountAvailabilityReader();
-    const machineSnapshots = useAllProfileMachineInventorySnapshots();
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
+    const { enabled = true, pluginId, includedWithHappierPluginIds } = params;
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled });
+    const machineSnapshots = useAllProfileMachineInventorySnapshots(enabled);
+    const classifyRelease = reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const admission = React.useMemo(
         () => reader?.readMaterializations() ?? UNLOADED,
         [reader],
     );
-    const { pluginId, includedWithHappierPluginIds } = params;
     return React.useMemo(() => buildPluginMachineMatrix({
         admission,
         machineSnapshots,

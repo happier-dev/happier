@@ -11,24 +11,33 @@ const repoRoot = path.resolve(import.meta.dirname, '../../..');
 function fixtureArgs(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'store-retry-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-  const appVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'apps/ui/package.json'), 'utf8')).version;
+  fs.mkdirSync(path.join(dir, 'apps/ui'), { recursive: true });
+  for (const file of ['apps/ui/package.json', 'apps/ui/eas.json']) {
+    fs.copyFileSync(path.join(repoRoot, file), path.join(dir, file));
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=Release Test', '-c', 'user.email=release-test@example.invalid',
+    'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', 'Store publication candidate');
+  const sourceSha = git('rev-parse', 'HEAD');
+  const appVersion = JSON.parse(fs.readFileSync(path.join(dir, 'apps/ui/package.json'), 'utf8')).version;
   const bundlePath = path.join(dir, 'notes.json');
   fs.writeFileSync(bundlePath, JSON.stringify({ schemaVersion: 2, kind: 'happier.release-notes.projection.v2',
     release: { id: '2026-10-07.1', sourceSha, components: { ui: appVersion } },
     projections: { appStore: { whatsNew: 'Approved Apple copy.' }, playStore: { whatsNew: 'Approved Play copy.' } } }));
-  return [
+  const args = [
     '--release-notes-json', bundlePath, '--source-sha', sourceSha, '--release-id', '2026-10-07.1', '--app-version', appVersion,
   ];
+  return { dir, args };
 }
 function fixture(t) {
-  const args = fixtureArgs(t);
-  return (extra = []) => spawnSync(process.execPath, ['scripts/pipeline/expo/store-publish.mjs', ...args, ...extra],
-    { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '', APPLE_API_PRIVATE_KEY: '' } });
+  const { dir, args } = fixtureArgs(t);
+  return (extra = []) => spawnSync(process.execPath, [path.join(repoRoot, 'scripts/pipeline/expo/store-publish.mjs'), ...args, ...extra],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '', APPLE_API_PRIVATE_KEY: '' } });
 }
 
 test('store-only retry emits typed Apple review-readiness status and associated validation errors', async (t) => {
-  const args = fixtureArgs(t);
+  const { dir, args } = fixtureArgs(t);
   const appVersion = args[args.indexOf('--app-version') + 1];
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const previousKey = process.env.APPLE_API_PRIVATE_KEY;
@@ -62,7 +71,14 @@ test('store-only retry emits typed Apple review-readiness status and associated 
       } } }] }, { status: 409 });
     throw new Error(`Unexpected HTTP: ${init.method} ${route}`);
   });
-  const result = await main([...args, '--platform', 'ios', '--build-number', '37']);
+  const previousDirectory = process.cwd();
+  process.chdir(dir);
+  let result;
+  try {
+    result = await main([...args, '--platform', 'ios', '--build-number', '37']);
+  } finally {
+    process.chdir(previousDirectory);
+  }
   assert.equal(result.status, 'failed');
   assert.equal(result.code, 'asc_review_not_ready');
   assert.equal(result.httpStatus, 409);

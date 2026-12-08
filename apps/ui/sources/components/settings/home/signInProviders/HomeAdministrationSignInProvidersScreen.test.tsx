@@ -11,9 +11,10 @@ import {
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
@@ -33,6 +34,18 @@ const workosApiKey = (overrides?: Partial<HomeSettingEntryV1>) => homeSettingEnt
     applied: { value: null, pending: false },
     ...overrides,
 });
+
+const githubEntry = (key: string, overrides?: Partial<HomeSettingEntryV1>) => homeSettingEntryFixture(key, {
+    apply: 'restart',
+    declaration: { type: key === 'GITHUB_REDIRECT_URL' ? 'url' : 'string', section: 'policies', group: 'github' },
+    applied: { value: null, pending: false },
+    ...overrides,
+});
+const githubEntries = (callback?: Partial<HomeSettingEntryV1>) => [
+    githubEntry('GITHUB_CLIENT_ID', { value: 'Iv1.client', source: 'home' }),
+    githubEntry('GITHUB_CLIENT_SECRET', { secretSet: true, source: 'home' }),
+    githubEntry('GITHUB_REDIRECT_URL', callback),
+];
 
 const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 // Opening an external page is the OS/browser boundary.
@@ -194,6 +207,45 @@ describe('Sign-in providers page', () => {
         expect(routerPush).not.toHaveBeenCalled();
         await act(async () => { screen.pressByTestId('home-eligible-provider:workos'); });
         expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${serverId}/sign-in-providers/connections/new`);
+    });
+
+    it('says a failed Home read once per section, as a read, without repeating it in child rows', async () => {
+        const serverId = await harness.addHome({ name: 'Company Home', serverUrl: 'https://company-home-outage.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
+        harness.answer(serverId, '/v1/identity/providers/list', { status: 503, body: { error: 'unavailable' } });
+        harness.answer(serverId, '/v1/home/identity/connections/list', { status: 503, body: { error: 'unavailable' } });
+        harness.answer(serverId, '/v1/identity/github-apps/list', { status: 503, body: { error: 'unavailable' } });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-identity-providers-unavailable')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-github-apps-unavailable')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('identityAdministration.companySignInReadFailed');
+        expect(text).toContain('identityAdministration.githubAppsReadFailed');
+        // A read is never presented as a change that did not go through.
+        expect(text).not.toContain('identityAdministration.error');
+        // The section already says its read failed: its connection rows do not say it again.
+        expect(screen.findByTestId('home-workos-connections-unavailable')).toBeNull();
+        expect(screen.findByTestId('home-identity-providers-unavailable-retry')).not.toBeNull();
+    });
+
+    it.each([
+        { endpoint: 'managed provider', providerStatus: 403, connectionStatus: 200, testID: 'home-identity-providers-unavailable', message: 'homeGovernance.forbiddenBody' },
+        { endpoint: 'WorkOS connection', providerStatus: 200, connectionStatus: 403, testID: 'home-workos-connections-unavailable', message: 'homeGovernance.forbiddenBody' },
+    ])('presents the $endpoint access refusal once and without Retry', async ({ providerStatus, connectionStatus, testID, message }) => {
+        const serverId = await harness.addHome({ name: 'Company Home', serverUrl: 'https://company-home-denied.example', accountId: 'admin-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
+        harness.answer(serverId, '/v1/identity/providers/list', { status: providerStatus,
+            body: providerStatus === 403 ? { error: 'identity_provider_forbidden' } : { items: [], unreadableCount: 0 } });
+        harness.answer(serverId, '/v1/home/identity/connections/list', { status: connectionStatus,
+            body: connectionStatus === 403 ? { error: 'home_forbidden' } : { items: [], eligibleProviders: [] } });
+        harness.answer(serverId, '/v1/identity/github-apps/list', { body: { items: [], unreadableCount: 0 } });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(testID)).not.toBeNull());
+        expect(screen.getTextContent().split(message)).toHaveLength(2);
+        expect(screen.findByTestId(`${testID}-retry`)).toBeNull();
     });
 
     it('shows current Team accepted-sign-in policy on the shared active connection and opens its existing owner', async () => {
@@ -400,6 +452,55 @@ describe('Sign-in providers page', () => {
         expect(screen.findByTestId('home-sign-in-platform-setting:WORKOS_API_KEY.fixed-key:0')).not.toBeNull();
         expect(screen.findByTestId('home-sign-in-platform-setting:WORKOS_API_KEY-replace')).toBeNull();
         expect(screen.findByTestId('home-sign-in-platform-setting:WORKOS_API_KEY-input')).toBeNull();
+    });
+
+    // TH-OWNER-UI-1123 (owner 2026-11-23): the GitHub row offers the address this Home's callback answers at.
+    describe('GitHub callback address', () => {
+        const CALLBACK_ROW = 'home-sign-in-platform-setting:GITHUB_REDIRECT_URL';
+        async function openGithub(entries: HomeSettingEntryV1[], viewer: 'owner' | 'admin' = 'owner') {
+            const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: `https://acme-home-callback-${viewer}-${entries.length}.example`, accountId: `${viewer}-1` });
+            const projection = homeGovernanceProjectionFixture();
+            if (viewer === 'admin') {
+                projection.viewer = { ...projection.viewer, homeRole: 'admin' };
+                projection.capabilities = { ...projection.capabilities, manageAuthentication: false, manageHomeSettings: false };
+            }
+            harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+            const settings = homeSettingsProjectionFixture({ entries, githubOAuthCallbackUrl: 'https://acme.example.test/v1/oauth/github/callback' });
+            harness.answer(serverId, '/v1/home/settings/get', { body: settings });
+            const writes: string[] = [];
+            installBrowserClipboardBoundary(async (text) => { writes.push(text); });
+            const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('home-sign-in-platform:github')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('home-sign-in-platform:github.header'); });
+            return { screen, writes, expected: settings.githubOAuthCallbackUrl! };
+        }
+
+        it('offers the Home\'s own callback address with Copy when none is saved', async () => {
+            const { screen, writes, expected } = await openGithub(githubEntries());
+            expect(screen.findByTestId(`${CALLBACK_ROW}.input`)?.props.placeholder).toBe(expected);
+            expect(screen.getTextContent()).toContain('homeGovernance.signInProviders.callbackAddressSuggestedHint');
+            await screen.pressByTestIdAsync(`${CALLBACK_ROW}.copy`);
+            expect(writes).toEqual([expected]);
+        });
+
+        it('copies the saved callback address when the owner has set one', async () => {
+            const saved = 'https://login.acme.example.test/v1/oauth/github/callback';
+            const { screen, writes } = await openGithub(githubEntries({ value: saved, source: 'home' }));
+            expect(screen.getTextContent()).toContain('homeGovernance.signInProviders.callbackAddressHint');
+            await screen.pressByTestIdAsync(`${CALLBACK_ROW}.copy`);
+            expect(writes).toEqual([saved]);
+        });
+
+        it('shows an admin the suggested address as a fact they can copy', async () => {
+            const { screen, writes, expected } = await openGithub(githubEntries(), 'admin');
+            expect(screen.findByTestId(`${CALLBACK_ROW}.input`)).toBeNull();
+            // The address is one value (drawn on the web as a head run and a whole tail run around its ellipsis).
+            const textOf = (node: unknown): string => typeof node === 'string' ? node
+                : ((node as { children?: unknown[] } | null)?.children ?? []).map(textOf).join('');
+            expect(textOf(screen.findHostByTestId(`${CALLBACK_ROW}.value`))).toBe(expected);
+            await screen.pressByTestIdAsync(`${CALLBACK_ROW}.copy`);
+            expect(writes).toEqual([expected]);
+        });
     });
 
     it('shows an admin the platforms as facts, without fields or Save', async () => {

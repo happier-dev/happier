@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS, FeaturesResponseSchema, type BrowserAutomationActionRequestV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, type BrowserAutomationActionRequestV1 } from '@happier-dev/protocol';
 
 // Environment and Home response are the substituted boundaries. Chromium, CDP,
 // feature decisions, routing, and purge stay real.
@@ -12,9 +12,11 @@ const environment = vi.hoisted(() => ({ directory: '' }));
 vi.mock('@/configuration', () => ({ configuration: {
     get happyHomeDir() { return environment.directory; },
     get logsDir() { return join(environment.directory, 'logs'); },
+    organizationPolicy: { status: 'absent' },
 } }));
 
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
+import { createBrowserAutomationRuntimeProvisioner } from './provisioning';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserDaemonControlBroker } from '../control/broker';
@@ -84,20 +86,18 @@ describe('managed browser live Session execution', () => {
                 }) }),
             });
             await featureGate.refresh();
-            // First explicit browser use exercises the real digest-verified installer if missing.
-            runtime = await createProductBrowserSidecarControlAdapterFactory({ featureEnabled: featureGate.isEnabled('browser.sidecar'),
+            // Explicit acquisition uses the same dispatch provisioner as the production Action.
+            const provisioner = createBrowserAutomationRuntimeProvisioner({ refreshRouteOwners: async () => {} });
+            const candidate = await resolveManagedBrowserSidecarCandidate();
+            if (candidate?.available === false) expect(await provisioner.provision()).toBe('ready');
+            runtime = await createProductBrowserSidecarControlAdapterFactory({ 
                 profileStore: profiles,
                 readMachineResourcesPolicy: resourcesPolicy.read,
-                installManagedBrowserChromium: async params => {
-                    const installed = await getBrowserChromiumArchiveDownloadInstallableAdapter().installOrUpgrade(params);
-                    expect(installed.ok, JSON.stringify(installed)).toBe(true);
-                    return installed;
-                },
                 createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({
                     ...input,
                     spawnProcess: (executable, args) => {
-                        const child = spawn(executable, [...args], { stdio: ['ignore', 'ignore', 'pipe'] });
-                        child.stderr.on('data', chunk => browserStderr.push(String(chunk)));
+                        const child = spawn(executable, [...args], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+                        child.stderr?.on('data', chunk => browserStderr.push(String(chunk)));
                         child.once('error', error => browserStderr.push(`${error.name}: ${error.message}\n`));
                         child.once('exit', (code, signal) => browserStderr.push(`Browser exit: ${code ?? signal}\n`));
                         return child;
@@ -151,7 +151,7 @@ describe('managed browser live Session execution', () => {
                     v: 1, ...view, automationRequestId: `live_${++request}`, actionKind,
                     navigationGeneration: capture.getNavigationState?.(view)?.navigationGeneration ?? 0,
                     requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture_agent' }, payload,
-                    timeoutMs: BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS,
+                    timeoutMs: 60_000,
                 } satisfies BrowserAutomationActionRequestV1 });
             }
             expect(await action('waitFor', { selector: '#name' })).toMatchObject({ status: 'succeeded' });
@@ -176,6 +176,45 @@ describe('managed browser live Session execution', () => {
             }
             expect(await screenshot('live_session_a')).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available', media: { mediaKind: 'image' } });
             expect(await screenshot('live_session_b')).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            async function nativePageCount() {
+                const handle = capture.resolvePageHandle(view);
+                if (!handle) throw new Error('The ordinary Browser page is missing.');
+                const targets = await capture.transport.dispatchPageCommand({ ...handle, method: 'Target.getTargets' }) as {
+                    targetInfos: { type: string }[];
+                };
+                return targets.targetInfos.filter(target => target.type === 'page').length;
+            }
+            const baseline = await nativePageCount();
+            for (const outcome of ['extracted', 'stopped'] as const) {
+                const operation = new AbortController();
+                const captureView = { ...view, viewId: `capture_${outcome}` };
+                expect(await execute({ actionId: 'browser.view.open',
+                    context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
+                    input: { ...captureView, kind: 'openView', commandId: captureView.viewId, platform: 'web',
+                        focus: false, retireOnAbort: true, target: { kind: 'externalUrl', targetId: 'fixture', url } },
+                })).toMatchObject({ status: 'dispatched' });
+                expect(await nativePageCount()).toBe(baseline + 1);
+                const retired = Promise.withResolvers<void>();
+                const unsubscribe = capture.subscribeViewLifecycle?.(event => {
+                    if (event.type === 'unbound' && event.viewId === captureView.viewId) retired.resolve();
+                });
+                if (!unsubscribe) throw new Error('No Browser lifecycle observer.');
+                try {
+                    if (outcome === 'extracted') {
+                        expect(await execute({ actionId: 'browser.context.captureScreenshot',
+                            context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
+                            input: { ...captureView, contextId: captureView.viewId, includeDesignStyles: true,
+                                navigationGeneration: capture.getNavigationState?.(captureView)?.navigationGeneration ?? 0 },
+                        })).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available' });
+                    }
+                    operation.abort();
+                    await retired.promise;
+                    expect(await nativePageCount()).toBe(baseline);
+                } finally {
+                    operation.abort();
+                    unsubscribe();
+                }
+            }
             await evaluate('live_session_a', 'document.body.insertAdjacentHTML("beforeend", \'<input type="password" value="private">\')');
             expect(await screenshot('live_session_a')).toMatchObject({ lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked' });
             const profile = profiles.listProfiles().find(candidate => candidate.owner.id === 'live_session_a');

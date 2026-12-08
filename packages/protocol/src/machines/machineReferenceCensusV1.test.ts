@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { AutomationDefinitionListResponse } from '../automations/automationApiV3.js';
 import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import type { ProfileCatalogSnapshotV1 } from '../profiles/profileCatalogV1.js';
@@ -6,19 +7,62 @@ import type { MachinePoolListOutputV1 } from './pools/v1.js';
 import { readMachineReferenceCensusV1, type MachineReferenceCensusPortsV1 } from './machineReferenceCensusV1.js';
 
 describe('readMachineReferenceCensusV1', () => {
+  it('pages exact qualified deployment references and keeps unavailable deployment coverage partial', async () => {
+    const selections: unknown[] = [];
+    const ports: MachineReferenceCensusPortsV1 = {
+      artifacts: { list: async () => ({ coverage: 'complete', items: [] }), read: async () => null, readMany: async () => [] },
+      readSettings: async () => ({}),
+      readProfileCatalog: async () => ({ status: 'ready', source: 'destination', records: [], diagnostics: [],
+        referenceGuardRevision: 'absent', authority: 'active', control: null, controlRevision: 'absent' }),
+      readPools: async () => ({ pools: [] }), readAssignments: async () => ({ automations: [], nextCursor: null }),
+      readDeployments: async selection => {
+        selections.push(selection);
+        return { homeId: 'home', machineId: 'machine', coverage: 'complete',
+          references: [{ kind: 'deployment_environment', id: selection.cursor ? 'retained' : 'current', name: '',
+            deploymentRoles: selection.cursor ? ['retiring', 'detached'] : ['runtime', 'data', 'controller', 'build', 'edge'] }],
+          nextCursor: selection.cursor ? null : 'current' };
+      },
+    };
+    const result = await readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, ports);
+    expect(result).toMatchObject({ coverage: 'complete', unavailable: [], references: [
+      { kind: 'deployment_environment', id: 'current', deploymentRoles: ['runtime', 'data', 'controller', 'build', 'edge'] },
+      { kind: 'deployment_environment', id: 'retained', deploymentRoles: ['retiring', 'detached'] },
+    ] });
+    expect(selections).toEqual([{ homeId: 'home', machineId: 'machine' }, { homeId: 'home', machineId: 'machine', cursor: 'current' }]);
+    await expect(readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, { ...ports,
+      readDeployments: async () => { throw new Error('old_server_or_unavailable'); },
+    })).resolves.toMatchObject({ coverage: 'partial', unavailable: ['deployments'] });
+    await expect(readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, { ...ports,
+      readDeployments: async () => ({ homeId: 'other-home', machineId: 'machine', coverage: 'complete', references: [], nextCursor: null }),
+    })).resolves.toMatchObject({ coverage: 'partial', unavailable: ['deployments'] });
+    const failureCause = { phase: 'project.requester_admission', errorClass: 'Error',
+      errorCode: 'project_requester_authority_unavailable', httpStatus: null,
+      nativeErrorReason: 'signed_root_projection' } satisfies ActionFailureCauseV1;
+    const failures = [{ ok: false as const, errorCode: failureCause.errorCode, error: failureCause.errorCode, failureCause },
+      { ok: false as const, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' }];
+    const partial = await Promise.all(failures.map(failure => readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, { ...ports,
+      readDeployments: async selection => {
+        if (selection.cursor) throw createActionExecuteFailureError(failure);
+        return await ports.readDeployments!(selection);
+      },
+    })));
+    const retained = { coverage: 'partial', unavailable: ['deployments'], references: [{ id: 'current' }] };
+    expect(partial).toMatchObject([{ ...retained, failureCause }, { ...retained, failureCause: { errorCode: 'server_scope_mismatch' } }]);
+  });
   it.each(['malformed-source', 'missing-shared-body'] as const)('keeps Profile coverage partial for %s', async failure => {
     const result = await readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, {
       artifacts: {
         list: async options => ({ coverage: 'complete', items: options.kind === 'launch-profile.v1' && failure === 'missing-shared-body'
           ? [{ artifactId: 'shared', header: { kind: 'launch-profile.v1' }, headerVersion: 1,
               ownerAccountId: 'another-account', access: 'view' }] : [] }),
-        read: async () => null, readMany: async ids => ids.map(() => null),
+        read: async () => null, readMany: async ids => ids.map(() => ({ status: 'fulfilled' as const, value: null })),
       },
       readSettings: async () => failure === 'malformed-source' ? { profiles: 'unreadable' } : {},
       readProfileCatalog: async () => ({ status: 'ready', source: failure === 'malformed-source' ? 'legacy' : 'destination',
         records: [], diagnostics: [], referenceGuardRevision: 'absent', authority: 'active', control: null, controlRevision: 'absent' }),
       readPools: async () => ({ pools: [] }),
       readAssignments: async () => ({ automations: [], nextCursor: null }),
+      readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
     });
     expect(result).toMatchObject({ coverage: 'partial', unavailable: ['profiles'] });
   });
@@ -35,8 +79,12 @@ describe('readMachineReferenceCensusV1', () => {
       readSettings: async () => { started.push('profiles'); throw new Error('settings_unavailable'); },
       readPools: async () => { started.push('pools'); return { pools: [] }; },
       readAssignments: async () => { started.push('assignments'); return { automations: [], nextCursor: null }; },
+      readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
     });
-    try { expect(started).toEqual(['boards', 'profiles', 'pools', 'assignments']); }
+    try {
+      expect(started).toHaveLength(4);
+      expect(started).toEqual(expect.arrayContaining(['boards', 'profiles', 'pools', 'assignments']));
+    }
     finally { release(); await result; }
     await expect(result).resolves.toMatchObject({ coverage: 'partial', unavailable: ['profiles'] });
   });
@@ -110,9 +158,10 @@ describe('readMachineReferenceCensusV1', () => {
         },
         async readMany(artifactIds, options) {
           readManyCalls.push({ artifactIds, fresh: options?.fresh });
-          return artifactIds.map(artifactId => artifacts.get(artifactId) ?? null);
+          return artifactIds.map(artifactId => ({ status: 'fulfilled' as const, value: artifacts.get(artifactId) ?? null }));
         },
       },
+      readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
       readSettings: async () => ({}),
       readProfileCatalog: async () => ({
         status: 'ready', records: [{ record: { v: 1, id: 'profile-one',
@@ -181,6 +230,7 @@ describe('readMachineReferenceCensusV1', () => {
       } as ProfileCatalogSnapshotV1),
       readPools: async () => ({ pools: [] }),
       readAssignments: async () => ({ automations: [], nextCursor: null }),
+      readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
     });
 
     expect(result).toEqual({

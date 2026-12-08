@@ -15,7 +15,8 @@ import { t } from '@/text';
 import { getStorage } from '@/sync/domains/state/storage';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
-import { projectCanonicalVoiceTranscriptEvent } from '@/voice/transcript/voiceConversationTranscript';
+import { voiceRuntimeLevelStore } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
+import { clearLocalVoiceCapturePartial, projectCanonicalVoiceTranscriptEvent, projectLocalVoiceCapturePartial } from '@/voice/transcript/voiceConversationTranscript';
 
 import { VoiceIsland } from './VoiceIsland';
 import { VoiceOrb } from './VoiceOrb';
@@ -47,9 +48,9 @@ vi.mock('react-native', async () => {
  * Voice section rather than ending the call. Facts come from the real `resolveVoiceAttemptControl`.
  */
 
-type Phase = 'idle' | 'connecting' | 'listening' | 'reconnecting' | 'failed';
+type Phase = 'idle' | 'live' | 'connecting' | 'listening' | 'reconnecting' | 'failed';
 
-function projection(phase: Phase, overrides: Partial<{ muted: boolean }> = {}): VoiceAttemptControlProjection {
+function projection(phase: Phase, overrides: Partial<{ muted: boolean; canCommitInput: boolean; inputEndsOnSilence: boolean }> = {}): VoiceAttemptControlProjection {
     const surfaceState: VoiceSurfaceState = phase === 'idle' ? 'idle' : phase === 'failed' ? 'error' : phase;
     const control = resolveVoiceAttemptControl({
         surfaceState,
@@ -58,6 +59,8 @@ function projection(phase: Phase, overrides: Partial<{ muted: boolean }> = {}): 
         sessionId: phase === 'idle' ? null : 'voice-1',
         canStop: phase !== 'idle' && phase !== 'failed',
         muted: overrides.muted === true,
+        canCommitInput: overrides.canCommitInput,
+        inputEndsOnSilence: overrides.inputEndsOnSilence,
         capturing: phase === 'listening',
         startAdmitted: true,
         hasRecovery: phase === 'reconnecting' || phase === 'failed',
@@ -81,6 +84,8 @@ function projection(phase: Phase, overrides: Partial<{ muted: boolean }> = {}): 
         onToggleMute: vi.fn(),
         onRecover: vi.fn(),
         onDismissFailedAttempt: vi.fn(),
+        commitInputLabel: control.canCommitInput ? t('common.send') : null,
+        onCommitInput: vi.fn(),
         openConversationSessionId: null,
         openConversationSessionAddress: null,
         canOpenConversation: false,
@@ -246,6 +251,45 @@ describe('VoiceTransport', () => {
     });
 });
 
+describe('a call that waits for Send', () => {
+    const anchor = React.createRef<View>();
+
+    it('puts Send beside Mute and End on the pill and says to press it', async () => {
+        const voice = projection('listening', { canCommitInput: true });
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+
+        expect(screen.getTextContent()).toContain(t('voicePresence.captions.listeningSend'));
+        screen.pressByTestId('voice-top-bar-transport-send');
+        expect(voice.onCommitInput).toHaveBeenCalledTimes(1);
+        expect(voice.onToggle).not.toHaveBeenCalled();
+    });
+
+    it('puts Send on the island and leads its second line with the same instruction', async () => {
+        const voice = projection('listening', { canCommitInput: true });
+        screen = await renderScreen(<VoiceIsland voice={voice} phone={false} width={330} anchorRef={anchor} sectionOpen={false}
+            onOpenSection={() => {}} shouldSuppressPress={() => false} />);
+
+        expect(screen.getTextContent()).toContain(t('voicePresence.captions.listeningSend'));
+        screen.pressByTestId('voice-island-transport-send');
+        expect(voice.onCommitInput).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays quiet when the capture finishes the turn by itself, leaving Send to the Voice section', async () => {
+        const voice = projection('listening', { canCommitInput: true, inputEndsOnSilence: true });
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
+
+        expect(screen.findByTestId('voice-top-bar-transport-send')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.listeningSend'));
+    });
+
+    it('does not ask for Send while the microphone is muted', async () => {
+        screen = await renderScreen(<VoiceTopBarPresence voice={projection('listening', { canCommitInput: true, muted: true })} />);
+
+        expect(screen.findByTestId('voice-top-bar-transport-send')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.listeningSend'));
+    });
+});
+
 describe('VoiceStatusLine', () => {
     it('keeps the canonical attention status in every compact container accessible name', async () => {
         const voice = { ...projection('listening'), statusWord: 'Needs you', statusLabel: 'Approval required', statusCell: 'needs_you' as const };
@@ -273,7 +317,7 @@ describe('VoiceStatusLine', () => {
     it('runs the clock only while a conversation is underway, never while opening, blocked or failed', async () => {
         const startedAt = Date.now() - 134_000;
         const clocked = () => /\d:\d\d/.test(screen?.getTextContent() ?? '');
-        for (const [phase, expected] of [['listening', true], ['reconnecting', true], ['connecting', false], ['failed', false]] as const) {
+        for (const [phase, expected] of [['live', true], ['listening', true], ['reconnecting', true], ['connecting', false], ['failed', false]] as const) {
             screen = await renderScreen(<VoiceStatusLine voice={{ ...projection(phase), elapsedStartedAt: startedAt }} size="island" />);
             expect([phase, clocked()]).toEqual([phase, expected]);
             await screen.unmount();
@@ -407,6 +451,51 @@ describe('VoiceIsland', () => {
         }
     });
 
+    it('commits only the compact transcript on a changed partial and no placement on a meter tick', async () => {
+        const storage = getStorage();
+        const settings = storage.getState().settings;
+        const conversation = { serverId: 'compact-server', sessionId: 'compact-arrivals' };
+        storage.setState({ settings: { ...settings, voice: voiceSettingsParse({
+            providerId: 'local_conversation', ui: { activityFeedEnabled: true },
+        }) } });
+        voiceSessionBindingStore.getState().bind({
+            adapterId: 'local_conversation', controlSessionId: 'voice-1', conversationSessionId: conversation.sessionId,
+            conversationSessionAddress: conversation, lifetime: 'runtime_attempt', transcriptMode: 'synthetic',
+            targetSessionAddress: null, updatedAt: 1,
+        });
+        const voice = projection('listening');
+        const startOutput = voiceRuntimeLevelStore.open({ channel: 'output', sourceId: 'compact-meter' });
+        const commits: string[] = [];
+        const recordCommit = (id: string) => { commits.push(id); };
+        try {
+            screen = await renderScreen(<>
+                <React.Profiler id="island" onRender={recordCommit}>{island(voice).element}</React.Profiler>
+                <React.Profiler id="orb" onRender={recordCommit}>
+                    <VoiceOrb voice={voice} anchorRef={React.createRef()} sectionOpen={false} onOpenSection={() => {}}
+                        shouldSuppressPress={() => false} translateX={makeMutable(300)} hostWidth={400} />
+                </React.Profiler>
+                <React.Profiler id="top bar" onRender={recordCommit}><VoiceTopBarPresence voice={voice} /></React.Profiler>
+            </>);
+            expect(commits).toEqual(expect.arrayContaining(['island', 'orb', 'top bar']));
+            commits.length = 0;
+            act(() => projectLocalVoiceCapturePartial(conversation.sessionId, 'Changed words'));
+            expect(screen.getTextContent()).toContain('Changed words');
+            expect(commits).toEqual(['island']);
+
+            act(() => startOutput.write(0.25));
+            commits.length = 0;
+            act(() => startOutput.write(0.5));
+            expect(commits).toEqual([]);
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            startOutput.close();
+            clearLocalVoiceCapturePartial();
+            voiceSessionBindingStore.getState().unbind(conversation.sessionId);
+            storage.setState({ settings });
+        }
+    });
+
     it('swallows the tap that ends a drag', async () => {
         const voice = projection('listening');
         const { element, onOpenSection } = island(voice, true);
@@ -513,6 +602,15 @@ describe('VoiceOrb', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('says a bound call failed in its chip instead of naming only the target', async () => {
+        // The chip of a failed call bound to a Session led with the Session's name and dropped the
+        // status, so the Orb showed no failure at all (RUN79 restart-claude-error).
+        const voice = { ...projection('failed'), targetSessionAddress: { serverId: 'server-1', sessionId: 'session-1' } };
+        screen = await renderScreen(orb(voice).element);
+        expect(screen.findByTestId('voice-orb-options')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(voice.statusWord);
+    });
+
     it('opens its options chip toward the window centre from either side, pinned to one edge only', async () => {
         // On web the first branch's offsets become the chip's static class; a branch that leaves the
         // other edge unset keeps it, so a right-resting Orb opened its chip off-screen.
@@ -529,6 +627,37 @@ describe('VoiceOrb', () => {
 });
 
 describe('the ended conversation', () => {
+    it('shows live read-aloud as Reading while preserving the call End and Stop controls', async () => {
+        const voice = projection('listening');
+        const stop = vi.fn();
+        screen = await renderScreen(<>
+            <VoiceTopBarPresence voice={voice} readAloud={{ phase: 'speaking', stop }} />
+            <VoiceIsland voice={voice} readAloud={{ phase: 'speaking', stop }} phone width={358}
+                anchorRef={React.createRef()} sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />
+        </>);
+        expect(screen.getTextContent()).toContain(t('voicePresence.readAloud.speaking'));
+        expect(screen.findByTestId('voice-top-bar-read-aloud')).toBeNull();
+        expect(screen.findByTestId('voice-island-read-aloud')).toBeNull();
+        screen.pressByTestId('voice-top-bar-transport-read-aloud-stop');
+        expect(stop).toHaveBeenCalledTimes(1);
+        screen.pressByTestId('voice-top-bar-transport-end');
+        expect(voice.onToggle).toHaveBeenCalledTimes(1);
+        screen.pressByTestId('voice-island-transport-end');
+        expect(voice.onToggle).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a running call controllable alongside its separate read-aloud Stop', async () => {
+        const voice = projection('listening');
+        const stop = vi.fn();
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} readAloud={{ phase: 'speaking', stop }} />);
+        expect(screen.findByTestId('voice-top-bar-read-aloud')).toBeNull();
+        screen.pressByTestId('voice-top-bar-transport-read-aloud-stop');
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(voice.onPrimaryAction).not.toHaveBeenCalled();
+        screen.pressByTestId('voice-top-bar-transport-end');
+        expect(voice.onToggle).toHaveBeenCalledTimes(1);
+    });
+
     function ended(): VoiceAttemptControlProjection {
         return {
             ...projection('idle'),
@@ -551,11 +680,63 @@ describe('the ended conversation', () => {
         expect(voice.onPrimaryAction).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a reading and its Stop in the top bar after End even when Voice cannot start again here', async () => {
+        const voice: VoiceAttemptControlProjection = { ...ended(), availability: 'unavailable', canStart: false, primaryAction: null };
+        const stop = vi.fn();
+        screen = await renderScreen(<VoiceTopBarPresence voice={voice} readAloud={{ phase: 'speaking', stop }} />);
+        expect(screen.getTextContent()).toContain(t('voicePresence.readAloud.speaking'));
+        screen.pressByTestId('voice-top-bar-read-aloud-stop');
+        expect(stop).toHaveBeenCalledTimes(1);
+    });
+
     it('is the microphone at rest again once nothing has just ended', async () => {
         const voice = projection('idle');
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
         expect(screen.findByTestId('voice-top-bar-rest')).toBeTruthy();
         expect(screen.findByTestId('voice-top-bar-label')).toBeNull();
+    });
+
+    it.each(['top_bar', 'island', 'orb'] as const)('keeps read-aloud and Stop reachable over retained ended and failed calls in %s', async (container) => {
+        for (const retained of [ended(), projection('failed')]) {
+            let phase: 'preparing' | 'speaking' | 'idle' = 'preparing';
+            const stop = vi.fn(() => { phase = 'idle'; });
+            const render = () => {
+                const readAloud = { phase, stop };
+                if (container === 'top_bar') return <VoiceTopBarPresence voice={retained} readAloud={readAloud} />;
+                if (container === 'island') return <VoiceIsland voice={retained} readAloud={readAloud} phone width={358}
+                    anchorRef={React.createRef()} sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />;
+                return <VoiceOrb voice={retained} readAloud={readAloud} anchorRef={React.createRef()}
+                    sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false}
+                    translateX={makeMutable(0)} hostWidth={390} />;
+            };
+            screen = await renderScreen(render());
+            expect(screen.getTextContent()).toContain(t('voicePresence.readAloud.preparing'));
+            phase = 'speaking';
+            await screen.update(render());
+            expect(screen.getTextContent()).toContain(t('voicePresence.readAloud.speaking'));
+            if (container === 'orb' && retained.canDismissFailedAttempt) {
+                const body = screen.findByTestId('voice-orb-body')!;
+                expect(body.props.accessibilityActions).toContainEqual({ name: 'activate', label: t('voicePresence.readAloud.stop') });
+                await act(async () => { body.props.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } }); });
+            } else {
+                screen.pressByTestId(container === 'orb' ? 'voice-orb-body'
+                    : container === 'top_bar' ? 'voice-top-bar-read-aloud-stop' : 'voice-island-read-aloud-stop');
+            }
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(retained.onPrimaryAction).not.toHaveBeenCalled();
+            await screen.update(render());
+            expect(screen.findByTestId('voice-read-aloud-status')).toBeNull();
+            if (container !== 'orb') {
+                const prefix = container === 'top_bar' ? 'voice-top-bar' : 'voice-island';
+                screen.pressByTestId(`${prefix}-transport-dismiss`);
+                expect(retained.ended ? retained.onDismissEnded : retained.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
+            } else {
+                screen.pressByTestId('voice-orb-body');
+                expect(retained.onPrimaryAction).toHaveBeenCalledTimes(1);
+            }
+            await screen.unmount();
+            screen = null;
+        }
     });
 });
 

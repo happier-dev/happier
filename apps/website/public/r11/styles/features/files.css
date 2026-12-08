@@ -1,0 +1,22 @@
+
+/* Files & Editor only. */
+
+/* Hero duo phone frame on wide viewports (mobile already swaps to .only-narrow phone-editor). */
+.ed--files .ed-hero__phone--lab { display: block; border-radius: 26px; overflow: hidden; box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2); background: var(--bg-1); }
+.ed--files .ed-hero__phone--lab .ed-shot { --cap-r: 26px; }
+@media (max-width: 820px) {
+  .ed--files .ed-hero__phone--lab { display: none; }
+}
+
+/* Spotlight H3s: guarantee 44px / 400 on desktop (1440px). */
+@media (min-width: 1280px) {
+  .ed--files .ed-spot h3 { font-size: 44px; font-weight: 400; }
+}
+
+/* Inline code inside ledger specs, body, and FAQ. */
+.ed--files .ed-specs code,
+.ed--files .ed-lg__p code,
+.ed--files .ed-qa code { padding: 1px 6px; border-radius: 6px; font: 400 .86em/1.2 var(--mono); color: var(--fg); background: var(--fill-2); }
+
+/* Close eyebrow above the planet close heading. */
+.ed--files .ed-close__in .ed-eyebrow { margin-bottom: 10px; }

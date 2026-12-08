@@ -5,11 +5,11 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 as outputs, SkillFoundListResultV1Schema
 import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
-import { resolveShellBridgeActionSurfaceV1 } from './shellBridgeActionSurface';
+import { isShellBridgeAgentMarkerV1, resolveShellBridgeActionSurfaceV1 } from './shellBridgeActionSurface';
 import { readSkillDirectoryInputV1 } from './skillsDirectoryInputAdapter';
 import { readSkillSourceArgV1 } from './skillsSourceArgAdapter';
 import { writeSkillExportOutputV1 } from './skillsExportOutputAdapter';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { parseActionCliInput, composeActionCliInput } from './parseCommandInput';
 import { readActionCliServerId } from './actionServerTarget';
 import { runCompiledActionCliCommand, stripTransportTokens, readTransportMachineId, type ActionCliExecutionDeps } from './executeCommand';
@@ -17,8 +17,7 @@ import { runCompiledActionCliCommand, stripTransportTokens, readTransportMachine
 /** Terminal bytes and names are prepared once, then every mutation runs through its compiled leaf. */
 export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps> }>): Promise<boolean> {
   if (params.argv[0] !== 'skills') return false;
-  const commands = listCompiledActionCliCommands();
-  const command = findCompiledActionCliCommand(params.argv, commands);
+  const command = await resolveAdmittedActionCliCommand(params.argv);
   if (!command || !['skills.read', 'skills.create', 'skills.update', 'skills.duplicate', 'skills.delete', 'skills.install', 'skills.export', 'skills.updates.diff', 'skills.updates.apply', 'skills.machine.install', 'skills.machine.uninstall', 'skills.found.read', 'skills.found.adopt', 'registries.updates.check'].includes(command.actionId)) return false;
   const options = argvBeforeOptionTerminator(params.argv);
   const bridge = resolveShellBridgeActionSurfaceV1(options) === 'agent';
@@ -30,7 +29,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
     if (token === '--') { rest.push(...tokens.slice(index)); break; }
-    if (bridge && token === '--agent-bridge') continue;
+    if (bridge && isShellBridgeAgentMarkerV1(token)) continue;
     if (bridge && (token === '--session-id' || token.startsWith('--session-id='))) {
       if (bridgeSessionId !== undefined) throw new Error('Supply --session-id once.');
       bridgeSessionId = token.startsWith('--session-id=') ? token.slice('--session-id='.length) : tokens[++index];
@@ -58,7 +57,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
     captured ??= input; return create(input);
   } };
   const runRead = async (path: readonly string[], input: unknown, consume: (value: unknown) => void) => {
-    const leaf = findCompiledActionCliCommand(path, commands); if (!leaf) throw new Error('Skill Action command unavailable');
+    const leaf = await resolveAdmittedActionCliCommand(path); if (!leaf) throw new Error('Skill Action command unavailable');
     await runCompiledActionCliCommand({ command: leaf, argv: [...leaf.path, '--input-json', JSON.stringify(input), ...transport],
       signal: params.signal, deps, ...(bridgeSessionId ? { agentBridgeSessionId: bridgeSessionId } : {}), consumeSuccess: value => { consume(value); return true; } });
   };

@@ -49,6 +49,7 @@ export type RunNativeCryptoWorkerQueuedBatchOptions<T, R> = Readonly<{
     owner: object;
     operation: NativeCryptoWorkerOperation;
     scope: CryptoWorkerScope;
+    purpose?: string;
     workClass?: CryptoWorkerWorkClass;
     maxBatchSize: number;
     items: readonly T[];
@@ -328,7 +329,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
 ): NativeCryptoWorkerBatchQueue<T, R> {
     const maxBatchSize = Math.max(1, Math.trunc(options.maxBatchSize));
     const dispatchKind = options.dispatchKind ?? 'regular';
-    const pending: Array<QueueEntry<T, R>> = [];
+    const pending = new Set<QueueEntry<T, R>>();
     let draining = false;
     let scheduled = false;
     let inFlightCount = 0;
@@ -338,7 +339,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
     const now = options.now ?? defaultNow;
 
     function updateLifecycleStats(): void {
-        updateQueueStats(queueId, pending.length, inFlightCount);
+        updateQueueStats(queueId, pending.size, inFlightCount);
     }
 
     function shouldRecordTelemetry(): boolean {
@@ -357,13 +358,18 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
         if (draining) return;
         draining = true;
         try {
-            while (pending.length > 0) {
+            while (pending.size > 0) {
                 if (isRegularDispatchBlocked(dispatchKind)) {
                     queueWakeups.add(schedule);
                     break;
                 }
                 queueWakeups.delete(schedule);
-                const batch = pending.splice(0, maxBatchSize);
+                const batch: Array<QueueEntry<T, R>> = [];
+                for (const entry of pending) {
+                    pending.delete(entry);
+                    batch.push(entry);
+                    if (batch.length >= maxBatchSize) break;
+                }
                 updateLifecycleStats();
                 const activeBatch: Array<QueueEntry<T, R>> = [];
                 for (const entry of batch) {
@@ -385,7 +391,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                     recordNativeCryptoWorkerQueueWait(options.telemetry!, {
                         operation: options.operation!,
                         items: activeBatch.length,
-                        queueDepth: activeBatch.length + pending.length,
+                        queueDepth: activeBatch.length + pending.size,
                         waitMs,
                     });
                 }
@@ -423,7 +429,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
             }
         } finally {
             draining = false;
-            if (pending.length > 0) {
+            if (pending.size > 0) {
                 if (isRegularDispatchBlocked(dispatchKind)) {
                     queueWakeups.add(schedule);
                 } else {
@@ -431,7 +437,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                 }
             }
             updateLifecycleStats();
-            if (pending.length === 0 && inFlightCount === 0) {
+            if (pending.size === 0 && inFlightCount === 0) {
                 options.onIdle?.();
             }
         }
@@ -463,9 +469,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                 const detachAbort = signal
                     ? (() => {
                         const onAbort = (): void => {
-                            const index = pending.findIndex((candidate) => candidate === entry);
-                            if (index < 0) return;
-                            pending.splice(index, 1);
+                            if (!pending.delete(entry)) return;
                             updateLifecycleStats();
                             rejectForCancellation(entry);
                         };
@@ -481,7 +485,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                     resolve: (value) => { detachAbort?.(); resolve(value); },
                     reject: (reason) => { detachAbort?.(); reject(reason); },
                 };
-                pending.push(entry);
+                pending.add(entry);
                 if (dispatchKind === 'regular' && lifecycleState.quiescent) {
                     lifecycleState.queuedDuringQuiesceCount += 1;
                 }
@@ -489,7 +493,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                 if (shouldRecordTelemetry()) {
                     recordNativeCryptoWorkerQueueDepth(options.telemetry!, {
                         operation: options.operation!,
-                        queueDepth: pending.length,
+                        queueDepth: pending.size,
                         inFlightCount,
                     });
                 }
@@ -497,7 +501,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
             });
         },
         getQueueDepth(): number {
-            return pending.length;
+            return pending.size;
         },
     };
 }
@@ -506,6 +510,7 @@ function queueKeyFor(options: RunNativeCryptoWorkerQueuedBatchOptions<unknown, u
     return [
         options.operation,
         options.workClass ?? 'bulk',
+        options.purpose ?? '',
         options.scope.accountId,
         options.scope.serverId ?? '',
         String(options.scope.generation),

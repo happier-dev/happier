@@ -1,6 +1,7 @@
 import { NO_HOME_CAPABILITIES_V1, isActiveHomeAccountStatus, type AccountStatusV1, type HomeAccountMutationCapabilitiesV1, type HomeAccountMutationCapabilityV1, type HomeAccountMutationUnavailableReasonV1, type HomeCapabilitiesV1, type HomeRoleV1, type TeamCreationPolicyV1 } from '@happier-dev/protocol/home/governance';
 
 import type { Tx } from "@/storage/inTx";
+import type { TeamCreationPolicyRefusalDetailsV1 } from '@happier-dev/protocol/teams';
 
 /**
  * The current Home-authority facts of one Account, always read inside the
@@ -74,17 +75,19 @@ export function resolveHomeTeamCreationCapability(input: Readonly<{
     account: HomeGovernanceAccountFacts | null;
     teamCreationPolicy: TeamCreationPolicyV1;
     teamsEnabled: boolean;
-}>): boolean {
-    if (!input.teamsEnabled) return false;
+}>): Readonly<{ allowed: true } | { allowed: false; details?: TeamCreationPolicyRefusalDetailsV1 }> {
+    if (!input.teamsEnabled) return { allowed: false };
     const { account } = input;
-    if (!account || !isActiveHomeAccountStatus(account.status)) return false;
+    if (!account || !isActiveHomeAccountStatus(account.status)) return { allowed: false };
     switch (input.teamCreationPolicy) {
         case "self_service":
-            return true;
+            return { allowed: true };
         case "managed_only":
-            return account.homeRole === "owner" || account.homeRole === "admin";
+            return account.homeRole === "owner" || account.homeRole === "admin"
+                ? { allowed: true }
+                : { allowed: false, details: { reason: "managed_only" } };
         case "disabled":
-            return false;
+            return { allowed: false, details: { reason: "disabled" } };
     }
 }
 
@@ -98,12 +101,12 @@ export function resolveHomeCapabilitiesV1(input: Readonly<{
     if (authority === DENIED_GOVERNANCE_AUTHORITY) {
         return Object.freeze({
             ...NO_HOME_CAPABILITIES_V1,
-            createTeam: resolveHomeTeamCreationCapability(input),
+            createTeam: resolveHomeTeamCreationCapability(input).allowed,
         });
     }
     return Object.freeze({
         ...authority,
-        createTeam: resolveHomeTeamCreationCapability(input),
+        createTeam: resolveHomeTeamCreationCapability(input).allowed,
     });
 }
 
@@ -144,6 +147,8 @@ export async function authorizeHomeAccountErasureActorInTx(
     return { status: "authorized", actor, authority };
 }
 
+export const ACTIVE_HOME_OWNER_WHERE = { homeRole: "owner", status: "active" } as const;
+
 /**
  * The canonical last-owner predicate: `homeRole = owner AND status = active`.
  * Writes made earlier in the same transaction are visible here, so a
@@ -155,8 +160,7 @@ export async function countActiveHomeOwnersInTx(
 ): Promise<number> {
     return await tx.account.count({
         where: {
-            homeRole: "owner",
-            status: "active",
+            ...ACTIVE_HOME_OWNER_WHERE,
             ...(options?.excludeAccountId ? { id: { not: options.excludeAccountId } } : {}),
         },
     });
@@ -213,12 +217,14 @@ export async function assertHomeOwnershipSurvivesTransitionInTx(
 export type HomeGovernanceMutationRequest =
     | Readonly<{ operation: "view" }>
     | Readonly<{ operation: "set_team_creation_policy" }>
+    | Readonly<{ operation: "set_session_defaults" }>
     | Readonly<{ operation: "set_authentication_policy" }>
     | Readonly<{ operation: "manage_home_settings" }>
     | Readonly<{ operation: "set_home_role"; targetAccountId: string; nextHomeRole: HomeRoleV1 }>
     | Readonly<{ operation: "set_account_status"; targetAccountId: string; nextStatus: AccountStatusV1 }>
     | Readonly<{ operation: "erase_account"; targetAccountId: string }>
     | Readonly<{ operation: "manage_public_profile"; targetAccountId: string }>
+    | Readonly<{ operation: "manage_community_index"; targetAccountId: string | null }>
     | Readonly<{ operation: "sign_out_account_everywhere"; targetAccountId: string }>;
 
 export type HomeGovernanceAuthorizationResult =
@@ -236,6 +242,7 @@ function requestTargetAccountId(request: HomeGovernanceMutationRequest): string 
         case "set_account_status":
         case "erase_account":
         case "manage_public_profile":
+        case "manage_community_index":
         case "sign_out_account_everywhere":
             return request.targetAccountId;
         default:
@@ -254,6 +261,8 @@ function isAuthorizedRequest(input: Readonly<{
             return authority.viewAdministration;
         case "set_team_creation_policy":
             return authority.manageTeamCreationPolicy;
+        case "set_session_defaults":
+            return authority.manageTeamCreationPolicy;
         case "set_authentication_policy":
             return authority.manageAuthentication;
         case "manage_home_settings":
@@ -265,12 +274,25 @@ function isAuthorizedRequest(input: Readonly<{
         case "set_account_status":
         case "sign_out_account_everywhere":
         case "manage_public_profile":
+        case "manage_community_index":
             // Administering an owner Account at all is owner authority, whether
             // or not another active owner would remain.
             return target?.homeRole === "owner" ? authority.manageHomeRoles : authority.manageAccounts;
         case "erase_account":
             return authority.eraseAccounts;
     }
+}
+
+/** Presentation of the same operator authority enforced by each profile mutation. */
+export function resolveHomePublicProfileManagementCapabilityV1(input: Readonly<{
+    actor: HomeGovernanceAccountFacts;
+    target: HomeGovernanceAccountFacts;
+}>): HomeAccountMutationCapabilityV1 {
+    return isAuthorizedRequest({
+        authority: resolveHomeGovernanceAuthority(input.actor),
+        request: { operation: "manage_public_profile", targetAccountId: input.target.accountId },
+        target: input.target,
+    }) ? MUTATION_AVAILABLE : mutationUnavailable("not_authorized");
 }
 
 /**

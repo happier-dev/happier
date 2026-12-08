@@ -4,6 +4,7 @@ import { useLocalePath } from '../i18n';
 import { rich } from '../i18n/rich';
 import { useSiteData } from '../i18n/siteData';
 import { LocaleSwitcher } from '../components/LocaleSwitcher';
+import { R11_FOOTER_LEGAL_LINKS } from '../r11/navigation';
 
 /**
  * Read once at module scope, not per render.
@@ -100,6 +101,14 @@ export function Footer({ isHome = true }: { isHome?: boolean } = {}) {
                             the site was collecting with no reachable opt-out.
                         */}
                         <AnalyticsNotice />
+                        {/* The legal pages, from the same list as every R11 page's footer. */}
+                        <span className="flex flex-wrap gap-x-4 gap-y-1.5">
+                            {R11_FOOTER_LEGAL_LINKS.map((link) => (
+                                <a key={link.label} href={link.href} className="hover:opacity-100" style={{ opacity: 0.85 }}>
+                                    {link.label}
+                                </a>
+                            ))}
+                        </span>
                     </span>
                     {/*
                         The switcher lives in the bottom bar rather than as a

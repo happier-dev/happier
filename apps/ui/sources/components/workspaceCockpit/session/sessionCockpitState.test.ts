@@ -4,8 +4,10 @@ import { resolveRightSidebarMobileSurface } from '@/components/appShell/rightSid
 import { resolveRightSidebarTabs } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import {
     resolveSessionCockpitLandingSurface,
+    resolveSessionCockpitLegacyLeafRedirect,
     resolveSessionMobileSurfaceIntent,
     resolveSessionCockpitRouteFromPathname,
+    resolveSessionPaneIntentSurface,
     resolveSessionRoutePathForSurface,
     resolveSessionRightTabIdForSurface,
     shouldUseSessionCockpitExperience,
@@ -13,11 +15,26 @@ import {
 } from './sessionCockpitState';
 
 describe('sessionCockpitState', () => {
+    it('opens the same Skills destination from retained pane state and an exact Home route', () => {
+        expect(resolveSessionMobileSurfaceIntent({ routeKind: 'index', activeRightTabId: 'skills' })).toBe('skills');
+        expect(resolveSessionMobileSurfaceIntent({ routeKind: 'index', persistedSurface: 'skills' })).toBe('skills');
+        expect(resolveSessionRightTabIdForSurface('skills', false)).toBe('skills');
+        expect(resolveSessionRoutePathForSurface('s1', 'skills', { serverId: 'home-a' }))
+            .toBe('/session/s1?mobileSurface=skills&serverId=home-a');
+    });
     it('lands a cockpit that mounts with the Session viewer presented on Chat, where it docks, whatever projection was retained', () => {
         expect(resolveSessionCockpitLandingSurface('browser', true)).toBe('chat');
         expect(resolveSessionCockpitLandingSurface('tabs', true)).toBe('chat');
         expect(resolveSessionCockpitLandingSurface('plugin:acme:panel', true)).toBe('chat');
         expect(resolveSessionCockpitLandingSurface('browser', false)).toBe('browser');
+    });
+
+    it('lets a URL that names its own surface win over the open sidebar tab it still carries', () => {
+        // Show companion with Work open: `?right=agents&mobileSurface=companion` is a Companion request.
+        expect(resolveSessionPaneIntentSurface({ rightTabId: 'agents' }, true, 'companion')).toBe('companion');
+        expect(resolveSessionPaneIntentSurface({ rightTabId: 'browser' }, true, 'browser')).toBe('browser');
+        expect(resolveSessionPaneIntentSurface({ rightTabId: 'agents' }, true, null)).toBe('agents');
+        expect(resolveSessionPaneIntentSurface({ rightTabId: 'agents' }, true)).toBe('agents');
     });
 
     it('preserves Collaboration intent and exact Home through the root route', () => {
@@ -148,12 +165,14 @@ describe('sessionCockpitState', () => {
         expect(resolveSessionRightTabIdForSurface('companion', true)).toBeNull();
     });
 
-    it('builds canonical session cockpit route paths for each surface', () => {
+    // Owner 2026-11-17: every cockpit tab is a peer view of the one Session route, so a press moves only its
+    // `mobileSurface` query (the retained cockpit stays mounted) and never a `/files|git|details|terminal` leaf.
+    it('builds canonical session cockpit route paths for each surface on the Session route itself', () => {
         expect(resolveSessionRoutePathForSurface('session-1', 'chat')).toBe('/session/session-1?mobileSurface=chat');
-        expect(resolveSessionRoutePathForSurface('session-1', 'browse')).toBe('/session/session-1/files');
-        expect(resolveSessionRoutePathForSurface('session-1', 'git')).toBe('/session/session-1/git');
-        expect(resolveSessionRoutePathForSurface('session-1', 'tabs')).toBe('/session/session-1/details');
-        expect(resolveSessionRoutePathForSurface('session-1', 'terminal')).toBe('/session/session-1/terminal');
+        expect(resolveSessionRoutePathForSurface('session-1', 'browse')).toBe('/session/session-1?mobileSurface=browse');
+        expect(resolveSessionRoutePathForSurface('session-1', 'git')).toBe('/session/session-1?mobileSurface=git');
+        expect(resolveSessionRoutePathForSurface('session-1', 'tabs')).toBe('/session/session-1?mobileSurface=tabs');
+        expect(resolveSessionRoutePathForSurface('session-1', 'terminal')).toBe('/session/session-1?mobileSurface=terminal');
         expect(resolveSessionRoutePathForSurface('session-1', 'browser')).toBe('/session/session-1?mobileSurface=browser');
         expect(resolveSessionRoutePathForSurface('session-1', 'services')).toBe('/session/session-1?mobileSurface=services');
         expect(resolveSessionRoutePathForSurface('session-1', 'navigation')).toBe('/session/session-1?mobileSurface=navigation');
@@ -166,7 +185,7 @@ describe('sessionCockpitState', () => {
         })).toBe('/session/session-1?mobileSurface=chat&serverId=server-b');
         expect(resolveSessionRoutePathForSurface('session-1', 'git', {
             serverId: 'server-b',
-        })).toBe('/session/session-1/git?serverId=server-b');
+        })).toBe('/session/session-1?mobileSurface=git&serverId=server-b');
         expect(resolveSessionRoutePathForSurface('session-1', 'tabs', {
             serverId: 'server-b',
             query: {
@@ -174,6 +193,24 @@ describe('sessionCockpitState', () => {
                 path: 'src/index.ts',
             },
         })).toBe('/session/session-1/details?serverId=server-b&details=file&path=src%2Findex.ts');
+    });
+
+    it('reads an old cockpit tab link as a redirect to its surface on the Session route', () => {
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'files', sessionId: 'session-1', params: { serverId: 'server-b', jumpSeq: '4' }, terminalTabAvailable: true }))
+            .toBe('/session/session-1?mobileSurface=browse&serverId=server-b&jumpSeq=4');
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'git', sessionId: 'session-1', params: {}, terminalTabAvailable: true }))
+            .toBe('/session/session-1?mobileSurface=git');
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'terminal', sessionId: 'session-1', params: {}, terminalTabAvailable: true }))
+            .toBe('/session/session-1?mobileSurface=terminal');
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'terminal', sessionId: 'session-1', params: {}, terminalTabAvailable: false }))
+            .toBe('/session/session-1?mobileSurface=chat');
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'details', sessionId: 'session-1', params: { serverId: 'server-b' }, terminalTabAvailable: true }))
+            .toBe('/session/session-1?mobileSurface=tabs&serverId=server-b');
+        // A Details link that names a page is that page's own destination, not the Tabs surface.
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'details', sessionId: 'session-1', params: { details: 'file', path: 'a.ts' }, terminalTabAvailable: true }))
+            .toBeNull();
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'info', sessionId: 'session-1', params: {}, terminalTabAvailable: true })).toBeNull();
+        expect(resolveSessionCockpitLegacyLeafRedirect({ leaf: 'index', sessionId: 'session-1', params: {}, terminalTabAvailable: true })).toBeNull();
     });
 
     it('falls back away from the terminal surface in route parsing when the terminal tab is unavailable', () => {
@@ -227,12 +264,15 @@ describe('sessionCockpitState', () => {
         });
     });
 
-    it('routes tabs presses through the canonical details URL when starting from files', () => {
-        expect(shouldRouteSessionCockpitSurfacePressThroughUrl({
-            pathname: '/session/session-1/files',
-            sessionId: 'session-1',
-            surface: 'tabs',
-        })).toBe(true);
+    it.each(['/session/session-1', '/session/session-1/files', '/session/session-1/git'])(
+        'keeps the Session route %s when Tabs presents its empty scene', (pathname) => {
+            expect(shouldRouteSessionCockpitSurfacePressThroughUrl({
+                pathname, sessionId: 'session-1', surface: 'tabs',
+                explicitRootSurfaceHint: 'chat',
+            })).toBe(false);
+        });
+
+    it('keeps routes that already select the requested surface', () => {
         expect(shouldRouteSessionCockpitSurfacePressThroughUrl({
             pathname: '/session/session-1/files',
             sessionId: 'session-1',

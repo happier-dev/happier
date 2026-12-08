@@ -6,6 +6,7 @@ import { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage, type AuthCre
 import { setServerUrl, getServerUrl } from '@/sync/domains/server/serverConfig';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
+    adoptHomeProfile,
     getActiveServerId,
     getActiveServerUrl,
     getDeviceDefaultServerId,
@@ -20,7 +21,7 @@ import { scopedStorageId } from '@/utils/system/storageScope';
 import { encodeBase64 } from '@/encryption/base64';
 import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 import { resolveBootCredentials } from './resolveBootCredentials';
-import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { buildSessionDetailsHref, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
 
 installTokenStorageWebPlatformMocks();
@@ -32,6 +33,7 @@ const runtime = await vi.hoisted(async () => {
     // Real DOM-dependent imports evaluate before cases; retain the complete jsdom document.
     const document = globalThis.document;
     const navigator = globalThis.navigator;
+    const browserWindow = globalThis.window;
     const sessionValues = new Map<string, string>();
     const sessionStorage: Storage = {
         get length() { return sessionValues.size; },
@@ -46,6 +48,9 @@ const runtime = await vi.hoisted(async () => {
         localStorage: Storage;
         sessionStorage: Storage;
         history: { replaceState: ReturnType<typeof vi.fn> };
+        addEventListener: Window['addEventListener'];
+        removeEventListener: Window['removeEventListener'];
+        dispatchEvent: Window['dispatchEvent'];
         __HAPPIER_WEB_RUNTIME_CONFIG__?: HappierWebRuntimeConfig;
         __TAURI_INTERNALS__?: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
     } = {
@@ -53,6 +58,9 @@ const runtime = await vi.hoisted(async () => {
         localStorage: backend,
         sessionStorage,
         history: { replaceState: vi.fn() },
+        addEventListener: browserWindow.addEventListener.bind(browserWindow),
+        removeEventListener: browserWindow.removeEventListener.bind(browserWindow),
+        dispatchEvent: browserWindow.dispatchEvent.bind(browserWindow),
     };
     // The actual owners first evaluate in this ordinary web realm, not an embed realm.
     vi.stubGlobal('window', window);
@@ -62,7 +70,8 @@ const runtime = await vi.hoisted(async () => {
         storage, locks, backend, navigator, window, document, sessionStorage, sessionValues,
         secureValues: new Map<string, string>(),
         invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
-        bootCredentials: null as AuthCredentials | { token: string; encryption: null } | null,
+        // Desktop hosts pass the CLI's access.key JSON through unread; the UI decodes it.
+        bootCredentials: null as unknown,
         refuseCredentialWrite: false,
         onCredentialWrite: undefined as (() => void) | undefined,
     };
@@ -131,6 +140,32 @@ async function expectStoredCredentials(serverUrl: string, credentials: AuthCrede
 }
 
 describe('resolveBootCredentials', () => {
+    it.each([
+        '2026-12-05T11-43-17-542Z-dbw-desktop-b3a7c904-f2-console',
+        '2026-12-05T11-43-17-542Z-dbw-desktop-b3a7c904-f6-statement-console',
+    ])('reads DBW browser fixture credentials with storage scope %s', async (storageScope) => {
+        const { buildCredentialsAuthBootstrapStorageSnapshot } = await import('../../../../packages/tests/src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot');
+        // The F6 fixture passes the complete run id plus its case name to Metro.
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', storageScope);
+        const serverUrl = 'http://127.0.0.1:53288';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'dbw-account' })).toString('base64url')}.signature`, secret: legacySecret };
+        const snapshot = buildCredentialsAuthBootstrapStorageSnapshot({ serverUrl, credentials,
+            serverIdentityId: 'srv_dbw_boot', storageScope });
+        for (const [key, value] of Object.entries(snapshot.localStorage)) runtime.backend.setItem(key, value);
+        for (const [key, value] of Object.entries(snapshot.sessionStorage)) runtime.sessionStorage.setItem(key, value);
+        resetServerProfilesRuntimeForTests();
+        stubWebRuntime(`http://localhost:19364/terminal/connect#key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&server=${encodeURIComponent(serverUrl)}`);
+        expect(await resolveBootCredentials('web')).toEqual(credentials);
+    });
+    it('preserves the exact Home, Account and SCM review when a destination Session is retargeted', async () => {
+        const { desktopSessionTargetForDestination } = await import('@/desktop/window/appWindowBoot');
+        const target = { kind: 'session', params: { id: 'next-session', serverId: 'other-home',
+            ...serializeSessionPaneUrlState({ details: { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'walkthrough' } }) } };
+        expect(desktopSessionTargetForDestination(target, { serverId: 'home-a', accountId: 'alice' })).toEqual({
+            kind: 'session', sessionId: 'next-session', serverId: 'other-home', accountId: 'alice',
+            destination: { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'walkthrough' },
+        });
+    });
     beforeEach(() => {
         // Shared UI setup resets DOM globals; reattach the same pre-evaluation backend and realm.
         vi.stubGlobal('window', runtime.window);
@@ -153,6 +188,9 @@ describe('resolveBootCredentials', () => {
         // Genuine desktop SDK transport preserves native-first secret custody beneath the owner.
         runtime.invoke.mockImplementation(async (command, args) => {
             if (command === 'desktop_read_stack_boot_credentials') return runtime.bootCredentials;
+            if (command === 'desktop_app_windows_teardown') return null;
+            if (command === 'desktop_app_windows_auth_changed') return null;
+            if (command === 'desktop_app_window_ready') return null;
             const key = args?.key;
             if (typeof key !== 'string') throw new Error(`Missing desktop storage key: ${command}`);
             if (command === 'desktop_secure_storage_read') return runtime.secureValues.get(key) ?? null;
@@ -188,6 +226,23 @@ describe('resolveBootCredentials', () => {
         expect(getServerUrl()).toBe('http://localhost:24731');
         expect(getDeviceDefaultServerId()).toBe(deviceDefaultBefore);
         await expectStoredCredentials('https://other.example.test', retained);
+    });
+
+    it('restores canonical identity credentials when a remembered alias selects the Home at cold boot', async () => {
+        const canonicalServerUrl = 'https://canonical.example.test';
+        const enteredUrl = 'https://alias.example.test';
+        const serverIdentityId = 'srv_boot_alias';
+        const credentials = { token: 'alias-home-token' };
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+            addressSelection: { serverIdentityId, canonicalServerUrl, enteredUrl, useCanonical: false },
+        });
+        await TokenStorage.setCredentialsForServerUrl(canonicalServerUrl, { serverId: serverIdentityId }, credentials);
+        stubWebRuntime(`https://app.example.test/?server=${encodeURIComponent(enteredUrl)}`);
+        expect(await resolveBootCredentials('web')).toEqual(credentials);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: serverIdentityId, serverUrl: canonicalServerUrl });
+        expect(listServerProfiles().find(candidate => candidate.id === profile.id)?.serverUrl).toBe(canonicalServerUrl);
     });
 
     it('leaves an unknown web Home address pending without restoring the retained Home credentials', async () => {
@@ -339,6 +394,28 @@ describe('resolveBootCredentials', () => {
         expect(credentialBytes).toEqual([{ token: 'stack-token-only' }]);
     });
 
+    it('adopts the legacy secret a stack Home access.key carries', async () => {
+        stubWebRuntime('http://localhost:8081/');
+        // Same shape as the CLI's writeCredentialsLegacy: standard base64 secret beside the bearer.
+        const cliLegacy = { secret: encodeBase64(new Uint8Array(32).fill(0xfb)), token: 'stack-legacy-token' };
+        enableStackDesktop(cliLegacy);
+        await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'stack-legacy-token', secret: cliLegacy.secret });
+        await expectStoredCredentials(stackUrl, { token: 'stack-legacy-token', secret: cliLegacy.secret });
+    });
+
+    it.each([
+        ['keys the CLI marked historical', { ...stackCredentials, custody: 'historical' }],
+        ['a half-filled key pair', { token: 'stack-token', encryption: { publicKey: stackCredentials.encryption.publicKey } }],
+        ['a token-less key file', { encryption: stackCredentials.encryption }],
+        ['no key file', null],
+    ])('settles to ordinary sign-in for %s', async (_case, hostValue) => {
+        stubWebRuntime('http://localhost:8081/');
+        enableStackDesktop(hostValue);
+        await expect(resolveBootCredentials('web')).resolves.toBeNull();
+        expect(runtime.invoke).toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+        await expectStoredCredentials(stackUrl, null);
+    });
+
     it('does not adopt imported desktop credentials when marked first-key custody refuses replacement', async () => {
         stubWebRuntime('http://localhost:8081/');
         enableStackDesktop({ token: 'replacement-token', encryption: null });
@@ -472,5 +549,53 @@ describe('resolveBootCredentials', () => {
         expect(getActiveServerId()).toBe('stack-id');
         expect(getActiveServerUrl()).toBe(namedUrl);
         expect(await TokenStorage.getCredentialsForServerUrl('http://localhost:24541', { serverId: 'stack-id' })).toEqual(credentials);
+    });
+
+    it('boots a destination in its saved Home and Account without changing the main device Home', async () => {
+        enableStackDesktop();
+        const main = await retainHome(stackUrl, { token: 'main-token' });
+        const credentials = { token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'window-account' })))}.signature` };
+        const target = await saveHomeCredentials('https://window-home.example.test', credentials);
+        const { resolveDesktopAppWindowBootCredentials } = await import('@/desktop/window/appWindowBoot');
+        const original = runtime.invoke.getMockImplementation()!;
+        runtime.invoke.mockImplementation(async (command, args) => command === 'desktop_app_window_read'
+            ? { windowId: 'window-a', accountId: 'window-account', homeId: target.id, layoutId: 'layout-a', selectedAddress: { kind: 'session', sessionId: 'session-a' } }
+            : original(command, args));
+        stubWebRuntime('http://localhost:8081/desktop/window');
+
+        await expect(resolveDesktopAppWindowBootCredentials('web')).resolves.toEqual(credentials);
+        expect(getActiveServerId()).toBe(target.id);
+        expect(getDeviceDefaultServerId()).toBe(main.serverId);
+        expect(runtime.invoke.mock.calls.filter(([command]) => command === 'desktop_app_window_read')).toHaveLength(1);
+
+        // A restored record is context, never authority to borrow a different Account's bearer.
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, {
+            token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'next-account' })))}.signature`,
+        })).toBe(true);
+        await expect(resolveDesktopAppWindowBootCredentials('web')).resolves.toBeNull();
+        expect(runtime.invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'metadata_unavailable' });
+    });
+
+    it.each([null, { invalid: true }])('settles hidden destination boot when native metadata is unavailable (%j)', async metadata => {
+        enableStackDesktop();
+        const original = runtime.invoke.getMockImplementation()!;
+        runtime.invoke.mockImplementation(async (command, args) => command === 'desktop_app_window_read' ? metadata : original(command, args));
+        const { resolveDesktopAppWindowBootCredentials } = await import('@/desktop/window/appWindowBoot');
+        await expect(resolveDesktopAppWindowBootCredentials('web')).resolves.toBeNull();
+        expect(runtime.invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'metadata_unavailable' });
+    });
+
+    it('settles the hidden destination when authoritative draft storage fails before its route can mount', async () => {
+        enableStackDesktop();
+        const { runDesktopAppWindowBootSequence } = await import('@/desktop/window/appWindowBoot');
+        const failure = new Error('Draft storage failed with private retained content');
+        let painted = false;
+        await expect(runDesktopAppWindowBootSequence({
+            loadFonts: async () => {}, sodiumReady: Promise.resolve(), resolveCredentials: async () => null,
+            prepareWarmCache: async () => {}, prepareSessionDrafts: async () => { throw failure; },
+            prepareTranslations: async () => {}, restoreSync: null, onReady: () => { painted = true; },
+        })).rejects.toBe(failure);
+        expect(painted).toBe(false);
+        expect(runtime.invoke.mock.calls).toEqual([['desktop_app_window_ready', { failure: 'presentation_unavailable' }]]);
     });
 });

@@ -1,7 +1,7 @@
 // Cross-package composition runs in the DB harness, outside the server-only compiler roots.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { createDbMaintenanceClient, db, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -12,13 +12,15 @@ import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { listProjectAccountRowsInTx } from './projectAccountRowService';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { onDbClientQuery, type PrismaClientType } from '@/storage/prisma';
 
 function sqlBindCount(statement: string) {
     return [...statement.matchAll(/\$(\d+)/g)].reduce((count, match) => Math.max(count, Number(match[1])), 0);
 }
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row narrow read costs (PostgreSQL)', () => {
-    let client: PrismaClient<Prisma.PrismaClientOptions, 'query'>;
+    let client: PrismaClientType;
     let originalTransaction: typeof db.$transaction;
     const statements: Prisma.QueryEvent[] = [];
     let loadedRows = 0;
@@ -29,8 +31,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
         }
         initDbPostgres();
         await db.$connect();
-        client = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
-        client.$on('query', event => statements.push(event));
+        client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => statements.push(event));
         await client.$connect();
         originalTransaction = db.$transaction;
         // Instrument the genuine SQL boundary without substituting queries or admission.
@@ -65,7 +67,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite');
         try {
             await sqlite.$executeRawUnsafe('CREATE TABLE "Account" ("id" TEXT PRIMARY KEY, "encryptionMode" TEXT, "publicKey" TEXT, "contentPublicKey" BLOB, "contentPublicKeySig" BLOB)');
-            await sqlite.$executeRawUnsafe('CREATE TABLE "UserKVStore" ("id" TEXT PRIMARY KEY, "accountId" TEXT, "key" TEXT, "version" INTEGER, "value" BLOB, UNIQUE ("accountId", "key"))');
+            await sqlite.$executeRawUnsafe('CREATE TABLE "UserKVStore" ("id" TEXT PRIMARY KEY, "accountId" TEXT, "key" TEXT, "version" INTEGER, "value" BLOB, "createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE ("accountId", "key"))');
             await sqlite.$executeRaw`INSERT INTO "Account" ("id", "encryptionMode") VALUES ('owner', 'plain')`;
             for (const serverId of ['home/a%', 'homeX2FaY25']) {
                 const key = { kind: 'workspace-ref', serverId, id: 'needed' } as const;
@@ -125,6 +127,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
             expect(cost.rowSelects).toBe(1);
             expect(cost.statements).toBeLessThanOrEqual(9);
             statements.length = 0;
+            const unchanged = await read({ kinds: ['workspace-ref'], serverId: key.serverId, validator: selected.headers.etag });
+            expect(unchanged.statusCode).toBe(204);
+            const revisionQueries = statements.filter(event => /^SELECT\b/i.test(event.query) && event.query.includes('"UserKVStore"'));
+            expect(revisionQueries).toHaveLength(1);
+            expect(revisionQueries[0]!.query).toContain('"version"');
+            expect(revisionQueries[0]!.query).not.toContain('"value"');
+            statements.length = 0;
             const repeated = await read({ kinds: Array.from({ length: 1024 }, () => 'workspace-ref'), serverId: key.serverId });
             expect(repeated.statusCode).toBe(200);
             const repeatedQuery = statements.find(event => /^SELECT\b/i.test(event.query) && event.query.includes('"UserKVStore"'))!;
@@ -147,6 +156,70 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
                 data: { value: row(key, { t: 'encrypted', c: 'wrong-mode' }).value } });
             expect((await read({ kinds: ['workspace-ref'], serverId: key.serverId })).json()).toEqual({ status: 'account-mode-mismatch' });
             expect((await read({ key }, owner.id, 'read')).json()).toEqual({ status: 'account-mode-mismatch' });
+        });
+    });
+
+    it('sessionDefaults.personalCensusIsolation: excludes defaults from census and opens only the demanded key', async () => {
+        const { readProjectAccountRows, readProjectSessionDefaults, getActiveProjectAccountRowsSnapshot,
+            subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } = await import('../../../../cli/src/workspaces/projectAccountRows');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const key = { kind: 'project-session-defaults', serverId: 'home', projectKey: 'selected' } as const;
+        const defaults = { defaultAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } as const;
+        const workspaceKey = { kind: 'workspace-ref', serverId: 'home', id: 'workspace' } as const;
+        const workspace = { id: 'workspace', serverId: 'home', machineId: 'machine', rootPath: '/work', createdAtMs: 1 };
+        const row = (key: ProjectAccountRowKeyV1, value: unknown) => ({ accountId: account.id,
+            key: buildProjectAccountRowPhysicalKeyV1(key), version: 0,
+            value: decodeBase64(encodeAccountScopedKvJson({ t: 'plain', v: { key, value } })!) });
+        await db.userKVStore.createMany({ data: [row(workspaceKey, workspace), row(key, defaults),
+            ...Array.from({ length: 1024 }, (_, index) => row({ ...key, projectKey: `unopened-${index}` }, defaults))] });
+        await withAuthenticatedTestApp(registerProjectAccountRowRoutes, async app => {
+            const credentials = { token: 'test-defaults-reader', encryption: null };
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                const response = await app.inject({ method: 'POST', url: new URL(url).pathname,
+                    headers: { 'x-test-user-id': account.id }, payload: body });
+                return { status: response.statusCode, data: response.json() };
+            });
+            const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+            const rowReads = () => statements.filter(event => /^SELECT\b/i.test(event.query.trimStart())
+                && event.query.includes('"UserKVStore"'));
+            let publications = 0;
+            const unsubscribe = subscribeActiveProjectAccountRowsSnapshot(() => { publications++; });
+            try { await runWithServerHttpBaseUrl('https://defaults-test.invalid', async () => {
+                loadedRows = 0;
+                statements.length = 0;
+                const census = await readProjectAccountRows({ credentials, serverId: 'home', publication: 'installed' });
+                expect(census.workspaceRefs).toEqual([workspace]);
+                expect(census.rows.map(row => row.key)).toEqual([workspaceKey]);
+                expect(loadedRows).toBe(1);
+                expect(rowReads()).toHaveLength(1);
+                const installed = getActiveProjectAccountRowsSnapshot();
+                publications = 0;
+                statements.length = 0;
+                for (let repeat = 0; repeat < 3; repeat++) {
+                    await readProjectAccountRows({ credentials, serverId: 'home', publication: 'installed', changedKeys: [key] });
+                }
+                expect(rowReads()).toHaveLength(0);
+                expect(statements.filter(event => /^(INSERT|UPDATE|DELETE)\b/i.test(event.query.trimStart()))).toHaveLength(0);
+                expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
+                expect(publications).toBe(0);
+                statements.length = 0;
+                expect(await readProjectSessionDefaults({ credentials, serverId: 'home', projectKey: key.projectKey }))
+                    .toEqual({ revision: 0, defaults });
+                expect(rowReads()).toHaveLength(1);
+                expect(JSON.parse(rowReads()[0].params)).toContain(buildProjectAccountRowPhysicalKeyV1(key));
+                expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
+                expect(publications).toBe(0);
+                const changedDefaults = { defaultAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } as const;
+                await db.userKVStore.update({ where: { accountId_key: { accountId: account.id,
+                    key: buildProjectAccountRowPhysicalKeyV1(key) } }, data: { version: 1,
+                    value: row(key, changedDefaults).value } });
+                statements.length = 0;
+                expect(await readProjectSessionDefaults({ credentials, serverId: 'home', projectKey: key.projectKey }))
+                    .toEqual({ revision: 1, defaults: changedDefaults });
+                expect(rowReads()).toHaveLength(1);
+                expect(getActiveProjectAccountRowsSnapshot()).toBe(installed);
+                expect(publications).toBe(0);
+            }); } finally { unsubscribe(); get.mockRestore(); post.mockRestore(); withdrawActiveProjectAccountRowsSnapshot(); }
         });
     });
 
@@ -191,7 +264,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
                             happyCliVersion: 'test', happyHomeDir: '/home/test/.happier' }) } } };
                 } finally { activeMachineReads -= 1; }
             });
-            try {
+            try { await runWithServerHttpBaseUrl('https://project-test.invalid', async () => {
                 for (let invocation = 0; invocation < 2; invocation += 1) {
                     loadedRows = 0;
                     maxMachineReads = 0;
@@ -225,7 +298,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
                 const outcome = readWorkspaceSyncChildMachineFacts({ credentials, serverId: 'home',
                     serverHttpBaseUrl: 'https://project-test.invalid', machineIds: ['machine-a', 'machine-b', 'machine-a'] })
                     .catch((error: unknown) => error);
-                try { await vi.waitFor(() => expect(started).toEqual(['machine-a', 'machine-b'])); }
+                try { await vi.waitFor(() => expect([...started].sort()).toEqual(['machine-a', 'machine-b'])); }
                 finally { release(); }
                 expect(await outcome).toMatchObject({ code: 'workspace_sync_child_unavailable' });
                 get.mockImplementation(normalGet);
@@ -233,7 +306,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
                 const result = await mutateProjectAccountOrganization({ credentials, serverId: 'home', projectKey: organizationKey.projectKey,
                     mutate: value => ({ ...value, hidden: true }) });
                 expect(result).toMatchObject({ status: 'updated', value: { pinned: true, hidden: true } });
-                expect.soft(loadedRows).toBe(0);
+                // Shared KV CAS admission batches the selected key, never the organization census.
+                expect.soft(loadedRows).toBe(1);
                 await readProjectAccountRows({ credentials, serverId: 'home', publication: 'installed' });
                 loadedRows = 0;
                 const setup = { credentials, serverId: 'home', serverHttpBaseUrl: 'https://project-test.invalid',
@@ -265,7 +339,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
                 await expect(readProjectAccountRows({ credentials, serverId: 'home', selection: { key: organizationKey } }))
                     .rejects.toMatchObject({ code: 'project_account_rows_account-mode-mismatch' });
                 expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
-            } finally { get.mockRestore(); post.mockRestore(); withdrawActiveProjectAccountRowsSnapshot(); }
+            }); } finally { get.mockRestore(); post.mockRestore(); withdrawActiveProjectAccountRowsSnapshot(); }
         });
     });
 });

@@ -1,17 +1,19 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha2';
 
 import { ImageRefSchema } from '../common/imageRef.js';
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { TeamSeatsRequiredDetailsV1Schema } from './errors.js';
 import {
   SessionHistoryAccessSchema,
   TeamIdSchema,
   TeamRoleSchema,
 } from './membership.js';
 import {
+  TEAM_INVITATION_TOKEN_PATTERN,
   TeamInvitationTokenV1Schema,
   type TeamInvitationTokenV1,
 } from './invitationToken.js';
@@ -301,7 +303,15 @@ export type TeamInvitationPostAuthContinuationV1 = z.infer<
 >;
 
 export const TeamInvitationAcceptInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ v: z.literal(1), token: TeamInvitationTokenV1Schema }),
+  z.strictObject({
+    v: z.literal(1),
+    // Full links require bound Home resolution in the join flow. Keep the
+    // bearer grammar owned by its codec and attach only a content-free repair code.
+    token: z.string({ error: 'invitation_token_expected' }).check(z.regex(
+      TEAM_INVITATION_TOKEN_PATTERN,
+      { error: 'invitation_token_expected' },
+    )),
+  }),
   z.strictObject({
     v: z.literal(1),
     continuation: TeamInvitationPostAuthContinuationV1Schema,
@@ -415,6 +425,8 @@ export type TeamInvitationReissueResultV1 = z.infer<typeof TeamInvitationReissue
 
 export const TeamInvitationAcceptResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('joined'), teamId: TeamIdSchema }),
+  z.strictObject({ outcome: z.literal('seat_pending'), teamId: TeamIdSchema, requestId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ outcome: z.literal('seat_request_conflict') }),
   z.strictObject({ outcome: z.literal('already_member'), teamId: TeamIdSchema }),
   z.strictObject({ outcome: z.literal('not_found') }),
   z.strictObject({ outcome: z.literal('expired') }),
@@ -424,16 +436,18 @@ export const TeamInvitationAcceptResultV1Schema = lazyZodSchema(() => z.discrimi
   z.strictObject({ outcome: z.literal('account_inactive') }),
   z.strictObject({ outcome: z.literal('email_mismatch') }),
   z.strictObject({ outcome: z.literal('feature_unavailable') }),
+  z.strictObject({ outcome: z.literal('team_member_limit_reached') }),
+  z.strictObject({ outcome: z.literal('team_seats_required'), details: TeamSeatsRequiredDetailsV1Schema }),
 ]));
 export type TeamInvitationAcceptResultV1 = z.infer<typeof TeamInvitationAcceptResultV1Schema>;
 
 /**
- * The unauthenticated preview may intentionally collapse unknown and terminal states
- * when enumeration analysis requires it, so it has its own narrower result.
+ * Unknown and malformed bearers stay generic. Known bearers may retain the terminal
+ * reason already disclosed by acceptance, without invitation or Account identity.
  */
 export const TeamInvitationPreviewResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('ok'), preview: TeamInvitationPreviewV1Schema }),
-  z.strictObject({ outcome: z.literal('unavailable') }),
+  z.strictObject({ outcome: z.literal('unavailable'), reason: z.optional(z.enum(['expired', 'revoked', 'used', 'team_archived', 'teams_disabled'])) }),
   z.strictObject({ outcome: z.literal('feature_unavailable') }),
 ]));
 export type TeamInvitationPreviewResultV1 = z.infer<typeof TeamInvitationPreviewResultV1Schema>;

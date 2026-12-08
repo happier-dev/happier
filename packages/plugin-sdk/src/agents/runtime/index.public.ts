@@ -1,4 +1,13 @@
+export type { AgentAcpProviderTurnSink, AgentAcpProviderTurnSourceHost, AgentAcpProviderTurnSource, AgentAcpProviderTurnSourceFactory } from '../../agentRuntime/acpProviderTurns.js';
+export { readNonBlankOpaqueIdentifier } from '../../agentRuntime/projections.js';
+export { compareVersions, isNewerVersion } from '../../agentRuntime/projections.js';
+export { sessionRuntimeScheduledWakesEqual } from '../../agentRuntime/projections.js';
 export { ACP_AGENT_CLI_TRANSPORT_TIMEOUTS } from '../../agentRuntime/projections.js';
+export type {
+  AgentSessionCompactionCapability,
+  AgentSessionCompactionIdleCapability,
+  PluginAgentSessionCompactionCapabilityV2,
+} from '../../agentRuntime/projections.js';
 export { canPublishSessionResumeIdentity } from '../../agentRuntime/projections.js';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
@@ -6,6 +15,7 @@ export {
   isSessionModeSelectionUnavailable,
   listHappierToolAutoApprovedNamesV1,
   listHappierToolAutoApprovedNameSpellingsV1,
+  formatMcpToolWireNameV1,
   parseMcpToolWireNameV1,
   readAgentStartupFailureCode,
   resolveUsageTokenCategories,
@@ -62,6 +72,8 @@ export type { AgentAcpPromptUsageDefinition } from '../../agentRuntime/projectio
 export type { AgentAcpRequestExtension } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeComposer } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeDefinition } from '../../agentRuntime/projections.js';
+export type { AgentAcpTerminalEvidence } from '../../agentRuntime/projections.js';
+export { buildAgentProviderLimitDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
 export type { AgentAcpUsageLimitDiagnosticDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeExtensions } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeOptions } from '../../agentRuntime/projections.js';
@@ -157,6 +169,7 @@ export type { AgentConnectedAccountProviderOutcomeTargetV1 } from '../../agentRu
 export type { AgentConnectedAccountProviderOutcomeVerificationResultV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthAdapterResultV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthFailureKind } from '../../agentRuntime/projections.js';
+export { createAcpSessionLoadResumeReachabilityProbe } from '../../agentRuntime/acpResumeReachability.js';
 export type { AgentConnectedAccountRuntimeAuthSelectionV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthHotApplyInputV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthTargetV1 } from '../../agentRuntime/projections.js';
@@ -190,6 +203,7 @@ export type { AgentExperimentalVendorResumeSupportContributionV1 } from '../../a
 export type { AgentExperimentalVendorResumeSupportInputV1 } from '../../agentRuntime/projections.js';
 export type { AgentCliSessionCommandBuildInputV1 } from '../../agentRuntime/projections.js';
 export type { AgentCliSessionCommandPluginSettingsV1 } from '../../agentRuntime/projections.js';
+export type { AgentAccountSettingsContributionV1 } from '../../agentRuntime/projections.js';
 export type { AgentCliSessionCommandBuildOptionsResultV1 } from '../../agentRuntime/projections.js';
 export type { AgentCliSessionCommandDeclarationV1 } from '../../agentRuntime/projections.js';
 export type { AgentCliSessionCommandOptionsV1 } from '../../agentRuntime/projections.js';
@@ -406,11 +420,13 @@ export type { RuntimeConfigOutcomeStatusV1 } from '../../agentRuntime/projection
 export type { RuntimeConfigOutcomeTimingV1 } from '../../agentRuntime/projections.js';
 export type { RuntimeConfigUpdateOutcomeV1 } from '../../agentRuntime/projections.js';
 export type { RuntimeOutboundTranscriptToolNormalizationV1 } from '../../agentRuntime/projections.js';
+export type { ToolNormalizationSourceV3 } from '../../agentRuntime/projections.js';
 export type { RuntimeOutboundTranscriptUsageObservationV1 } from '../../agentRuntime/projections.js';
 export type { SessionContextUsageSnapshotV1 } from '../../agentRuntime/projections.js';
 export { SessionContextUsageSnapshotV1Schema } from '../../agentRuntime/projections.js';
 export type { ShellCommandDialect } from '../../agentRuntime/projections.js';
 export type { SkillCatalogItemV1 } from '../../agentRuntime/projections.js';
+export { SkillCatalogItemV1Schema } from '../../runtime/catalog.js';
 export type { SkillCatalogV1 } from '../../agentRuntime/projections.js';
 export type { TerminalAttachmentId } from '../../agentRuntime/projections.js';
 export type { TerminalControlCapture } from '../../agentRuntime/projections.js';
@@ -453,13 +469,26 @@ export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections
 export { createAgentSessionPreAdmissionBuffer } from '../../agentRuntime/projections.js';
 export { createFiniteExecutionRunHostRuntime } from '../../agentRuntime/projections.js';
 export { createExecutionRunHostBackendFromConversationRuntime } from '../../agentRuntime/projections.js';
-export { isRuntimeConfigUpdateOutcomeApplied } from '../../agentRuntime/projections.js';
+export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';
 export { parsePermissionIntentAlias } from '../../agentRuntime/projections.js';
 export { resolveAcpToolPermissionPolicy } from '../../agentRuntime/projections.js';
+export {
+  buildOpenCodeStyleMcpPermissionEntries,
+  resolveOpenCodeStylePermissions,
+  sanitizeOpenCodeStyleMcpName,
+} from '../../agentRuntime/openCodeStylePermissions.js';
 export { resolveRecoverableTurnFailureRetryDecision } from '../../agentRuntime/projections.js';
 export { resolveRecoverableTurnFailureSecondFailure } from '../../agentRuntime/projections.js';
 export { resolveTerminalPromptWriteTimeoutMs } from '../../runtime/promptWriteTimeout.js';
 export { isSessionPermissionShellToolName, matchSessionPermissionToolIdentifier, parseSessionPermissionToolIdentifier } from '../../agentRuntime/projections.js';
 
 export { TERMINAL_BRACKETED_PASTE_START, TERMINAL_BRACKETED_PASTE_END } from '../../agentRuntime/projections.js';
+export { resolvePromptCacheLastUseAtMs } from '../../agentRuntime/promptCacheClock.js';
+export { OPENAI_GPT56_PROMPT_CACHE_QUALIFICATION, PROMPT_CACHE_DURATIONS } from '../../agentRuntime/projections.js';
+
+export type { AgentSessionIdleCompactionPreferenceV1 } from '../../agentRuntime/session.js';
+export type { UsagePromptCache } from '../../usage.js';
+
+export { extractShellCommand } from '../../agentRuntime/projections.js';
+export type { ResolvedMcpToolIdentityV1 } from '../../agentRuntime/projections.js';

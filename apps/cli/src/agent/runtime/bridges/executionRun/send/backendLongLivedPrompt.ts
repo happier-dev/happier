@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from '../publicState';
 import { randomUUID } from 'node:crypto';
 
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -29,7 +30,7 @@ import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromC
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
-import { projectExecutionRunError } from '../errors';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunWorkflowInputAcceptance, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
@@ -38,6 +39,8 @@ import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/rev
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { redactExecutionRunResultValue } from '@/agent/executionRuns/profiles/shared/redactExecutionRunResultValue';
+import { describeInvalidProfileResult } from '@/agent/executionRuns/profiles/shared/invalidResultOutput';
 
 function buildObservedTurnResult(
   contract: ExecutionRunResultContractV1 | undefined,
@@ -90,7 +93,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
   handlePermissionResponseTarget?: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
@@ -255,7 +258,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
             : undefined,
         );
         if (result.status !== 'admitted') {
-          return { ok: false, errorCode: result.diagnostic.code, error: result.diagnostic.message ?? result.status };
+          const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+            result.diagnostic, args.getNowMs(), run.backendId,
+          ), { runId: args.runId });
+          return { ok: false, errorCode: error.code, error: error.message };
         }
       } catch (e) {
         await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
@@ -291,6 +297,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const thisEpoch = ctrl2.turnEpoch + 1;
   const localInputId = args.params.localInputId?.trim() || null;
   const turnId = `${args.runId}-turn-${thisEpoch}`;
+  const previousTurnId = ctrl2.lastInputTurn?.turnId;
   const clearWorkflowObservation = (): void => {
     if (localInputId && ctrl2.workflowObservation?.localInputId === localInputId) {
       ctrl2.workflowObservation = undefined;
@@ -299,6 +306,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   ctrl2.turnEpoch = thisEpoch;
   ctrl2.turnInFlight = true;
   ctrl2.buffer = '';
+  ctrl2.turnResultContract = args.params.resultContract;
   ctrl2.sidechainStreamBuffer = '';
   ctrl2.sidechainStreamKey = '';
   if (localInputId) {
@@ -322,7 +330,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         && pending.store === args.permissionRequestStore;
       if (pending && !isProvisionedInput) pending.releaseResponseTarget();
       const releaseResponseTarget = isProvisionedInput ? pending.releaseResponseTarget
-        : args.permissionRequestStore.registerResponseTargetHandler('execution_run_host_bridge', args.handlePermissionResponseTarget);
+        : args.permissionRequestStore.registerResponseTargetHandler('execution_run_host_bridge', args.handlePermissionResponseTarget,
+          { application: 'beforeCompletion' });
       ctrl2.currentInputPermissionRequestStore = {
         localInputId,
         turnId,
@@ -365,11 +374,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (localInputId) await profile.onBeforeRetainedInput?.({ start: run, localId: localInputId });
     const initialContext = ctrl2.turnCount === 1 ? profile.buildInitialInputContext?.({ start: run, structuredMeta: run.structuredMeta }) : '';
     const text = [initialContext, args.params.message, resultPrompt].filter(Boolean).join('\n\n');
+    const outputSchema = profile.buildNativeOutputSchema?.(run);
     providerSendInvoked = true;
     return await ctrl2.backend.deliverInput(
       ctrl2.runtimeId!,
       {
         text,
+        ...(outputSchema ? { outputSchema } : {}),
         ...(args.params.structuredInput
           ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) }
           : {}),
@@ -436,17 +447,29 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       }
       await ctrl2.streamWriter?.flushAll({ reason: 'turn-end' });
 
+      // Decode the exact Agent text first, then mask the decoded result's Agent-authored strings
+      // while the registered secrets are live. The profile does the same for what it publishes.
       const rawText = ctrl2.buffer.trim();
       const decoded = decodeExecutionRunProfileResult(rawText, args.params.resultContract);
       const result = decoded.ok
-        ? buildObservedTurnResult(args.params.resultContract, decoded.value)
+        ? buildObservedTurnResult(args.params.resultContract, redactExecutionRunResultValue(decoded.value, args.params.resultContract))
         : null;
+      // A retained Session already observed this exact input under its native
+      // turn id. Keep that identity and its committed answer when adding the
+      // direct caller's result, rather than creating a second host turn.
+      const observedTurn = ctrl2.lastInputTurn?.turnId !== previousTurnId
+        && (!localInputId || ctrl2.lastInputTurn?.inputIds.includes(localInputId))
+        ? ctrl2.lastInputTurn : undefined;
+      const completedTurnId = observedTurn?.turnId ?? turnId;
       if (localInputId) {
+        const error = observedTurn?.error ?? (decoded.ok ? undefined
+          : projectExecutionRunError(describeInvalidProfileResult(decoded)));
         ctrl2.lastInputTurn = {
-          turnId,
+          ...observedTurn,
+          turnId: completedTurnId,
           inputIds: [localInputId],
-          state: decoded.ok ? 'completed' : 'failed',
-          ...(result ? { result } : {}),
+          state: error ? 'failed' : 'completed',
+          ...(error ? { error } : result ? { result } : {}),
         };
         ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
         ctrl2.currentInputPermissionRequestStore = undefined;
@@ -455,7 +478,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         publishInputTurns();
       }
       const structuredPublished = await publishExecutionRunTurn({
-        runId: args.runId, turnId, rawText, finishedAtMs: args.getNowMs(), controller: ctrl2,
+        runId: args.runId, turnId: completedTurnId, rawText, finishedAtMs: args.getNowMs(), controller: ctrl2,
         controllers: args.controllers, runs: args.runs, profileCatalog: args.profileCatalog,
         sendAcp: args.sendAcp, parentProvider: args.parentProvider,
         reviewComments: args.reviewComments,
@@ -471,7 +494,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
         ctrl2.turnInFlight = false;
         if (localInputId && ctrl2.currentInputTurn) {
-          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed' };
+          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, { runId: args.runId }) };
           ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
           ctrl2.currentInputPermissionRequestStore = undefined;
           ctrl2.currentInputTurn = undefined;
@@ -544,7 +567,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const message = error.message;
       if (ctrl2.turnEpoch === thisEpoch) ctrl2.turnInFlight = false;
       if (localInputId && ctrl2.currentInputTurn) {
-        ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed' };
+        ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error };
         ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
         ctrl2.currentInputPermissionRequestStore = undefined;
         ctrl2.currentInputTurn = undefined;
@@ -625,21 +648,18 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
         if (!localInputId) args.onPublicStateUpdated?.(args.runId);
       }
-      return { ok: false, errorCode: admission.diagnostic.code, error: admission.diagnostic.message ?? admission.status };
+      const error = projectExecutionRunError(createExecutionRunDiagnosticError(
+        admission.diagnostic, args.getNowMs(), run.backendId,
+      ), { runId: args.runId });
+      return { ok: false, errorCode: error.code, error: error.message };
     }
+    // Direct detached delivery owns native admission instead of the Session Pending subscriber.
+    if (localInputId && ctrl2.pendingHostInput === localInputId) ctrl2.pendingHostInput = undefined;
     const initialHostBarrier = readExecutionRunControllerHostBarrier(ctrl2);
     if (initialHostBarrier) {
       await initialHostBarrier;
     }
     throwIfExecutionRunControllerFailed(ctrl2);
-    if (localInputId) {
-      await publishExecutionRunTurn({
-        runId: args.runId, turnId, rawText: '', finishedAtMs: args.getNowMs(), admittedInputId: localInputId,
-        controller: ctrl2, controllers: args.controllers, runs: args.runs, profileCatalog: args.profileCatalog,
-        sendAcp: args.sendAcp, parentProvider: args.parentProvider, reviewComments: args.reviewComments,
-        onPublicStateUpdated: args.onPublicStateUpdated,
-      });
-    }
     // Attach completion handlers before any other awaited work to avoid unhandled rejections when
     // backends signal cancellation/completion on a near-zero timer.
     void runCompletionLoop();
@@ -698,7 +718,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       });
       args.onPublicStateUpdated?.(args.runId);
     }
-    return { ok: false, errorCode: 'execution_run_failed', error: message };
+    return { ok: false, errorCode: error.code, error: message };
   }
 
   return { ok: true };

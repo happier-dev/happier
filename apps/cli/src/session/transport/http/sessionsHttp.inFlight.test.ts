@@ -28,8 +28,8 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     });
     const getSpy = vi.spyOn(axios, 'get').mockReturnValue(responsePromise as any);
 
-    const first = fetchSessionById({ token: 'token-1', sessionId: 'sess-1' });
-    const second = fetchSessionById({ token: 'token-1', sessionId: 'sess-1' });
+    const first = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
+    const second = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
 
     expect(getSpy).toHaveBeenCalledTimes(1);
 
@@ -46,7 +46,95 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
       data: { session: createSessionRecordFixture({ id: 'sess-1', metadataVersion: 0, agentStateVersion: 0 }) },
     } as any);
 
-    await expect(fetchSessionById({ token: 'token-1', sessionId: 'sess-1' })).resolves.toMatchObject({ id: 'sess-1' });
+    await expect(fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' })).resolves.toMatchObject({ id: 'sess-1' });
     expect(getSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('never shares a runtime snapshot read with a concurrent full read of the same Session', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+
+    vi.resetModules();
+    const { fetchSessionById } = await import('./sessionsHttp');
+    const response = { status: 200, data: { session: createSessionRecordFixture({ id: 'sess-1', metadataVersion: 0, agentStateVersion: 0 }) } };
+    const getSpy = vi.spyOn(axios, 'get').mockResolvedValue(response as any);
+
+    await Promise.all([
+      fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' }),
+      fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1', projection: 'runtime-snapshot' }),
+    ]);
+
+    expect(getSpy.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('projection'))).toEqual([null, 'runtime-snapshot']);
+  });
+
+  it('shares requests only when concurrent hosted Sessions have the same HTTP timeout policy', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+
+    vi.resetModules();
+    const [{ fetchSessionById }, { runInHostedSessionScope }] = await Promise.all([
+      import('./sessionsHttp'),
+      import('@/agent/runtime/lifecycle/hostedSessionScope'),
+    ]);
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => { releaseResponse = resolve; });
+    const responsePromise = responseGate.then(() => ({
+      status: 200,
+      data: { session: createSessionRecordFixture({ id: 'sess-1', metadataVersion: 0, agentStateVersion: 0 }) },
+    }));
+    // Axios is the network boundary; retain the real request policy and coalescing path.
+    const getSpy = vi.spyOn(axios, 'get').mockReturnValue(responsePromise as ReturnType<typeof axios.get>);
+    const fetchWithTimeout = (timeout: string) => runInHostedSessionScope({
+      environment: { NODE_ENV: 'test', HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS: timeout },
+    }, () => fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' }));
+
+    const requests = [fetchWithTimeout('1100'), fetchWithTimeout('2200'), fetchWithTimeout('1100')];
+    try {
+      expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]);
+    } finally {
+      releaseResponse();
+    }
+    await expect(Promise.all(requests)).resolves.toEqual([
+      expect.objectContaining({ id: 'sess-1' }),
+      expect.objectContaining({ id: 'sess-1' }),
+      expect.objectContaining({ id: 'sess-1' }),
+    ]);
+  });
+
+  it('keeps requester binding separate from legacy reads while newly named queries share the legacy request', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+
+    vi.resetModules();
+    const { fetchSessionById } = await import('./sessionsHttp');
+
+    let releaseResponse: (() => void) | undefined;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    const responsePromise = responseGate.then(() => ({
+      status: 200,
+      data: { session: createSessionRecordFixture({ id: 'sess-1', metadataVersion: 0, agentStateVersion: 0 }) },
+    }));
+    const getSpy = vi.spyOn(axios, 'get').mockReturnValue(responsePromise);
+
+    const requester = fetchSessionById({ reason: 'requester-binding', token: 'token-1', sessionId: 'sess-1' });
+    const legacy = fetchSessionById({ reason: 'legacy-compat-proof', token: 'token-1', sessionId: 'sess-1' });
+    const query = fetchSessionById({ reason: 'session-query', token: 'token-1', sessionId: 'sess-1' });
+
+    try {
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(getSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Happier-Request-Purpose': 'session-detail:requester-binding' }),
+      }));
+      expect(getSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Happier-Request-Purpose': 'session-detail:legacy-compat-proof' }),
+      }));
+    } finally {
+      releaseResponse?.();
+    }
+
+    await expect(Promise.all([requester, legacy, query])).resolves.toEqual([
+      expect.objectContaining({ id: 'sess-1' }),
+      expect.objectContaining({ id: 'sess-1' }),
+      expect.objectContaining({ id: 'sess-1' }),
+    ]);
   });
 });

@@ -1,7 +1,15 @@
+import { readIndexedBundledDeclarationManifest } from '../../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { createDeferred, renderHook } from '@/dev/testkit';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as availability from '@happier-dev/protocol/plugins/availability';
 import * as canonicalJson from '@happier-dev/protocol/crypto/canonicalJson';
 import * as uiProjection from '@/sync/domains/plugins/ui/projection';
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
 
 import {
     createPackageAssetArchiveV1,
@@ -15,12 +23,20 @@ import {
     createPluginAccountAvailabilityReaderStore,
     type PluginAccountAvailabilitySnapshot,
 } from './reader';
-import { normalizePluginUiDestinationBindingV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import { acquirePluginSelectedArtifactLease } from './artifactLease';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, normalizePluginUiDestinationBindingV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { admitDeclarativeStaticModel } from '@/components/plugins/surfaces/declarativeStaticModel';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { selectWidgetCandidates } from '@/components/widgets/widgetCatalog';
+import { createPluginUiProjectPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy/projectContext';
+import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { createAppShellPluginUiProjectionPublication } from '@/components/appShell/plugins/appShellPluginUiProjectionPublication';
+import * as projectionUnion from '@/sync/domains/plugins/ui/projectionUnion';
+import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
+import { log } from '@/log';
 
 const scope = { serverId: 'srv-local-a', accountId: 'account-a' } as const;
 
@@ -118,6 +134,365 @@ function snapshot(overrides: Partial<PluginAccountAvailabilitySnapshot> = {}): P
 }
 
 describe('Plugin Account Availability reader', () => {
+    it('keeps bundled Growth and Social renderers available when Machine declarations omit app artifact graphs', () => {
+        const bundles = ['seo', 'social'].map(packageId => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+                resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`)));
+            const artifactGraphs = manifest.contributes.ui.renderers.filter(renderer => renderer.kind === 'reactNative').map(renderer =>
+                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: renderer.artifact, tier: 'reactNative',
+                    entry: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest,
+                    files: [{ relativePath: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
+                    builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] },
+                    hostUiApiRange: '^1.0.0' }));
+            return { pluginId: manifest.id, pluginVersion: manifest.version, packageName: `@happier-dev/plugins-${packageId}`,
+                displayName: packageId, normalizedManifest: manifest, artifactGraphs,
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest, artifactGraphs) };
+        });
+        const materializations = bundles.map((bundle, index) => PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId: 'srv_fixture', machineId: 'machine-1', materializationId: `install-${index}`,
+            pluginId: bundle.pluginId, version: bundle.pluginVersion, sourceClass: 'bundledFirstParty',
+            portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1,
+            uiArtifacts: [], declaredUiEntries: projectPluginPortableUiDeclarationsV1(bundle.normalizedManifest),
+        }));
+        const reader = createPluginAccountAvailabilityReader({ scope, hostBundledUi: bundles,
+            snapshot: snapshot({ intentReads: [], materializations, snapshots: [{ serverIdentityId: 'srv_fixture',
+                machineId: 'machine-1', materializations }] }) });
+        for (const bundle of bundles) {
+            const model = reader.readUiProjectionInputs()?.installedPlugins?.find(row => row.pluginId === bundle.pluginId)
+                ?.installations[0]?.uiModel;
+            const placement = Object.values(model?.surfacePlacementsById ?? {})[0];
+            expect(placement?.availability).toMatchObject({ state: 'available' });
+            for (const renderer of bundle.normalizedManifest.contributes.ui.renderers) {
+                expect(model?.reactNativeBundlesById[`reactNativeBundle:${bundle.pluginId}:${renderer.id}`])
+                    .toMatchObject({ contributionId: renderer.id, runtime: { decision: { state: 'load' } } });
+            }
+        }
+    });
+    it('orders cold and changed Account census rows with linear identity serialization', () => {
+        const machineIds = Array.from({ length: 370 }, (_, index) => `machine-${String(index).padStart(3, '0')}`);
+        const pluginIds = ['com.acme.fixture', 'com.acme.peer'];
+        const base = snapshot().materializations[0]!;
+        const census = (availabilityCursor: number, disabledMachine: string | undefined) => {
+            const snapshots = machineIds.map(machineId => ({
+                machineId,
+                serverIdentityId: base.serverIdentityId,
+                materializations: pluginIds.map(pluginId => ({
+                    ...base, machineId, pluginId, sourceClass: 'bundledFirstParty' as const, portableRelease: false,
+                    enabled: pluginId !== pluginIds[0] || machineId !== disabledMachine, trustState: 'trusted' as const,
+                })),
+            }));
+            return snapshot({ availabilityCursor, snapshots, materializations: snapshots.flatMap(entry => entry.materializations) });
+        };
+        const store = createPluginAccountAvailabilityReaderStore();
+        const reader = store.bind(scope);
+        const originalStringify = JSON.stringify;
+        let identityKeys = 0;
+        const stringify = vi.spyOn(JSON, 'stringify').mockImplementation((...args) => {
+            const value: unknown = args[0];
+            if (Array.isArray(value) && value.length === 4 && pluginIds.includes(value[0])
+                && value[1] === base.serverIdentityId && value[3] === base.materializationId) identityKeys++;
+            return originalStringify(...args);
+        });
+        onTestFinished(() => stringify.mockRestore());
+        const initial = census(42, undefined);
+        store.replace({ scope, snapshot: initial });
+        const coldKeys = identityKeys;
+        const before = reader.readUiProjectionInputs()!;
+        expect(before.materializations.map(row => [row.pluginId, row.machineId])).toEqual(
+            pluginIds.flatMap(pluginId => machineIds.map(machineId => [pluginId, machineId])));
+        expect(before.installedPlugins?.[0]?.installations.map(row => row.materialization.machineId)).toEqual(machineIds);
+        identityKeys = 0;
+        const disabledMachine = machineIds[185]!;
+        store.replace({ scope, snapshot: census(43, disabledMachine) });
+        const changedKeys = identityKeys;
+        stringify.mockRestore();
+        const after = reader.readUiProjectionInputs()!;
+        expect(after.materializations.find(row => row.pluginId === pluginIds[0] && row.machineId === disabledMachine)?.enabled).toBe(false);
+        expect(after.installedPlugins?.[0]?.installations[185]?.materialization.enabled).toBe(false);
+        expect(after.installedPlugins?.[1]).toBe(before.installedPlugins?.[1]);
+        if (process.env.PLUGIN_UI_COLD_COUNTS) console.info('Availability census sort', {
+            rows: initial.materializations.length, coldKeys, changedKeys,
+        });
+        // A cold row can be keyed at ingress, in the identity index, in installed
+        // admission, and in each of the two ordered UI projections. A refresh
+        // can also key the held rows to retain their identities.
+        expect.soft(coldKeys).toBeLessThanOrEqual(5 * initial.materializations.length);
+        expect(changedKeys).toBeLessThanOrEqual(9 * initial.materializations.length);
+    });
+
+    it('diffs a rebuilt census before projecting unchanged plugin installations', () => {
+        const focus = 'com.acme.fixture';
+        const peer = 'com.acme.peer';
+        const release = intentRead().release!;
+        const releases = [release, { ...release, ref: { ...release.ref, pluginId: peer },
+            normalizedManifest: { ...release.normalizedManifest, id: peer } }];
+        const source = snapshot().materializations[0]!;
+        const machines = Array.from({ length: 483 }, (_, index) => ({
+            ...source, machineId: `machine-${index}`, pluginId: index === 0 ? focus : peer,
+        }));
+        const census = (availabilityCursor: number, edited: boolean) => {
+            const materializations = machines.map((row, index) => ({ ...row, enabled: edited && index === 0 }));
+            return snapshot({ availabilityCursor, materializations, releases, snapshots: materializations.map(row => ({
+                serverIdentityId: row.serverIdentityId, machineId: row.machineId, materializations: [row],
+            })) });
+        };
+        const store = createPluginAccountAvailabilityReaderStore();
+        const reader = store.bind(scope);
+        store.replace({ scope, snapshot: census(42, false) });
+        const before = reader.readUiProjectionInputs()!;
+        const peerObservation = reader.getObservationSnapshot(peer);
+        const focusObservation = reader.getObservationSnapshot(focus);
+        const matchRelease = vi.spyOn(availability, 'isExactPluginMachineMaterializationReleaseCorrespondenceV1');
+        onTestFinished(() => matchRelease.mockRestore());
+        for (let cursor = 43; cursor < 46; cursor++) store.replace({ scope, snapshot: census(cursor, false) });
+        const unchangedChecks = matchRelease.mock.calls.length;
+        expect.soft(unchangedChecks).toBe(0);
+        expect(reader.readUiProjectionInputs()).toBe(before);
+        matchRelease.mockClear();
+        store.replace({ scope, snapshot: census(46, true) });
+        const editedChecks = matchRelease.mock.calls.map(([row]) => row.pluginId);
+        const unrelatedChecks = editedChecks.filter(id => id === peer).length;
+        if (process.env.PLUGIN_UI_COLD_COUNTS) console.info({ unchangedChecks, editedChecks: editedChecks.length, unrelatedChecks });
+        expect.soft(unrelatedChecks).toBe(0);
+        expect(editedChecks).toContain(focus);
+        expect(reader.readUiProjectionInputs()?.installedPlugins?.find(row => row.pluginId === peer))
+            .toBe(before.installedPlugins?.find(row => row.pluginId === peer));
+        expect(reader.readUiProjectionInputs()?.installedPlugins?.find(row => row.pluginId === focus)
+            ?.installations[0]?.materialization.enabled).toBe(true);
+        expect(reader.getObservationSnapshot(peer)).toBe(peerObservation);
+        expect(reader.getObservationSnapshot(focus)).not.toBe(focusObservation);
+    });
+
+    it.each([false, true])('keeps Machine Event declarations current across claims when the census omits identities: %s', async omitDeclarations => {
+        const base = intentRead();
+        const sourceConfigSchema = { type: 'object', properties: {}, additionalProperties: false } as const;
+        const full = PluginPortableReleaseManifestV1Schema.parse({ ...base.release!.normalizedManifest,
+            contributes: { actions: [{ id: 'setup', title: 'Configure source', scopes: ['global'],
+                surfaces: ['plugin'], dangerLevel: 'safe', execution: { target: 'daemon' },
+                inputSchema: sourceConfigSchema,
+                resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema) }],
+                events: [{ kind: 'event', id: 'changed', title: 'Changed',
+                payloadSchema: { type: 'object', properties: {}, additionalProperties: false },
+                automation: { v: 1, eligible: true, source: { sourceContractVersion: 1,
+                    supportedObservationTransports: ['checkpointedPull'],
+                    sourceConfigSchema,
+                    setupActionRef: { pluginId: 'com.acme.fixture', localId: 'setup' } } } }] } });
+        const smaller = PluginPortableReleaseManifestV1Schema.parse({ ...full, contributes: {} });
+        const digestOf = (manifest: typeof full): `sha256:${string}` => `sha256:${(manifest === full ? 'c' : 'd').repeat(64)}`;
+        const entry = (machineId: string, manifest = full) => ({ machineId,
+            machineInstallationId: `${machineId}-installation`, declaration: { declarationDigestSha256: digestOf(manifest) } });
+        const response = (machineDeclarations: readonly ReturnType<typeof entry>[]) =>
+            PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...base, intent: { ...base.intent, desiredVersion: null }, release: null,
+                currentDeclaration: null, machineDeclarations });
+        // This fixture isolates Machine currentness. The actual server census,
+        // exact read and body producer feed this reader in the cross-package
+        // pluginAvailability.hydration.composed.test.ts keeper.
+        const bodyReads: string[][] = [];
+        const identityReads: string[] = [];
+        let exact = response([]);
+        const store = createPluginAccountAvailabilityReaderStore({
+            loadEventDeclarationIntent: async (_scope, pluginId) => { identityReads.push(pluginId); return exact; },
+            loadDeclarationBodies: async (_scope, _pluginId, digests) => {
+                bodyReads.push([...digests]);
+                return [full, smaller].filter(manifest => digests.includes(digestOf(manifest)))
+                    .map(manifest => ({ declarationDigestSha256: digestOf(manifest), manifest }));
+            },
+        });
+        const publish = (machineDeclarations: readonly ReturnType<typeof entry>[]) => {
+            exact = { ...response(machineDeclarations), availabilityCursor: exact.availabilityCursor + 1 };
+            const { currentDeclaration: _current, machineDeclarations: _machines, ...facts } = exact;
+            store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: full.id, response: omitDeclarations ? facts : exact }] }) });
+        };
+        publish([entry('machine-a')]);
+        const reader = store.bind(scope);
+        const request = { pluginId: full.id, version: full.version, eventLocalId: 'changed', sourceContractVersion: 1,
+            machineId: 'machine-a', machineInstallationId: 'machine-a-installation' };
+        expect(reader.readCurrentAutomationEventContribution(request)).toBeNull();
+        expect(identityReads).toEqual([]);
+        await Promise.all([
+            reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-a' }),
+            reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-a' }),
+        ]);
+        expect(reader.readCurrentAutomationEventContribution(request)).not.toBeNull();
+        publish([entry('machine-a'), entry('machine-b', smaller)]);
+        await reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-b' });
+        expect(reader.readCurrentAutomationEventContribution(request)).not.toBeNull();
+        expect(reader.readCurrentAutomationEventContribution({ ...request,
+            machineId: 'machine-b', machineInstallationId: 'machine-b-installation' })).toBeNull();
+        expect(reader.readCurrentAutomationEventContribution({ ...request,
+            machineInstallationId: 'replaced-installation' })).toBeNull();
+        expect(reader.readCurrentAutomationEventContribution({ ...request, machineId: 'absent-machine' })).toBeNull();
+        publish([entry('machine-a', smaller), entry('machine-b')]);
+        expect(reader.readCurrentAutomationEventContribution(request)).toBeNull();
+        await reader.ensureAutomationEventDeclarations({ pluginId: full.id, machineId: 'machine-b' });
+        expect(reader.readCurrentAutomationEventContribution({ ...request,
+            machineId: 'machine-b', machineInstallationId: 'machine-b-installation' })).not.toBeNull();
+        const legacy = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...base,
+            intent: { ...base.intent, desiredVersion: null }, release: null, currentDeclaration: entry('machine-a').declaration });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: full.id, response: legacy }] }) });
+        expect(reader.readCurrentAutomationEventContribution(request)).not.toBeNull();
+        // Each digest was read once, however many Machines and publications named it.
+        expect(bodyReads).toEqual([[digestOf(full)], [digestOf(smaller)]]);
+        expect(identityReads).toEqual(omitDeclarations ? [full.id, full.id, full.id] : []);
+    });
+
+    it('publishes a plugin lifecycle only when its observed facts change', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const response = intentRead();
+        const initial = snapshot({ intentReads: [{ pluginId: 'com.acme.fixture', response }] });
+        store.replace({ scope, snapshot: initial });
+        const reader = store.bind(scope);
+        const changed = vi.fn();
+        const stop = reader.subscribe(changed, 'com.acme.fixture');
+        onTestFinished(stop);
+        for (let arrival = 1; arrival <= 24; arrival++) {
+            store.replace({ scope, snapshot: { ...initial, availabilityCursor: 42 + arrival,
+                intentReads: [{ pluginId: 'com.acme.fixture', response: { ...response, availabilityCursor: 42 + arrival } }] } });
+        }
+        expect(changed).toHaveBeenCalledTimes(0);
+        store.replace({ scope, snapshot: { ...initial, availabilityCursor: 67,
+            intentReads: [{ pluginId: 'com.acme.fixture', response: { ...response,
+                availabilityCursor: 67, intent: { ...response.intent!, enabled: false } } }] } });
+        expect(changed).toHaveBeenCalledTimes(1);
+        store.clear();
+        expect(changed).toHaveBeenCalledTimes(2);
+        store.replace({ scope: { ...scope, accountId: 'account-other' }, snapshot: initial });
+        expect(changed).toHaveBeenCalledTimes(2);
+        store.replace({ scope, snapshot: initial });
+        expect(changed).toHaveBeenCalledTimes(3);
+        stop();
+        store.clear();
+        expect(changed).toHaveBeenCalledTimes(3);
+    });
+
+    it('reads desired Account enablement without requiring a release, declaration or Machine materialization', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const reader = store.bind(scope);
+        const pluginId = 'com.acme.fixture';
+        expect(reader.readCurrentAccountEnablement(pluginId)).toBeNull();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [] }), intentCensusIncomplete: true });
+        expect(reader.readCurrentAccountEnablement(pluginId)).toBeNull();
+        const incompleteObservation = reader.getObservationSnapshot();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [] }) });
+        expect(reader.readCurrentAccountEnablement(pluginId)).toBe(true);
+        expect(reader.getObservationSnapshot()).not.toBe(incompleteObservation);
+        const disabled = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...intentRead(), availabilityCursor: 44,
+            intent: { ...intentRead().intent!, desiredVersion: null, enabled: false }, release: null, uiArtifacts: [], packageAssets: [] });
+        store.replace({ scope, snapshot: snapshot({ availabilityCursor: 44, intentReads: [{ pluginId, response: disabled }],
+            materializations: [], snapshots: [] }) });
+        expect(reader.readCurrentAccountEnablement(pluginId)).toBe(false);
+        expect(store.bind({ ...scope, accountId: 'another-account' }).readCurrentAccountEnablement(pluginId)).toBeNull();
+    });
+
+    it.each([false, true])('publishes targeted contributor changes only to the affected plugin observation (thin=%s)', (thin) => {
+        const base = snapshot();
+        const source = { ...base.materializations[0]!, enabled: true, trustState: 'trusted' as const,
+            declaredManifest: PluginPortableReleaseManifestV1Schema.parse({
+                ...intentRead().release!.normalizedManifest, contributes: {
+                    actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'daemon' } }],
+                    targetedPluginContributions: [{ id: 'source', target: { pluginId: 'acme.target', pointId: 'sources' },
+                        protocol: { id: 'sources', version: 1 }, operations: { read: 'read' } }],
+                },
+            }) };
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [{ pluginId: source.pluginId,
+            pluginVersion: source.version, displayName: 'Source', packageName: '@acme/source',
+            normalizedManifest: source.declaredManifest, entriesById: {} }] });
+        const reader = store.bind(scope);
+        const publish = (input: typeof source) => {
+            const row = thin ? { ...input, sourceClass: 'bundledFirstParty' as const, portableRelease: false,
+                declaredManifest: undefined } : input;
+            return store.replace({ scope, snapshot: { ...base,
+                materializations: [row], snapshots: [{ serverIdentityId: row.serverIdentityId,
+                    machineId: row.machineId, materializations: [row] }] } });
+        };
+        publish(source);
+        const target = reader.getObservationSnapshot('acme.target');
+        const unrelated = reader.getObservationSnapshot('acme.unrelated');
+        expect(target).not.toBeNull();
+        for (let index = 1; index <= 5; index += 1) {
+            publish({ ...source, observedAt: source.observedAt + index });
+            expect(reader.getObservationSnapshot('acme.target')).toBe(target);
+            expect(reader.getObservationSnapshot('acme.unrelated')).toBe(unrelated);
+        }
+        publish({ ...source, enabled: false });
+        expect(reader.getObservationSnapshot('acme.target')).not.toBe(target);
+        expect(reader.getObservationSnapshot('acme.unrelated')).toBe(unrelated);
+        publish({ ...source, declaredManifest: { ...source.declaredManifest,
+            contributes: { ...source.declaredManifest.contributes, targetedPluginContributions: [] } } });
+        expect(reader.getObservationSnapshot('acme.target')).not.toBe(target);
+    });
+    it('notifies a targeted reader when an Account contributor is withdrawn', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const response = intentRead();
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...response.release!.normalizedManifest, contributes: {
+                actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                    execution: { target: 'daemon' } }],
+                targetedPluginContributions: [{ id: 'source', target: { pluginId: 'acme.target', pointId: 'sources' },
+                    protocol: { id: 'sources', version: 1 }, operations: { read: 'read' } }],
+            },
+        });
+        const publish = (enabled: boolean) => store.replace({ scope, snapshot: snapshot({ materializations: [], snapshots: [],
+            intentReads: [{ pluginId: manifest.id, response: { ...response, intent: { ...response.intent!, enabled },
+                release: { ...response.release!, normalizedManifest: manifest } } }] }) });
+        publish(true);
+        expect(store.bind(scope).readCurrentAccountExecutionDeclarations().some(row => row.manifest.id === manifest.id)).toBe(true);
+        const changed = vi.fn();
+        onTestFinished(store.bind(scope).subscribe(changed, 'acme.target'));
+        publish(false);
+        expect(changed).toHaveBeenCalledTimes(1);
+    });
+    it('retains inline translation bundles while reference-based Resources are introduced', () => {
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...intentRead(), release: { ...intentRead().release!, normalizedManifest: {
+                ...intentRead().release!.normalizedManifest,
+                contributes: { ui: { translations: [
+                    { locale: 'en', messages: { label: 'Hello', fallback: 'English fallback' } },
+                    { locale: 'fr', messages: { label: 'Bonjour' } },
+                ] } },
+            } }, uiArtifacts: [],
+        });
+        const reader = createPluginAccountAvailabilityReader({ scope,
+            snapshot: snapshot({ intentReads: [{ pluginId: 'com.acme.fixture', response }], materializations: [], snapshots: [] }),
+        });
+        expect(reader.readAccountUiProjection()?.translationsByPluginId['com.acme.fixture']).toMatchObject({
+            locales: ['en', 'fr'], bundles: { en: { label: 'Hello', fallback: 'English fallback' }, fr: { label: 'Bonjour' } },
+        });
+    });
+
+    it.each([false, true])('projects packaged JSON Resources and their selected custody without requiring executable Account contributions (Machine Resource: %s)', (machineResource) => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest,
+            contributes: {
+                resources: [{ id: 'locale-en', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+                    ...(machineResource ? [{ id: 'live-status', source: 'dynamic', kind: 'config', scope: 'global', contentType: 'application/json' }] : [])],
+                ui: { translations: [{ locale: 'en', resourceId: 'locale-en' }] },
+            },
+        });
+        const archive = createPackageAssetArchiveV1({ manifest, files: [{ path: 'assets/i18n/en.json', bytes: new TextEncoder().encode('{"label":"Hello"}') }] });
+        if (!archive) throw new Error('Missing fixture archive');
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...intentRead(), release: { ...intentRead().release!, normalizedManifest: manifest, packageAssetArchive: archive.descriptor }, uiArtifacts: [],
+        });
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
+        const reader = store.bind(scope);
+        const selected = reader.readCurrentAccountExecution(manifest.id);
+        if (selected.kind !== 'available') throw new Error('Missing selected Account declaration');
+        const model = reader.readAccountUiProjection();
+        expect(model?.resourcesById[`${manifest.id}/locale-en`]).toMatchObject({
+            id: 'locale-en', pluginId: manifest.id, occurrenceId: selected.custodyId,
+            resourceKind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json',
+            hostAccountOrigin: { ...scope, custodyId: selected.custodyId },
+        });
+        expect(model?.installedPackagesById[manifest.id]).toMatchObject({ enabled: true, occurrenceId: selected.custodyId });
+        expect(model?.installedPackagesById[manifest.id]?.resourceDeclarationsComplete).toBe(machineResource ? undefined : true);
+        expect(model?.translationsByPluginId[manifest.id]).toMatchObject({ resourceIdsByLocale: { en: 'locale-en' } });
+        store.retire([manifest.id]);
+        expect(reader.readAccountUiProjection()?.resourcesById[`${manifest.id}/locale-en`]).toBeUndefined();
+    });
+
     it('publishes stable semantic UI inputs while observations advance and real declaration/lifecycle changes remain visible', () => {
         const store = createPluginAccountAvailabilityReaderStore();
         const reader = store.bind(scope);
@@ -138,6 +513,7 @@ describe('Plugin Account Availability reader', () => {
         const notification = vi.fn();
         const unsubscribe = store.subscribe(notification);
         let observation = reader.getObservationSnapshot();
+        const pluginObservation = reader.getObservationSnapshot(materialization.pluginId);
         for (let index = 1; index <= 20; index += 1) {
             const row = { ...materialization, observedAt: materialization.observedAt + index };
             store.replace({ scope, snapshot: { ...value, availabilityCursor: 42 + index,
@@ -146,6 +522,8 @@ describe('Plugin Account Availability reader', () => {
             expect(reader.readUiProjectionInputs()).toBe(first);
             expect(reader.getObservationSnapshot()).not.toBe(observation);
             observation = reader.getObservationSnapshot();
+            // Observation time is a clock: the plugin's own observation keeps identity.
+            expect(reader.getObservationSnapshot(materialization.pluginId)).toBe(pluginObservation);
             expect(reader.readMaterializations()).toMatchObject({ availabilityCursor: 42 + index,
                 materializations: [{ observedAt: materialization.observedAt + index }],
             });
@@ -260,6 +638,602 @@ describe('Plugin Account Availability reader', () => {
         unsubscribe();
     });
 
+    it('carries admitted materialization declarations through 24 observation arrivals without parsing them again', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const rows = Array.from({ length: 66 }, (_, index) => PluginMachineMaterializationV1Schema.parse({
+            ...snapshot().materializations[0]!, pluginId: `acme.admission-${index}`, materializationId: `install-${index}`,
+            declaredManifest: { ...intentRead().release!.normalizedManifest, id: `acme.admission-${index}` }, declaredUiEntries: {},
+        }));
+        const publish = (materializations: typeof rows, availabilityCursor: number) => store.replace({ scope, snapshot: {
+            availabilityCursor, intentReads: [], materializations,
+            snapshots: [{ serverIdentityId: 'srv_fixture', machineId: 'machine-1', materializations }],
+        } });
+        publish(rows, 1);
+        const admitted = store.bind(scope).readMaterializations();
+        if (admitted.kind !== 'available') throw new Error('Expected admitted materializations');
+        const parse = vi.spyOn(PluginManifestV2LoadSchema, 'parse');
+        onTestFinished(() => parse.mockRestore());
+        for (let arrival = 1; arrival <= 24; arrival++) {
+            publish(admitted.materializations.map(row => ({ ...row, observedAt: row.observedAt + arrival })), arrival + 1);
+        }
+        expect(parse).toHaveBeenCalledTimes(0);
+        const fresh = admitted.materializations.map((row, index) => index === 17
+            ? { ...row, declaredManifest: { ...row.declaredManifest!, displayName: 'New declaration' } } : row);
+        publish(fresh, 26);
+        expect(parse).toHaveBeenCalledTimes(0);
+        expect(store.bind(scope).readInstalledPlugins()).toMatchObject({ kind: 'available', plugins: expect.arrayContaining([
+            expect.objectContaining({ pluginId: fresh[17]!.pluginId, installations: [expect.objectContaining({
+                declaration: expect.objectContaining({ displayName: 'New declaration' }),
+            })] }),
+        ]) });
+    });
+
+    it('publishes admitted declarations across 66 plugins and 148 Machines without parsing them again', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const base = snapshot().materializations[0]!;
+        const manifests = Array.from({ length: 66 }, (_, index) => ({
+            ...intentRead().release!.normalizedManifest, id: `acme.fleet-${index}`,
+        }));
+        const machineSnapshots = Array.from({ length: 148 }, (_, machine) => ({
+            serverIdentityId: 'srv_fixture', machineId: `machine-${machine}`,
+            materializations: manifests.map(manifest => ({ ...base, machineId: `machine-${machine}`,
+                pluginId: manifest.id, materializationId: `${machine}:${manifest.id}`,
+                declaredManifest: manifest,
+            })),
+        }));
+        const parse = vi.spyOn(PluginManifestV2LoadSchema, 'parse');
+        const projectDeclarations = vi.spyOn(uiProjection, 'normalizePluginInstalledUiDeclarations');
+        onTestFinished(() => { parse.mockRestore(); projectDeclarations.mockRestore(); });
+        store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [],
+            materializations: machineSnapshots.flatMap(machine => machine.materializations), snapshots: machineSnapshots } });
+        expect.soft(parse).toHaveBeenCalledTimes(0);
+        expect.soft(projectDeclarations.mock.calls.filter(([, , , registrySources]) => registrySources !== undefined),
+            'normalized declaration bodies across identical Machine replicas').toHaveLength(manifests.length);
+        const installed = store.bind(scope).readInstalledPlugins();
+        if (installed.kind !== 'available') throw new Error('Expected the entire installed fleet');
+        const replicas = installed.plugins.find(plugin => plugin.pluginId === manifests[0]!.id)!.installations;
+        expect(replicas).toHaveLength(machineSnapshots.length);
+        expect(replicas.map(row => row.uiModel.installedPackagesById[manifests[0]!.id]?.source.locator))
+            .toEqual(machineSnapshots.map(machine => machine.materializations[0]!.materializationId));
+        parse.mockClear();
+        const admitted = store.bind(scope).readMaterializations();
+        if (admitted.kind !== 'available') throw new Error('Expected admitted fleet');
+        // The new Machine carries already-admitted declarations.
+        const added = admitted.materializations.filter(row => row.machineId === 'machine-0').map(row => ({
+            ...row, machineId: 'machine-added', materializationId: `added:${row.pluginId}`,
+        }));
+        const publish = (rows: typeof added, availabilityCursor: number) => store.replace({ scope, snapshot: {
+            availabilityCursor, intentReads: [], materializations: [...admitted.materializations, ...rows], snapshots: [],
+        } });
+        publish(added, 2);
+        expect.soft(parse).toHaveBeenCalledTimes(0);
+        for (let render = 0; render < 157; render++) {
+            store.bind(scope).readUiProjectionInputs();
+            store.bind(scope).readMaterializations();
+        }
+        expect.soft(parse).toHaveBeenCalledTimes(0);
+        publish(added.map((row, index) => index === 17 ? { ...row,
+            declaredManifest: { ...row.declaredManifest!, displayName: 'Changed declaration' },
+        } : row), 3);
+        expect(parse).toHaveBeenCalledTimes(0);
+    });
+
+    it('bounds cold-to-settled publication at 66 bundled plugins without eagerly compiling unopened contribution points', () => {
+        const uiPackage: { dependencies: Record<string, string> } = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
+        const packages = Object.keys(uiPackage.dependencies).filter(name => name.startsWith('@happier-dev/plugins-'));
+        const corpus = packages.map(packageName => {
+            // The package filesystem is the boundary; use the real bundled manifest corpus.
+            const packageId = packageName.slice('@happier-dev/plugins-'.length);
+            const path = resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`);
+            const parsed = PluginManifestV2LoadSchema.safeParse(readIndexedBundledDeclarationManifest(path));
+            if (!parsed.success) throw new Error(`Bundled manifest ${packageName} rejected`, { cause: parsed.error });
+            const manifest = parsed.data;
+            return { pluginId: manifest.id, pluginVersion: manifest.version, packageName,
+                displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
+                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+        });
+        expect(corpus.length).toBe(packages.length);
+        expect(corpus.length).toBeGreaterThan(0);
+        // Match the reported 66-row inventory with real bundled declaration
+        // shapes, retaining the full current corpus before repeating peers.
+        const bundles = Array.from({ length: 66 }, (_, index) => {
+            const source = corpus[index % corpus.length]!;
+            const pluginId = index < corpus.length ? source.pluginId : `acme.cold-${index}`;
+            // Namespace repeated package fixtures completely, including their
+            // qualified Resource references, then admit them through the schema.
+            const manifest = index < corpus.length ? source.normalizedManifest
+                : PluginPortableReleaseManifestV1Schema.parse(JSON.parse(
+                    JSON.stringify(source.normalizedManifest).replaceAll(source.pluginId, pluginId)));
+            return { ...source, pluginId, normalizedManifest: manifest,
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+        });
+        const parse = vi.spyOn(PluginJsonSchemaV2Schema, 'safeParse');
+        const unionWork: Array<{ mock: { calls: readonly unknown[] }; mockRestore(): void }> = [];
+        const createUnion = projectionUnion.createPluginUiProjectionUnionPublication;
+        // Instrument each actual owner's method before its first publication.
+        // The real factory and every union/domain decision still execute.
+        const unionFactory = vi.spyOn(projectionUnion, 'createPluginUiProjectionUnionPublication').mockImplementation(() => {
+            const union = createUnion();
+            unionWork.push(vi.spyOn(union, 'publish'));
+            return union;
+        });
+        const shell = createAppShellPluginUiProjectionPublication();
+        let publications = 0;
+        const stop = shell.subscribe(() => { publications++; });
+        onTestFinished(() => { stop(); shell.dispose(); unionFactory.mockRestore();
+            for (const work of unionWork) work.mockRestore(); parse.mockRestore(); });
+        let acquisitions = 0;
+        const store = createPluginAccountAvailabilityReaderStore({ loadHostBundledUi: () => { acquisitions++; return bundles; } });
+        const empty = { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] };
+        store.replace({ scope, snapshot: empty });
+        const coldSchemaPasses = parse.mock.calls.length;
+        expect.soft(coldSchemaPasses).toBe(0);
+        expect(acquisitions).toBe(1);
+        const reader = store.bind(scope);
+        const inputs = reader.readUiProjectionInputs();
+        const sources = { accountLifetime: null, availabilityInputs: inputs, hostBundledUiEnabled: true,
+            activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+            onlineMachineIds: [], selectableMachineIds: [] };
+        shell.publishSources(sources);
+        const unions = () => unionWork.reduce((count, work) => count + work.mock.calls.length, 0);
+        expect(publications).toBe(1);
+        expect(unions()).toBe(1);
+        for (let arrival = 0; arrival < 24; arrival++) {
+            store.replace({ scope, snapshot: empty });
+            reader.readCurrentAccountExecutionDeclarations();
+            expect(reader.readUiProjectionInputs()).toBe(inputs);
+            shell.publishSources({ ...sources, availabilityInputs: reader.readUiProjectionInputs() });
+        }
+        expect(publications).toBe(1);
+        expect(unions()).toBe(1);
+        expect(parse).toHaveBeenCalledTimes(coldSchemaPasses);
+        const otherScope = { ...scope, accountId: 'bundled-account-b' };
+        store.replace({ scope: otherScope, snapshot: empty });
+        const otherReader = store.bind(otherScope);
+        expect(otherReader.readCurrentAccountExecutionDeclarations()).toHaveLength(bundles.length);
+        shell.publishSources({ ...sources, availabilityInputs: otherReader.readUiProjectionInputs() });
+        expect(publications).toBe(2);
+        expect(unions()).toBe(2);
+        expect(reader.readUiProjectionInputs()).toBeNull();
+        expect(acquisitions).toBe(1);
+        expect(parse).toHaveBeenCalledTimes(coldSchemaPasses);
+        const disabledId = bundles[0]!.pluginId;
+        const disabled = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...intentRead(), release: null,
+            uiArtifacts: [], packageAssets: [], intent: { ...intentRead().intent!, pluginId: disabledId, enabled: false } });
+        store.replace({ scope: otherScope, snapshot: { ...empty, availabilityCursor: 2,
+            intentReads: [{ pluginId: disabledId, response: disabled }] } });
+        shell.publishSources({ ...sources, availabilityInputs: otherReader.readUiProjectionInputs() });
+        expect(publications).toBe(3);
+        expect(unions()).toBe(3);
+        expect(otherReader.readCurrentAccountExecution(disabledId).kind).toBe('unavailable');
+        expect(acquisitions).toBe(1);
+        expect(parse).toHaveBeenCalledTimes(coldSchemaPasses);
+        const point = otherReader.readCurrentAccountExecutionDeclarations()
+            .flatMap(selected => selected.manifest.contributes.pluginContributionPoints).flatMap(point => point.protocols)[0];
+        if (!point) throw new Error('Bundled corpus must contain a real contribution point');
+        const semantics = rehydratePluginContributionPointSemanticsV1(point);
+        expect(semantics).not.toBeNull();
+        const demandedSchemaPasses = parse.mock.calls.length;
+        expect(demandedSchemaPasses).toBeGreaterThan(coldSchemaPasses);
+        expect(rehydratePluginContributionPointSemanticsV1(point)).not.toBeNull();
+        expect(parse).toHaveBeenCalledTimes(demandedSchemaPasses);
+        console.info('PLUGPROJPERF bundled cost contract', { plugins: bundles.length, arrivals: 24,
+            initialAcquisitions: acquisitions, laterAcquisitions: acquisitions - 1, coldSchemaPasses,
+            publications, unions: unions(), demandedSchemaPasses });
+    });
+
+    it('reads each demanded declaration once across overlapping opens and fences Account replacement', async () => {
+        const loaded: string[] = [];
+        const target = 'com.acme.first';
+        const sources = Array.from({ length: 9 }, (_, index) => `com.acme.source-${index}`);
+        const demanded = [target, ...sources];
+        const unrelated = 'com.acme.second';
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'account-actions', tier: 'reactNative',
+            entry: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest,
+            files: [{ relativePath: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
+        const bundles = [...demanded, unrelated].map(pluginId => {
+            const contributesToTarget = sources.includes(pluginId);
+            const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId,
+                version: '1.0.0', displayName: pluginId, runtime: { apiVersion: 1 }, contributes: {
+                    actions: [{ id: 'read', title: 'Read', surfaces: ['ui'], scopes: ['global'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: graph.artifactId, exportName: 'activate' } },
+                        inputSchema: { type: 'object', additionalProperties: false } }],
+                    ...(contributesToTarget ? { targetedPluginContributions: [{ id: 'source',
+                        target: { pluginId: target, pointId: 'sources' }, protocol: { id: 'sources', version: 1 },
+                        operations: { read: 'read' } }] } : {}),
+                    ui: { renderers: [{ id: 'body', kind: 'reactNative', artifact: 'body' }],
+                        views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'body', title: pluginId }] },
+                } });
+            const declaration = { pluginId, pluginVersion: manifest.version, packageName: `@acme/${pluginId}`,
+                displayName: pluginId, normalizedManifest: manifest, artifactGraphs: [graph], entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            return { pluginId, pluginVersion: manifest.version, packageName: declaration.packageName,
+                displayName: pluginId, entriesById: declaration.entriesById, artifactGraphs: [graph],
+                ...(contributesToTarget ? { targetedPluginIds: [target] } : {}),
+                presentationManifest: { ...manifest, contributes: { ...manifest.contributes,
+                    actions: manifest.contributes.actions.map(({ inputSchema: _schema, ...action }) => action) } },
+                loadDeclaration: async () => { loaded.push(pluginId); return declaration; } };
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        const empty = snapshot({ intentReads: [], materializations: [], snapshots: [] });
+        store.replace({ scope, snapshot: empty });
+        const reader = store.bind(scope);
+        expect(Object.keys(reader.readAccountUiProjection()?.surfacePlacementsById ?? {})).toHaveLength(bundles.length);
+        expect(loaded).toEqual([]);
+        expect(reader.readCurrentArtifact({ pluginId: 'com.acme.first', contributionId: 'read', tier: 'reactNative', platform: 'web' }))
+            .toMatchObject({ kind: 'available', artifact: { digest: artifactDigest } });
+        expect(loaded).toEqual([]);
+        await Promise.all([reader.ensureCurrentAccountExecution(target), reader.ensureAccountTargetDeclarations(target),
+            reader.ensureAccountTargetDeclarations(target)]);
+        expect([...loaded].sort()).toEqual([...demanded].sort());
+        expect(reader.readCurrentAccountExecutionDeclarations().map(row => row.manifest.id)).toEqual([...demanded].sort());
+        expect(reader.readCurrentAccountExecution(unrelated).kind).toBe('unavailable');
+        store.replace({ scope: { ...scope, accountId: 'other' }, snapshot: empty });
+        expect((await reader.ensureCurrentAccountExecution(unrelated)).kind).toBe('unavailable');
+        expect(loaded).toHaveLength(demanded.length);
+    });
+
+    it.each([true, false])('fulfills one bundled declaration without revisiting unrelated Machine census rows (presentation schemas: %s)', async (presentationIncludesSchemas) => {
+        const pluginIds = Array.from({ length: 100 }, (_, index) => `com.acme.census-${String(index).padStart(3, '0')}`);
+        const demandedPluginId = pluginIds[0]!;
+        const targetPluginId = pluginIds[1]!;
+        const loaded: string[] = [];
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'account-actions', tier: 'reactNative',
+            entry: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest,
+            files: [{ relativePath: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
+        const bundles = pluginIds.map(pluginId => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId,
+                version: '1.0.0', displayName: pluginId, runtime: { apiVersion: 1 }, contributes: {
+                    actions: [{ id: 'read', title: 'Read', surfaces: ['ui'], scopes: ['global'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: graph.artifactId, exportName: 'activate' } },
+                        inputSchema: { type: 'object', additionalProperties: false } }],
+                    ...(pluginId === demandedPluginId ? { targetedPluginContributions: [{ id: 'source',
+                        target: { pluginId: targetPluginId, pointId: 'sources' }, protocol: { id: 'sources', version: 1 },
+                        operations: { read: 'read' } }] } : {}),
+                    ui: { renderers: [{ id: 'body', kind: 'reactNative', artifact: 'body' }],
+                        views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'body', title: pluginId }] },
+                } });
+            const declaration = { pluginId, pluginVersion: manifest.version, packageName: `@acme/census-${pluginId.slice(-3)}`,
+                displayName: pluginId, normalizedManifest: manifest, artifactGraphs: [graph],
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            // Equal semantics isolate target readiness; the stripped variant also requires installed-schema publication.
+            const presentationManifest = presentationIncludesSchemas ? manifest : { ...manifest, contributes: { ...manifest.contributes,
+                actions: manifest.contributes.actions.map(({ inputSchema: _schema, ...action }) => action) } };
+            return { ...declaration, normalizedManifest: undefined, presentationManifest,
+                loadDeclaration: async () => { loaded.push(pluginId); return declaration; } };
+        });
+        const machineIds = Array.from({ length: 199 }, (_, index) => `machine-${index}`);
+        const machineIdSet = new Set(machineIds);
+        const materializations = Array.from({ length: 4_747 }, (_, index) => PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId: 'srv_fixture', machineId: machineIds[index % machineIds.length], materializationId: `install-${index}`,
+            pluginId: pluginIds[index % pluginIds.length], version: '1.0.0', sourceClass: 'bundledFirstParty',
+            portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1_700_000_000_000, uiArtifacts: [],
+        }));
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations,
+            snapshots: machineIds.map(machineId => ({ serverIdentityId: 'srv_fixture', machineId,
+                materializations: materializations.filter(row => row.machineId === machineId) })) }) });
+        const reader = store.bind(scope);
+        if (!presentationIncludesSchemas) {
+            // Clock-only replacement retains UI rows while the current admission owns newer census objects.
+            const initialUi = reader.readUiProjectionInputs();
+            const clocked = materializations.map(row => ({ ...row, observedAt: row.observedAt + 1 }));
+            store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: clocked,
+                snapshots: machineIds.map(machineId => ({ serverIdentityId: 'srv_fixture', machineId,
+                    materializations: clocked.filter(row => row.machineId === machineId) })) }) });
+            expect(reader.readUiProjectionInputs()).toBe(initialUi);
+        }
+        const before = reader.readUiProjectionInputs()!;
+        const observations = new Map(pluginIds.map(pluginId => [pluginId, reader.getObservationSnapshot(pluginId)]));
+        const notifications = new Map(pluginIds.map(pluginId => [pluginId, 0]));
+        for (const pluginId of pluginIds) {
+            onTestFinished(reader.subscribe(() => notifications.set(pluginId, notifications.get(pluginId)! + 1), pluginId));
+        }
+        expect(reader.readCurrentAccountExecution(demandedPluginId).kind).toBe('unavailable');
+        if (!presentationIncludesSchemas) {
+            expect(before.installedPlugins?.find(plugin => plugin.pluginId === demandedPluginId)?.installations[0]
+                ?.declaration?.contributes.actions[0]?.inputSchema).toBeUndefined();
+        }
+        const affectedInstallations = materializations.filter(row => row.pluginId === demandedPluginId).length;
+        const keyBuilds = new Map(pluginIds.map(pluginId => [pluginId, 0]));
+        const originalStringify = JSON.stringify;
+        // Observe native key serialization while preserving the real admission, projection, and comparison logic.
+        const serialization = vi.spyOn(JSON, 'stringify').mockImplementation((...args) => {
+            const value: unknown = args[0];
+            if (Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'string')
+                && keyBuilds.has(value[0]) && value[1] === 'srv_fixture' && machineIdSet.has(value[2])) {
+                keyBuilds.set(value[0], keyBuilds.get(value[0])! + 1);
+            }
+            return originalStringify(...args);
+        });
+        onTestFinished(() => serialization.mockRestore());
+        const startedAt = performance.now();
+        const result = await reader.ensureCurrentAccountExecution(demandedPluginId);
+        const elapsedMs = performance.now() - startedAt;
+        const totalKeys = [...keyBuilds.values()].reduce((sum, count) => sum + count, 0);
+        const unrelatedKeys = totalKeys - keyBuilds.get(demandedPluginId)!;
+        const firstNotifications = [...notifications.values()].reduce((sum, count) => sum + count, 0);
+        const repeatedResults = await Promise.all(Array.from({ length: 24 }, () => reader.ensureCurrentAccountExecution(demandedPluginId)));
+        const repeatedKeys = [...keyBuilds.values()].reduce((sum, count) => sum + count, 0) - totalKeys;
+        const repeatedNotifications = [...notifications.values()].reduce((sum, count) => sum + count, 0) - firstNotifications;
+        serialization.mockRestore();
+        const unrelatedNotifications = [...notifications].filter(([pluginId]) => pluginId !== demandedPluginId && pluginId !== targetPluginId)
+            .reduce((sum, [, count]) => sum + count, 0);
+        console.info('UNION-CHURN declaration census cost', { presentationIncludesSchemas, clockOnlyReplacement: !presentationIncludesSchemas,
+            machines: machineIds.length, plugins: pluginIds.length,
+            materializations: materializations.length, affectedInstallations, totalKeys, unrelatedKeys, elapsedMs,
+            sourceNotifications: notifications.get(demandedPluginId), targetNotifications: notifications.get(targetPluginId), unrelatedNotifications,
+            repeatedDemands: repeatedResults.length, repeatedKeys, repeatedNotifications });
+        expect(result.kind).toBe('available');
+        expect(repeatedResults.every(result => result.kind === 'available')).toBe(true);
+        expect(repeatedKeys).toBe(0);
+        expect(repeatedNotifications).toBe(0);
+        expect(loaded).toEqual([demandedPluginId]);
+        const after = reader.readUiProjectionInputs()!;
+        expect(after.materializations).toBe(before.materializations);
+        const fulfilled = after.installedPlugins?.find(plugin => plugin.pluginId === demandedPluginId);
+        expect(fulfilled?.installations).toHaveLength(affectedInstallations);
+        for (const installation of fulfilled?.installations ?? []) {
+            expect(installation).toBeDefined();
+            expect(installation.declaration?.contributes.actions[0]?.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
+        }
+        for (const plugin of before.installedPlugins ?? []) {
+            if (plugin.pluginId !== demandedPluginId) {
+                expect(after.installedPlugins?.find(row => row.pluginId === plugin.pluginId)).toBe(plugin);
+            }
+        }
+        for (const pluginId of pluginIds) {
+            if (pluginId === demandedPluginId || pluginId === targetPluginId) {
+                expect(reader.getObservationSnapshot(pluginId)).not.toBe(observations.get(pluginId));
+                expect(notifications.get(pluginId)).toBe(1);
+            } else {
+                expect(reader.getObservationSnapshot(pluginId)).toBe(observations.get(pluginId));
+                expect(notifications.get(pluginId)).toBe(0);
+            }
+        }
+        expect.soft(unrelatedKeys).toBe(0);
+        // Match previous/current admission and UI order by canonical installation identity, only for affected rows.
+        expect.soft(totalKeys).toBeLessThanOrEqual(4 * affectedInstallations);
+    });
+
+    it.each([1, 4])('derives only K Account declaration slices for K=%s demands across 100 plugins', async (demandCount) => {
+        const pluginIds = Array.from({ length: 100 }, (_, index) => `com.acme.demand-${index}`);
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'account-actions', tier: 'reactNative',
+            entry: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest, files: [{ relativePath: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
+        const bundles = pluginIds.map(pluginId => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+                displayName: pluginId, runtime: { apiVersion: 1 }, contributes: {
+                    actions: [{ id: 'read', title: 'Read', surfaces: ['ui'], scopes: ['global'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: graph.artifactId, exportName: 'activate' } },
+                        inputSchema: { type: 'object', additionalProperties: false } }],
+                } });
+            const declaration = { pluginId, pluginVersion: manifest.version, packageName: `@acme/demand-${pluginId.split('-').at(-1)}`,
+                displayName: pluginId, normalizedManifest: manifest, artifactGraphs: [graph], entriesById: {} };
+            return { ...declaration, normalizedManifest: undefined,
+                presentationManifest: { ...manifest, contributes: { ...manifest.contributes,
+                    actions: manifest.contributes.actions.map(({ inputSchema: _schema, ...action }) => action) } },
+                loadDeclaration: async () => declaration };
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], snapshots: [], materializations: [] }) });
+        const reader = store.bind(scope);
+        const before = reader.readAccountUiProjection()!;
+        let projectedEntries = 0;
+        let censusSorts = 0;
+        const normalize = uiProjection.normalizePluginInstalledUiDeclarations;
+        // Instrument cost while running the real normalization and native sort unchanged.
+        const derivations = vi.spyOn(uiProjection, 'normalizePluginInstalledUiDeclarations').mockImplementation(entries => {
+            projectedEntries += Object.keys(entries).length;
+            return normalize(entries);
+        });
+        const nativeSort = Array.prototype.sort;
+        const sorts = vi.spyOn(Array.prototype, 'sort').mockImplementation(function (this: unknown[], compare) {
+            if (this.length === pluginIds.length && this.every(value => typeof value === 'string' && pluginIds.includes(value))) censusSorts++;
+            return nativeSort.call(this, compare);
+        });
+        onTestFinished(() => { derivations.mockRestore(); sorts.mockRestore(); });
+        const publications = new Map(pluginIds.map(pluginId => [pluginId, 0]));
+        for (const pluginId of pluginIds) onTestFinished(reader.subscribe(() => publications.set(pluginId, publications.get(pluginId)! + 1), pluginId));
+        for (const pluginId of pluginIds.slice(0, demandCount)) {
+            expect((await reader.ensureCurrentAccountExecution(pluginId)).kind).toBe('available');
+            const key = `${pluginId}/read`;
+            expect(reader.readAccountUiProjection()!.actionsById[key]?.accountActionDeclaration?.inputSchema).toMatchObject({ type: 'object' });
+        }
+        derivations.mockRestore(); sorts.mockRestore();
+        console.info('AVAIL-CENSUS demand cost', { plugins: pluginIds.length, demandCount, projectedEntries, censusSorts,
+            publications: [...publications.values()].reduce((sum, value) => sum + value, 0) });
+        expect.soft(projectedEntries).toBe(demandCount);
+        expect.soft(censusSorts).toBe(0);
+        const after = reader.readAccountUiProjection()!;
+        for (const [index, pluginId] of pluginIds.entries()) {
+            expect(publications.get(pluginId)).toBe(index < demandCount ? 1 : 0);
+            if (index >= demandCount) expect(after.actionsById[`${pluginId}/read`]).toBe(before.actionsById[`${pluginId}/read`]);
+        }
+    });
+
+    it.each([1, 4, 20])('publishes one catalog render for %s separately arriving declarations', async (count) => {
+        const source = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(resolve('../../apps/cli/assets/bundled-plugin-manifests/machine-vercel.json')));
+        const arrivals = Array.from({ length: count }, () => createDeferred<void>());
+        const bundles = arrivals.map((arrival, index) => {
+            const manifest = { ...source, id: `com.acme.catalog-${index}` };
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version,
+                packageName: `@acme/catalog-${index}`, displayName: manifest.id,
+                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            return { ...declaration, normalizedManifest: undefined, hasMachineProvisioners: true,
+                presentationManifest: { ...manifest, contributes: { ...manifest.contributes, machineProvisioners: [] } },
+                loadDeclaration: async () => { await arrival.promise; return declaration; } };
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], snapshots: [], materializations: [] }) });
+        const reader = store.bind(scope);
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return React.useSyncExternalStore(reader.subscribe, reader.readUiProjectionInputs);
+        });
+        onTestFinished(() => hook.unmount());
+        const initialRenders = renders;
+        let publications = 0;
+        onTestFinished(reader.subscribe(() => { publications++; }));
+        const demand = reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
+        const overlappingDemand = reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
+        // Separate real arrival turns, so React batching cannot hide per-declaration publications.
+        for (const arrival of arrivals) await act(async () => { arrival.resolve(); await arrival.promise; });
+        await act(async () => { expect(await demand).toMatchObject({ kind: 'available', declarations: expect.any(Array) }); });
+        expect(await overlappingDemand).toEqual(await demand);
+        expect(reader.readCurrentAccountExecutionDeclarations()).toHaveLength(count);
+        expect.soft(publications).toBe(1);
+        expect.soft(renders - initialRenders).toBe(1);
+        await act(async () => { await reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' }); });
+        expect.soft(publications).toBe(1);
+        expect.soft(renders - initialRenders).toBe(1);
+    });
+
+    it('retains successful catalog declarations when a sibling asset fails and retries only the failed asset', async () => {
+        const source = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(resolve('../../apps/cli/assets/bundled-plugin-manifests/machine-vercel.json')));
+        const failure = Object.assign(new TypeError('private-bundle-location unavailable'), { code: 'EIO' });
+        const logOffset = log.getCount();
+        let fail = true;
+        const loads = [0, 0];
+        const bundles = loads.map((_, index) => {
+            const manifest = { ...source, id: `com.acme.retry-${index}` };
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version,
+                packageName: `@acme/retry-${index}`, displayName: manifest.id,
+                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            return { ...declaration, normalizedManifest: undefined, hasMachineProvisioners: true,
+                presentationManifest: { ...manifest, contributes: { ...manifest.contributes, machineProvisioners: [] } },
+                loadDeclaration: async () => { loads[index]++; if (index === 1 && fail) throw failure; return declaration; } };
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], snapshots: [], materializations: [] }) });
+        const reader = store.bind(scope);
+        let publications = 0;
+        onTestFinished(reader.subscribe(() => { publications++; }));
+        await expect(reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' })).rejects.toBe(failure);
+        expect(reader.readCurrentAccountExecutionDeclarations().map(selection => selection.manifest.id)).toEqual(['com.acme.retry-0']);
+        expect(publications).toBe(1);
+        const diagnostics = log.getLogs().slice(logOffset).filter(entry => entry.startsWith('[plugin-ui-host-api] '))
+            .map(entry => JSON.parse(entry.slice('[plugin-ui-host-api] '.length)));
+        expect(diagnostics).toContainEqual({ pluginId: 'com.acme.retry-1', contributionId: null, surfaceId: null,
+            diagnostic: { kind: 'bundled_declaration_unavailable', failureDiagnostic: {
+                source: 'plugin_ui.bundled_declaration', phase: 'plugin_ui.bundled_declaration', issues: [],
+                failureCause: { phase: 'plugin_ui.bundled_declaration', errorClass: 'TypeError', errorCode: 'EIO', httpStatus: null },
+            } } });
+        expect(JSON.stringify(diagnostics)).not.toContain('private-bundle-location');
+        fail = false;
+        await reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
+        expect(reader.readCurrentAccountExecutionDeclarations()).toHaveLength(2);
+        expect(loads).toEqual([1, 2]);
+        expect(publications).toBe(2);
+    });
+
+    it.each(['machineProvisioners', 'machineRecipes', 'deploymentTargets'] as const)(
+        'settles failed initial %s discovery with its Account failure and recovers on publication', async (family) => {
+            const store = createPluginAccountAvailabilityReaderStore();
+            const reader = store.bind(scope);
+            expect(await reader.ensureCurrentAccountExecutionDeclarations({ family }))
+                .toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+            store.fail({ scope, code: 'plugin_availability_unavailable' });
+            expect(await reader.ensureCurrentAccountExecutionDeclarations({ family }))
+                .toEqual({ kind: 'unavailable', code: 'plugin_availability_unavailable' });
+            expect(await store.bind({ ...scope, accountId: 'another-account' })
+                .ensureCurrentAccountExecutionDeclarations({ family }))
+                .toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+            store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }) });
+            expect(await reader.ensureCurrentAccountExecutionDeclarations({ family }))
+                .toEqual({ kind: 'available', declarations: [] });
+        });
+
+    it('discovers lazy browser-unreachable provisioners for fresh Accounts and honors disabled selections', async () => {
+        const loaded: string[] = [];
+        const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } = await import(
+            '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+        const { PLUGIN_MANIFEST: agent37 } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
+        const { PLUGIN_MANIFEST: maritime } = await import('../../../../../../../packages/plugins/machine-maritime/src/manifest');
+        const manifests = [
+            ...['machine-vercel', 'vercel-ai-gateway'].map(name => ({ name, manifest: readIndexedBundledDeclarationManifest(resolve('../../apps/cli/assets/bundled-plugin-manifests', `${name}.json`)) })),
+            { name: 'machine-agent37', manifest: agent37 },
+            { name: 'machine-maritime', manifest: maritime },
+        ];
+        const bundles = await Promise.all(manifests.map(async ({ name, manifest: source }) => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(source);
+            const declaration = await projectBundledPluginUiDeclaration({ packageName: `@happier-dev/plugins-${name}`,
+                packageVersion: manifest.version, manifest, artifactGraphs: [] });
+            if (!declaration) throw new Error(`Invalid bundled declaration: ${name}`);
+            // The live inventory has no provisioner bodies before demand; its index must retain discovery.
+            return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration),
+                loadDeclaration: async () => { loaded.push(manifest.id); return declaration; } };
+        }));
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        expect(await store.bind(scope).ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' }))
+            .toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }) });
+        const selected = await store.bind(scope).ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
+        expect(selected.kind === 'available' ? selected.declarations.map(selection => selection.manifest.id) : selected)
+            .toEqual(['happier.machine.agent37', 'happier.machine.maritime', 'happier.machine.vercel']);
+        expect(loaded).toEqual(['happier.machine.agent37', 'happier.machine.maritime', 'happier.machine.vercel']);
+        store.replace({ scope, snapshot: snapshot({ materializations: [], snapshots: [], intentReads: [{
+            pluginId: 'happier.machine.vercel', response: { ...intentRead(), release: null, uiArtifacts: [], packageAssets: [],
+                intent: { ...intentRead().intent!, pluginId: 'happier.machine.vercel', enabled: false } },
+        }] }) });
+        expect(await store.bind(scope).ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' }))
+            .toMatchObject({ kind: 'available', declarations: [
+                { manifest: { id: 'happier.machine.agent37' } }, { manifest: { id: 'happier.machine.maritime' } },
+            ] });
+        expect(loaded).toEqual(['happier.machine.agent37', 'happier.machine.maritime', 'happier.machine.vercel']);
+    });
+
+    it('loads inert Software recipes once without a Machine and preserves disabled Account intent', async () => {
+        const loaded: string[] = [];
+        const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } = await import(
+            '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
+        const declaration = await projectBundledPluginUiDeclaration({ packageName: '@happier-dev/plugins-machine-recipes',
+            packageVersion: PLUGIN_MANIFEST.version, manifest: PLUGIN_MANIFEST, artifactGraphs: [] });
+        if (!declaration) throw new Error('expected the machine-recipes manifest to project a bundled UI declaration');
+        const firstPaint = await projectBundledPluginUiFirstPaintDeclaration(declaration);
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [{ ...firstPaint,
+            loadDeclaration: async () => { loaded.push(declaration.pluginId); return declaration; } }] });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }) });
+        const reader = store.bind(scope);
+        const result = await reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineRecipes' });
+        expect(result).toMatchObject({ kind: 'available', declarations: [{ manifest: { contributes: { machineRecipes:
+            expect.arrayContaining([expect.objectContaining({ id: 'google-chrome', title: 'Google Chrome', software: true })]),
+        } } }] });
+        await reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineRecipes' });
+        expect(loaded).toEqual([declaration.pluginId]);
+        store.replace({ scope, snapshot: snapshot({ materializations: [], snapshots: [], intentReads: [{
+            pluginId: declaration.pluginId, response: { ...intentRead(), release: null, uiArtifacts: [], packageAssets: [],
+                intent: { ...intentRead().intent!, pluginId: declaration.pluginId, enabled: false } },
+        }] }) });
+        expect(await reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineRecipes' }))
+            .toEqual({ kind: 'available', declarations: [] });
+    });
+
+    it('loads only deployment target declarations for the opened platform sheet', async () => {
+        const loaded: string[] = [];
+        const bundles = ['deploy-vercel', 'machine-vercel'].map(name => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(resolve('../../apps/cli/assets/bundled-plugin-manifests', `${name}.json`)));
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version,
+                packageName: `@happier-dev/plugins-${name}`, displayName: manifest.id,
+                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            // First paint empties every contribution family; the demand index says which families exist.
+            const presentationManifest = { ...manifest, contributes: { ...manifest.contributes,
+                deploymentTargets: [], machineProvisioners: [] } };
+            return { ...declaration, normalizedManifest: undefined, presentationManifest,
+                hasMachineProvisioners: name === 'machine-vercel', hasDeploymentTargets: name === 'deploy-vercel',
+                loadDeclaration: async () => { loaded.push(manifest.id); return declaration; } };
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: bundles });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }) });
+        const selected = await store.bind(scope).ensureCurrentAccountExecutionDeclarations({ family: 'deploymentTargets' });
+        expect(selected.kind === 'available' ? selected.declarations.map(selection => selection.manifest.id) : selected)
+            .toEqual(['happier.deploy.vercel']);
+        expect(loaded).toEqual(['happier.deploy.vercel']);
+    });
+
     it('acquires app-owned bundled declarations only on first publication and updates pre-bound readers', () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse(intentRead().release!.normalizedManifest);
         const bundle = {
@@ -343,6 +1317,9 @@ describe('Plugin Account Availability reader', () => {
             sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName } },
         });
         expect(selected.kind === 'available' ? selected.manifest : null).toBe(manifest);
+        expect(reader.readCurrentSettingsDeclaration({ pluginId: manifest.id })).toEqual({
+            kind: 'available', availabilityCursor: 42, declaration: manifest,
+        });
         expect(parseManifest).not.toHaveBeenCalled();
     });
     it.each(['equal', 'different'] as const)('prepares %s bundled Account Action graphs once, without repeating graph traversal during currentness checks', (duplicate) => {
@@ -390,7 +1367,192 @@ describe('Plugin Account Availability reader', () => {
         store.retire([manifest.id]);
         expect(reader.readCurrentArtifact(slot).kind).toBe('unavailable');
     });
-    it('projects current portable Account Actions and exact graphs without a Machine, retiring disabled and replaced custody', () => {
+    it('projects descriptor-only Account authentication and retains unchanged rows across availability updates', async () => {
+        const file = { relativePath: 'react-native/account-authentication/entry.cjs.bundle',
+            bytes: new TextEncoder().encode('exports.authenticate = () => {};') };
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'account-authentication', tier: 'reactNative', entry: file.relativePath,
+            digest: computePluginUiArtifactFileSetSha256DigestV1([file]),
+            files: [{ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['authenticate'] }, hostUiApiRange: '^1.0.0',
+        });
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest,
+            contributes: { agents: [{ id: 'native', title: 'Acme Native', runtime: { kind: 'custom' }, primary: 'sessions',
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                connectedAccounts: [{ purpose: 'login', service: 'subscription', materializationKinds: ['environment'] }] }],
+                connectedAccountDescriptors: [{ id: 'subscription', title: 'Subscription', authentication: {
+                account: { artifactId: graph.artifactId, exportName: 'authenticate' },
+                defaultModeId: 'device', modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }],
+            } }] },
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [{
+            pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Fixture',
+            packageName: '@happier-dev/plugins-fixture', normalizedManifest: manifest, entriesById: {}, artifactGraphs: [graph],
+        }] });
+        const empty = snapshot({ intentReads: [], materializations: [], snapshots: [] });
+        store.replace({ scope, snapshot: empty });
+        const reader = store.bind(scope);
+        const selected = reader.readCurrentAccountExecution(manifest.id);
+        if (selected.kind !== 'available') throw new Error('Missing selected Account declaration');
+        const first = reader.readAccountUiProjection();
+        const key = `${manifest.id}/subscription`;
+        const descriptor = first?.connectedAccountDescriptorsById?.[key];
+        expect(descriptor).toMatchObject({ id: 'subscription', pluginId: manifest.id,
+            occurrenceId: selected.custodyId, definition: manifest.contributes.connectedAccountDescriptors![0],
+            nativeLoginRequiredBy: [{ identity: { pluginId: manifest.id, localId: 'native' }, title: 'Acme Native' }],
+            hostAccountOrigin: { ...scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody } });
+        expect(first?.installedPackagesById[manifest.id]).toMatchObject({ enabled: true, occurrenceId: selected.custodyId });
+        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:connectedAccountDescriptors/subscription`])
+            .toMatchObject({ artifactGraph: graph, contributionId: 'connectedAccountDescriptors/subscription',
+                generatedOwnerKind: 'clientContribution', occurrenceId: selected.custodyId,
+                runtime: { decision: { state: 'load' } } });
+        const slot = { pluginId: manifest.id, contributionId: 'connectedAccountDescriptors/subscription',
+            tier: 'reactNative' as const, platform: 'web' as const };
+        expect(reader.readCurrentArtifact(slot)).toMatchObject({ kind: 'available',
+            artifact: { artifactId: graph.artifactId, digest: graph.digest } });
+        const acquired = await acquirePluginSelectedArtifactLease({ reader, slot, artifactGraph: graph,
+            accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            sources: [{ kind: 'appExact', fetch: async () => new Map([[file.relativePath, file.bytes]]) }] });
+        expect(acquired.kind).toBe('available');
+        if (acquired.kind !== 'available') throw new Error('Missing selected authentication Artifact lease');
+        try {
+            expect(await acquired.lease.readFile(file.relativePath)).toMatchObject({ kind: 'available', bytes: file.bytes });
+            store.replace({ scope, snapshot: { ...empty, availabilityCursor: empty.availabilityCursor + 1 } });
+            expect(reader.readAccountUiProjection()?.connectedAccountDescriptorsById).toBe(first?.connectedAccountDescriptorsById);
+            expect(acquired.lease.isCurrent()).toBe(true);
+            const replacementFile = { ...file, bytes: new TextEncoder().encode('exports.authenticate = () => "updated";') };
+            const replacementGraph = { ...graph, digest: computePluginUiArtifactFileSetSha256DigestV1([replacementFile]),
+                files: [{ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(replacementFile.bytes),
+                    byteSize: replacementFile.bytes.byteLength }] };
+            const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...intentRead(),
+                intent: { ...intentRead().intent!, desiredVersion: '2.0.0', revision: 'intent-authentication-2' },
+                release: { ...intentRead().release!, ref: { pluginId: manifest.id, version: '2.0.0' },
+                    normalizedManifest: { ...manifest, version: '2.0.0' },
+                    uiSlots: [{ contributionId: slot.contributionId, tier: slot.tier, platform: slot.platform,
+                        artifactId: replacementGraph.artifactId, artifactDigest: replacementGraph.digest,
+                        hostUiApiRange: replacementGraph.hostUiApiRange, artifactGraph: replacementGraph }] }, uiArtifacts: [] });
+            store.replace({ scope, snapshot: { ...empty, availabilityCursor: empty.availabilityCursor + 2,
+                intentReads: [{ pluginId: manifest.id, response }] } });
+            expect(acquired.lease.isCurrent()).toBe(false);
+            expect(reader.readCurrentArtifact(slot)).toMatchObject({ kind: 'available',
+                artifact: { digest: replacementGraph.digest, releaseVersion: '2.0.0' } });
+            expect(reader.readAccountUiProjection()?.connectedAccountDescriptorsById?.[key]?.occurrenceId).not.toBe(selected.custodyId);
+            store.retire([manifest.id]);
+            expect(reader.readAccountUiProjection()?.connectedAccountDescriptorsById?.[key]).toBeUndefined();
+            expect(reader.readCurrentArtifact(slot).kind).toBe('unavailable');
+        } finally { acquired.lease.dispose(); }
+    });
+
+    it.each(['bundled', 'release'] as const)('publishes %s client entity families in Account custody without a Machine', (custody) => {
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'entities', tier: 'reactNative',
+            entry: 'react-native/entities/entry.cjs.bundle', digest: artifactDigest,
+            files: [{ relativePath: 'react-native/entities/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
+        const client = { artifactId: graph.artifactId, exportName: 'activate' };
+        const manifests = ['com.acme.first', 'com.acme.second'].map(id => PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest, id, contributes: {
+                workItems: [{ id: 'work-items', client, platforms: ['web'] }],
+                dragSources: [{ id: 'issue', title: 'Issue', referenceSchema: { type: 'object' }, client, platforms: ['web'] }],
+                dropTargets: [{ id: 'board', title: 'Board', acceptedKinds: ['session'],
+                    actions: [{ kind: 'host', actionId: 'session.open' }], client, platforms: ['web'] }],
+            },
+        }));
+        const responses = manifests.map(manifest => PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...intentRead(), intent: { ...intentRead().intent!, pluginId: manifest.id },
+            release: { ...intentRead().release!, ref: { pluginId: manifest.id, version: manifest.version },
+                normalizedManifest: manifest, uiSlots: [{ contributionId: 'workItems/work-items', artifactId: graph.artifactId,
+                    tier: graph.tier, platform: 'web', artifactDigest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }] }, uiArtifacts: [],
+        }));
+        const hostBundledUi = custody === 'bundled' ? manifests.map(manifest => ({ pluginId: manifest.id,
+            pluginVersion: manifest.version, packageName: `@acme/${manifest.id}`, displayName: manifest.id,
+            normalizedManifest: manifest, artifactGraphs: [graph], entriesById: projectPluginPortableUiDeclarationsV1(manifest) })) : [];
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi });
+        const initial = snapshot({ materializations: [], snapshots: [], intentReads: custody === 'release'
+            ? responses.map((response, index) => ({ pluginId: manifests[index]!.id, response })) : [] });
+        store.replace({ scope, snapshot: initial });
+        const reader = store.bind(scope);
+        const projection = reader.readAccountUiProjection();
+        const shell = createAppShellPluginUiProjectionPublication();
+        onTestFinished(() => shell.dispose());
+        shell.publishSources({ accountLifetime: null, availabilityInputs: reader.readUiProjectionInputs(), hostBundledUiEnabled: true,
+            activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+            onlineMachineIds: [], selectableMachineIds: [] });
+        const published = shell.getSnapshot().pluginUiProjection;
+        for (const manifest of manifests) {
+            const selected = reader.readCurrentAccountExecution(manifest.id);
+            if (selected.kind !== 'available') throw new Error('Missing Account fixture selection');
+            const origin = { ...scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody };
+            expect(projection?.workItemsById[`${manifest.id}/work-items`]).toMatchObject({
+                id: `${manifest.id}/work-items`, pluginId: manifest.id, definition: manifest.contributes.workItems![0],
+                occurrenceId: selected.custodyId, hostAccountOrigin: origin });
+            expect(projection?.dragSourcesById[`${manifest.id}/issue`]).toMatchObject({
+                definition: manifest.contributes.dragSources![0], occurrenceId: selected.custodyId, hostAccountOrigin: origin });
+            expect(projection?.dropTargetsById[`${manifest.id}/board`]).toMatchObject({
+                definition: manifest.contributes.dropTargets![0], occurrenceId: selected.custodyId, hostAccountOrigin: origin });
+            expect(published?.workItemsById[`${manifest.id}/work-items`]).toMatchObject({ hostAccountOrigin: origin });
+            expect(published?.dragSourcesById[`${manifest.id}/issue`]).toMatchObject({ hostAccountOrigin: origin });
+            expect(published?.dropTargetsById[`${manifest.id}/board`]).toMatchObject({ hostAccountOrigin: origin });
+            expect(projection?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:workItems/work-items`])
+                .toMatchObject({ artifactGraph: graph, occurrenceId: selected.custodyId, hostAccountOrigin: origin,
+                    generatedOwnerKind: 'clientContribution' });
+            expect(reader.readCurrentArtifact({ pluginId: manifest.id, contributionId: 'workItems/work-items', tier: 'reactNative', platform: 'web' }))
+                .toMatchObject({ kind: 'available', artifact: { digest: artifactDigest } });
+        }
+        store.replace({ scope, snapshot: { ...initial, availabilityCursor: initial.availabilityCursor + 1 } });
+        expect(reader.readAccountUiProjection()).toBe(projection);
+        store.retire([manifests[0]!.id]);
+        expect(reader.readAccountUiProjection()?.workItemsById[`${manifests[0]!.id}/work-items`]).toBeUndefined();
+        expect(reader.readAccountUiProjection()?.dragSourcesById[`${manifests[0]!.id}/issue`]).toBeUndefined();
+        expect(reader.readAccountUiProjection()?.dropTargetsById[`${manifests[0]!.id}/board`]).toBeUndefined();
+        expect(reader.readAccountUiProjection()?.workItemsById[`${manifests[1]!.id}/work-items`])
+            .toBe(projection?.workItemsById[`${manifests[1]!.id}/work-items`]);
+    });
+
+    it('completes a released Account Action form from its input schema and keeps the author\'s localized fields', () => {
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'account-actions', tier: 'reactNative', entry: 'react-native/account-actions/entry.cjs.bundle',
+            digest: artifactDigest,
+            files: [{ relativePath: 'react-native/account-actions/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
+            builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
+        });
+        const toneTitle = { key: 'fields.tone', fallback: 'Tone' };
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest,
+            contributes: { actions: [{ id: 'note', title: 'Leave a note', scopes: ['global'], surfaces: ['ui'],
+                placementBindings: ['commandPalette'], dangerLevel: 'safe',
+                execution: { target: 'account', account: { artifactId: artifactGraph.artifactId, exportName: 'activate' } },
+                inputHints: { fields: [{ path: 'tone', title: toneTitle, widget: 'text' }] },
+                inputSchema: { type: 'object', properties: {
+                    note: { type: 'string', minLength: 1, title: 'Note', description: 'What the note says.' },
+                    tone: { type: 'string' },
+                }, required: ['note'], additionalProperties: false }, resultSchema: { type: 'object' } }] },
+        });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...intentRead(), release: { ...intentRead().release!, normalizedManifest: manifest,
+                uiSlots: [{ contributionId: 'note', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+                    platform: 'web', artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }] },
+            uiArtifacts: [],
+        });
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
+        const action = store.bind(scope).readAccountUiProjection()?.actionsById[`${manifest.id}/note`];
+        // The same completed fields the daemon projects: the schema's required note is a field, and the
+        // author's own field keeps its translation descriptor for the presenting host.
+        expect(action?.inputHints?.fields).toEqual([
+            { path: 'tone', title: toneTitle, widget: 'text' },
+            { path: 'note', title: 'Note', description: 'What the note says.', widget: 'text', required: true },
+        ]);
+    });
+
+    it.each(['account', 'client'] as const)('projects current %s Actions and exact graphs without a Machine, retiring disabled and replaced custody', (target) => {
+        const hostedFile = { relativePath: 'hosted-web/account-hosted/index.html', bytes: new TextEncoder().encode('<main>Account hosted page</main>') };
+        const hostedGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'account-hosted', tier: 'hostedWeb', entry: hostedFile.relativePath,
+            digest: computePluginUiArtifactFileSetSha256DigestV1([hostedFile]),
+            files: [{ relativePath: hostedFile.relativePath, digest: computePluginUiArtifactSha256DigestV1(hostedFile.bytes), byteSize: hostedFile.bytes.byteLength }],
+            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+        });
         const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
             artifactId: 'account-actions', tier: 'reactNative', entry: 'react-native/account-actions/entry.cjs.bundle',
             digest: artifactDigest,
@@ -400,17 +1562,30 @@ describe('Plugin Account Availability reader', () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
             ...intentRead().release!.normalizedManifest,
             contributes: { actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui', 'cli'],
-                placementBindings: [], dangerLevel: 'safe', execution: {
+                sessionTarget: { field: 'sessionId', cardinality: 'one' },
+                inputHints: { fields: [{ path: 'sessionId', title: 'Session', widget: 'text', defaultValue: 'selected-session' }] },
+                placementBindings: [], dangerLevel: 'safe', execution: target === 'account' ? {
                     target: 'account', account: { artifactId: artifactGraph.artifactId, exportName: 'activate' },
-                }, inputSchema: { type: 'object', additionalProperties: false }, resultSchema: { type: 'object' } }],
+                } : { target: 'client', client: { artifactId: artifactGraph.artifactId, exportName: 'activate' }, platforms: ['web'] },
+                inputSchema: { type: 'object', properties: { sessionId: { type: 'string', minLength: 1 } },
+                    required: ['sessionId'], additionalProperties: false }, resultSchema: { type: 'object' } }],
+                resources: [{ id: 'status', source: 'dynamic', scope: 'session', kind: 'config',
+                    contentType: 'application/json', execution: { target: 'account',
+                        account: { artifactId: artifactGraph.artifactId, exportName: 'activate' } } }],
                 ui: { renderers: [{ id: 'account-page-renderer', kind: 'reactNative', artifact: artifactGraph.artifactId,
-                    requiredHostMethods: ['executeAction'] }], views: [{ id: 'account-page', container: 'appPage',
-                    title: 'Account page', target: { kind: 'app' }, renderer: 'account-page-renderer' }] } },
+                    requiredHostMethods: ['executeAction'] }, { id: 'account-hosted-renderer', kind: 'hostedWeb',
+                    source: { kind: 'artifact', artifact: hostedGraph.artifactId } }], views: [{ id: 'account-page', container: 'appPage',
+                    title: 'Account page', target: { kind: 'app' }, renderer: 'account-page-renderer' }, {
+                    id: 'account-hosted-page', container: 'appPage', title: 'Account hosted page', target: { kind: 'app' }, renderer: 'account-hosted-renderer',
+                }] } },
         });
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
             ...intentRead(), release: { ...intentRead().release!, normalizedManifest: manifest,
                 uiSlots: [{ contributionId: 'read', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
-                    platform: 'web', artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }] },
+                    platform: 'web', artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }, {
+                    contributionId: 'account-hosted-renderer', artifactId: hostedGraph.artifactId, tier: hostedGraph.tier,
+                    platform: 'web', artifactDigest: hostedGraph.digest, hostUiApiRange: hostedGraph.hostUiApiRange, artifactGraph: hostedGraph,
+                }] },
             uiArtifacts: [],
         });
         const store = createPluginAccountAvailabilityReaderStore();
@@ -421,16 +1596,35 @@ describe('Plugin Account Availability reader', () => {
         const selected = reader.readCurrentAccountExecution(manifest.id);
         if (selected.kind !== 'available') throw new Error('Missing selected Account declaration');
         expect(action?.accountActionDeclaration).toBe(selected.manifest.contributes.actions![0]);
+        expect(action?.inputHints).toEqual(selected.manifest.contributes.actions![0]!.inputHints);
         expect(action).toMatchObject({ pluginId: manifest.id, id: 'read', execution: manifest.contributes.actions![0]!.execution,
+            sessionTarget: { field: 'sessionId', cardinality: 'one' },
             accountActionDeclaration: selected.manifest.contributes.actions![0], hostAccountOrigin: { ...scope, sourceCustody: { kind: 'account_release' } },
             authorization: { generation: { appliedGeneration: null } } });
         const custodyId = action?.occurrenceId;
         expect(custodyId).toBeTypeOf('string');
         expect(first?.surfacePlacementsById[`surfacePlacement:${manifest.id}:account-page`])
             .toMatchObject({ occurrenceId: custodyId, hostAccountOrigin: action?.hostAccountOrigin });
+        const hostedId = `hostedWeb:${manifest.id}:account-hosted-renderer`;
+        const firstHosted = first?.hostedWebById[hostedId];
+        expect(firstHosted).toMatchObject({ artifactGraph: hostedGraph, occurrenceId: custodyId,
+            runtime: { state: 'fallback', decision: { reason: 'hosted_web_frame_adapter_unknown' },
+                artifactReadIdentity: { artifactDigest: hostedGraph.digest } } });
+        expect(first?.surfacePlacementsById[`surfacePlacement:${manifest.id}:account-hosted-page`])
+            .toMatchObject({ occurrenceId: custodyId, hostAccountOrigin: action?.hostAccountOrigin, availability: { state: 'available' } });
         expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:read`])
             .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: 'read',
                 occurrenceId: custodyId, runtime: { decision: { state: 'load' }, loadPolicy: { source: 'installedArtifact' } } });
+        const resourceDeclaration = manifest.contributes.resources![0]!;
+        if (resourceDeclaration.source !== 'dynamic' || !('execution' in resourceDeclaration)) {
+            throw new Error('The status fixture must declare an executable dynamic Resource');
+        }
+        expect(first?.resourcesById[`${manifest.id}/status`]).toMatchObject({ id: 'status', scope: 'session',
+            execution: resourceDeclaration.execution, occurrenceId: custodyId,
+            hostAccountOrigin: action?.hostAccountOrigin });
+        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:resources/status`])
+            .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: 'resources/status',
+                occurrenceId: custodyId, runtime: { decision: { state: 'load' } } });
         expect(reader.readCurrentAccountExecution(manifest.id)).toMatchObject({ kind: 'available', manifest, custodyId });
         if (!action) throw new Error('Missing published Account Action');
         const slot = { pluginId: manifest.id, contributionId: 'read', tier: 'reactNative' as const, platform: 'web' as const };
@@ -475,10 +1669,13 @@ describe('Plugin Account Availability reader', () => {
         store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response: changed }], materializations: [], snapshots: [] }) });
         const changedAction = reader.readAccountUiProjection()?.actionsById[`${manifest.id}/read`];
         expect(changedAction?.occurrenceId).not.toBe(custodyId);
+        expect(reader.readAccountUiProjection()?.hostedWebById[hostedId])
+            .toMatchObject({ artifactGraph: hostedGraph, occurrenceId: changedAction?.occurrenceId });
+        expect(firstHosted?.occurrenceId).toBe(custodyId);
         if (!changedAction) throw new Error('Missing replaced Account Action');
         const changedDeclaration = changedAction.accountActionDeclaration;
         expect(changedDeclaration).not.toBe(action.accountActionDeclaration);
-        expect(changedDeclaration?.inputSchema).toEqual({ type: 'object', additionalProperties: false });
+        expect(changedDeclaration?.inputSchema).toEqual(manifest.contributes.actions![0]!.inputSchema);
         expect(readPluginUiAccountExecutableOrigin(changedAction)?.sourceCustody).toMatchObject({ version: '2.0.0' });
         store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id,
             response: { ...changed, intent: { ...changed.intent!, enabled: false } } }], materializations: [], snapshots: [] }) });
@@ -608,15 +1805,43 @@ describe('Plugin Account Availability reader', () => {
         store.replace({ scope: { ...scope, accountId: 'successor' }, snapshot: installed });
         expect(reader.readCurrentArtifact(slot, origin)).toMatchObject({ kind: 'unavailable', code: 'account_availability_scope_mismatch' });
     });
+    it.each(['daemon', 'account'] as const)('carries the same manifest execution need for portable Account and installed projections (%s)', target => {
+        const base = intentRead();
+        const release = base.release!;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ ...release.normalizedManifest,
+            contributes: { actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+                dangerLevel: 'safe', execution: target === 'daemon' ? { target }
+                    : { target, account: { artifactId: 'fixture', exportName: 'read' } } }],
+                ui: { renderers: [{ id: 'fixture', kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<p>Fixture</p>'),
+                    requiredHostMethods: ['executeAction'] }], views: [{ id: 'project', container: 'appPage',
+                    title: 'Project', target: { kind: 'project' }, renderer: 'fixture' }] } } });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...base,
+            release: { ...release, normalizedManifest: manifest } });
+        const materialization = PluginMachineMaterializationV1Schema.parse({ ...snapshot().materializations[0]!,
+            sourceClass: 'versionedArchive', enabled: true, trustState: 'trusted',
+            archiveDigestSha256: release.archiveDigestSha256, uiArtifacts: release.uiSlots });
+        const reader = createPluginAccountAvailabilityReader({ scope, snapshot: snapshot({
+            intentReads: [{ pluginId: manifest.id, response }], materializations: [materialization] }) });
+        const installations = reader.readUiProjectionInputs()?.installedPlugins;
+        expect(installations?.[0]?.installations[0]?.uiModel.installedPackagesById[manifest.id]?.declaredExecution)
+            .toEqual({ daemonActions: target === 'daemon', contributionPoints: false });
+        expect(reader.readAccountUiProjection()?.installedPackagesById[manifest.id]?.declaredExecution)
+            .toEqual({ daemonActions: target === 'daemon', contributionPoints: false });
+    });
+
     it('selects the host bundled Account renderer without a machine or claimed release, and respects Account disablement', () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
-            schemaVersion: 2, id: 'happier.fixture', version: '1.0.0', displayName: 'Fixture',
+            schemaVersion: 2, id: 'com.acme.fixture', version: '1.0.0', displayName: 'Fixture',
             runtime: { apiVersion: 1 }, contributes: {
                 actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
                     dangerLevel: 'safe', execution: { target: 'daemon' } }], ui: { renderers: [{
                 id: 'fixture', kind: 'reactNative', artifact: 'fixture', requiredHostMethods: [],
             }], views: [{ id: 'fixture-page', container: 'appPage', title: 'Fixture', target: { kind: 'app' },
-                renderer: 'fixture' }] } },
+                renderer: 'fixture' }, { id: 'project-status', container: 'widget', title: 'Project status',
+                target: { kind: 'project' }, renderer: 'fixture',
+                sizeDeclaration: { sizes: ['medium', 'wide'], defaultSize: 'medium' },
+                availability: { when: { fact: 'project.repository.kind', operator: 'equals', value: 'github' } },
+            }] } },
         });
         const artifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'fixture', tier: 'reactNative',
             entry: 'react-native/fixture/entry.cjs.bundle', digest: artifactDigest,
@@ -624,7 +1849,7 @@ describe('Plugin Account Availability reader', () => {
             builtWith: { bundler: 'esbuild' as const, version: '1.0.0' },
             executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
         const input = { scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }),
-            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Fixture', packageName: '@happier-dev/plugins-fixture',
+            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Fixture', packageName: '@acme/plugins-fixture',
                 entriesById: projectPluginPortableUiDeclarationsV1(manifest, [artifact]),
                 declaredExecution: { daemonActions: true, contributionPoints: false } }] };
         const reader = createPluginAccountAvailabilityReader(input);
@@ -639,12 +1864,26 @@ describe('Plugin Account Availability reader', () => {
         }
         expect(graphParses).not.toHaveBeenCalled();
         graphParses.mockRestore();
-        expect(reader.readAccountUiProjection()?.surfacePlacementsById['surfacePlacement:happier.fixture:fixture-page'])
+        expect(reader.readAccountUiProjection()?.surfacePlacementsById[`surfacePlacement:${manifest.id}:fixture-page`])
             .toMatchObject({ availability: { state: 'available' }, renderer: { kind: 'reactNative' } });
-        expect(reader.readAccountUiProjection()?.reactNativeBundlesById['reactNativeBundle:happier.fixture:fixture'])
+        const projectPolicy = createPluginUiProjectPolicyEvaluationContext({ platform: 'web' }, {
+            kind: 'project', projectKey: 'project-a',
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/project' },
+        });
+        const projectWidgets = selectWidgetCandidates(reader.readAccountUiProjection(), projectPolicy, {})
+            .filter(candidate => candidate.surface?.pluginId === manifest.id);
+        expect(projectWidgets).toMatchObject([{ surface: { pluginId: manifest.id, localId: 'project-status' },
+            target: 'project', sizeDeclaration: { sizes: ['medium', 'wide'], defaultSize: 'medium' } }]);
+        expect(reader.readAccountUiProjection()?.surfacePlacementsById[`surfacePlacement:${manifest.id}:project-status`])
+            .toMatchObject({ binding: { kind: 'inline', role: 'widget', targetKind: 'project', surfaceContextPlacement: 'projectSurface' },
+                availability: { when: { fact: 'project.repository.kind', operator: 'equals', value: 'github' } } });
+        expect(selectWidgetCandidates(reader.readAccountUiProjection(),
+            createPluginUiProjectPolicyEvaluationContext({ platform: 'web' }, { kind: 'project', projectKey: 'project-a' }), {})
+            .some(candidate => candidate.surface?.pluginId === manifest.id)).toBe(false);
+        expect(reader.readAccountUiProjection()?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:fixture`])
             .toMatchObject({ artifactGraph: artifact, runtime: { decision: { state: 'load' } } });
         expect(reader.readAccountUiProjection()?.installedPackagesById[manifest.id]?.source)
-            .toEqual({ kind: 'bundled', locator: '@happier-dev/plugins-fixture' });
+            .toEqual({ kind: 'bundled', locator: '@acme/plugins-fixture' });
         expect(reader.readAccountUiProjection()?.installedPackagesById[manifest.id]?.declaredExecution)
             .toEqual({ daemonActions: true, contributionPoints: false });
         const disabled = intentRead();
@@ -668,9 +1907,13 @@ describe('Plugin Account Availability reader', () => {
         expect(createPluginAccountAvailabilityReader(portableInput).readCurrentArtifact(slot))
             .toMatchObject({ kind: 'available', artifact: { digest: portableDigest, releaseVersion: '2.0.0' } });
         const portableUi = createPluginAccountAvailabilityReader(portableInput).readAccountUiProjection();
-        expect(portableUi?.surfacePlacementsById).toEqual({});
+        expect(portableUi?.surfacePlacementsById[`surfacePlacement:${manifest.id}:fixture-page`])
+            .toMatchObject({ binding: { container: 'appPage', targetKind: 'app' },
+                hostAccountOrigin: { sourceCustody: { kind: 'account_release', version: '2.0.0' } } });
+        // A declaration without an admitted graph remains descriptive; it grants no renderer bytes.
+        expect(portableUi?.reactNativeBundlesById).toEqual({});
         expect(portableUi?.actionsById).toEqual({});
-        expect(portableUi?.unknownEntriesById['uiRenderer:happier.fixture:fixture'])
+        expect(portableUi?.unknownEntriesById[`uiRenderer:${manifest.id}:fixture`])
             .toMatchObject({ contributionKind: 'uiRenderer', contributionId: 'fixture' });
         const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: input.hostBundledUi });
         store.replace({ scope, snapshot: input.snapshot });
@@ -754,6 +1997,41 @@ describe('Plugin Account Availability reader', () => {
         expect(reader.readInstalledPlugins()).not.toBe(installed);
         expect(reader.readMaterializations()).toMatchObject({ kind: 'available', availabilityCursor: 43 });
     });
+    it('reuses the Account UI projection when only the census cursor advances', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const reader = store.bind(scope);
+        const pluginId = 'com.acme.fixture';
+        const intent = intentRead();
+        const release = intent.release!;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...release.normalizedManifest,
+            contributes: { actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'],
+                placementBindings: [], dangerLevel: 'safe', execution: { target: 'account',
+                    account: { artifactId: 'account-actions', exportName: 'activate' } },
+                inputSchema: { type: 'object', additionalProperties: false } }] },
+        });
+        const response = { ...intent, release: { ...release, normalizedManifest: manifest } };
+        const initial = snapshot({ intentReads: [{ pluginId, response }], materializations: [], snapshots: [] });
+        store.replace({ scope, snapshot: initial });
+        const projection = reader.readAccountUiProjection();
+        expect(projection?.actionsById[`${pluginId}/read`]).toBeDefined();
+        const select = vi.spyOn(availability, 'resolvePluginAccountExecutionSelectionV1');
+        onTestFinished(() => select.mockRestore());
+
+        for (const availabilityCursor of [43, 44, 45, 46]) {
+            store.replace({ scope, snapshot: { ...initial, availabilityCursor } });
+            expect(reader.readAccountUiProjection()).toBe(projection);
+            expect(reader.readMaterializations()).toMatchObject({ kind: 'available', availabilityCursor });
+        }
+        expect(select).toHaveBeenCalledTimes(0);
+
+        store.replace({ scope, snapshot: { ...initial, availabilityCursor: 47, intentReads: [{ pluginId,
+            response: { ...response, intent: { ...response.intent!, enabled: false } },
+        }] } });
+        expect(select).toHaveBeenCalledTimes(1);
+        expect(reader.readAccountUiProjection()?.actionsById[`${pluginId}/read`]).toBeUndefined();
+    });
+
     it('retains identical all-plugin observations while publishing changed cursors, facts, and lifecycle', () => {
         const store = createPluginAccountAvailabilityReaderStore();
         const reader = store.bind(scope);
@@ -778,6 +2056,15 @@ describe('Plugin Account Availability reader', () => {
         store.replace({ scope, snapshot: { ...initial, availabilityCursor: 44 } });
         const cursorChanged = reader.getObservationSnapshot();
         expect(cursorChanged).not.toBe(cursorOnly);
+        // Each intent read is stamped with the Account-wide cursor it was read at. That stamp
+        // advances for every plugin whenever anything in the Account changes; it is not a fact
+        // this plugin presents, so a peer's change must not wake it.
+        store.replace({ scope, snapshot: { ...initial, availabilityCursor: 45, intentReads: [{ pluginId,
+            response: { ...response, availabilityCursor: 45 },
+        }] } });
+        expect(reader.getObservationSnapshot(pluginId)).toBe(plugin);
+        expect(reader.getObservationSnapshot()).not.toBe(cursorChanged);
+        store.replace({ scope, snapshot: { ...initial, availabilityCursor: 44 } });
         store.replace({ scope, snapshot: { ...initial, availabilityCursor: 44, intentReads: [{ pluginId,
             response: { ...response, intent: { ...response.intent!, enabled: false } },
         }] } });
@@ -809,6 +2096,35 @@ describe('Plugin Account Availability reader', () => {
         store.replace({ scope: { ...scope, accountId: 'another-account' }, snapshot: initial });
         expect(reader.getObservationSnapshot()).toBeNull();
     });
+    it('keeps installation UI models when a manifest arrives with equal UI facts and replaces only real changes', () => {
+        const store = createPluginAccountAvailabilityReaderStore();
+        const response = intentRead();
+        const base = snapshot({ intentReads: [{ pluginId: 'com.acme.fixture', response }] });
+        const manifest = response.release!.normalizedManifest;
+        const fleet = (declaredManifest: typeof manifest) => {
+            const materializations = Array.from({ length: 20 }, (_, index) => ({ ...base.materializations[0]!, declaredManifest,
+                declaredUiEntries: {}, machineId: `machine-${index + 1}`, materializationId: `install-${index + 1}` }));
+            return { ...base, materializations, snapshots: materializations.map(row => ({ ...base.snapshots[0]!,
+                machineId: row.machineId, materializations: [row] })) };
+        };
+        const read = () => {
+            const installed = store.bind(scope).readInstalledPlugins();
+            if (installed.kind !== 'available') throw new Error('Fixture installations must be available');
+            return installed.plugins[0]!.installations.map(row => row.uiModel);
+        };
+        store.replace({ scope, snapshot: fleet(manifest) });
+        const before = read();
+        // A full manifest replaces the summary declaration: new identity, same UI facts.
+        store.replace({ scope, snapshot: { ...fleet({ ...manifest, description: 'Full manifest' }), availabilityCursor: 43 } });
+        const equal = read();
+        expect(equal.filter((model, index) => model !== before[index]).length).toBe(0);
+        // A real UI fact change still publishes, once per installation.
+        store.replace({ scope, snapshot: { ...fleet({ ...manifest, displayName: 'Renamed fixture' }), availabilityCursor: 44 } });
+        const renamed = read();
+        expect(renamed.filter((model, index) => model !== equal[index]).length).toBe(20);
+        expect(renamed[0]!.installedPackagesById['com.acme.fixture']?.displayName).toBe('Renamed fixture');
+    });
+
     it('retains unchanged installation models across fresh readers while publishing current admission facts', () => {
         const store = createPluginAccountAvailabilityReaderStore();
         const response = intentRead();
@@ -880,7 +2196,7 @@ describe('Plugin Account Availability reader', () => {
         const replacedModel = replaced.plugins[0]!.installations[0]!.uiModel;
         expect(replacedModel).not.toBe(updated.plugins[0]!.installations[0]!.uiModel);
         expect(replacedModel.installedPackagesById['com.acme.fixture']?.source?.locator).toBe('install-replacement');
-        expect(entries.mock.calls.filter(([value]) => value === replacedModel).length).toBe(1);
+        expect(entries.mock.calls.filter(([value]) => value === replacedModel).length).toBe(0);
         expect(retainedModelWalks()).toBe(0);
         expect(normalizations).toHaveBeenCalledTimes(1);
     });
@@ -896,13 +2212,13 @@ describe('Plugin Account Availability reader', () => {
                         fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: true }],
                     }], ui: {
                         renderers: [
-                            { id: 'page', kind: 'declarative', root: { kind: 'stack', children: [
+                            { id: 'page-renderer', kind: 'declarative', root: { kind: 'stack', children: [
                                 { kind: 'text', text: 'Portable page' },
                                 { kind: 'field', label: 'Enabled', control: { kind: 'toggle', settingId: 'enabled' } },
                             ] } },
                             { id: 'inline', kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<p>Portable settings</p>') },
                         ],
-                        views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'page', title: 'Page' }],
+                        views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'page-renderer', title: 'Page' }],
                         settingsPages: [{ id: 'settings', group: { kind: 'host', id: 'general' }, renderer: 'inline', title: 'Settings' }],
                     } },
                 },
@@ -976,6 +2292,35 @@ describe('Plugin Account Availability reader', () => {
             id: materialization.pluginId, version: materialization.version, enabled: false,
         });
     });
+    it.each(['bundledFirstParty', 'localPath'] as const)('settles a %s declaration as unavailable after the production report projection', (sourceClass) => {
+        // FIX-DECL-BRIEF item 2 permits a settled failure. The census intentionally
+        // omits source-bound content (docs/plugin-platform.md, installation reporting).
+        const declaration = intentRead().release!.normalizedManifest;
+        const published = availability.projectPluginMachineMaterializationReportFactsV1({
+            ...snapshot().materializations[0]!, sourceClass, portableRelease: false,
+            enabled: true, trustState: 'trusted', declaredManifest: declaration, uiArtifacts: [],
+        });
+        const reader = createPluginAccountAvailabilityReader({ scope, snapshot: snapshot({
+            materializations: [published], snapshots: [{
+                serverIdentityId: published.serverIdentityId, machineId: published.machineId,
+                materializations: [published],
+            }],
+        }) });
+        const installed = reader.readInstalledPlugins();
+        expect(installed).toMatchObject({ kind: 'available', completeness: 'complete', plugins: [{ installations: [{
+            declarationState: 'unavailable', declaration: null, uiDeclarationState: 'unavailable', release: null,
+        }] }] });
+        // Descriptor-bearing historical inputs remain readable without claiming
+        // an immutable release or selecting an Account execution source.
+        const described = createPluginAccountAvailabilityReader({ scope, snapshot: snapshot({
+            materializations: [{ ...published, declaredManifest: declaration, declaredUiEntries: {} }],
+            snapshots: [],
+        }) }).readInstalledPlugins();
+        expect(described).toMatchObject({ plugins: [{ installations: [{
+            declarationState: 'known', declaration, uiDeclarationState: 'known', release: null,
+        }] }] });
+    });
+
     it('describes an installed release without an enabled Account intent and retains unknown declarations as preparing', () => {
         const base = snapshot();
         const declaration = intentRead().release!.normalizedManifest;
@@ -1302,6 +2647,10 @@ describe('Plugin Account Availability reader', () => {
             availabilityCursor: 42,
             declaration: response.release.normalizedManifest,
         });
+        expect(reader.readCurrentAccountExecution('com.acme.fixture')).toMatchObject({
+            kind: 'unavailable',
+            code: 'plugin_disabled',
+        });
     });
 
     it('admits the current Account release selection with its CAS revision even while the release is disabled', () => {
@@ -1337,7 +2686,7 @@ describe('Plugin Account Availability reader', () => {
         });
     });
 
-    it('projects an exact Collection ref for server admission without deciding digest compatibility', () => {
+    it('projects an exact Collection ref and its declared destination without deciding digest compatibility', () => {
         const ref = {
             pluginId: 'com.acme.fixture',
             collectionId: 'tasks',
@@ -1345,6 +2694,8 @@ describe('Plugin Account Availability reader', () => {
             contractDigest: 'A'.repeat(43),
         };
         const response = intentRead();
+        if (!response.release) throw new Error('expected a portable release');
+        const manifest = response.release.normalizedManifest;
         const reader = createPluginAccountAvailabilityReader({
             scope,
             snapshot: {
@@ -1353,9 +2704,22 @@ describe('Plugin Account Availability reader', () => {
                     pluginId: 'com.acme.fixture',
                     response: {
                         ...response,
-                        release: response.release
-                            ? { ...response.release, collectionContracts: [ref] }
-                            : null,
+                        release: {
+                            ...response.release,
+                            collectionContracts: [ref],
+                            normalizedManifest: {
+                                ...manifest,
+                                contributes: {
+                                    ...manifest.contributes,
+                                    accountCollections: [{
+                                        id: ref.collectionId, schemaVersion: ref.schemaVersion, sharedRowDestination: 'task-reader',
+                                        schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+                                        rowIdField: 'id', serverReadable: ['title'], indexes: [], uiQueries: [], relations: [],
+                                        migrations: [], identityFields: [],
+                                    }],
+                                },
+                            },
+                        },
                     },
                 }],
             },
@@ -1368,6 +2732,7 @@ describe('Plugin Account Availability reader', () => {
             kind: 'available',
             availabilityCursor: 42,
             ref,
+            sharedRowDestination: 'task-reader',
         });
         expect(reader.readCurrentCollectionContract({
             pluginId: 'com.acme.fixture',
@@ -1376,7 +2741,7 @@ describe('Plugin Account Availability reader', () => {
         const retained = { ...ref, contractDigest: `${'B'.repeat(42)}A` };
         expect(reader.readCurrentCollectionContract({
             pluginId: ref.pluginId, collectionId: ref.collectionId, ref: retained,
-        })).toEqual({ kind: 'available', availabilityCursor: 42, ref: retained });
+        })).toEqual({ kind: 'available', availabilityCursor: 42, ref: retained, sharedRowDestination: 'task-reader' });
         expect(reader.readCurrentCollectionContract({
             pluginId: 'com.acme.fixture',
             collectionId: 'projects',
@@ -1453,6 +2818,51 @@ describe('Plugin Account Availability reader', () => {
             pluginId: 'com.acme.fixture',
             collectionId: 'tasks',
         })).toEqual({ kind: 'unavailable', code: 'collection_not_current' });
+    });
+
+    it('admits bundled Account Data without a daemon claim and respects disablement', () => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest,
+            hostAccess: {
+                required: [{
+                    id: 'account-storage',
+                    capability: 'storage.account',
+                    reason: 'Read durable Session relations.',
+                    scope: { enabled: true },
+                }],
+                optional: [],
+            },
+        });
+        const readerFor = (disabled: boolean, declaredManifest = manifest) => createPluginAccountAvailabilityReader({
+            scope,
+            snapshot: snapshot({
+                intentReads: disabled ? [{
+                    pluginId: manifest.id,
+                    response: { ...intentRead(), intent: { ...intentRead().intent!, enabled: false } },
+                }] : [],
+                materializations: [],
+                snapshots: [],
+            }),
+            hostBundledUi: [{
+                pluginId: manifest.id,
+                pluginVersion: manifest.version,
+                displayName: manifest.displayName,
+                packageName: '@happier-dev/plugins-fixture',
+                normalizedManifest: declaredManifest,
+                entriesById: {},
+            }],
+        });
+        expect(readerFor(false).readCurrentAccountExecution(manifest.id).kind).toBe('available');
+        expect(readerFor(false).readCurrentAccountKvCapability({ pluginId: manifest.id }).kind).toBe('available');
+        expect(readerFor(false).readCurrentAccountDataCapability({ pluginId: manifest.id })).toEqual({
+            kind: 'available', availabilityCursor: 42,
+        });
+        expect(readerFor(true).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
+        const optionalStorage = {
+            ...manifest,
+            hostAccess: { required: [], optional: manifest.hostAccess.required },
+        };
+        expect(readerFor(false, optionalStorage).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
     });
 
     it('admits Account Data rendering for either a Collection contract or declared Account KV', () => {

@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useMemo, type ReactElement, type ReactNode } from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
@@ -6,12 +6,17 @@ import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 import { useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HAPPIER_COLLECTION_LIST_TEXT,
+  HAPPIER_COLLECTION_LIST_METRICS,
   HappierCollectionList,
   HappierCollectionListGroupLabel,
   type HappierCollectionListHost,
   type HappierCollectionListTextRole,
 } from '../presentation/collection/CollectionList.js';
+import { useHappierListPanePushes } from '../presentation/collection/collectionLayout.js';
+import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import { HappierListItem } from '../presentation/collection/List.js';
+import { MountedRowTraversalContext, useMountedRowTraversal, useMountedRowTraversalItem } from '../presentation/collection/mountedRowTraversal.js';
+import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
@@ -19,6 +24,7 @@ import type { HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
+import { List, useListRowRoving } from './List.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
 export type NavigationListSearchProps = Readonly<{
@@ -47,9 +53,14 @@ export type NavigationListFooter = Readonly<{
   testID?: string;
 }>;
 
-export type NavigationListProps = Readonly<{
+export type NavigationListProps<Item = unknown> = Readonly<{
   /** The column's title, beside its count. */
   title?: string;
+  /**
+   * The column is named by one thing rather than titled (a database: its name, facts and access): that identity
+   * stands in the title's place, on the header's edge, with the header action beside it.
+   */
+  titleControl?: ReactNode;
   titleKey?: string;
   /** A quiet, tabular count beside the title; omit it while unknown. */
   count?: number | null;
@@ -62,9 +73,32 @@ export type NavigationListProps = Readonly<{
   search?: NavigationListSearchProps | null;
   /** A row pinned under the scrolling rows, above a hairline. */
   footer?: NavigationListFooter;
-  children?: ReactNode;
   testID?: string;
-}>;
+}> & (Readonly<{
+  /** Dynamic rows are mounted by the shared Collection virtualizer, never eagerly mapped. */
+  items: readonly Item[];
+  keyForItem: (item: Item, index: number) => string;
+  renderItem: (item: Item, index: number) => ReactNode;
+  /**
+   * The rows take one web Tab stop and arrow-key focus through the whole list, mounted or not. Entries that render
+   * a `NavigationList.Group` label instead of a row answer false, so the keys pass over them.
+   */
+  isItemRow?: (item: Item, index: number) => boolean;
+  /** Loading, empty or unavailable content when there are no rows. */
+  empty?: ReactNode;
+  children?: never;
+  rovingFocus?: never;
+}> | Readonly<{
+  /** A small, fixed set of navigation destinations. */
+  children?: ReactNode;
+  /** One web Tab stop for the rows and group disclosures, with arrow-key focus between them. */
+  rovingFocus?: boolean;
+  items?: never;
+  keyForItem?: never;
+  renderItem?: never;
+  isItemRow?: never;
+  empty?: never;
+}>);
 
 export type NavigationListGroupProps = Readonly<{
   /** What the rows share, as a quiet sentence-case label. */
@@ -77,6 +111,19 @@ export type NavigationListGroupProps = Readonly<{
   mark?: ReactNode;
   /** A state that concerns every row of the group, said once here instead of on each row. */
   status?: NavigationListStatus;
+  /**
+   * The group folds its rows (a schema's tables): its label is a disclosure whose caret turns with the state, and the
+   * caller mounts the rows only while it is open. Omitted, the label is a plain heading.
+   */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  /** A quiet fact after the title on the label's line (the machine a group's rows run on). */
+  detail?: string;
+  /**
+   * The end of that fact that tells same-named groups apart (a machine's short id, "Offline"): it stays whole while a
+   * narrow label shortens `detail` first, and follows it after a separator.
+   */
+  detailEnd?: string;
   children?: ReactNode;
 }>;
 
@@ -104,6 +151,9 @@ export type NavigationListRowProps = Readonly<{
 export type NavigationListDestination = Readonly<{
   destination: Parameters<PluginUiHostApi['openSurface']>[0];
   subPath?: string;
+}> | Readonly<{
+  /** An existing host route; ordinary activation stays with the caller. */
+  href: string;
 }>;
 
 const TEXT_COLOR_ROLE: Readonly<Record<HappierCollectionListTextRole, 'text' | 'secondaryText' | 'mutedText'>> = {
@@ -111,6 +161,7 @@ const TEXT_COLOR_ROLE: Readonly<Record<HappierCollectionListTextRole, 'text' | '
   count: 'mutedText',
   subtitle: 'secondaryText',
   groupTitle: 'secondaryText',
+  subgroupTitle: 'secondaryText',
   groupHeading: 'text',
   groupCount: 'mutedText',
 };
@@ -131,7 +182,7 @@ function NavigationListText(props: Readonly<{
       style={{
         ...resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT[props.role], typography),
         color: theme.colors[TEXT_COLOR_ROLE[props.role]],
-        ...(props.role === 'groupTitle' || props.role === 'groupHeading' || props.role === 'subtitle' ? { flexShrink: 1 } : null),
+        ...(props.role === 'groupTitle' || props.role === 'subgroupTitle' || props.role === 'groupHeading' || props.role === 'subtitle' ? { flexShrink: 1 } : null),
       }}
     >
       {props.children}
@@ -178,15 +229,32 @@ const NAVIGATION_LIST_HOST: HappierCollectionListHost = Object.freeze({
   Scroller: NavigationListScroller,
   SearchField: NavigationListSearchField,
   surfaceStyle: null,
+  // A foldable group's caret, in the quiet glyph ink its rows' icons take.
+  useGroupGlyphColor: useNavigationListGlyphColor,
 });
 
-function NavigationListRoot(props: NavigationListProps): ReactElement {
+function useNavigationListGlyphColor(): string {
+  return usePluginTheme().colors.mutedText;
+}
+
+const virtualizedListStyle = { flex: 1, minHeight: 0 };
+const virtualizedListContentStyle = { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.endSpacing };
+
+function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>) {
+  const traversal = useMountedRowTraversal();
+  return <MountedRowTraversalContext.Provider value={traversal}>{children}</MountedRowTraversalContext.Provider>;
+}
+
+function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
+  // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
+  const isItemRow = props.isItemRow;
+  const rovingFocus = useMemo(() => ({ isItemFocusable: isItemRow }), [isItemRow]);
   return (
     <HappierCollectionList
       host={NAVIGATION_LIST_HOST}
-      title={title}
+      {...(props.titleControl === undefined ? { title } : { titleControl: props.titleControl })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(props.count === undefined ? {} : { count: props.count })}
       {...(props.headerAction === undefined ? {} : { headerAction: props.headerAction })}
@@ -197,8 +265,22 @@ function NavigationListRoot(props: NavigationListProps): ReactElement {
         ...(props.search.testID === undefined ? {} : { testID: props.search.testID }),
       } : null}
       {...(props.footer === undefined ? {} : { footer: <NavigationListFootRow footer={props.footer} /> })}
+      {...(props.items === undefined ? {} : {
+        scrollContent: <List
+          items={props.items}
+          keyForItem={props.keyForItem}
+          renderItem={props.renderItem}
+          rovingFocus={rovingFocus}
+          accessibilityLabel={title}
+          density="flush"
+          style={virtualizedListStyle}
+          contentContainerStyle={virtualizedListContentStyle}
+          empty={props.empty}
+          {...(props.testID === undefined ? {} : { testID: `${props.testID}-rows` })}
+        />,
+      })}
     >
-      {props.children}
+      {props.rovingFocus ? <NavigationListTraversal>{props.children}</NavigationListTraversal> : props.children}
     </HappierCollectionList>
   );
 }
@@ -222,7 +304,7 @@ function NavigationListGroupStatus(props: Readonly<{ status: NavigationListStatu
         numberOfLines={1}
         style={{
           ...resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT.groupCount, typography),
-          color: props.status.kind === 'attention' ? theme.colors.attention : theme.colors.mutedText,
+          color: props.status.kind === 'attention' ? theme.statusText?.attention ?? theme.colors.attention : theme.colors.mutedText,
         }}
       >
         {props.status.label}
@@ -236,6 +318,7 @@ function NavigationListFootRow(props: Readonly<{ footer: NavigationListFooter }>
   return (
     <View style={[footStyle, { borderTopColor: theme.colors.divider }]}>
       <HappierListItem
+        rowRole="item"
         title={props.footer.title}
         titleNumberOfLines={1}
         icon={<Icon name={props.footer.icon} tone="secondary" />}
@@ -252,6 +335,7 @@ function NavigationListFootRow(props: Readonly<{ footer: NavigationListFooter }>
 function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
+  const roving = useMountedRowTraversalItem(false);
   return (
     <>
       {title ? (
@@ -261,7 +345,13 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
           {...(props.count === undefined ? {} : { count: props.count })}
           {...(props.first === undefined ? {} : { first: props.first })}
           {...(props.mark === undefined ? {} : { mark: props.mark })}
+          {...(props.detail === undefined ? {} : { detail: props.detail })}
+          {...(props.detailEnd === undefined ? {} : { detailEnd: props.detailEnd })}
           {...(props.status === undefined ? {} : { trailing: <NavigationListGroupStatus status={props.status} /> })}
+          {...(props.expanded === undefined || props.onExpandedChange === undefined ? {} : {
+            disclosure: { expanded: props.expanded, onToggle: () => props.onExpandedChange?.(!props.expanded),
+              ...(roving === undefined ? {} : { roving }) },
+          })}
         />
       ) : null}
       {props.children}
@@ -272,6 +362,13 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
 function NavigationListRow(props: NavigationListRowProps): ReactElement {
   const host = useOptionalPluginUiPresentationHost();
   const translate = usePluginTranslation();
+  const theme = usePluginTheme();
+  // The column is the whole page (a phone): the row pushes what it opens, so it ends with the chevron and nothing
+  // stays selected under the page it opened (lab dbBrowse/tablesp, phone lists).
+  const pushes = useHappierListPanePushes();
+  const listRoving = useListRowRoving();
+  const mountedRoving = useMountedRowTraversalItem(props.selected === true);
+  const roving = listRoving ?? mountedRoving;
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
   const status = props.status === undefined ? undefined : STATUS_ICON[props.status.kind];
   const accessibilityLabel = props.status === undefined
@@ -279,15 +376,20 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
     : `${props.accessibilityLabel ?? title}, ${props.status.label}`;
   const row = (
     <HappierListItem
+      rowRole="item"
       title={title}
       titleNumberOfLines={1}
       icon={props.icon !== undefined ? <Icon name={props.icon} tone="secondary" /> : props.mark}
       detail={props.detail}
-      {...(status === undefined ? {} : { accessory: <Icon name={status.name} size="small" tone={status.tone} /> })}
-      selected={props.selected === true}
+      {...(status !== undefined ? { accessory: <Icon name={status.name} size="small" tone={status.tone} /> }
+        : pushes ? { accessory: <HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')}
+          {...(props.testID === undefined ? {} : { testID: `${props.testID}-chevron` })} /> }
+          : {})}
+      selected={props.selected === true && !pushes}
       accessibilityRole="button"
       onPress={() => props.onPress()}
       showDivider={false}
+      {...(roving === undefined ? {} : { rovingCollectionItem: roving })}
       {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
       {...(accessibilityLabel === undefined ? {} : { accessibilityLabel })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}

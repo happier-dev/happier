@@ -1,7 +1,7 @@
+import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from './hostedVoiceRuntimeEntry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import { createRecipientContractDigestV1 } from '@happier-dev/protocol';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { reconcileAppShellProjectedClientExecutables, unloadAppShellProjectedClientExecutables } from '@/components/appShell/plugins/appShellClientExecutableActivation';
 import { createPluginUiExecutableModuleHost } from '@/components/plugins/reactNative/executableModuleHost';
@@ -15,7 +15,6 @@ import '@/sync/syncEngine';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
-import { createBundledVoiceRecipientContract } from '@/voice/credentials/voiceRecipientContract';
 import {
   createBundledConversationRuntimeHostLease,
   type BundledConversationRuntimeHost,
@@ -41,7 +40,6 @@ async function flushPendingActivationWork(): Promise<void> {
 function createPublicEntry(input: Readonly<{
   providerId: string;
   activateError?: Error;
-  resumption?: 'none' | 'resume';
   dispose?: () => Promise<void>;
 }>): BundledConversationRuntimeEntry {
   const localId = input.providerId.replaceAll('_', '-');
@@ -55,9 +53,8 @@ function createPublicEntry(input: Readonly<{
       turn: Object.freeze({
         cancelResponse: false,
         bargeIn: false,
-        ...(input.resumption ? { resumption: input.resumption } : {}),
       }),
-      tools: Object.freeze({ effectCalls: 'none' as const }),
+
     }),
     client: Object.freeze({
       artifactId: 'voice-runtime',
@@ -98,9 +95,7 @@ function createCredentialSettingsEntry(): BundledConversationRuntimeEntry {
   return xaiEntry;
 }
 
-function installCredentialSettings(
-  approvedRecipientContractDigest: string | undefined,
-): Readonly<{ restore(): void }> {
+function installCredentialSettings(): Readonly<{ restore(): void }> {
   const previousVoiceSettings = storage.getState().settings.voiceSettingsV1;
   const previousSecrets = storage.getState().settings.secrets;
   const xaiDeclaration = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(
@@ -135,9 +130,6 @@ function installCredentialSettings(
           credentialBindings: Object.freeze({
             account: Object.freeze({ api_key: 'bundled-approval-secret' }),
           }),
-          ...(approvedRecipientContractDigest
-            ? { approvedRecipientContractDigest }
-            : {}),
         })],
       },
       secrets: [Object.freeze({
@@ -169,9 +161,12 @@ function installCredentialSettings(
 
 describe('createBundledConversationRuntimes', () => {
   let account: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
+  let vendorFetch: typeof fetch;
   beforeEach(async () => {
+    vendorFetch = async () => { throw new Error('Unexpected vendor HTTP request'); };
     const purposes = createConnectedPurposeCatalogHttpBoundary();
     account = await createPlainArtifactHomeFixture('https://bundled-credentials.example.test', {
+      handleExternalRequest: async (url, init) => await vendorFetch(url, init),
       handleRequest: async (path, init) => await purposes.handle(new URL(path, 'https://bundled-credentials.example.test'), init)
         ?? answerVoiceRealtimePreparationHttpRequest(new URL(path, 'https://bundled-credentials.example.test'), storage.getState().settings),
     });
@@ -186,21 +181,21 @@ describe('createBundledConversationRuntimes', () => {
   it('keeps activated bundled services when the daemon catalog settles, and removes withdrawn services', async () => {
     const lease = createBundledConversationRuntimeHostLease();
     const host = createPluginUiExecutableModuleHost();
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES,
       host: lease.host,
-    });
+    }));
     const registry = createDefaultVoiceProviderRegistry();
     const settings = voiceSettingsParse({ providerId: 'local_direct' });
     const rows = () => projectVoiceProviderSelectionRows(settings, registry).map(({ entry, ...row }) => row);
     const initialRows = rows();
-    expect(initialRows).toHaveLength(6);
+    expect(initialRows).toHaveLength(7);
     const builtInRows = initialRows.filter(row => registry.get(row.providerId)?.source.kind === 'built_in');
     const project = (withdrawn: boolean) => normalizePluginUiProjection(
       PluginProjectionV2Schema.parse({
         v: 2, generation: withdrawn ? 32 : 31,
-        installedPackagesById: {}, agentsById: {}, actionsById: {}, toolsById: {},
-        commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+        installedPackagesById: {}, agentsById: {}, actionsById: {}, 
+        resourcesById: {}, settingsById: {}, diagnostics: [],
         familiesById: { voiceProviders: { family: 'voiceProviders', entriesById: withdrawn ? {} : Object.fromEntries(
           BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.map(entry => [entry.providerId, {
             id: entry.providerId, pluginId: entry.pluginId, generation: 31,
@@ -227,67 +222,9 @@ describe('createBundledConversationRuntimes', () => {
     }
   });
 
-  /**
-   * The re-approval fence is scoped to publishers Happier does not author:
-   * `resolveRequiredRecipientContractApprovalDigestV1` returns `null` for a
-   * `bundled` publisher, so a first-party release that changes its mediated
-   * operations must not revoke an approval Happier itself wrote. This proves
-   * the bundled COMPOSITION reaches the credential with that trust: it goes red
-   * if the fence is reinstated for bundled, and red if the composition ever
-   * stamps a non-bundled publisher on a first-party recipient contract. The
-   * external-publisher fence stays proven at the account operation owner.
-   */
-  it.each([
-    ['no stored', undefined],
-    ['superseded', `sha256:${'0'.repeat(64)}`],
-  ])(
-    'keeps a bundled SavedSecret operation usable with a %s recipient approval',
-    async (_approvalState, approvedRecipientContractDigest) => {
-      const entry = createCredentialSettingsEntry();
-      const settings = installCredentialSettings(approvedRecipientContractDigest);
-      const fetch = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => {
-        expect(new Headers(init?.headers).get('authorization'))
-          .toBe('Bearer bundled-account-secret');
-        return new Response(JSON.stringify({
-          voices: [{ id: 'first-party-voice', name: 'First party voice' }],
-        }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      });
-      vi.stubGlobal('fetch', fetch);
-      const hostLease = createBundledConversationRuntimeHostLease();
-      const runtimes = createBundledConversationRuntimes({
-        bundledEntries: [entry],
-        host: hostLease.host,
-      });
-
-      try {
-        const registration = getExternalVoiceProviderRegistration('happier.voice.xai/realtime-grok');
-        await expect(registration?.settingsOperations?.listCatalog?.({
-          catalog: 'voices',
-          providerConfig: {},
-          signal: new AbortController().signal,
-        })).resolves.toEqual([{ id: 'first-party-voice', name: 'First party voice', metadata: {} }]);
-        expect(fetch).toHaveBeenCalledTimes(1);
-      } finally {
-        await Promise.all(runtimes.map((runtime) => runtime.dispose()));
-        hostLease.revoke();
-        settings.restore();
-      }
-    },
-  );
-
-  it('allows a bundled SavedSecret operation with the exact approved recipient digest', async () => {
+  it('uses a linked Saved Secret for a bundled provider catalog operation', async () => {
     const entry = createCredentialSettingsEntry();
-    const recipientContract = createBundledVoiceRecipientContract({
-      pluginId: entry.pluginId,
-      declaration: entry.declaration,
-    });
-    if (!recipientContract) throw new Error('realtime_grok recipient contract missing');
-    const settings = installCredentialSettings(
-      createRecipientContractDigestV1(recipientContract),
-    );
+    const settings = installCredentialSettings();
     const fetch = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => {
       expect(new Headers(init?.headers).get('authorization'))
         .toBe('Bearer bundled-account-secret');
@@ -298,12 +235,12 @@ describe('createBundledConversationRuntimes', () => {
         headers: { 'content-type': 'application/json' },
       });
     });
-    vi.stubGlobal('fetch', fetch);
+    vendorFetch = fetch;
     const hostLease = createBundledConversationRuntimeHostLease();
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: [entry],
       host: hostLease.host,
-    });
+    }));
 
     try {
       const registration = getExternalVoiceProviderRegistration('happier.voice.xai/realtime-grok');
@@ -323,10 +260,10 @@ describe('createBundledConversationRuntimes', () => {
   it('preserves composition for a valid bundled runtime with no recipient contract', async () => {
     const entry = createPublicEntry({ providerId: 'contract_free_provider' });
     const hostLease = createBundledConversationRuntimeHostLease();
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: [entry],
       host: hostLease.host,
-    });
+    }));
 
     try {
       expect(runtimes).toHaveLength(1);
@@ -364,10 +301,10 @@ describe('createBundledConversationRuntimes', () => {
     });
     const thirdEntry = createPublicEntry({ providerId: 'third_provider' });
 
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: [firstEntry, throwingEntry, thirdEntry],
       host: hostLease.host,
-    });
+    }));
 
     try {
       // One plugin leaf cannot disable Voice for every other provider.
@@ -394,10 +331,10 @@ describe('createBundledConversationRuntimes', () => {
     const entry = createPublicEntry({ providerId: 'only_provider' });
     const duplicate = createPublicEntry({ providerId: 'only_provider' });
 
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: [entry, duplicate],
       host: hostLease.host,
-    });
+    }));
 
     try {
       // Denial of the second claim, never a takeover of the first registration.
@@ -407,62 +344,6 @@ describe('createBundledConversationRuntimes', () => {
         .filter((line) => line.includes('[voiceRuntimeFailure]'));
       expect(records).toHaveLength(1);
       expect(records[0]).toContain('voice_bundled_runtime_duplicate_identity');
-    } finally {
-      await Promise.all(runtimes.map((runtime) => runtime.dispose()));
-      hostLease.revoke();
-    }
-  });
-
-  it('never publishes a leaf whose activation commit rejects after composition returns', async () => {
-    const logSpy = vi.spyOn(log, 'log');
-    const hostLease = createBundledConversationRuntimeHostLease();
-    const healthyDispose = vi.fn(async () => {});
-    const lateDispose = vi.fn(async () => {});
-    const firstEntry = createPublicEntry({
-      providerId: 'first_provider',
-      dispose: healthyDispose,
-    });
-    // A declared resumption capability that its registered runtime does not
-    // implement fails inside commit(), after the composer already owns the
-    // scope, so the failure can only surface through the commit promise.
-    const lateFailingEntry = createPublicEntry({
-      providerId: 'late_provider',
-      resumption: 'resume',
-      dispose: lateDispose,
-    });
-    const thirdEntry = createPublicEntry({ providerId: 'third_provider' });
-
-    const runtimes = createBundledConversationRuntimes({
-      bundledEntries: [firstEntry, lateFailingEntry, thirdEntry],
-      host: hostLease.host,
-    });
-
-    try {
-      expect(runtimes.map((runtime) => runtime.adapter.id)).toEqual([
-        'test.voice/first-provider',
-        'test.voice/third-provider',
-      ]);
-      expect(getExternalVoiceProviderRegistration('test.voice/late-provider')).toBeNull();
-
-      await flushPendingActivationWork();
-
-      // The commit rejection is swallowed by design; it stays safe only while
-      // every published runtime is still the registry's own live registration.
-      // A registration withdrawn after the composer read it would strand a
-      // stale adapter in the assembly this composition returns.
-      expect(getExternalVoiceProviderRegistration('test.voice/late-provider')).toBeNull();
-      for (const runtime of runtimes) {
-        expect(getExternalVoiceProviderRegistration(runtime.adapter.id)?.adapter)
-          .toBe(runtime.adapter);
-      }
-      expect(lateDispose).toHaveBeenCalledTimes(1);
-      expect(healthyDispose).not.toHaveBeenCalled();
-
-      const records = logSpy.mock.calls
-        .map((call) => String(call[0]))
-        .filter((line) => line.includes('[voiceRuntimeFailure]'));
-      expect(records).toHaveLength(1);
-      expect(records[0]).toContain('test.voice/late-provider');
     } finally {
       await Promise.all(runtimes.map((runtime) => runtime.dispose()));
       hostLease.revoke();
@@ -489,10 +370,10 @@ describe('createBundledConversationRuntimes', () => {
     });
     const thirdEntry = createPublicEntry({ providerId: 'third_provider' });
 
-    const runtimes = createBundledConversationRuntimes({
+    const runtimes = (await createBundledConversationRuntimes({
       bundledEntries: [firstEntry, observedEntry, thirdEntry],
       host: hostLease.host,
-    });
+    }));
 
     try {
       // One broken observer withdraws only the leaf it rejected.
@@ -520,21 +401,21 @@ describe('createBundledConversationRuntimes', () => {
   it('withdraws a composed generation from the registry when a replacement host takes over', async () => {
     const retiredDispose = vi.fn(async () => {});
     const retiredLease = createBundledConversationRuntimeHostLease();
-    const retired = createBundledConversationRuntimes({
+    const retired = (await createBundledConversationRuntimes({
       bundledEntries: [createPublicEntry({
         providerId: 'replaced_provider',
         dispose: retiredDispose,
       })],
       host: retiredLease.host,
-    });
+    }));
     expect(getExternalVoiceProviderRegistration('test.voice/replaced-provider')?.adapter)
       .toBe(retired[0]?.adapter);
 
     const replacementLease = createBundledConversationRuntimeHostLease();
-    const replacement = createBundledConversationRuntimes({
+    const replacement = (await createBundledConversationRuntimes({
       bundledEntries: [createPublicEntry({ providerId: 'replacement_provider' })],
       host: replacementLease.host,
-    });
+    }));
 
     try {
       await flushPendingActivationWork();
@@ -551,15 +432,16 @@ describe('createBundledConversationRuntimes', () => {
     }
   });
 
-  it('authorizes hosted conversation only by exact generated entry identity', () => {
-    const trusted = createPublicEntry({ providerId: 'happier.voice.elevenlabs/realtime-elevenlabs' });
+  it('authorizes hosted conversation only for the app-owned bridge entry', () => {
+    const trusted = HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY;
+    if (!trusted) throw new Error('Expected the app-owned bridge entry');
     const collidingCopy = Object.freeze({
       ...trusted,
       declaration: Object.freeze({ ...trusted.declaration }),
     });
 
-    expect(isBundledHostedConversationEntryAuthorized(trusted, [trusted])).toBe(true);
-    expect(isBundledHostedConversationEntryAuthorized(collidingCopy, [trusted])).toBe(false);
+    expect(isBundledHostedConversationEntryAuthorized(trusted)).toBe(true);
+    expect(isBundledHostedConversationEntryAuthorized(collidingCopy)).toBe(false);
   });
 
 });

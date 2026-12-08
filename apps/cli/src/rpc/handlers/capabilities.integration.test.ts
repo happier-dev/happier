@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CapabilitiesDescribeResponse } from '@/capabilities/types';
 import { reloadConfiguration } from '@/configuration';
 import { SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -17,6 +16,8 @@ import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/regist
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createCliCapabilitiesService } from './capabilities';
+import { resolveBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/enablement';
+import { InstalledPluginCapabilityEntryV1Schema } from '@happier-dev/protocol/capabilities';
 
 const decideDaemonPluginChangeMock = vi.hoisted(() => vi.fn());
 
@@ -139,6 +140,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
         vi.doUnmock('@/agent/catalog/registry');
         vi.doUnmock('@/capabilities/probes/resolvePreflightSessionControlsProbeAdapter');
         vi.doUnmock('@/plugins/projection/registry/createResolvedContributionRegistry');
+        vi.doUnmock('@/plugins/projection/registry/builtIn/snapshot');
         vi.resetModules();
     });
 
@@ -161,7 +163,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
         vi.doMock('@/capabilities/probes/resolvePreflightSessionControlsProbeAdapter', () => ({
             resolvePreflightSessionControlsProbeAdapter: async () => null,
         }));
-        vi.doMock('@/plugins/projection/registry/createResolvedContributionRegistry', () => {
+        vi.doMock('@/plugins/projection/registry/builtIn/snapshot', () => {
             const agent = Object.freeze({
                 id: 'acmeExternal',
                 provenance: 'external',
@@ -176,13 +178,17 @@ describe('createCliCapabilitiesService installable dependencies', () => {
             });
             return {
                 getResolvedContributionRegistry: () => registry,
-                resolveMergedContributionRegistry: async () => registry,
             };
         });
+        vi.doMock('@/plugins/projection/registry/createResolvedContributionRegistry', () => ({
+            resolveMergedContributionRegistry: async () => (
+                await import('@/plugins/projection/registry/builtIn/snapshot')
+            ).getResolvedContributionRegistry(),
+        }));
 
         const { createCliCapabilitiesService: createService } = await import('./capabilities');
         const service = await createService({ readPluginCatalog: async () => [] });
-        const described = service.describe() as CapabilitiesDescribeResponse;
+        const described = await service.describe();
 
         expect(described.capabilities.find((capability) => capability.id === 'cli.acmeExternal'))
             .toMatchObject({ id: 'cli.acmeExternal', kind: 'cli' });
@@ -199,7 +205,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
         try {
             const { createCliCapabilitiesService: createService } = await import('./capabilities');
             const service = await createService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             // dep.gh proves the described set includes executable installables,
             // so the codex-acp absence below is discriminating rather than
@@ -228,7 +234,7 @@ describe('createCliCapabilitiesService dep.gh', () => {
 
         try {
             const service = await createCliCapabilitiesService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             expect(described.capabilities.find((capability) => capability.id === 'dep.gh')).toMatchObject({
                 id: 'dep.gh',
@@ -255,7 +261,7 @@ describe('createCliCapabilitiesService dep.az', () => {
 
         try {
             const service = await createCliCapabilitiesService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             const azCapability = described.capabilities.find((capability) => capability.id === 'dep.az');
             expect(azCapability).toMatchObject({
@@ -351,6 +357,31 @@ describe('createCliCapabilitiesService tool.plugins', () => {
         expect(Object.hasOwn(installed as object, 'manifestPath')).toBe(false);
         expect(Object.hasOwn(installed as object, 'contributionIntrospection')).toBe(false);
     });
+
+    it.each([[false, true], [true, false], [true, true]] as const)(
+        'projects canonical Account=%s Machine=%s bundled enablement through the capability schema',
+        async (accountEnabled, machineEnabled) => {
+            const pluginId = 'happier.app-context';
+            const pluginEnablementById = resolveBundledPluginEnablement({
+                pluginIds: [pluginId],
+                accountEnabledById: new Map([[pluginId, accountEnabled]]),
+                machineEnabledById: { [pluginId]: machineEnabled },
+            });
+            const catalog = projectBundledPluginCatalogEntries({
+                loadedPlugins: loadBundledPluginLocators(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => locator.pluginId === pluginId)),
+                pluginEnablementById,
+            });
+            const service = await createCliCapabilitiesService({ readPluginCatalog: async () => catalog });
+            const response = await service.detect({ requests: [{ id: 'tool.plugins' }] });
+            const entries = (response.results['tool.plugins'] as { data?: { installedPlugins?: unknown[] } })
+                .data?.installedPlugins ?? [];
+            expect(entries).toHaveLength(1);
+            expect(InstalledPluginCapabilityEntryV1Schema.parse(entries[0])).toMatchObject({
+                pluginId,
+                ...pluginEnablementById[pluginId],
+            });
+        },
+    );
 
     it('keeps bundled manifest detail out of the marketplace capability response', async () => {
         const catalog = projectBundledPluginCatalogEntries({
@@ -541,7 +572,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
             await mkdir(folderSource, { recursive: true });
             await writeFile(singleFileSource, 'export function activate() {}\n', 'utf8');
             const service = await createCliCapabilitiesService();
-            expect((service.describe() as CapabilitiesDescribeResponse).capabilities
+            expect((await service.describe()).capabilities
                 .find((capability) => capability.id === 'tool.plugins')).toMatchObject({
                 methods: expect.objectContaining({ edit: expect.any(Object) }),
             });
@@ -715,7 +746,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
     it.each(['develop', 'unregisterDevelopment', 'test', 'pack', 'install', 'update', 'setUpdatePolicy',
         'enable', 'disable', 'rollback', 'uninstall', 'forgetTrust'])('rejects retired plugin mutation capability %s', async (method) => {
         const service = await createCliCapabilitiesService();
-        const described = service.describe() as CapabilitiesDescribeResponse;
+        const described = await service.describe();
         expect(described.capabilities.find((capability) => capability.id === 'tool.plugins')?.methods)
             .not.toHaveProperty(method);
         await expect(service.invoke({
@@ -780,7 +811,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
                     }],
                 },
             });
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
             expect(described.capabilities.find((capability) => capability.id === 'tool.plugins')).toMatchObject({
                 methods: expect.objectContaining({
                     create: expect.any(Object),

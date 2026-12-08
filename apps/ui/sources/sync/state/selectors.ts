@@ -1,6 +1,9 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Message } from '@happier-dev/session-core/messages';
 import { prepareTranscriptMessageBody, readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
+import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
+import { t } from '@/text';
+import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 
 type SessionMetadataCarrier = Readonly<{
     metadata?: unknown;
@@ -19,11 +22,19 @@ function normalizeTransientTitleText(value: unknown): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+export function formatSessionFirstMessageTitle(text: string, voice: boolean): string | null {
+    const title = normalizeTransientTitleText(projectMarkdownFindText(text).text);
+    if (!title || !voice || title !== title.toLocaleUpperCase() || title === title.toLocaleLowerCase()) return title;
+    return title.charAt(0).toLocaleUpperCase() + title.slice(1).toLocaleLowerCase();
+}
+
 function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined): string | null {
     if (!messages) return null;
     for (const message of messages) {
         if (message.kind !== 'user-text') continue;
-        return normalizeTransientTitleText(prepareTranscriptMessageBody(message).text);
+        const text = prepareTranscriptMessageBody(message).text;
+        return text === null ? null : formatSessionFirstMessageTitle(text,
+            readConversationTurnOriginV1FromMessageMeta(message.meta)?.channel === 'realtime_conversation');
     }
     return null;
 }
@@ -45,10 +56,17 @@ export function readSessionDisplayTitleField(
             : typeof session?.lockedDisplayTitle === 'string'
                 ? session.lockedDisplayTitle.trim()
                 : '';
+    // Historical executable Voice conversations used an implementation label as
+    // their title. Present it through the same title owner as every Session;
+    // authored names and summaries keep their existing precedence and spelling.
+    const legacyVoiceTitle = 'Voice conversation (system)';
+    const presentedValue = rawRenderableValue === legacyVoiceTitle
+        || (!rawRenderableValue && normalizeTransientTitleText(metadata?.name) === legacyVoiceTitle)
+        ? t('voicePresence.title') : rawRenderableValue;
     return {
         // A transient prompt title never replaces an explicit name or revives unreadable metadata.
         // A fallback title is an already projected readable title: keep it as written.
-        value: (rawRenderableValue ? readableMessageText(rawRenderableValue) : null) || (metadata && !normalizeTransientTitleText(metadata.name)
+        value: (presentedValue ? readableMessageText(presentedValue) : null) || (metadata && !normalizeTransientTitleText(metadata.name)
             ? readFirstUserMessageTitle(transient?.messages) ?? (transient?.fallbackTitle?.trim() || null)
             : null),
         updatedAt: typeof summary?.updatedAt === 'number' && Number.isFinite(summary.updatedAt)

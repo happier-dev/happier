@@ -15,7 +15,7 @@ describe('Zipformer Voice model-pack fixture contract', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    const [pack] = result.manifest.contributes.voiceModelPacks;
+    const [pack] = result.manifest.contributes.modelPacks;
     expect(pack?.manifest.runtime.platforms).toEqual(['linux']);
     expect(pack?.manifest.runtime.architectures).toEqual(['x64']);
   });

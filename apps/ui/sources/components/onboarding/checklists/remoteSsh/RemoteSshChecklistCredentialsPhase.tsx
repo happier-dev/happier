@@ -1,36 +1,30 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import type { SshAuthMode, SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
 import { SshCredentialsFields } from '@/components/ssh/SshCredentialsFields';
-import { SshConfiguredHostPicker } from '@/components/ssh/SshConfiguredHostPicker';
-import type { SshConfiguredHostSuggestion } from '@/components/ssh/filterConfiguredSshHostSuggestions';
-import type { ConfiguredSshHostSuggestionsState } from '@/components/ssh/useConfiguredSshHostSuggestions';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { SelectableRow } from '@/components/ui/lists/SelectableRow';
-import { WizardChoiceRow } from '../../ui/WizardChoiceRow';
+import { ValueFieldSelect, type ValueFieldSelectItem } from '@/components/ui/forms/ValueFieldSelect';
+import { MachineEnrollFieldLabel } from '@/components/ui/forms/MachineEnrollTextField';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Typography } from '@/constants/Typography';
 
 import type { RemoteSshChecklistCopy } from './copy';
 import { remoteSshChecklistStyles } from './styles';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { StepForm } from '@/components/onboarding/unauthShell/StepFormParts';
+import type { IconName } from '@/components/ui/icons/Icon';
 
 export type RemoteSshChecklistCredentialsPhaseProps = Readonly<{
     testID?: string;
     copy: RemoteSshChecklistCopy;
 
     remoteHostsCount: number;
-    hostPickerOpen: boolean;
-    onChangeHostPickerOpen: (open: boolean) => void;
-    hostPickerItems: readonly DropdownMenuItem[];
+    hostPickerItems: readonly ValueFieldSelectItem[];
     selectedHostPickerId: string;
     onSelectHostPickerId: (itemId: string) => void;
     usingSavedHost: boolean;
-    configuredHostSuggestions: Omit<ConfiguredSshHostSuggestionsState, 'refresh'>;
-    onRefreshConfiguredHostSuggestions: () => void | Promise<void>;
-    onSelectConfiguredHostSuggestion: (suggestion: SshConfiguredHostSuggestion) => void;
 
     draft: SshCredentialsDraft;
     onChangeDraft: (next: SshCredentialsDraft) => void;
@@ -60,54 +54,35 @@ export const RemoteSshChecklistCredentialsPhase = React.memo(function RemoteSshC
         icon: IconName;
         onPress: () => void;
     }>) => (
-        <WizardChoiceRow
-            testID={params.testID}
-            selected={params.selected}
-            onPress={params.onPress}
-            icon={params.icon}
-            title={params.title}
-            subtitle={params.subtitle}
-        />
-    ), []);
+        // One saved-or-not choice is a switch on its label's line (lab direction A "Save this host"); what saving
+        // means stays the switch's hint.
+        <View style={toggleStyles.row}>
+            <Text style={[toggleStyles.label, { color: theme.colors.text.primary }]}>{params.title}</Text>
+            <Switch
+                testID={params.testID}
+                accessibilityLabel={params.title}
+                accessibilityHint={params.subtitle}
+                value={params.selected}
+                onValueChange={() => params.onPress()}
+            />
+        </View>
+    ), [theme]);
 
     return (
-        <View testID={props.testID} style={styles.root}>
-            <View style={styles.sectionBlock}>
-                <SshConfiguredHostPicker
-                    testID={props.testID ? `${props.testID}-configured-host-picker` : 'remote-ssh-checklist-configured-host-picker'}
-                    suggestions={props.configuredHostSuggestions.suggestions}
-                    loading={props.configuredHostSuggestions.loading}
-                    refreshing={props.configuredHostSuggestions.refreshing}
-                    unsupported={props.configuredHostSuggestions.unsupported}
-                    error={props.configuredHostSuggestions.error}
-                    onRefresh={props.onRefreshConfiguredHostSuggestions}
-                    onSelectSuggestion={props.onSelectConfiguredHostSuggestion}
-                />
-            </View>
-
+        // The step's fields in its 420 px form column (lab direction A "New host"), groups 16 px apart.
+        <StepForm testID={props.testID}>
             {props.remoteHostsCount > 0 ? (
-                <View style={styles.sectionBlock}>
-                    <DropdownMenu
-                        open={props.hostPickerOpen}
-                        onOpenChange={props.onChangeHostPickerOpen}
+                // A saved host is a field like the ones under it (owner 2026-11-26): the field select on the form
+                // column, each saved host's address in its menu.
+                <View style={styles.fieldBlock}>
+                    <MachineEnrollFieldLabel>{t('setupOnboarding.remoteHosts.hostPickerTitle')}</MachineEnrollFieldLabel>
+                    <ValueFieldSelect
+                        testID={props.testID ? `${props.testID}-remote-host-picker` : 'remote-ssh-checklist-remote-host-picker'}
+                        label={t('setupOnboarding.remoteHosts.hostPickerTitle')}
+                        fill
                         items={props.hostPickerItems}
                         selectedId={props.selectedHostPickerId}
                         onSelect={props.onSelectHostPickerId}
-                        placement="bottom"
-                        matchTriggerWidth={true}
-                        variant="slim"
-                        trigger={({ toggle, selectedItem }) => (
-                            <SelectableRow
-                                testID={props.testID ? `${props.testID}-remote-host-picker` : 'remote-ssh-checklist-remote-host-picker'}
-                                variant="selectable"
-                                selected={props.hostPickerOpen}
-                                onPress={toggle}
-                                left={<Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />}
-                                title={selectedItem?.title ?? t('setupOnboarding.remoteHosts.hostPickerTitle')}
-                                subtitle={selectedItem?.subtitle ?? t('setupOnboarding.remoteHosts.hostPickerSubtitle')}
-                                right={<Icon name="caret-down" size={16} color={theme.colors.text.secondary} />}
-                            />
-                        )}
                     />
                 </View>
             ) : null}
@@ -116,7 +91,7 @@ export const RemoteSshChecklistCredentialsPhase = React.memo(function RemoteSshC
                     <>
                     <SshCredentialsFields
                         testIDPrefix={props.testID ? `${props.testID}-ssh` : 'remote-ssh-checklist-ssh'}
-                        layoutVariant="form"
+                        layoutVariant="step"
                         value={props.draft}
                         onChange={props.onChangeDraft}
                         supportedAuthModes={props.supportedAuthModes}
@@ -163,6 +138,20 @@ export const RemoteSshChecklistCredentialsPhase = React.memo(function RemoteSshC
                     ) : null}
                 </>
             )}
-        </View>
+        </StepForm>
     );
 });
+
+const toggleStyles = StyleSheet.create((theme) => ({
+    row: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s12,
+        minHeight: 40,
+    },
+    label: {
+        ...Typography.variant('label'),
+        flexShrink: 1,
+    },
+}));

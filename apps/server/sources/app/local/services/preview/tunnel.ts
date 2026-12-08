@@ -5,7 +5,7 @@ import { decodePeerTcpTunnelBinaryFrameV2, encodePeerTcpTunnelBinaryFrameV2, typ
 import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { PEER_TCP_TUNNEL_DEFAULT_INITIAL_WINDOW_BYTES } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import { type LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { localServicePreviewDirectBindingV1, type LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import {
     createPeerTcpTunnelRelayStream,
     type PeerTcpTunnelRelayStream,
@@ -70,13 +70,7 @@ export function createLocalServicePreviewTunnelOpener(
     const sessions = new Map<string, PreviewTunnelSession>();
 
     function sessionKey(accountId: string, preview: LocalServicePreviewResourceV1): string {
-        return [
-            accountId,
-            preview.machineId,
-            preview.target.scheme,
-            preview.target.host,
-            preview.target.port,
-        ].join(":");
+        return JSON.stringify([accountId, localServicePreviewDirectBindingV1(preview)]);
     }
 
     function sendEnvelope(session: PreviewTunnelSession, envelope: PeerTcpTunnelRelayEnvelope): void {
@@ -102,10 +96,10 @@ export function createLocalServicePreviewTunnelOpener(
         });
     }
 
-    function closeSession(key: string, session: PreviewTunnelSession): void {
+    function closeSession(key: string, session: PreviewTunnelSession, reasonCode?: string): void {
         if (session.closed) return;
         session.closed = true;
-        for (const stream of session.streams.values()) stream.relaySubstream.closeFromTunnel();
+        for (const stream of session.streams.values()) stream.relaySubstream.closeFromTunnel(reasonCode);
         session.streams.clear();
         sendBinaryFrame(session, {
             version: 2,
@@ -147,6 +141,7 @@ export function createLocalServicePreviewTunnelOpener(
                 kind: "tcp_tunnel",
                 tunnelId,
                 allowedPorts: [preview.target.port],
+                preview: localServicePreviewDirectBindingV1(preview),
             },
             nowMs: nowMs(),
             ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedTcpTunnel,
@@ -177,12 +172,21 @@ export function createLocalServicePreviewTunnelOpener(
         };
         session.unsubscribe = transport.subscribe((envelope) => {
             if (envelope.scopeUserId !== accountId) return;
+            // The relay sends its own admission refusal back to this exact local
+            // transport with the original user -> Machine envelope, not a Machine reply.
+            if (envelope.v === 1 && envelope.frame.kind === 'abort'
+                && envelope.sender.kind === 'user' && envelope.sender.socketId === transport.relaySocketId
+                && envelope.recipient.kind === 'machine' && envelope.recipient.machineId === preview.machineId
+                && envelope.frame.tunnelId === session.tunnelId) {
+                closeSession(key, session, envelope.frame.reasonCode);
+                return;
+            }
             if (envelope.sender.kind !== "machine" || envelope.sender.machineId !== preview.machineId) return;
             if (envelope.recipient.kind !== "user") return;
             if (envelope.v === 1) {
                 const tunnelIdFromFrame = envelope.frame.kind === "open" ? envelope.frame.open.tunnelId : envelope.frame.tunnelId;
                 if (tunnelIdFromFrame === session.tunnelId && envelope.frame.kind === "abort") {
-                    closeSession(key, session);
+                    closeSession(key, session, envelope.frame.reasonCode);
                 }
                 return;
             }
@@ -195,7 +199,7 @@ export function createLocalServicePreviewTunnelOpener(
             const substreamId = decoded.header.substreamId;
             if (!substreamId) {
                 if (decoded.header.kind === "close" || decoded.header.kind === "abort") {
-                    closeSession(key, session);
+                    closeSession(key, session, decoded.header.reasonCode);
                 }
                 return;
             }
@@ -278,11 +282,11 @@ export function createLocalServicePreviewTunnelOpener(
             substreamId,
             write: async (chunk) => {
                 const result = await relaySubstream.stream.write(chunk);
-                if (!result.ok) throw createTunnelUnavailableError(result.reasonCode);
+                if (!result.ok) throw createTunnelUnavailableError(relaySubstream.readTerminalReasonCode() ?? result.reasonCode);
             },
             endWrite: async () => {
                 const result = await relaySubstream.stream.endWrite();
-                if (!result.ok) throw createTunnelUnavailableError(result.reasonCode);
+                if (!result.ok) throw createTunnelUnavailableError(relaySubstream.readTerminalReasonCode() ?? result.reasonCode);
             },
             read: relaySubstream.stream.read,
             close: async () => {

@@ -1,4 +1,5 @@
 import { homedir, tmpdir } from 'node:os';
+import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import {
   isAbsolutePathForPathShape,
@@ -28,7 +29,10 @@ function resolveConfiguredHomeOverride(rawOverride: string, processEnv: Readonly
   return isAbsolutePathForPathShape(expandedOverride) ? expandedOverride : resolvePathForPathShape(expandedOverride);
 }
 
-export function resolveHappyHomeDirFromEnvironment(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
+export function resolveHappyHomeDirFromEnvironment(
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+  ring: PublicReleaseRingId = 'stable',
+): string {
   const override = typeof processEnv.HAPPIER_HOME_DIR === 'string' ? processEnv.HAPPIER_HOME_DIR.trim() : '';
   if (override) {
     return resolveConfiguredHomeOverride(override, processEnv);
@@ -58,5 +62,5 @@ export function resolveHappyHomeDirFromEnvironment(processEnv: Readonly<Record<s
     baseHome = tmpdir();
   }
 
-  return joinPathForPathShape(baseHome, '.happier');
+  return joinPathForPathShape(baseHome, getReleaseRingCatalogEntry(ring).defaultHomeDirName ?? '.happier');
 }

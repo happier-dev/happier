@@ -1,5 +1,6 @@
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { isSessionActivityCandidate, type ActivitySurfaceCandidate } from '@/activity/attention/activityAttentionTypes';
 import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 import type {
     ActivitySurfaceSelectionSpec,
@@ -8,16 +9,22 @@ import type {
 } from './activitySurfaceSelectionTypes';
 import { applyActivitySelectionDwell } from './applyActivitySelectionDwell';
 import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
+import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 
-function isUrgentCandidate(candidate: SessionActivityAttention, selection: Pick<
+function isActivityCandidateActive(candidate: ActivitySurfaceCandidate): boolean {
+    return isSessionActivityCandidate(candidate)
+        ? (candidate.presentationSource?.lifecycle.active ?? candidate.session.active) === true
+        : candidate.active;
+}
+
+function isUrgentCandidate(candidate: ActivitySurfaceCandidate, selection: Pick<
     ActivitySurfaceSelectionSpec,
     'includeUrgent' | 'includeReady' | 'activeOnly'
 >): boolean {
-    if (!candidate.hasAttention) return false;
-
-    if (selection.activeOnly && candidate.session.active !== true) {
+    if (selection.activeOnly && !isActivityCandidateActive(candidate)) {
         return false;
     }
+    if (!candidate.hasAttention) return candidate.kind === 'item' && selection.includeReady;
 
     const type = candidate.workStatus.attentionType;
     if (type === null) return false;
@@ -27,7 +34,7 @@ function isUrgentCandidate(candidate: SessionActivityAttention, selection: Pick<
         ? selection.includeUrgent : selection.includeReady;
 }
 
-function isRunningCandidate(candidate: SessionActivityAttention, selection: Pick<
+function isRunningCandidate(candidate: ActivitySurfaceCandidate, selection: Pick<
     ActivitySurfaceSelectionSpec,
     'includeUrgent' | 'includeReady' | 'includeThinking' | 'includeQuietActive' | 'activeOnly'
 >): boolean {
@@ -35,7 +42,7 @@ function isRunningCandidate(candidate: SessionActivityAttention, selection: Pick
         return true;
     }
 
-    if (selection.activeOnly && candidate.session.active !== true) {
+    if (selection.activeOnly && !isActivityCandidateActive(candidate)) {
         return false;
     }
 
@@ -46,44 +53,50 @@ function isRunningCandidate(candidate: SessionActivityAttention, selection: Pick
     return (
         selection.includeQuietActive &&
         candidate.attentionState === 'waiting' &&
-        candidate.session.active === true
+        isActivityCandidateActive(candidate)
     );
 }
 
-function resolveEligibleSessions(
+function resolveEligibleCandidates(
     params: ResolveActivitySurfaceSlotsParams,
-): readonly SessionActivityAttention[] {
+): readonly ActivitySurfaceCandidate[] {
     if (!params.selection.enabled) {
         return [];
     }
 
+    const { candidates, items } = params.overview;
+    const activityAt = (candidate: ActivitySurfaceCandidate) => isSessionActivityCandidate(candidate)
+        ? candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session)
+        : candidate.meaningfulActivityAt;
+    const ordered = items?.length ? [...candidates, ...items].sort((left, right) =>
+        right.priority - left.priority || activityAt(right) - activityAt(left)) : candidates;
     switch (params.selection.mode) {
         case 'focused':
-            return params.overview.candidates.filter((candidate) =>
+            return ordered.filter((candidate) =>
                 isRunningCandidate(candidate, params.selection),
             );
         case 'attention':
-            return params.overview.candidates.filter((candidate) =>
+            return ordered.filter((candidate) =>
                 isUrgentCandidate(candidate, params.selection),
             );
         case 'running':
-            return params.overview.candidates.filter((candidate) =>
+            return ordered.filter((candidate) =>
                 isRunningCandidate(candidate, params.selection),
             );
         case 'summary':
-            return params.overview.candidates.filter((candidate) => candidate.hasAttention);
+            return ordered.filter((candidate) => candidate.hasAttention || candidate.kind === 'item');
         default:
-            return params.overview.candidates.filter((candidate) =>
+            return ordered.filter((candidate) =>
                 isRunningCandidate(candidate, params.selection),
             );
     }
 }
 
 function resolveSelectedSessions(
-    eligibleSessions: readonly SessionActivityAttention[],
+    eligibleSessions: readonly ActivitySurfaceCandidate[],
     params: ResolveActivitySurfaceSlotsParams,
 ): Readonly<{
-    selectedSessions: readonly SessionActivityAttention[];
+    selectedSessions: readonly ActivitySurfaceCandidate[];
     selectionReason: ActivitySurfaceSlots['selectionReason'];
 }> {
     if (params.applyCap === false) {
@@ -95,7 +108,7 @@ function resolveSelectedSessions(
 
     if (params.selection.selectionReason === 'pinned_primary') {
         const preferredPrimary = params.preferredPrimaryAddress
-            ? eligibleSessions.find((candidate) => areSessionAddressesEqual(
+            ? eligibleSessions.find((candidate) => isSessionActivityCandidate(candidate) && areSessionAddressesEqual(
                 candidate.address,
                 params.preferredPrimaryAddress,
             )) ?? null
@@ -133,9 +146,9 @@ function resolveSelectedSessions(
 }
 
 export function resolveActivitySurfaceSlots(params: ResolveActivitySurfaceSlotsParams): ActivitySurfaceSlots {
-    const eligibleSessions = resolveEligibleSessions(params);
+    const eligibleSessions = resolveEligibleCandidates(params);
     const selected = resolveSelectedSessions(eligibleSessions, params);
-    const selectedSessions = applyActivitySelectionDwell({
+    const selectedCandidates = applyActivitySelectionDwell({
         eligibleSessions,
         selectedSessions: selected.selectedSessions,
         selection: params.selection,
@@ -147,14 +160,33 @@ export function resolveActivitySurfaceSlots(params: ResolveActivitySurfaceSlotsP
         nowMs: params.nowMs,
     });
 
+    const selectedSessions = selectedCandidates.filter(isSessionActivityCandidate);
     return {
         selection: params.selection,
         overview: params.overview,
-        eligibleSessions,
+        eligibleCandidates: eligibleSessions,
+        eligibleSessions: eligibleSessions.filter(isSessionActivityCandidate),
         selectedSessions,
+        selectedCandidates,
         primarySession: selectedSessions[0] ?? null,
-        overflowCount: Math.max(0, eligibleSessions.length - selectedSessions.length),
+        overflowCount: Math.max(0, eligibleSessions.length - selectedCandidates.length),
         selectionReason: selected.selectionReason,
         sourceFingerprint: params.overview.fingerprint ?? null,
     };
+}
+
+/** Shelf order and visibility follow the candidates already admitted to this surface. */
+export function buildOtherActivityItemForms(
+    slots: ActivitySurfaceSlots,
+    primary: ActivitySurfaceCandidate | undefined,
+): LocalActivityPresentationFacts['otherItems'] {
+    if (!primary || slots.eligibleCandidates.length < 2) return undefined;
+    const forms: NonNullable<LocalActivityPresentationFacts['otherItems']>[number][] = [];
+    for (const candidate of slots.eligibleCandidates) {
+        if (candidate === primary) continue;
+        forms.push(isSessionActivityCandidate(candidate)
+            ? { kind: 'session', glyph: 'session', form: candidate.workStatus.bucket === 'needs_you' ? 'needs_you' : 'status' }
+            : { kind: candidate.subject.kind, glyph: candidate.glyph, form: candidate.template });
+    }
+    return forms.length ? forms : undefined;
 }

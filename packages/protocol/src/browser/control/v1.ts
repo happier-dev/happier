@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { MachineLiveStreamCaptureSourceV1Schema } from '../../machines/peer/mediation/stream/captureV1.js';
 
 import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
@@ -7,17 +7,20 @@ import { BrowserEventV1Schema } from '../events/v1.js';
 import { BrowserViewTargetV1Schema } from '../target/v1.js';
 import { BrowserHttpUrlV1Schema } from '../url.js';
 import { BrowserPlatformV1Schema } from '../view/v1.js';
+import { BrowserViewportEmulationV1Schema } from '../input/v1.js';
+export { BROWSER_VIEWPORT_PRESETS, BrowserViewportEmulationV1Schema, BrowserViewportPresetIdV1Schema } from '../input/v1.js';
+export type { BrowserViewportEmulationV1, BrowserViewportPresetIdV1 } from '../input/v1.js';
 
 const BrowserCommandBaseV1Schema = lazyZodSchema(() => z.strictObject({
-    commandId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    commandId: z.string().check(z.trim(), z.minLength(1)),
   }));
 
 const BrowserSessionCommandBaseV1Schema = lazyZodSchema(() => z.extend(BrowserCommandBaseV1Schema, {
-  browserSessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  browserSessionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
 const BrowserViewCommandBaseV1Schema = lazyZodSchema(() => z.extend(BrowserSessionCommandBaseV1Schema, {
-  viewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  viewId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
 export const BrowserCommandKindV1Schema = lazyZodSchema(() => z.enum([
@@ -32,6 +35,7 @@ export const BrowserCommandKindV1Schema = lazyZodSchema(() => z.enum([
   'setTarget',
   'takeControl',
   'handBack',
+  'setViewport',
 ]));
 export type BrowserCommandKindV1 = z.infer<typeof BrowserCommandKindV1Schema>;
 
@@ -39,10 +43,14 @@ export const BrowserOpenViewCommandV1Schema = lazyZodSchema(() => z.extend(Brows
   kind: z.literal('openView'),
   target: BrowserViewTargetV1Schema,
   platform: BrowserPlatformV1Schema,
+  engineOverride: z.optional(z.enum(['managed', 'embedded'])),
   currentUrl: z.optional(BrowserHttpUrlV1Schema),
   currentUrlExpiresAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   focus: z._default(z.optional(z.boolean()), true),
-  openerViewId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+  /** Managed capture views follow the command's caller-owned abort signal. */
+  retireOnAbort: z.optional(z.literal(true)),
+  profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  openerViewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 
 export const BrowserCloseViewCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
@@ -56,6 +64,7 @@ export const BrowserFocusViewCommandV1Schema = lazyZodSchema(() => z.extend(Brow
 export const BrowserNavigateCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
   kind: z.literal('navigate'),
   url: BrowserHttpUrlV1Schema,
+  navigationIntent: z.optional(z.enum(['address', 'target'])),
 }));
 
 export const BrowserGoBackCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
@@ -77,11 +86,15 @@ export const BrowserStopCommandV1Schema = lazyZodSchema(() => z.extend(BrowserVi
 export const BrowserSetTargetCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
   kind: z.literal('setTarget'),
   target: BrowserViewTargetV1Schema,
+  engineOverride: BrowserOpenViewCommandV1Schema.shape.engineOverride,
   currentUrl: z.optional(BrowserHttpUrlV1Schema),
 }));
 
 export const BrowserTakeControlCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, { kind: z.literal('takeControl') }));
 export const BrowserHandBackCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, { kind: z.literal('handBack') }));
+export const BrowserSetViewportCommandV1Schema = lazyZodSchema(() => z.extend(BrowserViewCommandBaseV1Schema, {
+  kind: z.literal('setViewport'), emulation: BrowserViewportEmulationV1Schema,
+}));
 
 export const BrowserCommandV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   BrowserOpenViewCommandV1Schema,
@@ -95,6 +108,7 @@ export const BrowserCommandV1Schema = lazyZodSchema(() => z.discriminatedUnion('
   BrowserSetTargetCommandV1Schema,
   BrowserTakeControlCommandV1Schema,
   BrowserHandBackCommandV1Schema,
+  BrowserSetViewportCommandV1Schema,
 ]));
 export type BrowserCommandV1 = z.infer<typeof BrowserCommandV1Schema>;
 
@@ -104,6 +118,7 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'command_malformed',
   'feature_disabled',
   'permission_denied',
+  'profile_policy_denied',
   'policy_unavailable',
   'waiting_for_memory',
   'session_not_found',
@@ -114,7 +129,7 @@ export type BrowserCommandErrorCodeV1 = z.infer<typeof BrowserCommandErrorCodeV1
 
 export const BrowserCommandDispatchErrorV1Schema = lazyZodSchema(() => z.strictObject({
     code: BrowserCommandErrorCodeV1Schema,
-    message: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+    message: z.string().check(z.trim(), z.minLength(1)),
     retryable: z.optional(z.boolean()),
   }));
 export type BrowserCommandDispatchErrorV1 = z.infer<typeof BrowserCommandDispatchErrorV1Schema>;
@@ -122,14 +137,14 @@ export type BrowserCommandDispatchErrorV1 = z.infer<typeof BrowserCommandDispatc
 export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
       v: z.literal(1),
-      commandId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+      commandId: z.string().check(z.trim(), z.minLength(1)),
       status: z.literal('dispatched'),
       adapterKind: BrowserSemanticAdapterKindV1Schema,
       events: z._default(z.array(BrowserEventV1Schema), []),
     }),
   z.strictObject({
       v: z.literal(1),
-      commandId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+      commandId: z.string().check(z.trim(), z.minLength(1)),
       status: z.literal('failed'),
       adapterKind: z.optional(BrowserSemanticAdapterKindV1Schema),
       /** Physical-effect settlement supplied by the executing adapter, not caller authority. */
@@ -159,7 +174,7 @@ export const BrowserWorkspaceOpenResultV1Schema = lazyZodSchema(() => z.discrimi
 ]));
 export type BrowserWorkspaceOpenResultV1 = z.infer<typeof BrowserWorkspaceOpenResultV1Schema>;
 
-const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
 /**
  * Daemon machine-RPC envelope (W2-A-1): the single canonical UI→daemon transport for a
@@ -172,7 +187,7 @@ const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), 
  * the user-initiated `ui` path, which never prompts.
  */
 export const DaemonBrowserControlDispatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    machineId: IdSchema,
+    machineId: z.optional(IdSchema),
     command: BrowserCommandV1Schema,
   }));
 export type DaemonBrowserControlDispatchRequestV1 = z.infer<
@@ -189,9 +204,12 @@ export type DaemonBrowserControlDispatchResponseV1 = z.infer<
 
 /** Read-only projection of an owned view, never a CDP handle or a second view registry. */
 export const BrowserDaemonViewV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Closed by daemon restart; the owner retains the exact open/profile binding for Reopen. */
+  closedAfterRestart: z.optional(BrowserOpenViewCommandV1Schema),
   browserSessionId: IdSchema,
   viewId: IdSchema,
   sourceId: z.string().check(z.minLength(1)),
+  sourceOccurrenceId: z.optional(IdSchema),
   target: BrowserViewTargetV1Schema,
   platform: BrowserPlatformV1Schema,
   adapterKind: z.enum((['chromiumSidecar', 'streamedBrowserSurface'] as const).map((value) => { if (!BrowserSemanticAdapterKindV1Schema.options.includes(value)) throw new Error(`Key ${value} not found in enum`); return value; })),
@@ -201,11 +219,19 @@ export const BrowserDaemonViewV1Schema = lazyZodSchema(() => z.strictObject({
 export type BrowserDaemonViewV1 = z.infer<typeof BrowserDaemonViewV1Schema>;
 
 export const DaemonBrowserViewListRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: IdSchema,
+  machineId: z.optional(IdSchema),
   browserSessionId: IdSchema,
 }));
+export type DaemonBrowserViewListRequestV1 = z.infer<typeof DaemonBrowserViewListRequestV1Schema>;
 export const DaemonBrowserViewListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
+  machineId: z.optional(IdSchema),
   views: z.array(BrowserDaemonViewV1Schema),
 }));
 export type DaemonBrowserViewListResponseV1 = z.infer<typeof DaemonBrowserViewListResponseV1Schema>;
+
+/** Park on native view membership; the empty set is observable before Chromium is installed. */
+export const DaemonBrowserViewWatchRequestV1Schema = lazyZodSchema(() => z.extend(DaemonBrowserViewListRequestV1Schema, {
+  knownViewIds: z.array(IdSchema),
+}));
+export type DaemonBrowserViewWatchRequestV1 = z.infer<typeof DaemonBrowserViewWatchRequestV1Schema>;

@@ -3,12 +3,13 @@ import { createHappierSocket } from '@happier-dev/sync-client';
 
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
+import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { MachineInstallationProofV1 } from '@happier-dev/protocol';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from '@/api/machine/socketTypes';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
-import { buildTerminalAuthorityCeiling, refreshTerminalPresentUserPolicy } from '@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy';
+import { MACHINE_ACCOUNT_CHANGE_KINDS } from '@/api/machine/machineAccountChangePages';
 
 export function createMachineSocketTransport(params: Readonly<{
   serverUrl: string;
@@ -40,7 +41,8 @@ export function createMachineSocketTransport(params: Readonly<{
     authExtras: {
       ...buildMachineScopedSocketAuth(params),
       ...buildCurrentCliClientCompatibilitySocketAuth('daemon'),
-      ...buildTerminalAuthorityCeiling({ token: params.token, serverHttpBaseUrl: params.serverUrl }),
+      // The daemon applies the Account change pages the server reads for this socket at fan-out.
+      ...buildAccountChangeRowsSocketAuthV1(MACHINE_ACCOUNT_CHANGE_KINDS),
     },
     withCredentials: true,
     engineOptions: getSocketIoProxyOptions({ targetUrl: params.serverUrl, env: params.env }),
@@ -48,17 +50,6 @@ export function createMachineSocketTransport(params: Readonly<{
 
   return {
     socket: socket as Socket<ServerToDaemonEvents, DaemonToServerEvents>,
-    transport: {
-      ...transport,
-      async connect() {
-        await refreshTerminalPresentUserPolicy({ token: params.token, serverHttpBaseUrl: params.serverUrl });
-        const auth = typeof socket.auth === 'object' ? socket.auth : {};
-        const { authorityCeiling: _previousCeiling, ...currentAuth } = auth;
-        socket.auth = { ...currentAuth, ...buildTerminalAuthorityCeiling({
-          token: params.token, serverHttpBaseUrl: params.serverUrl,
-        }) };
-        await transport.connect();
-      },
-    },
+    transport,
   };
 }

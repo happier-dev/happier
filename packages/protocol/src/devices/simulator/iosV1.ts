@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { MachineLiveStreamCodecIdV1Schema } from '../../machines/peer/mediation/stream/codecsV1.js';
 import { MachineLiveStreamInputControlKindV1Schema } from '../../machines/peer/mediation/stream/controlV1.js';
@@ -18,6 +18,7 @@ export const IosSimulatorAdapterUnavailableReasonV1Schema = lazyZodSchema(() => 
   'private_framework_symbol_mismatch',
   'simulator_not_booted',
   'ios_private_helper_unavailable',
+  'ios_native_producer_unavailable',
   'screen_capture_permission_required',
 ]));
 export type IosSimulatorAdapterUnavailableReasonV1 = z.infer<
@@ -28,7 +29,7 @@ export const IosSimulatorAdapterCapabilitiesV1Schema = lazyZodSchema(() => z.str
     v: z.literal(1),
     platform: z.literal('ios'),
     usesPrivateFrameworks: z.literal(true),
-    helperDistribution: z.enum(['prebuilt-signed', 'development-build']),
+    helperDistribution: z.enum(['prebuilt-signed', 'development-build', 'bundled-native']),
     requiredPrivateFrameworks: z.tuple([
       z.literal('CoreSimulator'),
       z.literal('SimulatorKit'),

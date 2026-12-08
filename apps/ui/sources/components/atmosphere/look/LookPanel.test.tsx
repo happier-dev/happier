@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/brand/atmosphere';
 import {
   DEFAULT_HOME_ATMOSPHERE,
+  type HomeAtmosphere,
   type ProjectAtmosphere,
 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { renderScreen } from '@/dev/testkit';
@@ -14,6 +15,8 @@ import { t } from '@/text';
 import type { AtmosphereEditor } from './atmosphereEditor';
 import { LookPanel } from './LookPanel';
 import { PictureControls } from './LookControls';
+import { homeAtmosphereStorageBinding } from '../atmosphereSettings';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 // This suite includes the browser Look contract. The default Node platform has no blur control.
 // Substitute only the platform boundary; the shared glass controls and capability owner stay real.
@@ -84,23 +87,49 @@ describe('Look panel writes', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('places the right panels from Look, writing the one device setting the Appearance row writes', async () => {
-    const { storage } = await import('@/sync/domains/state/storage');
-    storage.getState().applyLocalSettings({ rightPanelPlacement: 'canvas' });
-    const { screen } = await renderPanel(HOME);
-    expect(screen.findByTestId('look-right-panel-placement')).not.toBeNull();
-    await screen.pressByTestIdAsync('look-right-panel-placement:sheet');
-    expect(storage.getState().localSettings.rightPanelPlacement).toBe('sheet');
-    await screen.pressByTestIdAsync('look-right-panel-placement:canvas');
-    expect(storage.getState().localSettings.rightPanelPlacement).toBe('canvas');
+  it('keeps the picture preference when Shuffle lands on the saved choice', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const initial: HomeAtmosphere = { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture',
+      picture: DEFAULT_HOME_ATMOSPHERE.picture };
+    let saved = initial;
+    const binding = homeAtmosphereStorageBinding('appearance.homeAtmosphere');
+    if (binding.scope !== 'account' || !('mutate' in binding)) throw new Error('Missing Home mutation owner');
+    const mutate = binding.mutate;
+    function Editor() {
+      const [value, setValue] = React.useState(initial);
+      const editor: AtmosphereEditor = { value,
+        shownPictureRef: { kind: 'builtin', id: ATMOSPHERE_PICTURES[1]!.id },
+        update: edit => {
+          const next = mutate({ ...settingsDefaults, homeAtmosphere: saved }, { ...saved, ...edit(saved) })?.homeAtmosphere;
+          if (!next) throw new Error('Rejected valid Shuffle');
+          saved = next;
+          setValue(next);
+        } };
+      return <PictureControls editor={editor} presentation="panel" pictures={ATMOSPHERE_PICTURES} />;
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      screen = await renderScreen(<Editor />);
+      await screen.pressByTestIdAsync('look-shuffle');
+      expect(saved.picture).toEqual(initial.picture);
+    } finally { await screen?.unmount(); vi.restoreAllMocks(); }
   });
 
-  it('sets the planet placement, style and digits from their own controls', async () => {
+  it('places the right panels from Look, writing the one device setting the Appearance row writes', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyLocalSettings({ rightPanelPlacement: 'separate' });
+    const { screen } = await renderPanel(HOME);
+    expect(screen.findByTestId('look-right-panel-placement')).not.toBeNull();
+    for (const value of ['line', 'shadow', 'separate'] as const) {
+      await screen.pressByTestIdAsync(`look-right-panel-placement:${value}`);
+      expect(storage.getState().localSettings.rightPanelPlacement).toBe(value);
+    }
+  });
+
+  it('sets the planet intensity and digits from their own controls', async () => {
     const { screen, last } = await renderPanel(HOME);
-    await screen.pressByTestIdAsync('look-placement:rise');
-    expect(last()?.planet).toEqual({ ...HOME.planet, placement: 'rise' });
-    await screen.pressByTestIdAsync('look-style:rich');
-    expect(last()?.planet.style).toBe('rich');
+    await screen.pressByTestIdAsync('look-intensity:full');
+    expect(last()?.planet).toEqual({ ...HOME.planet, intensity: 'full' });
     await screen.pressByTestIdAsync('look-digits');
     expect(last()?.planet.digits).toBe(false);
     expect(last()?.source).toBe('planet');

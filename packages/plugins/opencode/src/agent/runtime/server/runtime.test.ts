@@ -10,7 +10,7 @@ import { AgentExecutionRunEventSchema, createExecutionRunHostBackendFromConversa
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { ConnectedAccountBindingSummary, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
+import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../../auth/services/qualifiedPurposeLaunch.js';
 import { buildOpenCodeRequestAuthMarker } from '../../auth/services/requestAuth/source.js';
 
@@ -19,12 +19,19 @@ import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
-import type { OpenCodeServerClient } from './openCodeServerClient.js';
+import { createOpenCodeServerClient, type OpenCodeServerClient } from './openCodeServerClient.js';
+import recordedNativeHistory from './opencode119.httpHistory.fixture.json';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
 import { OpenCodeSseHttpError } from './openCodeSse.js';
+import { OpenCodeServerHttpError } from './openCodeServerClient.js';
 import { OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
 import { createOpenCodeRuntimeContext, type OpenCodeRuntimeContext } from './runtimeContext.js';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 
 const readyMcpRegistration = Promise.resolve({
   requiredHappier: { status: 'ready' as const },
@@ -293,6 +300,8 @@ async function createStartedRuntime(params?: Readonly<{
   env?: Readonly<Record<string, string>>;
   harness?: AgentSessionRuntimeHarness;
   executionRunId?: string;
+  finiteExecutionRun?: boolean;
+  dialect?: 'v1' | 'v2';
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null;
   mcpRegistration?: Promise<Readonly<{
     requiredHappier: Readonly<
@@ -307,6 +316,8 @@ async function createStartedRuntime(params?: Readonly<{
     ctx: params?.ctx ?? createContextFixture().ctx,
     directory: '/repo',
     ...(params?.executionRunId ? { executionRunId: params.executionRunId } : { happierSessionId: 'happy-session-1' }),
+    ...(params?.finiteExecutionRun ? { finiteExecutionRun: true } : {}),
+    ...(params?.dialect ? { dialect: params.dialect } : {}),
     baseUrl: 'http://127.0.0.1:49196',
     client: params?.client ?? createClientFixture(),
     env: params?.env,
@@ -341,6 +352,76 @@ function createNativeSessionRuntimeForTest(operations: OpenCodeRuntimeTurnOperat
   });
 }
 
+it.each([['session', 'cancel'], ['executionRun', 'cancel'], ['session', 'configure'], ['session', 'compact']] as const)(
+  'retains typed native %s %s control failures', async (kind, operation) => {
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start',
+      failureReason: 'permission_denied', httpStatus: 503 } as const;
+    const failure = Object.assign(new Error('Native control refused'), { failureCause: {
+      ...failureCause, providerErrorMessage: 'PRIVATE_CONTROL_CAUSE',
+    } });
+    const client = createClientFixture();
+    client.globalConfigGet = async () => ({ model: 'anthropic/sonnet' });
+    client.providersList = async () => [{ id: 'anthropic', models: { sonnet: {
+      id: 'sonnet', status: 'active', capabilities: { input: ['text'], tools: true },
+    } } }];
+    const operations = await createStartedRuntime({ client,
+      ...(kind === 'executionRun' ? { executionRunId: 'control-cause-run' } : {}) });
+    const session = kind === 'session' ? createNativeSessionRuntimeForTest(operations) : null;
+    const runtime = session ?? createOpenCodeExecutionRunConversation({ operations, executionRunId: 'control-cause-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const originalAbort = client.sessionAbort;
+    const events: unknown[] = [];
+    const subscription = runtime.watch(event => events.push(event));
+    try {
+      let result: unknown;
+      if (operation === 'cancel') {
+        await runtime.send({ inputIds: ['control-input'], input: { text: 'hello' },
+          delivery: { kind: 'newTurn', turnId: 'control-turn' } });
+        client.sessionAbort = async () => { throw failure; };
+        result = await runtime.cancel?.({ turnId: 'control-turn', reason: 'user' });
+      } else if (operation === 'configure') {
+        client.sessionSetModel = async () => { throw failure; };
+        result = await session?.updateConfiguration?.({ mode: { value: null, updatedAtMs: 1 },
+          model: { value: 'anthropic/sonnet', updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {} });
+      } else {
+        client.sessionSummarize = async () => { throw failure; };
+        result = await session?.compact?.({ compactionId: 'control-compact', trigger: 'manual' });
+      }
+      if (operation === 'compact') expect(events).toContainEqual(expect.objectContaining({
+        kind: 'context-compaction', phase: 'failed', diagnostic: expect.objectContaining({
+          details: expect.objectContaining({ failureCause }),
+        }),
+      }));
+      expect(result).toMatchObject({ status: operation === 'configure' ? 'rejected' : 'unavailable',
+        diagnostic: { details: { failureCause } } });
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_CONTROL_CAUSE');
+    } finally { subscription.dispose(); client.sessionAbort = originalAbort; await runtime.dispose(); }
+  },
+);
+
+it.each([['session', 'session'], ['executionRun', 'session'], ['session', 'raw'], ['executionRun', 'raw']] as const)('retains typed native prompt failures through the %s adapter (%s cause)', async (kind, causeKind) => {
+  const rawActionCause = { phase: 'agent.turn', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } as const;
+  const failureCause = causeKind === 'raw'
+    ? { phase: 'turn_start', failureReason: 'unknown', providerErrorCode: 'ECONNRESET', actionCause: rawActionCause } as const
+    : { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
+  const client = createClientFixture();
+  client.sessionPromptImplementation.mockRejectedValueOnce(causeKind === 'raw' ? new TypeError('Native prompt refused', { cause: Object.assign(new Error('Native peer reset'), { code: 'ECONNRESET' }) }) : Object.assign(new Error('Native prompt refused'), { failureCause: { ...failureCause, providerErrorMessage: 'PRIVATE_CAUSE_SENTINEL' } }));
+  const operations = await createStartedRuntime({ client, ...(kind === 'executionRun' ? { executionRunId: 'typed-cause-run' } : {}) });
+  const runtime = kind === 'session' ? createNativeSessionRuntimeForTest(operations)
+    : createOpenCodeExecutionRunConversation({ operations, executionRunId: 'typed-cause-run', disposeOperations: () => operations.resetOrDisposeRuntime() });
+  const events: unknown[] = [];
+  const subscription = runtime.watch(event => events.push(event));
+  try {
+    await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject({
+      status: kind === 'session' ? 'unavailable' : 'rejected', diagnostic: { details: { failureCause } },
+    });
+    expect(events).toContainEqual(expect.objectContaining(kind === 'session'
+      ? { kind: 'input-custody-unknown', issue: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }
+      : { kind: 'turn-failed', diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
+    expect(JSON.stringify(events)).not.toContain('PRIVATE_CAUSE_SENTINEL');
+  } finally { subscription.dispose(); await runtime.dispose(); }
+});
+
 let testHostTurnSequence = 0;
 
 function beginTestHostTurn(runtime: OpenCodeRuntimeTurnOperations): void {
@@ -368,6 +449,7 @@ function observePromisePending(promise: Promise<unknown>): Readonly<{ isPending(
   };
 }
 
+
 describe('OpenCode catalog observation', () => {
   it.each([
     { providerId: 'example', modelId: 'image', model: { id: 'image', status: 'active', capabilities: { input: ['image'] } } },
@@ -381,7 +463,7 @@ describe('OpenCode catalog observation', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
-  it('publishes observed inventory separately from the effective model accepted for a prompt', async () => {
+  it('publishes observed inventory separately from native assistant model readback', async () => {
     const client = createClientFixture();
     client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', name: 'Text', capabilities: { input: ['text'], tools: false } } } }];
     const operations = await createStartedRuntime({ client });
@@ -397,12 +479,166 @@ describe('OpenCode catalog observation', () => {
       expect(source?.read()).toMatchObject({ models: [{ id: 'example/text', name: 'Text' }], currentModelId: null });
       expect(source?.read().observedAt).toBeGreaterThan(0);
       await runtime.send({ inputIds: ['facts'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'facts-turn' } });
+      expect(source?.read().currentModelId).toBeNull();
+      const providerUserMessage = (await client.sessionMessages({ sessionId: 'ses-1' }))[0];
+      const parentID = (providerUserMessage as { info: { id: string } }).info.id;
+      await operations.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        id: 'model-readback-answer', role: 'assistant', sessionID: 'ses-1', parentID,
+        providerID: 'example', modelID: 'text', time: { created: Date.now() },
+      } } });
       expect(source?.read()).toMatchObject({ currentModelId: 'example/text', models: [{ id: 'example/text', name: 'Text' }] });
     } finally { await runtime.dispose(); }
   });
 });
 
 describe('createOpenCodeServerRuntime', () => {
+  it('retains typed native compaction event failures', async () => {
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start',
+      failureReason: 'permission_denied', httpStatus: 503 } as const;
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-session-1', client: createClientFixture(),
+      dialect: 'v2', providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'event-cause', trigger: 'idle' })).toEqual({ status: 'admitted' });
+      await operations.handleProviderEvent({ type: 'session.next.compaction.ended', properties: {
+        sessionID: 'ses-1', error: { message: 'Compaction refused', failureCause: {
+          ...failureCause, providerErrorMessage: 'PRIVATE_COMPACTION_EVENT',
+        } },
+      } });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'context-compaction', phase: 'failed',
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
+      expect(JSON.stringify(events)).not.toContain('PRIVATE_COMPACTION_EVENT');
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
+  it('delivers pending V2 compaction cancellation to the public watcher before disposal', async () => {
+    const client = createClientFixture();
+    const operations = createOpenCodeServerRuntime({
+      ctx: createContextFixture().ctx,
+      directory: '/repo',
+      happierSessionId: 'happy-session-1',
+      client,
+      dialect: 'v2',
+      providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration,
+      mcpProjection: emptyMcpProjection,
+    });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'idle-dispose', trigger: 'idle' })).toEqual({ status: 'admitted' });
+      expect(client.sessionSummarize).toHaveBeenCalledOnce();
+      expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase)).toEqual(['started']);
+      await runtime.dispose();
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'idle-dispose', trigger: 'idle', phase: 'started' },
+        { compactionId: 'idle-dispose', trigger: 'idle', phase: 'cancelled' },
+      ]);
+      const settledCount = events.length;
+      await runtime.dispose();
+      expect(events).toHaveLength(settledCount);
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each([
+    { dialect: 'v1', hasTool: false, complete: true },
+    { dialect: 'v1', hasTool: true, complete: true },
+    { dialect: 'v2', hasTool: false, complete: true },
+    { dialect: 'v1', hasTool: false, complete: false },
+  ] as const)('publishes only live exact-parent cache clocks without adding history reads ($dialect, tool: $hasTool, complete: $complete)', async ({ dialect, hasTool, complete }) => {
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ client, dialect });
+    const runtime = createOpenCodeSessionRuntime({
+      operations,
+      request: { kind: 'create', sessionId: 'clock-session', cwd: '/repo' },
+      disposeOperations: () => operations.resetOrDisposeRuntime(),
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      operations.beginTurnLifecycle('clock-turn');
+      await operations.sendTurnPrompt('hello');
+      const user = (await client.sessionMessages({ sessionId: 'ses-1' }))[0] as { info: { id: string } };
+      const assistant = (id: string, parentID: string, created: number, completed?: number) => ({
+        type: 'message.updated', properties: { info: {
+          id, role: 'assistant', sessionID: 'ses-1', parentID, modelID: 'sonnet',
+          time: { created, ...(completed === undefined ? {} : { completed }) },
+          tokens: { input: 100, output: 10, ...(complete ? { reasoning: 4 } : {}), cache: { read: 50, write: 5 } },
+        } },
+      });
+      await operations.handleProviderEvent(assistant('clock-answer-1', user.info.id, 100));
+      // The first live assistant completes the existing prompt-acceptance read.
+      const historyRead = vi.spyOn(client, 'sessionMessages');
+      if (hasTool) {
+        await operations.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
+          type: 'tool', sessionID: 'ses-1', messageID: 'clock-answer-1', callID: 'clock-tool', tool: 'read',
+          state: { status: 'completed', input: {}, output: '', time: { start: 150, end: 200 } },
+        } } });
+      }
+      await operations.handleProviderEvent(assistant('old-answer', 'historical-user', 1, 2));
+      await operations.handleProviderEvent(assistant('clock-final', user.info.id, hasTool ? 300 : 100, 400));
+      const observations = events.filter(event => event.kind === 'usage-observed');
+      expect(observations.find(event => event.accounting?.inferenceId === 'old-answer')).not.toHaveProperty('promptCache');
+      expect(observations.find(event => event.accounting?.inferenceId === 'old-answer')).not.toHaveProperty('context');
+      const final = observations.find(event => event.accounting?.inferenceId === 'clock-final');
+      expect(final).toMatchObject({
+        promptCache: { lastUseAtMs: hasTool ? 200 : 100 },
+        tokens: { total: null },
+      });
+      // Context is the latest complete assistant aggregate. Paid totals remain
+      // unknown; V1 includes reasoning in output while V2 reports it separately.
+      if (complete) expect(final).toMatchObject({ context: {
+        usedTokens: dialect === 'v1' ? 165 : 169, windowTokens: null, source: 'provider_live',
+      } });
+      else expect(final).not.toHaveProperty('context');
+      expect(observations.find(event => event.accounting?.inferenceId === 'clock-final')?.promptCache).not.toHaveProperty('ttlMs');
+      expect(historyRead).not.toHaveBeenCalled();
+    } finally { await runtime.dispose(); }
+  });
+  it.each([
+    { finite: true, finish: 'length', terminal: 'run-failed' },
+    { finite: true, finish: 'stop', terminal: 'run-complete' },
+    { finite: false, finish: 'length', terminal: 'turn-complete' },
+  ] as const)('settles native output limits according to the finite contract ($finite, $finish)', async ({ finite, finish, terminal }) => {
+    const client = createClientFixture();
+    let parentID = '';
+    client.sessionPromptImplementation.mockImplementationOnce(async input => { parentID = input.messageId ?? ''; });
+    const operations = await createStartedRuntime({ client, executionRunId: 'output-limit-run', finiteExecutionRun: finite });
+    const conversation = createOpenCodeExecutionRunConversation({
+      operations, executionRunId: 'output-limit-run', disposeOperations: () => operations.resetOrDisposeRuntime(),
+    });
+    const events: Array<AgentExecutionRunEvent | AgentExecutionRunConversationEventV1> = [];
+    const runtime = finite ? await createExecutionRunHostBackendFromConversationRuntime({
+      request: { kind: 'create', runId: 'output-limit-run', cwd: '/repo',
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
+      openConversation: async () => conversation,
+    }) : conversation;
+    runtime.watch((event: AgentExecutionRunEvent | AgentExecutionRunConversationEventV1) => events.push(event));
+    try {
+      if (!finite) await conversation.send({ inputIds: ['limit-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'limit-turn' } });
+      await vi.waitFor(() => expect(parentID).not.toBe(''));
+      client.setMessages([
+        { info: { id: parentID, role: 'user', sessionID: 'ses-1', time: { created: Date.now() } }, parts: [{ type: 'text', text: 'hello' }] },
+        { info: { id: 'limit-answer', role: 'assistant', sessionID: 'ses-1', parentID, finish,
+          time: { created: Date.now() + 1, completed: Date.now() + 2 } }, parts: [{ type: 'text', text: 'native partial output' }] },
+      ]);
+      await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      await vi.waitFor(() => expect(events.some(event => event.kind === terminal), JSON.stringify(events)).toBe(true));
+      expect(events).toContainEqual(expect.objectContaining({ kind: finite ? 'output-message-committed' : 'transcript-message-committed', text: 'native partial output' }));
+      if (terminal === 'run-failed') {
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({ code: 'opencode_provider_session_error' }) }));
+        expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+      }
+    } finally { await runtime.dispose(); }
+  });
+
   it('preserves proven foreground commits and child scope through the detached Run adapter', async () => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();
@@ -938,6 +1174,94 @@ describe('createOpenCodeServerRuntime', () => {
     ]);
   });
 
+  it.each(['metadata-first', 'part-first'] as const)('keeps child native internals out of assistant output with %s delivery', async (order) => {
+    const { ctx, harness } = createContextFixture({ onSubagentObservation: async value => value });
+    const runtime = await createStartedRuntime({ ctx, harness });
+    const nativeRuntime = createNativeSessionRuntimeForTest(runtime);
+    const events: AgentSessionRuntimeEvent[] = [];
+    nativeRuntime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    await runtime.handleProviderEvent({ type: 'session.created', properties: {
+      sessionID: 'internal-child', info: { id: 'internal-child', parentID: 'ses-1' },
+    } });
+    // Synthetic native-schema variants: the ordinary HTTP capture does not contain
+    // child compaction, system, or hidden records. Keep the provider classifier real.
+    const messages = [
+      { id: 'summary', role: 'assistant', summary: true },
+      { id: 'system', role: 'system' },
+      { id: 'hidden', role: 'assistant', hidden: true },
+      { id: 'visible', role: 'assistant' },
+    ];
+    for (const info of messages) {
+      const metadata = { type: 'message.updated', properties: { info: { ...info, sessionID: 'internal-child' } } };
+      const part = { type: 'message.part.updated', properties: { part: {
+        id: `part-${info.id}`, messageID: info.id, sessionID: 'internal-child', type: 'text', text: info.id,
+      } } };
+      for (const event of order === 'metadata-first' ? [metadata, part] : [part, metadata]) {
+        await runtime.handleProviderEvent(event);
+      }
+    }
+    await runtime.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
+      id: 'reasoning-part', messageID: 'visible', sessionID: 'internal-child', type: 'reasoning', text: 'private reasoning',
+    } } });
+    await runtime.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
+      id: 'hidden-part', messageID: 'visible', sessionID: 'internal-child', type: 'text', text: 'hidden part', synthetic: true,
+    } } });
+    await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
+      partID: 'hidden-part', messageID: 'visible', sessionID: 'internal-child', partType: 'text', delta: 'hidden delta',
+    } });
+    await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'internal-child', executionOutcome: 'succeeded' } });
+    expect(events.filter(event => event.kind === 'transcript-message-committed')).toEqual([
+      expect.objectContaining({ role: 'assistant', text: 'visible', sidechainId: 'internal-child' }),
+      expect.objectContaining({ role: 'reasoning', text: 'private reasoning', sidechainId: 'internal-child' }),
+    ]);
+  });
+
+  it.each(['v1', 'v2'] as const)('groups consecutive %s child reasoning and closes the group at a child tool', async (version) => {
+    const { ctx, harness } = createContextFixture({ onSubagentObservation: async value => value });
+    const runtime = await createStartedRuntime({ ctx, harness });
+    const nativeRuntime = createNativeSessionRuntimeForTest(runtime);
+    const events: AgentSessionRuntimeEvent[] = [];
+    nativeRuntime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const childId = 'thinking-child';
+    await runtime.handleProviderEvent({ type: 'session.created', properties: {
+      sessionID: childId, info: { id: childId, parentID: 'ses-1' },
+    } });
+    const emitThought = async (id: string, text: string) => {
+      if (version === 'v2') {
+        const part = { sessionID: childId, assistantMessageID: id, ordinal: 0 };
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.reasoning.delta', { ...part, delta: text }));
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.reasoning.ended', { ...part, text }));
+      } else {
+        await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
+          sessionID: childId, messageID: id, partID: id + '-thought', partType: 'reasoning', delta: text,
+        } });
+      }
+    };
+    await emitThought('first', 'First');
+    await emitThought('second', 'Second');
+    await runtime.handleProviderEvent({ type: 'message.part.created', properties: { part: {
+      id: 'child-tool', type: 'tool', sessionID: childId, messageID: 'second', callID: 'call',
+      tool: 'bash', state: { status: 'running', input: { command: 'pwd' } },
+    } } });
+    if (version === 'v2') {
+      expect(events.filter(event => event.kind === 'transcript-message-committed' || event.kind === 'tool-call')).toEqual([
+        expect.objectContaining({ kind: 'transcript-message-committed', role: 'reasoning', text: 'First\n\nSecond' }),
+        expect.objectContaining({ kind: 'tool-call', toolCallId: 'call' }),
+      ]);
+    }
+    // The classification for the second thought arrives after the tool.
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: {
+      info: { id: 'second', sessionID: childId, role: 'assistant' },
+    } });
+    await emitThought('third', 'Third');
+    await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: childId, executionOutcome: 'succeeded' } });
+
+    expect(events.filter(event => event.kind === 'transcript-message-committed' && event.role === 'reasoning')).toEqual([
+      expect.objectContaining({ text: 'First\n\nSecond', sidechainId: childId }),
+      expect.objectContaining({ text: 'Third', sidechainId: childId }),
+    ]);
+  });
+
   it.each(['succeeded', 'failed', 'interrupted'] as const)('routes late child output and attention and terminal %s without opening the parent turn', async (outcome) => {
     const observations: unknown[] = [];
     const { ctx, runtimeEvents, harness } = createContextFixture({ onSubagentObservation: async (value) => { observations.push(value); return value; } });
@@ -1204,7 +1528,11 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
   });
 
-  it('recovers the server-owned prompt identity and ignores stale prompt-response assistants until the exact parent completes', async () => {
+  it.each([
+    { label: 'plain text', prompt: 'Current prompt' },
+    { label: 'a final newline', prompt: 'Current prompt\n' },
+    { label: 'outer whitespace', prompt: '  Current prompt\n ' },
+  ])('recovers the server-owned prompt identity with $label and ignores stale prompt-response assistants until the exact parent completes', async ({ prompt }) => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const { ctx, harness, runtimeEvents } = createContextFixture();
@@ -1236,7 +1564,7 @@ describe('createOpenCodeServerRuntime', () => {
         sessionID: 'ses-1',
         time: { created: 1_001 },
       },
-      parts: [{ id: 'part-current-user', type: 'text', text: 'Current prompt' }],
+      parts: [{ id: 'part-current-user', type: 'text', text: prompt }],
     };
     client.setMessages([priorUser, priorTerminalAssistant]);
     client.suppressNextNativePromptPersistence();
@@ -1247,7 +1575,7 @@ describe('createOpenCodeServerRuntime', () => {
     const runtime = await createStartedRuntime({ ctx, client, harness });
 
     beginTestHostTurn(runtime);
-    await expect(runtime.sendTurnPrompt('Current prompt')).resolves.toEqual({
+    await expect(runtime.sendTurnPrompt(prompt)).resolves.toEqual({
       providerUserMessageId: nativeCurrentUser.info.id,
     });
     await flushMicrotasks();
@@ -1255,7 +1583,7 @@ describe('createOpenCodeServerRuntime', () => {
     const promptCall = vi.mocked(client.sessionPromptAsync).mock.calls[0]?.[0];
     expect(promptCall).toMatchObject({
       sessionId: 'ses-1',
-      text: 'Current prompt',
+      text: prompt,
     });
     expect(promptCall).not.toHaveProperty('messageId');
     expect(runtimeEvents).not.toEqual(expect.arrayContaining([
@@ -1347,7 +1675,7 @@ describe('createOpenCodeServerRuntime', () => {
     {
       label: 'inventory read failure',
       messages: [],
-      inventoryError: new Error('authoritative inventory unavailable'),
+      inventoryError: Object.assign(new Error('authoritative inventory unavailable'), { failureCause: { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const }),
     },
   ])('reports unknown custody when an accepted prompt has no unique server-owned user identity: $label', async ({
     inventoryError,
@@ -1379,12 +1707,13 @@ describe('createOpenCodeServerRuntime', () => {
     })).resolves.toMatchObject({
       status: 'unavailable',
       retryable: false,
-      diagnostic: { code: 'opencode_input_custody_unknown' },
+      diagnostic: { code: 'opencode_input_custody_unknown', ...(inventoryError ? { details: { failureCause: inventoryError.failureCause } } : {}) },
     });
 
     expect(nativeEvents.filter((event) => event.kind === 'input-custody-unknown')).toEqual([
       expect.objectContaining({
         inputIds: ['input-identity-unresolved'],
+        ...(inventoryError ? { issue: expect.objectContaining({ details: { failureCause: inventoryError.failureCause } }) } : {}),
       }),
     ]);
     expect(nativeEvents).not.toEqual(expect.arrayContaining([
@@ -1578,7 +1907,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionPromptAsync).not.toHaveBeenCalled();
     expect(runtimeEvents).toContainEqual(expect.objectContaining({
       kind: 'turn-failed',
-      issue: expect.objectContaining({ code: 'opencode_prompt_submission_failed' }),
+      issue: expect.objectContaining({ code: 'opencode_prompt_rejected' }),
     }));
   });
 
@@ -1904,7 +2233,8 @@ describe('createOpenCodeServerRuntime', () => {
           issue: expect.objectContaining({
             agentId: 'opencode',
             code: 'opencode_prompt_submission_failed',
-            source: 'agent_session_error',
+            source: 'auth_error',
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
             sanitizedPreview: expect.stringContaining('Unauthorized'),
           }),
         }),
@@ -1917,7 +2247,8 @@ describe('createOpenCodeServerRuntime', () => {
         issue: expect.objectContaining({
           agentId: 'opencode',
           code: 'opencode_prompt_submission_failed',
-          source: 'agent_session_error',
+          source: 'auth_error',
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
           sanitizedPreview: expect.stringContaining('Unauthorized'),
         }),
       }),
@@ -2372,14 +2703,58 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
   });
 
+  it.each([
+    ['allow', 'once'], ['allow_session', 'always'], ['deny', 'reject'], ['stop', 'reject'], ['mcp_always_allow', 'once'],
+  ] as const)('applies the stored OpenCode %s offer through authenticated permission ingress to the native %s reply', async (choiceId, reply) => {
+    const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-offered-session');
+    const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-offered-session', overrides: {
+      rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
+    } });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OpenCode offered permission]', getWorkspaceWrites: () => 'allow', getMcpToolContext: () => ({
+        mcpServerIdentities: { a: { serverId: 'catalog-docs', serverTitle: 'Docs' } },
+        catalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, bindings: [], servers: [{
+          id: 'catalog-docs', name: 'docs', transport: 'stdio', stdio: { command: 'docs-mcp', args: [] },
+          env: {}, createdAt: 1, updatedAt: 1, tools: { default: 'ask', overrides: {} },
+        }] } },
+      }) });
+    const lifetime = new AbortController();
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.opencode', contributionId: 'opencode', runtimeId: 'opencode/runtime',
+      sessionId: session.sessionId, occurrenceId: 'opencode-offered-occurrence', signal: lifetime.signal, isCurrent: () => true });
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = services.interactions.requestApproval;
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    try {
+      const pending = runtime.handleProviderEvent({ payload: { type: 'permission.asked', properties: {
+        sessionID: 'ses-1', id: 'native-permission/opaque', permission: choiceId === 'mcp_always_allow' ? 'mcp__a__echo' : 'bash', patterns: ['git status'],
+      } } });
+      await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+      const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+      expect(request.nativeChoices).toMatchObject({ requirementId: 'native-permission/opaque', source: 'opencode' });
+      if (choiceId === 'mcp_always_allow') expect(request.nativeChoices?.choices.find(choice => choice.id === choiceId)).toMatchObject({
+        scope: 'localPersistent', followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-docs', tools: { echo: 'allow' } } },
+      });
+      const respond = rpc.handlers.get('session.permission.respond');
+      if (!respond) throw new Error('Authenticated permission response unavailable');
+      expect(await respond({ id, nativeChoice: { requirementId: 'native-permission/opaque', choiceId } })).toBeUndefined();
+      await pending;
+      expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'native-permission/opaque', reply });
+    } finally {
+      lifetime.abort();
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+      await runtime.resetOrDisposeRuntime();
+      await session.close();
+    }
+  });
+
   it('bridges OpenCode permission asks through the session permission service and replies once', async () => {
     const permissionRequests: unknown[] = [];
-    const { ctx } = createContextFixture({
-      onPermissionDecision: async (request) => {
-        permissionRequests.push(request);
-        return { decision: 'denied', rationale: 'read-only mode denied bash' };
-      },
-    });
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = async (request) => {
+      permissionRequests.push(request);
+      return { requestId: 'approval-denied', kind: 'approval', status: 'declined' };
+    };
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, client });
 
@@ -2412,9 +2787,7 @@ describe('createOpenCodeServerRuntime', () => {
           kind: 'tool',
           name: 'bash',
           input: expect.objectContaining({
-            permission: 'bash',
             patterns: ['echo "WAVE90_CLI_SURFACE_OK"'],
-            providerSessionId: 'ses-1',
           }),
         }),
       }),
@@ -2424,6 +2797,24 @@ describe('createOpenCodeServerRuntime', () => {
       sessionId: 'ses-1',
       requestId: 'per_123',
       reply: 'reject',
+    });
+  });
+
+  it('sends the host refusal code to OpenCode on an ordinary denial', async () => {
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = async () => ({
+      requestId: 'approval-denied', kind: 'approval', status: 'declined',
+      reasonCode: 'causal_permission_authority_invalid',
+    });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+
+    await runtime.handleProviderEvent({ payload: { type: 'permission.asked', properties: {
+      sessionID: 'ses-1', id: 'per_denied', permission: 'bash', patterns: ['git status'],
+    } } });
+
+    expect(client.permissionReply).toHaveBeenCalledWith({
+      sessionId: 'ses-1', requestId: 'per_denied', reply: 'reject', message: 'causal_permission_authority_invalid',
     });
   });
 
@@ -2768,48 +3159,29 @@ describe('createOpenCodeServerRuntime', () => {
     }));
   });
 
-  it('backfills current-turn OpenCode tool events from completed history before assistant commit', async () => {
+  it.each([false, true])('backfills current-turn OpenCode tool events from completed history before assistant commit (live overlap=%s)', async (liveOverlap) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
-    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async (input) => {
-      client.setMessages([
-        {
-          info: {
-            id: input.messageId,
-            role: 'user',
-            sessionID: 'ses-1',
-            time: { created: Date.now() + 1 },
-          },
-          parts: [
-            { id: 'part-history-user', type: 'text', text: 'run pwd' },
-          ],
-        },
-        {
-          info: {
-            id: 'msg-history-assistant',
-            role: 'assistant',
-            sessionID: 'ses-1',
-            parentID: input.messageId,
-            time: { created: Date.now() + 2, completed: Date.now() + 3 },
-          },
-          parts: [
-            {
-              id: 'part-history-tool',
-              type: 'tool',
-              sessionID: 'ses-1',
-              messageID: 'msg-history-assistant',
-              callID: 'call-history-tool',
-              tool: 'bash',
-              state: {
-                status: 'completed',
-                input: { command: 'pwd' },
-                output: 'repo\n',
-              },
-            },
-            { id: 'part-history-text', type: 'text', text: 'The repo path is /repo.' },
-          ],
-        },
-      ]);
+    // Real OpenCode 1.19.0 HTTP history from the authorized r1112u capture.
+    // Only identities change to bind the recording to this host admission.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(recordedNativeHistory.history.body[0]!.info.time.created - 1);
+    let history: unknown[] = [];
+    const recordedUserId = recordedNativeHistory.history.body[0]!.info.id;
+    const nativeClient = createOpenCodeServerClient({ dialect: 'v1', transport: {
+      fetch: async () => { throw new Error('SSE is outside this recorded-history keeper'); },
+      request: async request => {
+        expect(new URL(request.url, 'http://recorded-opencode').pathname).toBe('/session/ses-1/message');
+        return { ok: true, status: 200, headers: {},
+          text: async () => JSON.stringify(history), json: async () => history,
+          arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(history)).buffer };
+      },
+    } });
+    Object.assign(client, { sessionMessages: nativeClient.sessionMessages });
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      history = JSON.parse(JSON.stringify(recordedNativeHistory.history.body)
+        .replaceAll(recordedNativeHistory.provenance.nativeSessionId, 'ses-1')
+        .replaceAll(recordedUserId, input.messageId!));
     });
     const runtime = await createStartedRuntime({ ctx, client, harness });
     const native = createNativeSessionRuntimeForTest(runtime);
@@ -2817,7 +3189,15 @@ describe('createOpenCodeServerRuntime', () => {
     const subscription = native.watch(event => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
 
     beginTestHostTurn(runtime);
-    await runtime.sendTurnPrompt('run pwd');
+    await runtime.sendTurnPrompt('Call the shell tool once to run printf QA_OPENCODE_FRAME_CAPTURE. Then reply QA_CAPTURED. Do not read or modify any files.');
+    if (liveOverlap) {
+      const toolPart = recordedNativeHistory.history.body[1]!.parts.find(part => part.type === 'tool');
+      expect(toolPart).toBeDefined();
+      await runtime.handleProviderEvent({ payload: {
+        type: 'message.part.updated',
+        properties: { part: { ...toolPart, sessionID: 'ses-1' } },
+      } });
+    }
     await runtime.handleProviderEvent({
       payload: {
         type: 'session.idle',
@@ -2842,30 +3222,37 @@ describe('createOpenCodeServerRuntime', () => {
       kind: 'tool-call',
       sessionId: 'happy-session-1',
       turnId,
-      toolCallId: 'call-history-tool',
+      toolCallId: 'call_01a1d1e45a6d75ae91388c40c499f813',
       toolName: 'bash',
-      toolInput: { command: 'pwd' },
+      toolInput: { command: 'printf QA_OPENCODE_FRAME_CAPTURE' },
     }));
     expect(runtimeEvents[toolResultIndex]).toEqual(expect.objectContaining({
       kind: 'tool-result',
       sessionId: 'happy-session-1',
       turnId,
-      toolCallId: 'call-history-tool',
-      output: 'repo\n',
+      toolCallId: 'call_01a1d1e45a6d75ae91388c40c499f813',
+      output: expect.objectContaining({ output: 'QA_OPENCODE_FRAME_CAPTURE' }),
     }));
     expect(runtimeEvents[assistantCommitIndex]).toEqual(expect.objectContaining({
       kind: 'transcript-agent-message-committed',
       turnId,
-      localId: 'opencode:ses-1:msg-history-assistant',
+      localId: 'opencode:ses-1:msg_1d1e43635001g86sUN85uXUTeR',
       body: {
         type: 'message',
-        message: 'The repo path is /repo.',
+        message: 'Calling shell capture as requested.',
       },
     }));
     expect(nativeEvents).toContainEqual(expect.objectContaining({
       kind: 'transcript-message-committed', turnId,
-      messageId: 'opencode:ses-1:msg-history-assistant', text: 'The repo path is /repo.',
+      messageId: 'opencode:ses-1:msg_1d1e43635001g86sUN85uXUTeR', text: 'Calling shell capture as requested.',
     }));
+    expect(runtimeEvents.filter(event => event.kind === 'tool-call')).toHaveLength(1);
+    expect(runtimeEvents.filter(event => event.kind === 'tool-result')).toHaveLength(1);
+    expect(runtimeEvents.filter(event => event.kind === 'transcript-agent-message-committed')
+      .map(event => event.body)).toEqual([
+      { type: 'message', message: 'Calling shell capture as requested.' },
+      { type: 'message', message: 'QA_CAPTURED' },
+    ]);
     subscription.dispose();
     await native.dispose();
   });
@@ -4439,7 +4826,38 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionMessages).toHaveBeenCalledTimes(2);
   });
 
-  it('fails and confirms provider acceptance from an immediate assistant error prompt response', async () => {
+  it.each([
+    {
+      label: 'Gemini HTTP 400 invalid key',
+      error: { name: 'APIError', data: { statusCode: 400, message: 'API key not valid', responseBody: JSON.stringify({ error: { code: 400, message: 'Do not echo private provider prose', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } }) } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 },
+    },
+    {
+      label: 'credential refresh refusal',
+      error: { name: 'ProviderAuthError', data: { message: 'Token refresh failed: 401 Authorization: Bearer sk-live-secret' } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+    },
+    {
+      label: 'loaded Muse authentication failure without response evidence',
+      error: { name: 'ProviderAuthError', data: { providerID: 'meta', message: 'Authentication failed' } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+    },
+    {
+      label: 'explicit attestation refusal',
+      error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'client_attestation_denied', message: 'Authorization: Bearer sk-live-secret' } }) } },
+      failureCause: { phase: 'turn', code: 'client_attestation_denied', failureReason: 'permission_denied', httpStatus: 403 },
+    },
+    {
+      label: 'forbidden response without attestation evidence',
+      error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'permission_error' } }) } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 403 },
+    },
+    {
+      label: 'invalid credential without attestation evidence',
+      error: { name: 'APIError', data: { statusCode: 401, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'invalid_api_key' } }) } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401, providerErrorCode: 'invalid_api_key' },
+    },
+  ])('fails and confirms provider acceptance from an immediate assistant error prompt response: $label', async ({ error, failureCause }) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();
     const immediateAssistantError = {
@@ -4448,12 +4866,7 @@ describe('createOpenCodeServerRuntime', () => {
         role: 'assistant',
         sessionID: 'ses-1',
         time: { created: Date.now() },
-        error: {
-          name: 'ProviderAuthError',
-          data: {
-            message: 'Token refresh failed: 401 Authorization: Bearer sk-live-secret',
-          },
-        },
+        error,
       },
       parts: [],
     };
@@ -4466,7 +4879,7 @@ describe('createOpenCodeServerRuntime', () => {
     }));
     const operations = await createStartedRuntime({ ctx, client, harness });
     const runtime = createNativeSessionRuntimeForTest(operations);
-    const nativeEvents: Array<{ kind: string }> = [];
+    const nativeEvents: AgentSessionRuntimeEvent[] = [];
     runtime.watch((event) => nativeEvents.push(event));
 
     await expect(runtime.send({
@@ -4483,13 +4896,14 @@ describe('createOpenCodeServerRuntime', () => {
             agentId: 'opencode',
             code: 'opencode_provider_session_error',
             source: 'auth_error',
-            sanitizedPreview: expect.stringContaining('Token refresh failed: 401'),
+            failureCause,
           }),
         }),
       ]));
     });
 
     expect(nativeEvents.filter((event) => event.kind === 'input-accepted')).toHaveLength(1);
+    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-failed', diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
     expect(JSON.stringify(runtimeEvents)).not.toContain('sk-live-secret');
     expect(transcriptAppends).toHaveLength(0);
@@ -5347,6 +5761,77 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
   });
 
+  it.each(['session', 'run'] as const)('projects correlated retry progress and one recovery for the %s scope', async (scope) => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, ...(scope === 'run' ? { executionRunId: 'run-retry' } : {}) });
+    const native = scope === 'run'
+      ? createOpenCodeExecutionRunConversation({ operations: runtime, executionRunId: 'run-retry', disposeOperations: () => runtime.resetOrDisposeRuntime() })
+      : createNativeSessionRuntimeForTest(runtime);
+    const events: Array<AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1> = [];
+    native.watch(event => events.push(event));
+    runtime.beginTurnLifecycle('retry-turn');
+    const status = async (sessionID: string, value: unknown) => runtime.handleProviderEvent({
+      type: 'session.status', properties: { sessionID, status: value },
+    });
+    const retry = { type: 'retry', attempt: 3, message: 'Temporary upstream failure', next: Date.now() + 1000 };
+    await status('ses-other', retry);
+    await status('', retry);
+    expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toHaveLength(0);
+    await status('ses-1', retry);
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 3, reason: 'unknown' } }));
+    await status('ses-1', { type: 'busy' });
+    await status('ses-1', { type: 'busy' });
+    const progress = events.filter(event => event.kind === 'turn-progress');
+    expect(progress.slice(-2)).toEqual([
+      expect.objectContaining({ retry: { attempt: 3, reason: 'unknown' } }),
+      expect.not.objectContaining({ retry: expect.anything() }),
+    ]);
+    expect(progress.filter(event => !event.retry)).toHaveLength(scope === 'run' ? 2 : 1);
+    await status('ses-1', { ...retry, attempt: 0 });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown' } }));
+    await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
+      sessionID: 'ses-1', messageID: 'retry-answer', partID: 'retry-answer-part', partType: 'text', delta: 'Recovered',
+    } });
+    await status('ses-1', { type: 'busy' });
+    expect(events.filter(event => event.kind === 'turn-progress' && !event.retry)).toHaveLength(scope === 'run' ? 3 : 2);
+    await runtime.cancelTurn();
+    const settledEventCount = events.length;
+    await status('ses-1', retry);
+    expect(events).toHaveLength(settledEventCount);
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'retry-turn' }));
+    expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
+    if (scope === 'session') expect(events.every(event => AgentSessionRuntimeEventSchema.safeParse(event).success)).toBe(true);
+    await native.dispose();
+  });
+
+  it('projects the admitted V2 retry notification through the existing adapter and current turn', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, harness, client });
+    runtime.beginTurnLifecycle('v2-retry-turn');
+    const retry = (sessionID: string) => normalizeOpenCodeV2Event('session.retry.scheduled', { sessionID, at: Date.now() + 1000 });
+    client.emitProviderEvent(retry('ses-other'));
+    client.emitProviderEvent(retry('ses-1'), { provenance: 'untrusted-observation', connectionGeneration: 1 });
+    client.emitProviderEvent(retry('ses-1'));
+    client.emitProviderEvent(retry('ses-1'));
+    await flushMicrotasks();
+    expect(runtimeEvents.filter(event => event.kind === 'turn-progress')).toEqual([
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 1, reason: 'unknown' } }),
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 2, reason: 'unknown' } }),
+    ]);
+    await runtime.cancelTurn();
+    const settledEventCount = runtimeEvents.length;
+    client.emitProviderEvent(retry('ses-1'));
+    await flushMicrotasks();
+    expect(runtimeEvents).toHaveLength(settledEventCount);
+    runtime.beginTurnLifecycle('v2-next-turn');
+    client.emitProviderEvent(retry('ses-1'));
+    await flushMicrotasks();
+    expect(runtimeEvents.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'v2-next-turn', retry: { attempt: 1, reason: 'unknown' } });
+    await runtime.resetOrDisposeRuntime();
+  });
+
   it.each(['session', 'run'] as const)('preserves native usage-limit retry evidence for the $0 runtime scope', async (scope) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();
@@ -5408,6 +5893,7 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
     expect(client.sessionAbort).toHaveBeenCalledOnce();
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
+    expect(nativeEvents.some(event => event.kind === 'turn-progress' && 'retry' in event)).toBe(false);
   });
 
   it.each(['session', 'run'] as const)('preserves exact-parent native provider HTTP failure evidence for the %s scope', async scope => {
@@ -5423,19 +5909,23 @@ describe('createOpenCodeServerRuntime', () => {
     native.watch(event => { events.push(event); });
     beginTestHostTurn(operations);
     await operations.sendTurnPrompt('hello');
-    // Released OpenCode v2.0.15 (6f3639d82...) SessionMessage.Assistant owns model
-    // and SessionError.Error { type, message, status }; this is the external server boundary.
+    // OpenCode 2.3.2 recorded this assistant and idle shape after a local model
+    // endpoint refused an admitted prompt with HTTP 400.
     client.setMessages(normalizeOpenCodeV2Messages([
       { id: providerUserMessageId, type: 'user', text: 'hello', time: { created: '2026-10-13T01:00:00.000Z' } },
-      { id: 'msg_native_limit', type: 'assistant', content: [],
+      { id: 'msg_native_refusal', type: 'assistant', content: [],
         model: { providerID: 'openai', id: 'native-model' }, time: { created: '2026-10-13T01:00:01.000Z', completed: '2026-10-13T01:00:02.000Z' },
-        error: { type: 'api_error', message: 'Provider rejected request', status: 429, token: 'private-provider-token' } },
+        finish: 'error', error: { type: 'provider.invalid-request', message: 'Synthetic provider refused the prompt', status: 400,
+          response: { body: JSON.stringify({ error: { code: 'invalid_request_error', message: 'private-provider-prose' } }) } } },
+      { id: 'msg_native_idle', type: 'idle', outcome: 'failed', time: { created: '2026-10-13T01:00:02.000Z' } },
     ], 'ses-1'));
-    await operations.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } });
+    await operations.waitForTurnCompletion();
     expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', diagnostic: expect.objectContaining({
-      details: expect.objectContaining({ nativeProviderFailure: { providerId: 'openai', httpStatus: 429 } }),
+      code: 'opencode_provider_session_error',
+      details: expect.objectContaining({ nativeProviderFailure: { providerId: 'openai', httpStatus: 400 },
+        failureCause: expect.objectContaining({ providerErrorCode: 'invalid_request_error', httpStatus: 400 }) }),
     }) }));
-    expect(JSON.stringify(events)).not.toContain('private-provider-token');
+    expect(JSON.stringify(events)).not.toContain('private-provider-prose');
     await native.dispose();
   });
 
@@ -5446,13 +5936,15 @@ describe('createOpenCodeServerRuntime', () => {
     { purpose: 'openai-codex-model-request', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, slot: 'openai', providerId: 'openai', status: 429, classify: false, proxy: true, resync: false },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'custom-provider', status: 429, classify: false, proxy: false, resync: false },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 500, classify: false, proxy: false, resync: false },
-    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: false, proxy: false, resync: true },
+    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: true },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, scope: 'run' },
+    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, presentation: true },
+    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: true, scope: 'run' },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, wire: 'v1' },
   ] as const)('attributes native HTTP evidence only to the actually materialized direct Account ($purpose, $providerId, $status, proxy=$proxy, resync=$resync)', async row => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void>();
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void>();
     const binding = { purpose: row.purpose, service: row.service,
       account: { service: row.service, accountId: 'actual-source-account' },
       target: { kind: 'account', displayName: 'Actual source' },
@@ -5466,18 +5958,21 @@ describe('createOpenCodeServerRuntime', () => {
         if (request.kind !== 'environment') throw new Error('Expected the qualified environment contract');
         return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, 'fixture-native-key'])) };
       },
-      watch(purpose, listener) { listeners.set(purpose, listener); listener({ kind: 'resync' }); return { dispose() {} }; },
+      watch(purpose, listener) { listeners.set(purpose, listener); listener({ kind: 'resync', authorityChanged: false }); return { dispose() { listeners.delete(purpose); } }; },
     } satisfies Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'watch'>;
     const sourceContext = { signal: new AbortController().signal, services: { connectedAccounts } } as unknown as AgentRuntimeContext;
     const isRun = 'scope' in row && row.scope === 'run';
     const launchEnvironment = { values: {
       HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH: '/fixture/request-auth/capability.json',
     }, unset: [] };
+    const configuration = { mode: { value: null, updatedAtMs: 0 },
+      model: { value: `${row.slot}/native-model`, selectionSource: 'explicit' as const, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 0 }, options: {} };
     const runRequest = { kind: 'create' as const, runId: 'native-account-run', cwd: '/repo',
-      profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' }, localInputId: 'native-account-input', launchEnvironment };
+      profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' }, localInputId: 'native-account-input', launchEnvironment, configuration };
     const prepared = isRun
       ? await prepareOpenCodeQualifiedConnectedAccounts(runRequest, sourceContext)
-      : await prepareOpenCodeQualifiedConnectedAccounts({ kind: 'create', sessionId: 'happy-session-1', cwd: '/repo', launchEnvironment }, sourceContext);
+      : await prepareOpenCodeQualifiedConnectedAccounts({ kind: 'create', sessionId: 'happy-session-1', cwd: '/repo', launchEnvironment, configuration }, sourceContext);
     const auth = JSON.parse(prepared.request.launchEnvironment!.values.OPENCODE_AUTH_CONTENT) as Record<string, { key: string }>;
     expect(auth[row.slot].key).toBe(row.proxy ? buildOpenCodeRequestAuthMarker(row.slot) : 'fixture-native-key');
     let providerUserMessageId = '';
@@ -5495,7 +5990,8 @@ describe('createOpenCodeServerRuntime', () => {
     try {
       if (!isRun) { beginTestHostTurn(operations); await operations.sendTurnPrompt('hello'); }
       else { await vi.waitFor(() => expect(providerUserMessageId).not.toBe('')); }
-      if (row.resync) { listeners.get(row.purpose)?.({ kind: 'resync' }); await flushMicrotasks(); }
+      if (row.resync) { listeners.get(row.purpose)?.({ kind: 'resync', authorityChanged: true }); await flushMicrotasks(); }
+      if ('presentation' in row) { listeners.get(row.purpose)?.({ kind: 'resync', authorityChanged: false }); await flushMicrotasks(); }
       // V1 v1.2.27 uses Assistant.providerID and APIError.data.statusCode. V2
       // v2.0.15 uses Assistant.model.providerID and SessionError.status.
       client.setMessages('wire' in row && row.wire === 'v1' ? [
@@ -5522,11 +6018,74 @@ describe('createOpenCodeServerRuntime', () => {
         expect(failure?.diagnostic.details ?? {}).not.toHaveProperty('runtimeAuthClassification');
       }
       if (isRun) expect(events.every(event => !('sessionId' in event))).toBe(true);
-      if (row.resync) {
+      if (row.resync && !isRun) {
         expect(prepared.isInvalidated()).toBe(true);
-        await expect(native.send({ inputIds: ['late'], input: { text: 'late' }, delivery: { kind: 'newTurn', turnId: 'late' } })).resolves.toMatchObject({ status: 'unavailable' });
+        // An already admitted Session keeps its materialized source until the
+        // next open; the observation does not introduce a per-turn admission.
+        await expect(native.send({ inputIds: ['late'], input: { text: 'late' }, delivery: { kind: 'newTurn', turnId: 'late' } })).resolves.toMatchObject({ status: 'admitted' });
       }
     } finally { subscription.dispose(); await native.dispose(); await prepared.dispose(); }
+  });
+
+  it.each([
+    { label: 'V2 interruption during Stop', error: { type: 'aborted', message: 'Step interrupted' }, stop: true, cancelled: true },
+    { label: 'V1 abort during Stop', error: { name: 'MessageAbortedError', data: { message: 'Aborted' } }, stop: true, cancelled: true },
+    { label: 'provider abort without Stop', error: { type: 'aborted', message: 'Provider connection aborted' }, stop: false, cancelled: false },
+    { label: 'provider failure during Stop', error: { name: 'ProviderAuthError', data: { message: 'Token refresh failed' } }, stop: true, cancelled: false },
+  ])('settles exact-parent terminal history once for $label', async ({ error, stop, cancelled }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async ({ messageId }) => {
+      providerUserMessageId = messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    const native = createNativeSessionRuntimeForTest(runtime);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = native.watch(event => events.push(event));
+    try {
+      await expect(native.send({
+        inputIds: ['stop-input'],
+        input: { text: 'Ask which file to review' },
+        delivery: { kind: 'newTurn', turnId: 'stop-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      const observeTerminalHistory = async () => {
+        client.setMessages([
+          {
+            info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 10 } },
+            parts: [{ id: 'user-text', type: 'text', text: 'Ask which file to review' }],
+          },
+          {
+            info: {
+              id: 'stop-assistant', role: 'assistant', sessionID: 'ses-1', parentID: providerUserMessageId,
+              time: { created: 11, completed: 12 }, error,
+            },
+            parts: [],
+          },
+        ]);
+        await runtime.handleProviderEvent('type' in error && stop
+          ? normalizeOpenCodeV2Event('session.execution.interrupted', { sessionID: 'ses-1', reason: 'user' })
+          : { type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      };
+      if (stop) {
+        // OpenCode can publish terminal history before the abort HTTP response resolves.
+        vi.mocked(client.sessionAbort).mockImplementationOnce(observeTerminalHistory);
+        await expect(native.cancel!({ turnId: 'stop-turn', reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+      } else {
+        await observeTerminalHistory();
+      }
+      const terminal = events.filter(event =>
+        event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete');
+      expect(terminal).toEqual([expect.objectContaining(cancelled
+        ? { kind: 'turn-cancelled', turnId: 'stop-turn' }
+        : { kind: 'turn-failed', turnId: 'stop-turn', diagnostic: expect.objectContaining({ code: 'opencode_provider_session_error' }) })]);
+      expect(runtimeEvents.flatMap(event => event.kind === 'transcript-agent-message-committed'
+        && (event.body.type === 'turn_failed' || event.body.type === 'turn_cancelled') ? [event.body.type] : []))
+        .toEqual([cancelled ? 'turn_cancelled' : 'turn_failed']);
+    } finally {
+      subscription.dispose();
+      await native.dispose();
+    }
   });
 
   it('defers a live session.error until exact-parent terminal history follows idle', async () => {
@@ -5751,6 +6310,41 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
     expect(JSON.stringify(runtimeEvents)).not.toContain('sk-live-secret');
     expect(transcriptAppends).toHaveLength(0);
+  });
+
+  it('settles an active turn when the native retry reports that the provider cannot be reached', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    runtime.beginTurnLifecycle('closed-provider-turn');
+
+    await expect(runtime.handleProviderEvent({
+      type: 'session.status',
+      properties: {
+        sessionID: 'ses-1',
+        status: {
+          type: 'retry',
+          attempt: 1,
+          message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
+          next: Date.now() + 2_000,
+        },
+      },
+    })).rejects.toMatchObject({ code: 'provider_endpoint_unreachable' });
+
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'turn-failed', turnId: 'closed-provider-turn',
+      issue: expect.objectContaining({
+        code: 'provider_endpoint_unreachable',
+        failureCause: expect.objectContaining({ phase: 'turn', code: 'provider_endpoint_unreachable' }),
+      }),
+    }));
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'transcript-agent-message-committed',
+      body: expect.objectContaining({ type: 'turn_failed' }),
+    }));
+    expect(JSON.stringify(runtimeEvents)).not.toContain('Unable to connect');
+    expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
+    await runtime.resetOrDisposeRuntime();
   });
 
   it('fails active turns when status polling reports a provider session error', async () => {
@@ -6557,6 +7151,21 @@ describe('OpenCode provider-minted session identity', () => {
 
     expect(client.sessionCreate).not.toHaveBeenCalled();
     expect(client.sessionFork).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 401, 403, 500])('classifies fork HTTP %i before opening a child', async status => {
+    const { ctx } = createContextFixture();
+    const client = createClientFixture();
+    const refusal = new OpenCodeServerHttpError({ message: 'OpenCode fork failed', operation: 'fork', status });
+    vi.mocked(client.sessionFork).mockRejectedValue(refusal);
+    const runtime = createOpenCodeServerRuntime({
+      ctx, directory: '/repo', happierSessionId: 'happy-fork-refusal',
+      baseUrl: 'http://127.0.0.1:49196', client, mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection,
+    });
+    const opening = runtime.openSession({ kind: 'fork', source: { providerSessionId: PROVIDER_MINTED_PARENT_SESSION_ID } });
+    if (status === 404) await expect(opening).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+    else await expect(opening).rejects.toBe(refusal);
+    expect(client.sessionUpdatePermissions).not.toHaveBeenCalled();
   });
 
   it('forks from the exact parent and checkpoint bytes and adopts the exact child id', async () => {

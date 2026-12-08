@@ -8,13 +8,12 @@ import { reachPlaceKeyV1 } from '@happier-dev/protocol/reach/reachPlaceV1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { McpMachineDifferenceEditorModal } from './McpMachineDifferenceEditorModal';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
   ExpandableItem,
-  ExpandableItemCaret,
 } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -59,7 +58,7 @@ export const McpServerMachineDifferences = React.memo(
       machineName: (machineId: string) => string;
       /** The Account's machines a difference can name. */
       machines: readonly Readonly<{ machineId: string; name: string }>[];
-      secrets: SavedSecret[];
+      secrets: readonly SavedSecretName[];
       scope: AccountSettingsScope | null | undefined;
       onChangeServer: (
         updater: (current: McpServerCatalogEntryV1) => McpServerCatalogEntryV1,
@@ -136,7 +135,7 @@ export const McpServerMachineDifferences = React.memo(
 
     if (overrides.length === 0) {
       return (
-        <ItemGroup header="none" testID="mcp.server.differences">
+        <ItemGroup testID="mcp.server.differences">
           <Item
             testID="mcp.server.differences.none"
             title={t('capabilities.mcp.config.different')}
@@ -171,18 +170,16 @@ export const McpServerMachineDifferences = React.memo(
     };
 
     return (
-      <ItemGroup header="none" testID="mcp.server.differences">
+      <ItemGroup testID="mcp.server.differences">
         <ExpandableItem
           testID="mcp.server.differences.toggle"
           expanded={expanded}
           onExpandedChange={setExpanded}
-          header={({ headerProps, expanded: open }) => (
+          header={({ headerProps }) => (
             <Item
               {...(headerProps as Readonly<Record<string, unknown>>)}
               title={t('capabilities.mcp.config.different')}
-              leftElement={<ExpandableItemCaret expanded={open} />}
               detail={summary}
-              showChevron={false}
             />
           )}
         >
@@ -210,6 +207,7 @@ export const McpServerMachineDifferences = React.memo(
                   />
                 }
                 showChevron={false}
+                rightElementOutsidePressable
                 rightElement={
                   <RoundButton
                     testID={`mcp.server.differences.row.${index}.remove`}

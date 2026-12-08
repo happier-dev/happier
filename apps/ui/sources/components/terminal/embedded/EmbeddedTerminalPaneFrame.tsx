@@ -1,21 +1,24 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveTerminalErrorCopy } from '@/components/sessions/terminal/terminalErrorCopy';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeActionOperationStatusLabel } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { embeddedTerminalPaneStyles } from './embeddedTerminalPaneStyles';
 import type { EmbeddedTerminalPaneController } from './types';
 import { Icon } from '@/components/ui/icons/Icon';
+import { projectTerminalSurfaceFailure } from '@/components/sessions/terminal/terminalSurfaceSummary';
 
 export type EmbeddedTerminalPaneFrameProps = Readonly<{
     title: string;
@@ -49,12 +52,10 @@ export type EmbeddedTerminalPaneFrameProps = Readonly<{
     contentHeight?: number | null;
 }>;
 
-const MACHINE_UNREACHABLE_ERROR = 'terminal_machine_unreachable';
-
 type TerminalFrameState =
     | Readonly<{ kind: 'live' }>
     | Readonly<{ kind: 'not-open' }>
-    | Readonly<{ kind: 'line'; reason: string; busy?: boolean; tone?: 'neutral' | 'warning'; action?: Readonly<{ label: string; onPress: () => void }> }>
+    | Readonly<{ kind: 'line'; reason: string; busy?: boolean; tone?: 'neutral' | 'warning'; action?: Readonly<{ label: string; onPress: () => void }>; actions?: readonly SurfaceFreshnessAction[] }>
     | Readonly<{ kind: 'failed'; title: string; reason: string; code: string | null }>;
 
 /**
@@ -64,6 +65,27 @@ type TerminalFrameState =
  */
 function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): TerminalFrameState {
     const { controller } = props;
+    if (controller.inputRecoveryAvailable && !controller.readOnly) return {
+        kind: 'line', tone: 'warning', reason: t('terminalEmbedded.inputRecovery'),
+        actions: [
+            { label: t('common.copy'), onPress: () => { void controller.copyInputRecovery?.(); },
+                testID: props.testIdPrefix ? `${props.testIdPrefix}-recover-input` : undefined },
+            { label: t('common.discard'), onPress: () => controller.discardInputRecovery?.(),
+                testID: props.testIdPrefix ? `${props.testIdPrefix}-discard-input` : undefined },
+        ],
+    };
+    // A superseded draft is a quiet notice over the live shell; typing continues underneath it.
+    if (controller.inputDraftAvailable && !controller.readOnly && controller.status === 'connected') return {
+        kind: 'line', reason: t('terminalEmbedded.inputDraft'),
+        actions: [
+            { label: t('common.copy'), onPress: () => { void controller.copyInputDraft?.(); },
+                testID: props.testIdPrefix ? `${props.testIdPrefix}-copy-draft` : undefined },
+            { label: t('terminalEmbedded.inputDraftResend'), onPress: () => controller.resendInputDraft?.(),
+                testID: props.testIdPrefix ? `${props.testIdPrefix}-resend-draft` : undefined },
+            { label: t('common.discard'), onPress: () => controller.discardInputDraft?.(),
+                testID: props.testIdPrefix ? `${props.testIdPrefix}-discard-draft` : undefined },
+        ],
+    };
     // Consent is asked before any PTY exists: the shell is `not-open` (or just starting), and the line
     // says it is waiting on the person. Only the Approvals shortcut needs the owner's callback.
     if (controller.approvalPending && (controller.status === 'not-open' || controller.status === 'idle' || controller.status === 'connecting')) {
@@ -74,7 +96,11 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
         case 'connected': return { kind: 'live' };
         case 'not-open': return { kind: 'not-open' };
         case 'idle':
-        case 'connecting': return { kind: 'line', reason: t('terminalWorkspace.states.connecting'), busy: true };
+        case 'connecting': return {
+            kind: 'line', reason: t('terminalWorkspace.states.connecting'), busy: true,
+            ...(controller.connectionRetryAvailable !== false
+                ? { action: { label: t('common.retry'), onPress: controller.retryConnect } } : {}),
+        };
         case 'exited': {
             // A native step may exit before its operation settles, including a Stop
             // requested on another device. Only that owner can establish its outcome.
@@ -99,7 +125,8 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
             };
         }
         case 'error': {
-            if (controller.error === MACHINE_UNREACHABLE_ERROR) {
+            const failure = projectTerminalSurfaceFailure(controller);
+            if (failure === 'machine-unreachable') {
                 return {
                     kind: 'line',
                     tone: 'warning',
@@ -112,7 +139,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
             const copy = resolveTerminalErrorCopy(controller.error);
             // An attached terminal already exists even if this view's first read
             // failed. Keep its surface and retry only the attachment.
-            if (controller.connectionLost || controller.readOnly) {
+            if (failure === 'connection-lost') {
                 return {
                     kind: 'line',
                     tone: 'warning',
@@ -131,14 +158,11 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
     }
 }
 
-/**
- * Typing keys belong to a terminal that is live or on its way; not-open, exited and failed terminals
- * have no process to receive them, so the phone key rail and arrow pad stay away.
- */
-/** Whether the phone key rail and arrow pad are offered: a writable terminal that is open or opening. */
-export function terminalAcceptsKeys(controller: Pick<EmbeddedTerminalPaneController, 'status' | 'readOnly'>): boolean {
-    if (controller.readOnly) return false;
-    return controller.status === 'idle' || controller.status === 'connecting' || controller.status === 'connected';
+/** A writable Shell retains its input route across disconnection; its session queue holds keys until reattach. */
+export function terminalAcceptsKeys(controller: Pick<EmbeddedTerminalPaneController, 'status' | 'readOnly' | 'inputRecoveryAvailable' | 'connectionLost'>): boolean {
+    if (controller.readOnly || controller.inputRecoveryAvailable) return false;
+    return controller.status === 'idle' || controller.status === 'connecting' || controller.status === 'connected'
+        || (controller.status === 'error' && controller.connectionLost === true);
 }
 
 function resolveKeyboardBottomInset(value: number | undefined): number {
@@ -147,6 +171,7 @@ function resolveKeyboardBottomInset(value: number | undefined): number {
 }
 
 export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPaneFrame(props: EmbeddedTerminalPaneFrameProps) {
+    const writeClipboard = useClipboardWrite(undefined, { enabled: Boolean(props.controller.detectedUrl?.url) });
     const { theme } = useUnistyles();
     const styles = embeddedTerminalPaneStyles;
     const keyboardBottomInset = props.platformOS === 'android'
@@ -167,28 +192,33 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
     const onCopyUrl = React.useCallback(() => {
         const url = props.controller.detectedUrl?.url ?? '';
         if (!url) return;
-        void setClipboardStringSafe(url);
-    }, [props.controller.detectedUrl?.url]);
+        void writeClipboard(url);
+    }, [props.controller.detectedUrl?.url, writeClipboard]);
 
     const onOpenUrl = React.useCallback(() => {
         const url = props.controller.detectedUrl?.url ?? '';
         if (!url) return;
-        void openExternalUrl(url, props.platformOS === 'web' ? { platformOS: 'web' } : undefined);
+        void openExternalUrl(url);
     }, [props.controller.detectedUrl?.url, props.platformOS]);
 
     const frameState = resolveTerminalFrameState(props);
+    const approvalAction = frameState.kind === 'line' && frameState.action?.onPress === props.controller.onOpenApproval
+        ? frameState.action : undefined;
+    useCurrentUiContextLocalCommands(approvalAction ? [{
+        key: 'approval.open', title: approvalAction.label, invoke: approvalAction.onPress,
+    }] : [], { contextKey: props.testIdPrefix ?? undefined });
     // A state card that covers the body leaves nothing to read: the renderer stays mounted (it sizes the
     // terminal) but is not seen, so its cursor never shows through a clear content coat.
     const surfaceCovered = frameState.kind === 'failed' || frameState.kind === 'not-open';
     const showsOwnChrome = props.chrome !== 'none';
     const readOnly = props.controller.readOnly === true;
-    const hidesExitLine = props.ownerStatesExit === true && props.controller.status === 'exited';
+    const hidesExitLine = props.ownerStatesExit === true && props.controller.status === 'exited' && !props.controller.inputRecoveryAvailable;
     const hugsContent = typeof props.contentHeight === 'number';
 
     return (
-        <View testID={testId('root')} style={styles.container}>
+        <View testID={testId('root')} {...{ dataSet: themeSurfaceDataSet('terminal', 'root', 'default') }} style={styles.container}>
             {showsOwnChrome && (!readOnly || props.toolbarActionsStart || props.onRequestClose) ? (
-                <View style={readOnly ? styles.toolbarReadOnly : styles.toolbar}>
+                <View {...{ dataSet: themeSurfaceDataSet('terminal', 'toolbar', 'default') }} style={readOnly ? styles.toolbarReadOnly : styles.toolbar}>
                     {readOnly ? null : (
                         <View style={styles.toolbarLeft}>
                             <Icon name="terminal" size={16} color={theme.colors.text.secondary} />
@@ -276,7 +306,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                             accessibilityLabel={t('common.copy')}
                             onPress={onCopyUrl}
                         >
-                            <Icon name="copy" size={16} color={theme.colors.text.primary} />
+                            {(foreground: string) => <Icon name="copy" size={16} color={foreground} />}
                         </PrimaryCircleIconButton>
                         <PrimaryCircleIconButton
                             active={false}
@@ -284,7 +314,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                             accessibilityLabel={t('common.open')}
                             onPress={onOpenUrl}
                         >
-                            <Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />
+                            {(foreground: string) => <Icon name="arrow-square-out" size={16} color={foreground} />}
                         </PrimaryCircleIconButton>
                         <PrimaryCircleIconButton
                             active={false}
@@ -292,7 +322,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                             accessibilityLabel={t('common.close')}
                             onPress={props.controller.dismissDetectedUrl}
                         >
-                            <Icon name="x" size={16} color={theme.colors.text.primary} />
+                            {(foreground: string) => <Icon name="x" size={16} color={foreground} />}
                         </PrimaryCircleIconButton>
                     </View>
                 </View>
@@ -309,10 +339,11 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                     busy={frameState.busy}
                     tone={frameState.tone}
                     action={frameState.action}
+                    actions={frameState.actions}
                 />
             ) : null}
 
-            <View testID={testId('surface')} style={hugsContent ? [terminalSurfaceStyle, styles.hugging] : terminalSurfaceStyle}>
+            <View testID={testId('surface')} {...{ dataSet: themeSurfaceDataSet('terminal', 'output', 'default') }} style={hugsContent ? [terminalSurfaceStyle, styles.hugging] : terminalSurfaceStyle}>
                 <View testID={testId('renderer')} pointerEvents={surfaceCovered ? 'none' : 'auto'}
                     accessibilityElementsHidden={surfaceCovered} importantForAccessibility={surfaceCovered ? 'no-hide-descendants' : 'auto'}
                     style={hugsContent

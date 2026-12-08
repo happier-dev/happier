@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { PluginActionContributionV2Schema, PluginActionInputHintsV2Schema } from './v2.js';
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
+import { PluginEventAutomationDeclarationV1Schema } from '../../automations/automationEventDeclarationV1.js';
+import { connectedAccountActionFormSelectionV1JsonSchema } from '../../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountRefJsonSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 const localized = { key: 'plugin.title', fallback: 'Title' };
+
+const teamCapableAccountRef = connectedAccountActionFormSelectionV1JsonSchema();
 
 const qualifiedAccountRef: PluginJsonSchemaV2 = QualifiedConnectedAccountRefJsonSchema;
 
@@ -87,6 +91,50 @@ function scanAction(inputSchema: PluginJsonSchemaV2) {
 }
 
 describe('Connected Account purpose bindings across union-shaped Action inputs', () => {
+  it('admits one alternative qualified Account path per ordinary source or configured-instance arm', () => {
+    const configured = scanInputSchema(qualifiedAccountRef).anyOf?.[0];
+    if (!configured) throw new Error('expected configured input arm');
+    const source: PluginJsonSchemaV2 = { type: 'object', properties: { sourceConfig: {
+      type: 'object', properties: { credentialRef: qualifiedAccountRef }, required: ['credentialRef'], additionalProperties: false,
+    } }, required: ['sourceConfig'], additionalProperties: false };
+    const native: PluginJsonSchemaV2 = { type: 'object', properties: { instance: {
+      type: 'object', properties: { binding: { type: 'object', properties: { service: qualifiedAccountRef.properties?.service ?? {} },
+        required: ['service'], additionalProperties: false } }, required: ['binding'], additionalProperties: false,
+    } }, required: ['instance'], additionalProperties: false };
+    const action = { ...scanAction({ anyOf: [configured, source, native] }), connectedAccountPurposeBindings: [{
+      path: 'instance.binding.account', alternativePaths: ['sourceConfig.credentialRef'],
+      nativeServicePath: 'instance.binding.service', purpose: 'account-use',
+    }] };
+    expect(PluginActionContributionV2Schema.safeParse(action).success).toBe(true);
+  });
+
+  it.each(['missing', 'multiple', 'malformed'] as const)('rejects an alternative credential arm with %s selection', kind => {
+    const account = kind === 'malformed' ? { type: 'string' as const } : qualifiedAccountRef;
+    const properties = { ...(kind === 'missing' ? {} : { first: account }), ...(kind === 'multiple' ? { second: account } : {}) };
+    const action = { ...scanAction({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false }),
+      connectedAccountPurposeBindings: [{ path: 'first', alternativePaths: ['second'], purpose: 'account-use' }] };
+    expect(PluginActionContributionV2Schema.safeParse(action).success).toBe(false);
+  });
+  it('preserves nested selection correlation and rejects reused or inconsistent alternative credential paths', () => {
+    const arm = (name: string, account: PluginJsonSchemaV2 = qualifiedAccountRef): PluginJsonSchemaV2 => ({
+      type: 'object', properties: { [name]: account }, required: [name], additionalProperties: false,
+    });
+    const action = (second: PluginJsonSchemaV2 = qualifiedAccountRef) => ({
+      ...scanAction({ type: 'object', properties: { binding: { anyOf: [arm('first'), arm('second', second)] } },
+        required: ['binding'], additionalProperties: false }),
+      connectedAccountPurposeBindings: [{ path: 'binding.first', alternativePaths: ['binding.second'], purpose: 'account-use' }],
+    });
+    expect(PluginActionContributionV2Schema.safeParse(action()).success).toBe(true);
+    expect(PluginActionContributionV2Schema.safeParse(action({ ...qualifiedAccountRef, properties: {
+      ...qualifiedAccountRef.properties, accountId: { type: 'string', const: 'one-account' },
+    } })).success).toBe(false);
+    expect(PluginActionContributionV2Schema.safeParse({ ...action(), connectedAccountPurposeBindings: [{
+      path: 'binding.first', alternativePaths: ['binding.first', 'binding.second'], purpose: 'account-use',
+    }] }).success).toBe(false);
+    expect(PluginActionContributionV2Schema.safeParse({ ...action(), connectedAccountPurposeBindings: [
+      ...action().connectedAccountPurposeBindings, { path: 'binding.second', purpose: 'another-purpose' },
+    ] }).success).toBe(false);
+  });
   it('rejects a service identity union when any arm is not an exact qualified identity', () => {
     const service = qualifiedAccountRef.properties?.service;
     const canonicalArms = service?.anyOf;
@@ -128,6 +176,53 @@ describe('Connected Account purpose bindings across union-shaped Action inputs',
       ...action,
       inputSchema: { type: 'object', properties: { binding: { type: 'object', properties: { account: qualifiedAccountRef, service: serviceRef }, required: ['account', 'service'], additionalProperties: false } }, required: ['binding'], additionalProperties: false },
     }).success).toBe(false);
+  });
+
+  it('admits a Team-capable credential declaration with the exact selection form', () => {
+    const parse = (account: PluginJsonSchemaV2) => PluginActionContributionV2Schema.safeParse({
+      ...scanAction(scanInputSchema(account)),
+      inputHints: { fields: [{
+        path: 'instance.binding.account', title: localized, widget: 'select', connectedAccountOptions: true,
+      }] },
+    }).success;
+    expect(parse(qualifiedAccountRef)).toBe(true);
+    expect(parse({ anyOf: [qualifiedAccountRef, { type: 'string' }] })).toBe(false);
+    expect(parse(teamCapableAccountRef)).toBe(true);
+  });
+
+  it('admits the Team-capable operand in the exact Account or native-service alternatives', () => {
+    const native = qualifiedAccountRef.properties?.service;
+    if (!native) throw new Error('expected qualified service schema');
+    const arm = (path: string, leaf: PluginJsonSchemaV2): PluginJsonSchemaV2 => ({
+      type: 'object', properties: { [path]: leaf }, required: [path], additionalProperties: false,
+    });
+    const action = (account: PluginJsonSchemaV2) => ({
+      ...scanAction({ anyOf: [arm('account', account), arm('native', native)] }),
+      connectedAccountPurposeBindings: [{ path: 'account', nativeServicePath: 'native', purpose: 'account-use' }],
+    });
+    expect(PluginActionContributionV2Schema.safeParse(action(teamCapableAccountRef)).success).toBe(true);
+    expect(PluginActionContributionV2Schema.safeParse(action({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).success).toBe(false);
+  });
+
+  it('admits the same Team-capable reference in retained Event source declarations', () => {
+    const parse = (credentialRef: PluginJsonSchemaV2) => PluginEventAutomationDeclarationV1Schema.safeParse({
+      v: 1,
+      eligible: true,
+      source: {
+        sourceContractVersion: 1,
+        supportedObservationTransports: ['checkpointedPull'],
+        setupActionRef: { pluginId: 'com.acme.github', localId: 'setup' },
+        historyGapResetActionRef: { pluginId: 'com.acme.github', localId: 'baseline' },
+        sourceConfigSchema: {
+          type: 'object', properties: { credentialRef }, required: ['credentialRef'], additionalProperties: false,
+        },
+        connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'account-use' }],
+      },
+    }).success;
+    expect(parse(qualifiedAccountRef)).toBe(true);
+    expect(parse({ anyOf: [teamCapableAccountRef, { type: 'object', additionalProperties: true }] })).toBe(false);
+    expect(parse(teamCapableAccountRef)).toBe(true);
+    expect(parse({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).toBe(true);
   });
 
   it('accepts a bound credential-ref path declared identically in every union arm', () => {

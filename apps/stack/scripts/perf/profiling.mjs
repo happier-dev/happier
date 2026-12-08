@@ -91,6 +91,42 @@ export function summarizeMainThreadTrace(events, { startUs, endUs, pid, tid } = 
       .sort((a, b) => b.ms - a.ms), limitations: traceLimitations };
 }
 
+export function summarizeBrowserTraceObservations(events, { startUs, endUs, pid, tid } = {}) {
+  const result = { rendererHeapSampleCount: 0, peakSampledRendererJsHeapBytes: null,
+    compositorDrawAndSwapCount: 0, maxCompositorDrawAndSwapMs: null };
+  if (!Number.isFinite(startUs) || !Number.isFinite(endUs) || endUs <= startUs) return result;
+  const drawBeginByThread = new Map();
+  const recordDraw = (start, end) => {
+    if (start < startUs || end > endUs || end < start) return;
+    result.compositorDrawAndSwapCount++;
+    result.maxCompositorDrawAndSwapMs = Math.max(result.maxCompositorDrawAndSwapMs ?? 0, (end - start) / 1000);
+  };
+  for (const event of events) {
+    if (!Number.isFinite(event.ts)) continue;
+    if (event.name === 'UpdateCounters' && pid !== undefined && tid !== undefined && event.pid === pid && event.tid === tid
+      && event.ts >= startUs && event.ts <= endUs) {
+      const bytes = event.args?.data?.jsHeapSizeUsed;
+      if (!Number.isSafeInteger(bytes) || bytes < 0) continue;
+      result.rendererHeapSampleCount++;
+      result.peakSampledRendererJsHeapBytes = Math.max(result.peakSampledRendererJsHeapBytes ?? 0, bytes);
+    } else if (event.name === 'Display::DrawAndSwap') {
+      if (event.ph === 'X' && Number.isFinite(event.dur)) recordDraw(event.ts, event.ts + event.dur);
+      else if (event.ph === 'B' || event.ph === 'E') {
+        const thread = `${event.pid}:${event.tid}`;
+        if (event.ph === 'B') {
+          const begins = drawBeginByThread.get(thread) ?? [];
+          begins.push(event.ts);
+          drawBeginByThread.set(thread, begins);
+        } else {
+          const began = drawBeginByThread.get(thread)?.pop();
+          if (began !== undefined) recordDraw(began, event.ts);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 // Sources are proven generated locations from the loaded Metro factory, or a
 // direct module URL. A cadence/name/neighboring task is never ownership proof.
 export function summarizeJsThreadLagSampler(events, window, sources = []) {

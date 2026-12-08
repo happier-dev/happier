@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { NativePermissionChoicesV1Schema } from '../../sessions/permissions/nativeChoicesV1.js';
 
 /** Display-only proof of supported instruction delivery; Home is the portable identity. */
 export const ExecutionRunPreparedInstructionsForSchema = lazyZodSchema(() => z.strictObject({
@@ -9,6 +10,7 @@ export const ExecutionRunPreparedInstructionsForSchema = lazyZodSchema(() => z.s
 
 export const ExecutionRunPermissionRequestIdentitySchema = lazyZodSchema(() => z.strictObject({
   requestId: z.string().check(z.minLength(1)), createdAt: z.number().check(z.int(), z.nonnegative()),
+  nativeChoices: z.optional(z.nullable(NativePermissionChoicesV1Schema)),
 }));
 
 export const ExecutionRunIntentSchema = lazyZodSchema(() => z.enum([
@@ -18,11 +20,33 @@ export const ExecutionRunIntentSchema = lazyZodSchema(() => z.enum([
   'agent',
   'task',
   'voice_agent',
+  'side_question',
   'memory_hints',
   'scm_commit_message',
   'scm_diff_summary',
 ]));
 export type ExecutionRunIntent = z.infer<typeof ExecutionRunIntentSchema>;
+
+const SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX = 'subagent_run_side_question_';
+
+export function formatExecutionRunTranscriptCallId(intent: ExecutionRunIntent, nonce: string): string {
+  return (intent === 'side_question' ? SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX : 'subagent_run_') + nonce;
+}
+
+/** Unmarked sidechains still need their kind when projected from stored transcript rows. */
+export function isSideQuestionTranscriptCallId(callId: string): boolean {
+  return callId.startsWith(SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX);
+}
+
+/** Display facts on existing sidechain rows. These carry no authorization authority. */
+export const SIDE_QUESTION_TRANSCRIPT_META_KEY = 'happierSideQuestionV1';
+export const SideQuestionTranscriptRefV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  askerAccountId: z.string().check(z.minLength(1)),
+  startedAtMs: z.number().check(z.int(), z.nonnegative()),
+  question: z.string(),
+}));
+export type SideQuestionTranscriptRefV1 = z.infer<typeof SideQuestionTranscriptRefV1Schema>;
 
 export const ExecutionRunRetentionPolicySchema = lazyZodSchema(() => z.enum(['ephemeral', 'resumable']));
 export type ExecutionRunRetentionPolicy = z.infer<typeof ExecutionRunRetentionPolicySchema>;
@@ -56,7 +80,6 @@ export const ExecutionRunTransportErrorCodeSchema = lazyZodSchema(() => z.enum([
   'execution_run_start_ambiguous',
   'execution_run_scope_mismatch',
   'execution_run_connected_service_generation_refresh_required',
-  'run_depth_exceeded',
   'permission_denied',
 ]));
 export type ExecutionRunTransportErrorCode = z.infer<typeof ExecutionRunTransportErrorCodeSchema>;
@@ -102,3 +125,15 @@ export const ExecutionRunTurnStreamReadRequestSchema = lazyZodSchema(() => z.loo
   waitForEvents: z.optional(z.boolean()),
 }));
 export type ExecutionRunTurnStreamReadRequest = z.infer<typeof ExecutionRunTurnStreamReadRequestSchema>;
+export const ExecutionRunAttentionKindSchema = lazyZodSchema(() => z.enum(['permission_required', 'user_action_required']));
+
+export function readExecutionRunAttentionRequestIds(attention: Readonly<{
+  kind: z.infer<typeof ExecutionRunAttentionKindSchema>;
+  requestIds: readonly string[];
+  questionRequestIds?: readonly string[];
+}> | undefined, type: 'approval' | 'decision'): readonly string[] {
+  if (!attention) return [];
+  if (attention.kind === 'user_action_required') return type === 'decision' ? attention.requestIds : [];
+  if (type === 'decision') return attention.questionRequestIds ?? [];
+  return attention.questionRequestIds ? attention.requestIds.filter(id => !attention.questionRequestIds?.includes(id)) : attention.requestIds;
+}

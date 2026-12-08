@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { FeatureDecision, FeatureId } from '@happier-dev/protocol';
+import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
+import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import {
     resolveMainSelectionFeatureDecision,
@@ -15,65 +16,54 @@ import { useFeatureLocalPolicySettings } from './useFeatureLocalPolicySettings';
 
 export type FeatureDecisionScopeParams = FeatureScopeParams;
 
-export function useFeatureDecision(featureId: FeatureId, scope?: FeatureDecisionScopeParams): FeatureDecision | null {
+export function useFeatureDecision(featureId: FeatureId | null, scope?: FeatureDecisionScopeParams): FeatureDecision | null {
+    const ids = React.useMemo(() => featureId === null ? [] : [featureId], [featureId]);
+    const decisions = useFeatureDecisions(ids, scope);
+    return featureId === null ? null : decisions[featureId] ?? null;
+}
+
+export function useFeatureDecisions(
+    featureIds: readonly FeatureId[],
+    scope?: FeatureDecisionScopeParams,
+): Readonly<Partial<Record<FeatureId, FeatureDecision | null>>> {
     const settings = useFeatureLocalPolicySettings();
     const scopeKind = scope?.scopeKind ?? 'main_selection';
     const selection = useEffectiveServerSelection();
     const hasMainSelectionServerIds = selection.serverIds.length > 0;
-    const snapshotStrategy = resolveFeatureDecisionSnapshotStrategy({
-        featureId,
-        settings,
-        scopeKind,
-        hasMainSelectionServerIds,
-    });
-    const runtimeSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: snapshotStrategy.runtimeEnabled });
+    const { runtimeEnabled, spawnEnabled, mainSelectionEnabled } = React.useMemo(() => {
+        let runtime = false;
+        let spawn = false;
+        let mainSelection = false;
+        for (const featureId of featureIds) {
+            const strategy = resolveFeatureDecisionSnapshotStrategy({
+                featureId, settings, scopeKind, hasMainSelectionServerIds,
+            });
+            if (strategy.runtimeEnabled) runtime = true;
+            if (strategy.spawnEnabled) spawn = true;
+            if (strategy.mainSelectionEnabled) mainSelection = true;
+        }
+        return { runtimeEnabled: runtime, spawnEnabled: spawn, mainSelectionEnabled: mainSelection };
+    }, [featureIds, settings, scopeKind, hasMainSelectionServerIds]);
+    const runtimeSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: runtimeEnabled });
     const spawnServerId =
         scope && scope.scopeKind === 'spawn' && typeof scope.serverId === 'string'
             ? scope.serverId.trim()
             : '';
     const spawnSnapshot = useServerFeaturesSnapshotForServerId(spawnServerId, {
-        enabled: snapshotStrategy.spawnEnabled,
+        enabled: spawnEnabled,
     });
     const mainSelectionSnapshot = useServerFeaturesMainSelectionSnapshot(selection.serverIds, {
-        enabled: snapshotStrategy.mainSelectionEnabled,
+        enabled: mainSelectionEnabled,
     });
 
-    return React.useMemo(
-        () => {
-            if (scopeKind === 'runtime') {
-                return resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId,
-                    settings,
-                    snapshot: runtimeSnapshot,
-                    scope: { scopeKind: 'runtime' },
-                });
-            }
-
-            if (scopeKind === 'spawn') {
-                return resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId,
-                    settings,
-                    snapshot: spawnSnapshot,
-                    scope: { scopeKind: 'spawn', ...(spawnServerId ? { serverId: spawnServerId } : {}) },
-                });
-            }
-
-            if (!hasMainSelectionServerIds) {
-                // Web same-origin / empty server-profile bootstraps still need to resolve feature state.
-                return resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId,
-                    settings,
-                    snapshot: runtimeSnapshot,
-                    scope: { scopeKind: 'main_selection' },
-                });
-            }
-
-            return resolveMainSelectionFeatureDecision({
-                featureId,
-                settings,
-                snapshot: mainSelectionSnapshot,
-            });
-        },
-        [featureId, hasMainSelectionServerIds, mainSelectionSnapshot, runtimeSnapshot, scopeKind, settings, spawnServerId, spawnSnapshot],
-    );
+    return React.useMemo(() => Object.fromEntries(featureIds.map((featureId): readonly [FeatureId, FeatureDecision | null] => {
+        if (scopeKind === 'main_selection' && hasMainSelectionServerIds) {
+            return [featureId, resolveMainSelectionFeatureDecision({ featureId, settings, snapshot: mainSelectionSnapshot })];
+        }
+        const snapshot = scopeKind === 'spawn' ? spawnSnapshot : runtimeSnapshot;
+        const decisionScope = scopeKind === 'spawn'
+            ? { scopeKind, ...(spawnServerId ? { serverId: spawnServerId } : {}) }
+            : { scopeKind };
+        return [featureId, resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot, scope: decisionScope })];
+    })), [featureIds, hasMainSelectionServerIds, mainSelectionSnapshot, runtimeSnapshot, scopeKind, settings, spawnServerId, spawnSnapshot]);
 }

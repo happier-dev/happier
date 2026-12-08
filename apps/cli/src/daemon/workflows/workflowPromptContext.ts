@@ -1,7 +1,7 @@
-import { renderDiscussionContextBlockV1, type DiscussionPromptAuthorV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { renderDiscussionContextBlockV1, renderSessionInputContextPromptV1, type DiscussionPromptAuthorV1, type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { isWorkflowJsonObject, type WorkflowJsonValue } from './input';
+import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowPromptContext = {
   author: DiscussionPromptAuthorV1;
@@ -19,6 +19,12 @@ export function projectWorkflowPromptContext(input: Readonly<{
     entries?: readonly Readonly<{ author: DiscussionPromptAuthorV1; source: WorkflowJsonValue; value: WorkflowJsonValue }>[] }>;
 }>): WorkflowPromptContext[] {
   const { reference, value } = input;
+  // The declared PR input is opaque forge data, even if its JSON happens to
+  // resemble a Discussion or workflow result. Preserve the exact selected value.
+  if (reference.kind === 'input' && reference.name === 'prUpdate') {
+    return [{ reference, ...(input.token ? { token: input.token } : {}), value,
+      author: { kind: 'person', displayName: 'Workflow input' } }];
+  }
   if (reference.kind === 'result' && reference.path.length === 0 && input.resultSource?.entries) {
     return input.resultSource.entries.flatMap(entry => projectWorkflowPromptContext({ reference, value: entry.value,
       resultSource: { author: entry.author, source: entry.source } }));
@@ -60,12 +66,30 @@ export function projectWorkflowPromptContext(input: Readonly<{
     ...(input.resultSource ? { source: input.resultSource.source } : {}) }];
 }
 
-function serializeWorkflowPromptContextEntry({ author, ...entry }: WorkflowPromptContext) {
-  return { author, text: JSON.stringify(entry) };
+function serializeWorkflowPromptContextEntry({ author, value, ...metadata }: WorkflowPromptContext): DiscussionPromptContextEntryV1[] {
+  // Reference provenance describes the content; it is not the value the Agent is asked to use.
+  return [{ kind: 'host_reference_metadata', text: JSON.stringify(metadata) },
+    { author, text: typeof value === 'string' ? value : JSON.stringify(value) }];
 }
 
 export function renderWorkflowPromptContext(entries: readonly WorkflowPromptContext[]): string {
-  return renderDiscussionContextBlockV1(entries.map(serializeWorkflowPromptContextEntry));
+  const forgeEntries: WorkflowPromptContext[] = [];
+  const discussionEntries: WorkflowPromptContext[] = [];
+  for (const entry of entries) {
+    (entry.reference.kind === 'input' && entry.reference.name === 'prUpdate' ? forgeEntries : discussionEntries).push(entry);
+  }
+  if (forgeEntries.length > 0) {
+    return renderSessionInputContextPromptV1({
+      transformedUserText: '',
+      discussionContext: discussionEntries.flatMap(serializeWorkflowPromptContextEntry),
+      forgeEvidence: { v: 1, items: forgeEntries.map(entry => ({
+        source: { kind: 'pullRequest', label: 'Pull request workflow input' },
+        author: { kind: 'unknown' },
+        text: typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value),
+      })) },
+    });
+  }
+  return renderDiscussionContextBlockV1(entries.flatMap(serializeWorkflowPromptContextEntry));
 }
 
 /** Reduce only the prompt projection. Exact values and source custody remain at their existing owners. */
@@ -88,15 +112,39 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
     }
     return render();
   }
-  const candidates = entries.filter(entry => !(entry.reference.kind === 'input'
-    && (entry.reference.name === 'question' || entry.reference.name === 'request')));
-  const largest = candidates.map(entry => ({ entry, text: typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value) }))
-    .filter(candidate => candidate.text.length > 1 && candidate.entry.value !== null)
-    .sort((left, right) => right.text.length - left.text.length)[0];
-  if (!largest) return null;
+  // Session context has a typed value and an indivisible goal. Its owner drops
+  // oldest turns; if that cannot fit, materialization must refuse unchanged.
+  const candidates = entries
+    .filter(entry => entry.reference.kind !== 'session_context'
+      && !(entry.reference.kind === 'input'
+        && (entry.reference.name === 'question' || entry.reference.name === 'request'))
+      && entry.value !== null)
+    .map(entry => {
+      const text = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
+      return { entry, text, renderedBytes: Buffer.byteLength(renderWorkflowPromptContext([entry]), 'utf8') };
+    })
+    .filter(candidate => candidate.text.length > 1);
+  if (candidates.length === 0) return null;
   // Repeated halving is logarithmic and uses the containing materialization
-  // allowance; this introduces no second budget or per-source limit.
-  largest.entry.value = largest.text.slice(-Math.floor(largest.text.length / 2));
-  largest.entry.incomplete = true;
-  return render();
+  // allowance; this introduces no second budget or per-source limit. Track the
+  // exact per-entry rendered byte delta incrementally so multi-entry compaction
+  // converges in one pass instead of re-rendering the entire prompt per halving.
+  let bytes = Buffer.byteLength(rendered, 'utf8');
+  let compacted = false;
+  while (bytes > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) {
+    let largest = candidates[0]!;
+    for (let i = 1; i < candidates.length; i += 1) {
+      if (candidates[i]!.text.length > largest.text.length) largest = candidates[i]!;
+    }
+    if (largest.text.length <= 1) break;
+    const nextText = largest.text.slice(-Math.floor(largest.text.length / 2));
+    largest.entry.value = nextText;
+    largest.entry.incomplete = true;
+    largest.text = nextText;
+    const nextEntryBytes = Buffer.byteLength(renderWorkflowPromptContext([largest.entry]), 'utf8');
+    bytes += nextEntryBytes - largest.renderedBytes;
+    largest.renderedBytes = nextEntryBytes;
+    compacted = true;
+  }
+  return compacted ? render() : null;
 }

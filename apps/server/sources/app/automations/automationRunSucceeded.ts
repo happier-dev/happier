@@ -1,12 +1,23 @@
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
+import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { afterTx, type Tx } from "@/storage/inTx";
 
-import { emitAutomationRunTransition } from "./automationChangePublisher";
+import {
+    emitAutomationRunTransition,
+    markAutomationRunSummariesChangedTx,
+    markAutomationRunSummaryChangedTx,
+} from "./automationChangePublisher";
+import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
-import type { AutomationRunItem, AutomationRunState } from "./automationTypes";
+import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from "./sessionReviewProjectionInvalidation";
+import type { AutomationRunItem } from "./automationTypes";
+import type { Prisma } from '@prisma/client';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectAutomationRunState } from './automationTypes';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
 
@@ -18,6 +29,25 @@ const AUTOMATION_TERMINAL_EVENT_BY_STATE = {
     skipped: "run_skipped",
 } as const satisfies Record<AutomationTerminalState, string>;
 
+/** One non-content failure writer serves preclaim refusal and missing requester custody. */
+export async function failAutomationRunWithoutContentInTx(params: Readonly<{
+    tx: Tx; accountId: string; runId: string; previousState: WorkflowRunSummaryV1['state'];
+    where: Prisma.AutomationRunWhereInput;
+    errorCode: string; settleWorkflowCustody: boolean; now: Date;
+}>): Promise<Readonly<{ changed: boolean; run: AutomationRunItem | null }>> {
+    const changed = await params.tx.automationRun.updateMany({ where: { ...params.where,
+        id: params.runId, accountId: params.accountId, state: params.previousState }, data: {
+        state: 'failed', finishedAt: params.now, errorCode: params.errorCode, errorMessage: null,
+        ...(params.settleWorkflowCustody ? { workflowCustodyState: 'settled' } : {}),
+        revision: { increment: 1 }, updatedAt: params.now,
+    } });
+    if (changed.count !== 1) return { changed: false, run: null };
+    const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
+        runId: params.runId, previousState: params.previousState, state: 'failed', now: params.now,
+        eventPayload: { errorCode: params.errorCode } });
+    return { changed: true, run };
+}
+
 /**
  * Applies the incumbent Automation-facing consequences after one physical Run
  * reaches a terminal state. Workflow and one-shot recipes share this owner;
@@ -27,17 +57,24 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     runId: string;
-    previousState: AutomationRunState;
+    previousState: WorkflowRunSummaryV1['state'];
     state: AutomationTerminalState;
     now: Date;
     eventPayload?: Readonly<Record<string, unknown>>;
     prepareWorkflowReplyHandoff?: boolean;
+    transitionCause?: Parameters<typeof emitAutomationRunTransition>[0]["transitionCause"];
+    prefetchedRun?: AutomationRunItem | null;
 }>): Promise<AutomationRunItem | null> {
-    const stored = await params.tx.automationRun.findFirst({
-        where: { id: params.runId, accountId: params.accountId },
-        select: automationRunItemSelect,
-    });
-    let run = stored ? projectAutomationOriginRun(stored) : null;
+    let run: AutomationRunItem | null;
+    if (params.prefetchedRun !== undefined) {
+        run = params.prefetchedRun;
+    } else {
+        const stored = await params.tx.automationRun.findFirst({
+            where: { id: params.runId, accountId: params.accountId },
+            select: automationRunItemSelect,
+        });
+        run = stored ? projectAutomationOriginRun(stored) : null;
+    }
     if (
         !run
         || run.state !== params.state
@@ -64,28 +101,38 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
                     accountId: params.accountId,
                     machineId: run.replyHandoffTargetMachineId,
                 }) === "revoked";
+                const replyHandoffState = suppressed ? "suppressed" : "ready";
+                const replyHandoffDueAt = suppressed ? null : params.now;
                 await params.tx.automationRun.update({
                     where: { id: run.id },
                     data: {
-                        replyHandoffState: suppressed ? "suppressed" : "ready",
-                        replyHandoffDueAt: suppressed ? null : params.now,
+                        replyHandoffState,
+                        replyHandoffDueAt,
+                        updatedAt: params.now,
                     },
                 });
+                run = {
+                    ...run,
+                    replyHandoffState,
+                    replyHandoffDueAt,
+                    updatedAt: params.now,
+                };
             } else if (params.state !== "succeeded") {
                 await params.tx.automationRun.update({
                     where: { id: run.id },
                     data: {
                         replyHandoffState: "blocked",
                         replyHandoffDueAt: null,
+                        updatedAt: params.now,
                     },
                 });
+                run = {
+                    ...run,
+                    replyHandoffState: "blocked",
+                    replyHandoffDueAt: null,
+                    updatedAt: params.now,
+                };
             }
-            const reloaded = await params.tx.automationRun.findUniqueOrThrow({
-                where: { id: params.runId },
-                select: automationRunItemSelect,
-            });
-            run = projectAutomationOriginRun(reloaded);
-            if (!run) throw new Error("Automation Run has invalid origin correspondence");
         }
     }
 
@@ -97,47 +144,176 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
             payload: params.eventPayload ?? null,
         },
     });
-    await params.tx.automation.update({
-        where: { id: run.automationId },
-        data: { lastRunAt: params.now },
-    });
     await advanceAutomationScheduleCursorAfterTerminalRunTx({
         tx: params.tx,
         run: run as AutomationRunItem,
         now: params.now,
     });
-    const cursor = await markAccountChanged(params.tx, {
+    await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
+    // Initialized Workflows publish through their transition owner. A refusal
+    // before that handoff still needs to refresh the same canonical History row.
+    if (run.workflowAcceptedSnapshotEnvelope === null) {
+        await markAccountChanged(params.tx, {
+            accountId: params.accountId, kind: "account", entityId: `workflow-run:${run.id}`,
+        });
+    }
+    const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
         accountId: params.accountId,
-        kind: "automation",
-        entityId: run.automationId,
+        automationId: run.automationId,
+        runId: run.id,
     });
+    const previousState = projectAutomationRunState(params.previousState);
+    if (previousState === null) throw new Error('Automation Run state is unavailable');
+    // A prior pause request still had Workflow custody even when this terminal
+    // write also settled it.
+    if (occupiesAutomationRuleSlot(params.previousState, 'pending')) {
+        await publishQueuedAutomationRuleMachineWakesInTx(params.tx, { accountId: params.accountId, automationId: run.automationId, cursor });
+    }
     afterTx(params.tx, () => {
         emitAutomationRunTransition({
             accountId: params.accountId,
             run: run as AutomationRunItem,
-            previousState: params.previousState,
+            previousState,
             cursor: cursor.resolveCursor(),
+            ...(params.transitionCause ? { transitionCause: params.transitionCause } : {}),
         });
     });
     return run as AutomationRunItem;
 }
 
 /**
- * Applies the incumbent Automation-facing consequences of one physical Run
- * becoming successful. Workflow and one-shot recipes share this owner; direct
- * workflow Runs intentionally bypass it because they have no Automation.
+ * Supersedes every queued Run on a scoped latest-pending trigger in batches so
+ * admission never performs O(N) per-row rereads, updates, or Session queries inside FOR UPDATE.
  */
-export async function applyAutomationRunSucceededTx(params: Readonly<{
+export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
     tx: Tx;
     accountId: string;
-    runId: string;
-    previousState: AutomationRunState;
+    triggerId: string;
     now: Date;
-    eventPayload?: Readonly<Record<string, unknown>>;
-    prepareWorkflowReplyHandoff?: boolean;
-}>): Promise<AutomationRunItem | null> {
-    return await applyAutomationRunTerminalEffectsTx({
-        ...params,
-        state: "succeeded",
+}>): Promise<ReadonlySet<string>> {
+    const pendingRows = await params.tx.automationRun.findMany({
+        where: { accountId: params.accountId, triggerId: params.triggerId, state: "queued" },
+        select: automationRunItemSelect,
     });
+    if (pendingRows.length === 0) return new Set();
+
+    const runs = pendingRows.map((row) => {
+        const run = projectAutomationOriginRun(row);
+        if (!run) throw new Error("Stored Automation Run has invalid origin correspondence");
+        return run;
+    });
+
+    const partitions = new Map<string, {
+        ids: string[];
+        settleCustody: boolean;
+        blockReplyHandoff: boolean;
+    }>();
+    const needsReplyBlockedByRunId = new Set<string>();
+    for (const run of runs) {
+        const settleCustody = run.workflowCustodyState !== null;
+        const blockReplyHandoff = decodeAutomationRunCause(run).kind === "conversation"
+            && run.replyHandoffState === "awaitingResult";
+        if (blockReplyHandoff) needsReplyBlockedByRunId.add(run.id);
+        const key = `${settleCustody ? "1" : "0"}:${blockReplyHandoff ? "1" : "0"}`;
+        let bucket = partitions.get(key);
+        if (!bucket) {
+            bucket = { ids: [], settleCustody, blockReplyHandoff };
+            partitions.set(key, bucket);
+        }
+        bucket.ids.push(run.id);
+    }
+
+    for (const bucket of partitions.values()) {
+        for (const ids of portableQueryChunks({ values: bucket.ids, bindingsPerValue: 1, fixedBindings: 10 })) {
+            await params.tx.automationRun.updateMany({
+                where: { id: { in: [...ids] }, accountId: params.accountId, state: "queued" },
+                data: {
+                    state: "skipped",
+                    errorCode: "superseded_by_newer_occurrence",
+                    finishedAt: params.now,
+                    workflowCustodyState: bucket.settleCustody ? "settled" : null,
+                    revision: { increment: 1 },
+                    updatedAt: params.now,
+                    ...(bucket.blockReplyHandoff
+                        ? { replyHandoffState: "blocked", replyHandoffDueAt: null }
+                        : {}),
+                },
+            });
+        }
+    }
+
+    for (const chunk of portableQueryChunks({ values: runs, bindingsPerValue: 3 })) {
+        await params.tx.automationRunEvent.createMany({
+            data: chunk.map((run) => ({
+                runId: run.id,
+                ts: params.now,
+                type: AUTOMATION_TERMINAL_EVENT_BY_STATE.skipped,
+            })),
+        });
+    }
+
+    const seenScheduleCursors = new Set<string>();
+    const seenReviewSessionIds = new Set<string>();
+    const settledRuns: AutomationRunItem[] = [];
+    const workflowRunEntityRecipients = new Map<string, readonly string[]>();
+    for (const run of runs) {
+        const settledRun: AutomationRunItem = {
+            ...run,
+            state: "skipped",
+            errorCode: "superseded_by_newer_occurrence",
+            finishedAt: params.now,
+            workflowCustodyState: run.workflowCustodyState !== null ? "settled" : null,
+            revision: run.revision + 1,
+            updatedAt: params.now,
+            ...(needsReplyBlockedByRunId.has(run.id)
+                ? { replyHandoffState: "blocked" as const, replyHandoffDueAt: null }
+                : {}),
+        };
+        settledRuns.push(settledRun);
+        if (
+            settledRun.causeTriggerKind === "schedule"
+            && settledRun.causeTriggerRevision !== null
+            && settledRun.causeScheduledFor !== null
+        ) {
+            const scheduleKey = `${settledRun.triggerId}:${settledRun.causeTriggerRevision}:${settledRun.causeScheduledFor.getTime()}`;
+            if (!seenScheduleCursors.has(scheduleKey)) {
+                seenScheduleCursors.add(scheduleKey);
+                await advanceAutomationScheduleCursorAfterTerminalRunTx({
+                    tx: params.tx,
+                    run: settledRun,
+                    now: params.now,
+                });
+            }
+        }
+        const reviewSessionId = getSessionReviewProjectionIdForRun(settledRun);
+        if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
+            seenReviewSessionIds.add(reviewSessionId);
+            await invalidateSessionReviewProjectionForRunInTx(params.tx, settledRun);
+        }
+        if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
+            workflowRunEntityRecipients.set(`workflow-run:${settledRun.id}`, [params.accountId]);
+        }
+    }
+    if (workflowRunEntityRecipients.size > 0) {
+        await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
+    }
+    const summaryCursors = await markAutomationRunSummariesChangedTx(params.tx, {
+        accountId: params.accountId,
+        runs: settledRuns.map((settledRun) => ({
+            automationId: settledRun.automationId,
+            runId: settledRun.id,
+        })),
+    });
+    for (const settledRun of settledRuns) {
+        const cursor = summaryCursors.get(settledRun.id)!;
+        afterTx(params.tx, () => {
+            emitAutomationRunTransition({
+                accountId: params.accountId,
+                run: settledRun,
+                previousState: "queued",
+                cursor: cursor.resolveCursor(),
+            });
+        });
+    }
+    return seenReviewSessionIds;
 }

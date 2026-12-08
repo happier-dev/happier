@@ -1,14 +1,16 @@
+import { resolveGitHubReleaseToken as resolveBinaryUpdateToken } from '@happier-dev/release-runtime/github';
 import { usage } from './self/help';
 import chalk from 'chalk';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import packageJson from '../../../package.json';
+import packageJson from '../../../package.json' with { type: 'json' };
 import { configuration } from '@/configuration';
 import type { CommandContext } from '@/cli/commandRegistry';
 import {
   FIRST_PARTY_COMPONENT_IDS,
   ManagedCliUpdateError,
+  assertManagedGuestCliVersion,
   installVersionedPayload,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentRelease,
@@ -32,18 +34,8 @@ import {
   type PublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
 import { resolveRunningCliPackageManagerOrigin } from '@/cli/runtime/update/cliUpdateFacts';
+import type { ServiceDaemonsRestartAfterUpdate } from '@/cli/runtime/update/restartServiceDaemonAfterUpdate';
 import { reportUpdaterAdmission } from '@/cli/runtime/update/updaterAdmission';
-import {
-  quiesceInstalledCliWindowsPayloadOwners,
-  resolvePayloadOwnerStopTimeoutMs,
-} from '@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners';
-import { planServiceDaemonsRestartAfterUpdate } from '@/cli/runtime/update/restartServiceDaemonAfterUpdate';
-import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
-import { resolveCliVersionFromBinary } from '@/daemon/service/resolveCliVersionFromBinary';
-import { handleSelfMigrateCommand } from './self/handleSelfMigrateCommand';
-import { handleSelfReleaseChannelCommand } from './self/handleSelfReleaseChannelCommand';
-import { maybeRunVersionGatedRuntimeMigration } from './self/maybeRunVersionGatedRuntimeMigration';
-import { maybeRunDoctorRepair } from './self/maybeRunDoctorRepair';
 
 type SelfChannel = PublicReleaseRingId;
 
@@ -91,8 +83,11 @@ function readPackageJsonVersion(path: string): string | null {
   }
 }
 
-function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' {
-  return channel === 'stable' ? 'latest' : 'next';
+function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' | 'dev' | 'alpha' {
+  if (channel === 'stable') return 'latest';
+  if (channel === 'preview') return 'next';
+  if (channel === 'alpha') return 'alpha';
+  return 'dev';
 }
 
 function resolveSelfReleaseChannel(params: Readonly<{
@@ -140,9 +135,6 @@ function resolveBinaryUpdateRepo(env: NodeJS.ProcessEnv): string {
   return raw || 'happier-dev/happier';
 }
 
-function resolveBinaryUpdateToken(env: NodeJS.ProcessEnv): string {
-  return String(env.HAPPIER_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? '').trim();
-}
 
 function npmUpgradeCommand(params: Readonly<{ packageName: string; channel: SelfChannel; to: string }>): string {
   const pkg = String(params.packageName ?? '').trim();
@@ -223,7 +215,7 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
   const invokerVersion = configuration.currentCliVersion;
   const current = runtimeVersion || invokerVersion || null;
 
-  // Rejects cross-channel results itself (preview/dev share the `next` dist-tag).
+  // Rejects cross-channel results itself; preview and dev use separate npm dist-tags.
   recordCliUpdateCheck({
     happierHomeDir: configuration.happyHomeDir,
     publicReleaseRing: channel,
@@ -293,6 +285,20 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
   })();
   const processEnv = { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
 
+  const [
+    { assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners, resolvePayloadOwnerStopTimeoutMs },
+    { planServiceDaemonsRestartAfterUpdate },
+    { evaluateCurrentDaemonOwner },
+    { resolveCliVersionFromBinary },
+  ] = await Promise.all([
+    import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+    import('@/cli/runtime/update/restartServiceDaemonAfterUpdate'),
+    import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+    import('@/daemon/service/resolveCliVersionFromBinary'),
+  ]);
+
+  await assertWindowsCliUpdateIsOutsideManagedProcessTree();
+
   // Observed before anything changes: on Windows the update stops the payload's processes, and only
   // this observation still knows which service daemons were running and must come back (S-8). The
   // Windows quiesce stops every server's daemon, so every one of them comes back (R15).
@@ -337,11 +343,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     await cmdCheck([
       'check',
       '--quiet',
-      ...(effective.channel === 'preview'
-        ? ['--preview']
-        : effective.channel === 'publicdev'
-          ? ['--dev']
-          : []),
+      `--channel=${effective.channel}`,
     ]);
   });
   const updatedToolName = resolveManagedCliToolNameForRing(effective.channel);
@@ -354,6 +356,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
   if (restartPlan.kind === 'unmanaged') {
     console.log(chalk.yellow(restartPlan.message));
   }
+  const { maybeRunVersionGatedRuntimeMigration } = await import('./self/maybeRunVersionGatedRuntimeMigration');
   const migrationRan = await maybeRunVersionGatedRuntimeMigration({
     fromVersion: result.previousVersion,
     toVersion: result.targetVersion,
@@ -361,6 +364,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     argv: ['repair'],
     commandPath: `${updatedToolName} self migrate`,
   });
+  const { maybeRunDoctorRepair } = await import('./self/maybeRunDoctorRepair');
   await maybeRunDoctorRepair({
     migrationRan,
     channel: effective.channel,
@@ -397,23 +401,66 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     throw new Error('--version is required');
   }
 
+  if (argv.includes('--managed-guest')) {
+    if (componentId !== 'happier-cli') {
+      throw new Error('--managed-guest requires --component happier-cli');
+    }
+    const installedPaths = resolveInstalledFirstPartyComponentPaths({ componentId, channel, processEnv: process.env });
+    const binaryPath = installedPaths.resolvedBinaryPath ?? installedPaths.binaryPath;
+    let installedVersion: string | undefined;
+    try {
+      // lstat also sees dangling binaries/current pointers: they are unreadable installs, not absence.
+      const installed = lstatSync(binaryPath, { throwIfNoEntry: false })
+        ?? lstatSync(installedPaths.currentPath, { throwIfNoEntry: false });
+      if (installed) {
+        const [{ resolveCliVersionFromBinary }, { resolvePayloadOwnerStopTimeoutMs }] = await Promise.all([
+          import('@/daemon/service/resolveCliVersionFromBinary'),
+          import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+        ]);
+        installedVersion = resolveCliVersionFromBinary({
+          binaryPath,
+          platform: process.platform,
+          timeoutMs: resolvePayloadOwnerStopTimeoutMs(process.env),
+        }) ?? undefined;
+        if (!installedVersion) throw new Error('The installed CLI did not report a version.');
+      }
+    } catch (error) {
+      const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
+      throw new SystemTaskExecutionError('guest_cli_version_unavailable',
+        'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
+    }
+    assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
+  }
+
   // The Windows quiesce stops every service daemon of the payload; each one observed running before
   // it comes back once the payload is promoted (R15). A daemon that does not come back is named and
-  // never fails the promotion. Elsewhere nothing is stopped, so nothing is restarted here.
-  const quiescedServiceRestart = componentId === 'happier-cli' && process.platform === 'win32'
-    ? await planServiceDaemonsRestartAfterUpdate({
+  // never fails the promotion.
+  let quiescedServiceRestart: ServiceDaemonsRestartAfterUpdate | undefined;
+  if (componentId === 'happier-cli' && process.platform === 'win32') {
+    const [{ assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners },
+      { planServiceDaemonsRestartAfterUpdate }, { evaluateCurrentDaemonOwner }] = await Promise.all([
+      import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
+      import('@/cli/runtime/update/restartServiceDaemonAfterUpdate'),
+      import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
+    ]);
+    await assertWindowsCliUpdateIsOutsideManagedProcessTree();
+    quiescedServiceRestart = await planServiceDaemonsRestartAfterUpdate({
       channel,
       ownerBeforeUpdate: await evaluateCurrentDaemonOwner(),
       includeOtherServices: true,
       processEnv: process.env,
-    })
-    : null;
-  if (componentId === 'happier-cli') {
+    });
     await quiesceInstalledCliWindowsPayloadOwners({
       channel,
       processEnv: process.env,
     });
   }
+
+  // Promotion moves this running payload. Load the follow-up while its modules
+  // still exist at their original paths; run it against the promoted install.
+  const migration = componentId === 'happier-cli' && !shouldSkipInstallPayloadMigration(process.env)
+    ? await import('./self/maybeRunVersionGatedRuntimeMigration')
+    : undefined;
 
   const promotion = await installVersionedPayload({
     componentId,
@@ -435,13 +482,13 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     }
   }
 
-  if (componentId === 'happier-cli' && !shouldSkipInstallPayloadMigration(process.env)) {
+  if (migration) {
     const installedPaths = resolveInstalledFirstPartyComponentPaths({
       componentId: 'happier-cli',
       channel,
       processEnv: process.env,
     });
-    await maybeRunVersionGatedRuntimeMigration({
+    await migration.maybeRunVersionGatedRuntimeMigration({
       fromVersion: promotion.previousVersionId,
       toVersion: promotion.currentVersionId,
       hadLegacyCurrentInstallWithoutVersionMarkers: promotion.hadLegacyCurrentInstallWithoutVersionMarkers,
@@ -456,7 +503,7 @@ export async function handleSelfCliCommand(context: CommandContext): Promise<voi
   try {
     const argv = context.args.slice(1);
     const sub = argv[0] ?? 'help';
-    if (sub === 'help' || sub === '--help' || sub === '-h') {
+    if (sub === 'help' || argv.includes('--help') || argv.includes('-h')) {
       console.log(usage());
       process.exitCode = 0;
       return;
@@ -477,11 +524,13 @@ export async function handleSelfCliCommand(context: CommandContext): Promise<voi
       return;
     }
     if (sub === 'migrate') {
+      const { handleSelfMigrateCommand } = await import('./self/handleSelfMigrateCommand');
       await handleSelfMigrateCommand(argv.slice(1));
       process.exitCode = 0;
       return;
     }
     if (sub === 'release-channel') {
+      const { handleSelfReleaseChannelCommand } = await import('./self/handleSelfReleaseChannelCommand');
       await handleSelfReleaseChannelCommand(argv.slice(1));
       process.exitCode = 0;
       return;

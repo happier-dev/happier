@@ -1,5 +1,6 @@
 import type { TriageSourceFailureV1, TriageTaskCreateFieldsV1, TriageTaskFieldsV1, TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeGithubJsonResponse } from '../../observations/githubApiClient.js';
 import {
   formatReviewCommentPublicationMarkerV1,
@@ -11,16 +12,15 @@ import {
 
 import type {
   GithubApiMethodV1,
-  GithubApiResponseV1,
 } from '../../observations/githubApiClient.js';
+import { sendGithubRestRequest as send } from './http.js';
 
 import {
   classifyGithubResponseFailure,
-  classifyGithubTransportFailure,
   isGithubSuccessStatus,
   isGithubWriteResponseAmbiguous,
 } from '../errors.js';
-import { readGithubIssue, type GithubIssueFactsV1, type GithubIssueReadV1 } from '../get.js';
+import { readGithubIssue, readGithubEntryMetadata, type GithubIssueFactsV1, type GithubIssueReadV1 } from '../get.js';
 import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
 import { buildGithubEntryLocalRef, readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import { decodeGithubIssueBody } from '../mapping/entry.js';
@@ -39,6 +39,7 @@ import {
   type GithubPublicationSettlementV1,
 } from './publicationSettlement.js';
 import {
+  publicationRestResponseRecord,
   type GithubMutationDependenciesV1,
   type GithubPullRequestReviewPublicationOutcomeV1,
 } from './pullRequest.js';
@@ -144,38 +145,6 @@ function openResolver(dependencies: GithubMutationDependenciesV1): GithubReposit
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
 }
 
-/** One write request, with its JSON body encoded here and nowhere else. */
-async function send(
-  dependencies: GithubMutationDependenciesV1,
-  request: Readonly<{
-    url: string;
-    method: GithubApiMethodV1;
-    body?: Readonly<Record<string, unknown>>;
-  }>,
-): Promise<
-  | Readonly<{ ok: true; response: GithubApiResponseV1 }>
-  | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
-> {
-  try {
-    return Object.freeze({
-      ok: true as const,
-      response: await dependencies.client.request({
-        url: request.url,
-        method: request.method,
-        ...(request.body === undefined ? {} : {
-          headers: { 'content-type': 'application/json' },
-          body: new TextEncoder().encode(JSON.stringify(request.body)),
-        }),
-      }),
-    });
-  } catch (error) {
-    return Object.freeze({
-      ok: false as const,
-      failure: toTriageFailure(classifyGithubTransportFailure(error)),
-    });
-  }
-}
-
 /** The single confirming read every issue write runs, under the same signal. */
 async function confirm(
   localRef: GithubTriageEntryLocalRefV1,
@@ -183,7 +152,7 @@ async function confirm(
   repositories: GithubRepositoryReaderV1,
   dependencies: GithubMutationDependenciesV1,
 ): Promise<Current> {
-  return reduce(await readGithubIssue(localRef, route, repositories, dependencies));
+  return reduce(await readGithubEntryMetadata(localRef, route, repositories, dependencies));
 }
 
 /**
@@ -215,6 +184,8 @@ function alreadySatisfied(current: Current & Readonly<{ ok: true }>): Applied {
   });
 }
 
+export { reduce as reduceGithubEntryMutationRead, send as sendGithubEntryMutation };
+
 /** Create identity comes only from the response; an answer-lost POST is never replayed. */
 export async function createGithubIssue(
   input: Readonly<{ route: GithubRepositoryRouteV1; fields: TriageTaskCreateFieldsV1 }>,
@@ -223,28 +194,23 @@ export async function createGithubIssue(
   const repositories = openResolver(dependencies);
   const repository = await repositories.read(input.route);
   if (repository.kind !== 'readable') return { kind: 'failed', failure: toTriageFailure(repository.failure) };
-  let dispatched: Awaited<ReturnType<typeof send>> | undefined;
   const settlement = await settleAtMostOnceProviderWrite<
     Awaited<ReturnType<typeof send>>, ProjectedObservation, TriageSourceFailureV1
   >({
-    dispatch: async () => {
-      dispatched = await send(dependencies, {
-        url: buildGithubApiUrl(['repos', input.route.owner, input.route.name, 'issues']),
-        method: 'POST',
-        body: {
-          title: input.fields.title,
-          ...(input.fields.body === undefined ? {} : { body: input.fields.body }),
-          ...(input.fields.assigneeIds === undefined ? {} : { assignees: input.fields.assigneeIds }),
-          ...(input.fields.labelIds === undefined ? {} : { labels: input.fields.labelIds }),
-        },
-      });
-      return dispatched;
-    },
+    dispatch: () => send(dependencies, {
+      url: buildGithubApiUrl(['repos', input.route.owner, input.route.name, 'issues']),
+      method: 'POST',
+      body: {
+        title: input.fields.title,
+        ...(input.fields.body === undefined ? {} : { body: input.fields.body }),
+        ...(input.fields.assigneeIds === undefined ? {} : { assignees: input.fields.assigneeIds }),
+        ...(input.fields.labelIds === undefined ? {} : { labels: input.fields.labelIds }),
+      },
+    }),
     mayHaveChanged: (result) => !result.ok || isGithubSuccessStatus(result.response.status)
       || isGithubWriteResponseAmbiguous(result.response),
-    confirm: async () => {
+    confirm: async (dispatched) => {
       // With no proven identity there is no safe confirming route to guess.
-      if (dispatched === undefined) return { kind: 'uncertain' as const };
       if (!dispatched.ok) return { kind: 'uncertain' as const, failure: dispatched.failure };
       if (!isGithubSuccessStatus(dispatched.response.status)) {
         return { kind: 'uncertain' as const, failure: toTriageFailure(classifyGithubResponseFailure(dispatched.response, dependencies.now())) };
@@ -303,20 +269,16 @@ export async function editGithubIssue(
   };
   let changed = false;
   if (Object.keys(content).length > 0) {
-    let dispatched: Awaited<ReturnType<typeof send>> | undefined;
     const settlement = await settleAtMostOnceProviderWrite({
-      dispatch: async () => {
-        dispatched = await send(dependencies, { url: issueUrl(input.route, input.localRef.entryId), method: 'PATCH', body: content });
-        return dispatched;
-      },
+      dispatch: () => send(dependencies, { url: issueUrl(input.route, input.localRef.entryId), method: 'PATCH', body: content }),
       mayHaveChanged: (result) => !result.ok || isGithubWriteResponseAmbiguous(result.response),
-      confirm: async () => {
+      confirm: async (dispatched) => {
         const observed = await confirm(input.localRef, input.route, repositories, dependencies);
-        const failure = dispatched === undefined ? undefined : dispatched.ok
+        const failure = dispatched.ok
           ? toTriageFailure(classifyGithubResponseFailure(dispatched.response, dependencies.now()))
           : dispatched.failure;
         return { kind: 'uncertain' as const, ...(observed.ok ? { observation: observed.observation } : {}),
-          ...(failure === undefined ? {} : { failure }) };
+          failure };
       },
     });
     // An ambiguous content edit stops the compound write; reread evidence never
@@ -364,7 +326,15 @@ export async function publishGithubIssueComment(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestReviewPublicationOutcomeV1> {
   const repositories = openResolver(dependencies);
-  const current = reduce(await readGithubIssue(input.localRef, input.route, repositories, dependencies));
+  const [currentRead, capability] = await Promise.all([
+    readGithubIssue(input.localRef, input.route, repositories, dependencies),
+    preflightGithubPublicationCapability({
+      localRef: input.localRef,
+      route: input.route,
+      operation: 'issueComment',
+    }, dependencies),
+  ]);
+  const current = reduce(currentRead);
   if (!current.ok) {
     return Object.freeze({ kind: 'rejected' as const, reason: 'admission_failed' as const, failure: current.failure });
   }
@@ -380,11 +350,6 @@ export async function publishGithubIssueComment(
       observation: current.observation,
     });
   }
-  const capability = await preflightGithubPublicationCapability({
-    localRef: input.localRef,
-    route: input.route,
-    operation: 'issueComment',
-  }, dependencies);
   if (!capability.ok) {
     return Object.freeze({
       kind: 'rejected' as const,
@@ -396,7 +361,8 @@ export async function publishGithubIssueComment(
   let claim: ReviewCommentClaimPublicationDispatchResponseV1;
   try {
     claim = await input.claimPublicationDispatch();
-  } catch {
+  } catch (error) {
+    if (isPluginError(error)) throw error;
     return Object.freeze({
       kind: 'rejected' as const,
       reason: 'dispatch_claim_failed' as const,
@@ -414,12 +380,15 @@ export async function publishGithubIssueComment(
   const marker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
+    responseComment?: Readonly<{ providerId: string; body: string }>,
   ): Promise<GithubPullRequestReviewPublicationOutcomeV1> => {
-    const comments = await readGithubIssueCommentPublicationRecords({
-      route: input.route,
-      number: input.localRef.entryId,
-      repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
-    }, dependencies);
+    const comments = responseComment !== undefined
+      ? Object.freeze({ comments: [responseComment], failure: null, incomplete: false })
+      : await readGithubIssueCommentPublicationRecords({
+        route: input.route,
+        number: input.localRef.entryId,
+        repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+      }, dependencies);
     const matched = comments.failure === null && !comments.incomplete
       ? matchReviewCommentPublicationMarkerV1(
         comments.comments.map((comment) => ({ externalRef: comment.providerId, body: comment.body })),
@@ -446,12 +415,14 @@ export async function publishGithubIssueComment(
         verdict: { kind: 'notRequested' },
       },
     );
-    const settlementFailure = await recordGithubPublicationSettlement(
-      input.settlePublicationDispatch,
-      claim,
-      publication,
-    );
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const [settlementFailure, confirmed] = await Promise.all([
+      recordGithubPublicationSettlement(
+        input.settlePublicationDispatch,
+        claim,
+        publication,
+      ),
+      confirm(input.localRef, input.route, repositories, dependencies),
+    ]);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -501,10 +472,11 @@ export async function publishGithubIssueComment(
     body: { body: `${entry.body}\n\n${marker}` },
   });
   if (!written.ok) return await reconcile(written.failure);
-  const failure = !isGithubSuccessStatus(written.response.status)
-    ? toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()))
-    : undefined;
-  if (failure !== undefined && !isGithubWriteResponseAmbiguous(written.response)) {
+  if (isGithubSuccessStatus(written.response.status)) {
+    return await reconcile(undefined, publicationRestResponseRecord(written.response, marker));
+  }
+  const failure = toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()));
+  if (!isGithubWriteResponseAmbiguous(written.response)) {
     return await rejectedPublication(failure);
   }
   return await reconcile(failure);
@@ -669,7 +641,7 @@ async function applyGithubIssueMembershipDelta(
 ): Promise<GithubIssueDeltaOutcomeV1> {
   const repositories = openResolver(dependencies);
   const current = reduce(
-    await readGithubIssue(input.localRef, input.route, repositories, dependencies),
+    await readGithubEntryMetadata(input.localRef, input.route, repositories, dependencies),
   );
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 

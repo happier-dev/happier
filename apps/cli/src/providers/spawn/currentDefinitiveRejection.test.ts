@@ -1,26 +1,115 @@
 import { describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema } from '@happier-dev/protocol';
+import { accountSettingsParse, AccountEncryptionCurrentnessResponseSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema, V2SessionRecordSchema } from '@happier-dev/protocol';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+import { join } from 'node:path';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { inspectSessionContinuation } from '@/session/agentTransition/sessionContinuationInspection';
+import { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
+  resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { resolveAgentNativeSpawnDefinitiveRejection, resolveCurrentProviderSpawnDefinitiveRejection } from './currentDefinitiveRejection';
 
 describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
+  it('retains the exact Team source in continuation preflight', async () => {
+    const ref = { source: 'team_resource' as const, agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'meta/muse-spark-1.3-contributor', teamId: 'team', resourceId: 'resource',
+      expectedResourceRevision: 3, deliveryMode: 'brokered' as const };
+    expect(await resolveCurrentProviderSpawnDefinitiveRejection({ agentTargetKey: ref.agentTargetKey,
+      agentId: 'codex', selection: { modelSelection: ref } })).toEqual({ ok: true, ref });
+  });
+
+  it('keeps continuation available and preserves the authored Connected Account model', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'continuation-purpose-model-' }, async ({ homeDir }) => {
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        controller: pluginReloadController, physicalGateway: true, includeBundledDeclarations: true,
+        connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+      try {
+        const purposeBindings = fixture.gateway!.purposeBindings;
+        const modelSelection = { source: 'connected_account' as const, purpose: purposeBindings.bindings[0]!.purpose,
+          endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' };
+        const snapshot = { ...fixture.snapshot, connectedPurposeCatalog: { status: 'ready' as const, revision: 1,
+          record: { key: 'purposes' as const, value: purposeBindings } } };
+        setActiveAccountSettingsSnapshot(snapshot);
+        const purposePublication = { scopeKey: snapshot.scopeKey,
+          lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), key: 'purposes' as const };
+        const deps = { getActiveAccountSettingsSnapshot,
+          tryAcquireAuthoritativePluginRuntimeRegistryLease: () => fixture.gateway!.controller.tryAcquireRuntimeRegistry() };
+        const target = { agentId: fixture.agentId, agentTargetKey: fixture.agentTargetKey, deps };
+        const rawSession = V2SessionRecordSchema.parse({ id: 'source-session', machineId: fixture.machineId, encryptionMode: 'plain',
+          metadata: JSON.stringify({ flavor: 'codex', path: homeDir, machineId: fixture.machineId }),
+          metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 1,
+          active: false, seq: 1, createdAt: 1, updatedAt: 1, activeAt: 1, dataEncryptionKey: null });
+        const accountEncryptionCurrentness = AccountEncryptionCurrentnessResponseSchema.parse({
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        await expect(inspectSessionContinuation({ credentials: { token: 'token', encryption: null },
+          request: { v: 1, sourceSessionId: 'source-session', selection: { v: 1, agentId: fixture.agentId } },
+          // Network transport is the boundary; catalog publication, identity,
+          // metadata reader and definitive Provider inspection remain real.
+          deps: { resolveSessionTransportContext: async () => ({ ok: true, sessionId: 'source-session',
+            rawSession, accountEncryptionCurrentness, ctx: null, mode: 'plain' }) },
+        })).resolves.toEqual({ type: 'available', protocolVersion: 1, sameSessionTransition: true });
+        await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: {} }))
+          .resolves.toEqual({ ok: true, ref: null });
+        await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: { modelSelection } }))
+          .resolves.toEqual({ ok: true, ref: modelSelection });
+        expect(commitActiveConnectedAccountCatalog({ ...purposePublication,
+          catalog: { status: 'unavailable', reason: 'unreachable' } })).toBe(true);
+        await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: {} }))
+          .resolves.toEqual({ ok: true, ref: null });
+        expect(commitActiveConnectedAccountCatalog({ ...purposePublication,
+          catalog: { ...snapshot.connectedPurposeCatalog,
+            record: { key: 'purposes', value: { v: 1, bindings: [] } } } })).toBe(true);
+        await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: {} }))
+          .resolves.toEqual({ ok: true, ref: null });
+        // Pi's native OpenAI purpose has its own startupModel. A managed-only
+        // model requirement must not override that Agent-owned native default.
+        const native = resolveAgentSpawnPurposeDeclarations({ agentId: 'pi', contributions: fixture.contributes })
+          ?.declarations.find(row => row.purpose === 'openai-api-key');
+        if (!native) throw new Error('Expected Pi native OpenAI declaration');
+        expect(commitActiveConnectedAccountCatalog({ ...purposePublication, catalog: { ...snapshot.connectedPurposeCatalog,
+          record: { key: 'purposes', value: { v: 1, bindings: [{
+            purpose: { consumer: { pluginId: 'happier.agent.pi', localId: 'pi' }, purpose: native.purpose },
+            target: { kind: 'account', account: { service: native.service, accountId: 'native-account' } },
+          }] } } } })).toBe(true);
+        await expect(resolveCurrentProviderSpawnDefinitiveRejection({ agentId: 'pi', agentTargetKey: 'agent:happier.agent.pi/pi',
+          selection: {}, deps })).resolves.toEqual({ ok: true, ref: null });
+      } finally { resetActiveAccountSettingsSnapshotForTests(); await fixture.cleanup(); }
+    });
+  });
+  it('leaves Provider-owned model validation to launch while still rejecting unoffered native models', async () => {
+    const target = { agentId: 'gemini', agentTargetKey: 'agent:happier.agent.gemini/gemini' } as const;
+    const modelId = 'publisher/account-model';
+    const modelSelection = { source: 'connected_account' as const, agentTargetKey: target.agentTargetKey,
+      purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'gemini', modelId };
+    await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: { modelId } }))
+      .resolves.toEqual({ ok: false });
+    await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: { modelSelection } }))
+      .resolves.toEqual({ ok: true, ref: modelSelection });
+    await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target,
+      selection: { modelSelection, sessionConfigOptionOverrides: { v: 0 } } }))
+      .resolves.toEqual({ ok: false });
+  });
+
   it('uses an offered Provider model instead of a static native model catalog while retaining mode and syntax checks', () => {
     const input = { agentId: 'qwen', selection: { modelId: 'team-only-model', providerConnectionId: null },
       sourceModel: { id: 'team-only-model', name: 'Team model' } };
     const native = { ...input, sourceModel: undefined };
     const differentSourceModel = { ...input, sourceModel: { id: 'a-different-model', name: 'Different model' } };
     expect(resolveAgentNativeSpawnDefinitiveRejection(input)).toEqual({ ok: true });
-    expect(resolveAgentNativeSpawnDefinitiveRejection(native)).toEqual({ ok: false });
-    expect(resolveAgentNativeSpawnDefinitiveRejection(differentSourceModel)).toEqual({ ok: false });
+    // Qwen's connected-key route accepts explicit IDs through its declared freeform policy.
+    expect(resolveAgentNativeSpawnDefinitiveRejection(native)).toEqual({ ok: true });
+    expect(resolveAgentNativeSpawnDefinitiveRejection(differentSourceModel)).toMatchObject({ ok: false });
     expect(resolveAgentNativeSpawnDefinitiveRejection({ ...input, selection: { ...input.selection,
-      sessionConfigOptionOverrides: { v: 0 } } })).toEqual({ ok: false });
+      sessionConfigOptionOverrides: { v: 0 } } })).toMatchObject({ ok: false });
     expect(resolveAgentNativeSpawnDefinitiveRejection({ ...input, agentId: 'gemini',
-      selection: { ...input.selection, acpSessionModeId: 'plan' } })).toEqual({ ok: false });
+      selection: { ...input.selection, acpSessionModeId: 'plan' } })).toMatchObject({ ok: false });
   });
 
   it('rejects a missing admitted connection without rejecting a valid route or an unavailable catalog', async () => {
@@ -31,10 +120,14 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
         uses: ['probe', 'runtime'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
       catalog: { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'model', name: 'Model' }] },
     });
-    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
-      manifest: createPluginManifestV2Fixture({ id: 'example.spawn-provider', contributes: { providers: [provider] } }),
-      files: { 'daemon.mjs': 'export function activate() {}' },
-    }] });
+    const pluginId = 'example.spawn-provider';
+    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+      runtimeOptions: { pluginIds: [pluginId, 'happier.agent.codex'] },
+      plugins: [{
+        manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { providers: [provider] } }),
+        files: { 'daemon.mjs': 'export function activate() {}' },
+      }],
+    });
     try {
       resetActiveAccountSettingsSnapshotForTests();
       const providerSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{ v: 1, id: 'pc_gateway',
@@ -63,7 +156,7 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
     }
   });
   it.each([
-    ['a static-only native model outside its catalog', 'qwen', { modelId: 'not-a-qwen' }],
+    ['an empty native model selection', 'qwen', { modelId: '' }],
     ['a mode for an Agent with no mode surface', 'gemini', { acpSessionModeId: 'plan' }],
     ['a malformed config-option override shape', 'codex', { sessionConfigOptionOverrides: { v: 0 } }],
   ] as const)('rejects %s without reading the Account or acquiring a plugin lease', async (_label, agentId, selection) => {
@@ -90,17 +183,18 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
   it.each([
     ['the native default model', 'qwen', { modelId: 'default' }],
     ['a dynamic native model that cannot be known locally', 'codex', { modelId: 'future-model' }],
-  ] as const)('keeps %s eligible for the ordinary launch owner', async (_label, agentId, selection) => {
+  ] as const)('keeps %s eligible without requiring Provider catalog or settings work', async (_label, agentId, selection) => {
+    const getActiveAccountSettingsSnapshot = vi.fn(() => null);
+    const tryAcquireAuthoritativePluginRuntimeRegistryLease = vi.fn(() => null);
     const result = await resolveCurrentProviderSpawnDefinitiveRejection({
       agentTargetKey: `backend:${agentId}`,
       agentId,
       selection,
-      deps: {
-        getActiveAccountSettingsSnapshot: (() => null) as never,
-        tryAcquireAuthoritativePluginRuntimeRegistryLease: (() => null) as never,
-      },
+      deps: { getActiveAccountSettingsSnapshot, tryAcquireAuthoritativePluginRuntimeRegistryLease },
     });
 
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ ok: true, ref: { modelId: selection.modelId } });
+    expect(getActiveAccountSettingsSnapshot).not.toHaveBeenCalled();
+    expect(tryAcquireAuthoritativePluginRuntimeRegistryLease).not.toHaveBeenCalled();
   });
 });

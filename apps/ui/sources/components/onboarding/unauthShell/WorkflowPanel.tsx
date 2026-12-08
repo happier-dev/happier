@@ -1,37 +1,36 @@
 import * as React from 'react';
-import { ScrollView, View, type ViewStyle } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { ScrollView, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
+import { useFirstOpenContentLayout } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
+import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import {
-    StepTransitionFrame,
-    type StepTransitionDirection,
-} from '@/components/ui/motion/StepTransitionFrame';
+import { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useModalCardDimensions } from '@/modal/components/card/useModalCardDimensions';
-import { t } from '@/text';
+import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 
-import { BackChevron } from './BackChevron';
 import { BrandWordmark } from './BrandWordmark';
-import { PlanetBackground } from './PlanetBackground';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
-import { useBrandPaneTokens } from './brandPaneTokens';
-import type { RelayRetentionDisclosureState } from './RelayRetentionDisclosure';
+import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
-// Mobile welcome wordmark sits at the same coordinates as the brand hero's
-// wordmark (24px top + 24px left, plus the safe-area insets) so users see
-// the logo in the identical spot across both mobile screens.
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { RELAY_RETENTION_LINE_PX, RelayRetentionDisclosure } from './RelayRetentionDisclosure';
+import { ShellCornerContext, ShellCornerNoteContext, ShellHeaderClearanceContext, ShellWelcomeOverflowContext, type ShellCornerDoor, type ShellCornerNote } from './shellCorner';
+import { WelcomeHomeDoor } from '@/components/onboarding/preAuth/WelcomeActionCard';
+
+/** The wordmark's corner (lab direction A): 24 px tall, 24 px in from a phone's side and 20 px down. */
 const MOBILE_WORDMARK_INSET_PX = 24;
-const MOBILE_WORDMARK_HEIGHT_PX = 30;
-/**
- * A later step that keeps the wordmark (a Team entry) centres it in the back
- * row instead of the welcome corner, where it would sit under the back chevron
- * and over the step's own heading; the column starts below that row.
- */
-const MOBILE_ROW_WORDMARK_HEIGHT_PX = 24;
-const MOBILE_ROW_WORDMARK_TOP_PX = 4;
+const MOBILE_WORDMARK_TOP_PX = 20;
+const WORDMARK_HEIGHT_PX = 24;
+/** The welcome column starts this far below a phone's corner wordmark. */
 const MOBILE_ROW_WORDMARK_CLEARANCE_PX = 24;
+/** A phone's Back row (lab phone steps): the round Back well a little in from the corner, the column below it. */
+const MOBILE_BACK_ROW_TOP_PX = 12;
+const MOBILE_BACK_ROW_CLEARANCE_PX = 8;
+const MOBILE_WORDMARK_ROW_BOTTOM_PX = MOBILE_WORDMARK_TOP_PX + WORDMARK_HEIGHT_PX + MOBILE_ROW_WORDMARK_CLEARANCE_PX;
 
 /**
  * Matches the legacy WizardCardLayout card-width hint (`size: 'md'`, `width: 500`).
@@ -42,15 +41,29 @@ const MOBILE_ROW_WORDMARK_CLEARANCE_PX = 24;
  */
 const WORKFLOW_CARD_WIDTH_HINT = 500;
 const WORKFLOW_MOBILE_TOP_PADDING = 28;
-const WORKFLOW_MOBILE_HORIZONTAL_PADDING = 24;
+/** The phone's side gutter (direction A: 16 px). */
+const WORKFLOW_MOBILE_HORIZONTAL_PADDING = 16;
 const WORKFLOW_MOBILE_BOTTOM_PADDING = 28;
-
 /**
  * The desktop horizontal padding that sits inside the pane's `maxWidth`. The
  * visible pane width = content width + 2× this gutter. Kept in sync with the
  * `desktopPadding` style below.
  */
 const WORKFLOW_DESKTOP_HORIZONTAL_GUTTER = 64;
+const DESKTOP_WELCOME_TOP_PADDING_PX = 56;
+/** The desktop wordmark's corner inset, on the page's outer gutter (lab direction A). */
+const DESKTOP_WORDMARK_INSET_PX = 40;
+/** A computer's wordmark sits 52 px down, its centre on the corner pill's (lab direction A). */
+const DESKTOP_WORDMARK_TOP_PX = 52;
+/** A computer's wordmark is a size up from a phone's (lab direction A: 26 px against 24). */
+const DESKTOP_WORDMARK_HEIGHT_PX = 26;
+const CORNER_PILL_HEIGHT_PX = 40;
+const DESKTOP_PANE_BOTTOM_PADDING_PX = 28;
+const FOOTER_CONTROL_SIZE_PX = 28;
+/** The retention disclosure's widest measure on a computer; its words wrap inside it. */
+const RETENTION_NOTE_MAX_WIDTH_PX = 400;
+/** The footer row carries the disclosure only while it reads in this many lines there. */
+const RETENTION_ROW_MAX_LINES = 2;
 const STEP_TRANSITION_FILL_STYLE: ViewStyle = {
     flex: 1,
     minHeight: 0,
@@ -69,21 +82,28 @@ export type WorkflowPanelProps = Readonly<{
     variant: 'desktop' | 'mobile';
     children: React.ReactNode;
     isWelcomeStep: boolean;
+    planetState?: WelcomePlanetState;
     /** Shows the compact mobile product mark on focused public entry flows. */
     showMobileWordmark?: boolean;
-    retentionDisclosure?: RelayRetentionDisclosureState | null;
-    onOpenRelayCustomFlow: () => void;
     onBack?: () => void;
     transitionKey: string;
-    transitionDirection: StepTransitionDirection;
+    warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
+    onColumnLayout?: (event: LayoutChangeEvent) => void;
+    webAtmosphere?: () => HTMLElement | undefined;
+    /**
+     * One trailing control at the pane's bottom right (the signed-out Updates entry): the end of
+     * the welcome help row, and a row of its own under every later step, so it never floats over
+     * a step's heading.
+     */
+    footerAccessory?: React.ReactNode;
     testID?: string;
 }>;
 
 /**
  * The workflow pane of the desktop split (or the full-screen content area on
- * mobile-workflow). Wraps the current step body in a StepTransitionFrame so
- * step swaps fade/slide; renders a slim BackChevron when the wizard/route
+ * mobile-workflow). Registers the step body with the app motion stage and
+ * renders the round Back well when the wizard/route
  * supports back navigation; renders the welcome footer links only when the
  * current step is the welcome decision screen.
  *
@@ -95,21 +115,73 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const styles = stylesheet;
     const isMobile = props.variant === 'mobile';
     const isFullBleed = props.presentation === 'fullBleed';
-    // Match the legacy WizardCardLayout card-width derivation so the workflow
-    // pane caps at ~500px on desktop and scales down gracefully on narrow
-    // viewports. The maxWidth is applied to the pane root itself (not a child),
-    // so the canvas-background card visibly sits at the wizard's card size and
-    // the brand pane (flex: 1) expands to fill the remaining left-side space
-    // on wider windows.
+    const focused = useOptionalScreenIsFocused();
+    const { slot: backSlot, inRow } = useStepBackSlot(focused ? props.onBack : undefined, isMobile || isFullBleed ? 'platform' : 'row');
+    // Android Back and Escape use the same slot as the visible control.
+    useNativeBackLayerBackHandler(backSlot !== null, () => {
+        backSlot?.onBack();
+        return true;
+    });
+    useEscapeLayer({
+        enabled: backSlot !== null,
+        priority: ESCAPE_LAYER_PRIORITIES.pane,
+        onEscape: () => backSlot?.onBack(),
+    });
+    // A step that draws Back itself (in its row on a computer, or a dead end's pill on any device) claims the slot.
+    const cornerBack = !inRow;
+    // The welcome's "Run your own Home" door, in the page's top-right corner on a computer (lab direction A).
+    const [cornerDoor, setCornerDoor] = React.useState<ShellCornerDoor | null>(null);
+    const cornerSlot = isMobile ? null : setCornerDoor;
+    // Welcome publishes its disclosure to the shell footer on both widths.
+    const [cornerNote, setCornerNote] = React.useState<ShellCornerNote | null>(null);
+    const [noteHeight, setNoteHeight] = React.useState(0);
+    const [trailHeight, setTrailHeight] = React.useState<number | null>(null);
+    const onCornerNoteLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setNoteHeight(event.nativeEvent.layout.height);
+    }, []);
+    const onTrailLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setTrailHeight(event.nativeEvent.layout.height);
+    }, []);
+    const noteGap = theme.space.s8;
+    const [paneSize, setPaneSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
+    // On a computer the disclosure is laid out at one width wherever it stands: at most half the footer row less the
+    // trailing control, so it never reaches the links in the left corner or the centre of the window.
+    const footerRowWidth = !isMobile && paneSize ? paneSize.width - 2 * DESKTOP_WORDMARK_INSET_PX : null;
+    const noteWidth = footerRowWidth === null ? null : Math.max(0, Math.min(RETENTION_NOTE_MAX_WIDTH_PX,
+        footerRowWidth / 2 - (props.footerAccessory ? FOOTER_CONTROL_SIZE_PX + noteGap : 0)));
+    const noteMeasured = noteHeight > 0 && trailHeight !== null && (isMobile || noteWidth !== null);
+    const noteRowMaxHeight = RETENTION_ROW_MAX_LINES * RELAY_RETENTION_LINE_PX + 2 * (theme.space.s8 + StyleSheet.hairlineWidth);
+    // Beside Updates when it reads in two lines there; otherwise stacked over (or, without room, under) the footer.
+    // Before its first measure it lays out unseen where a computer would carry it.
+    const noteInRow = noteWidth !== null && (!noteMeasured || noteHeight <= noteRowMaxHeight + 0.5);
+    const noteBelowFooter = !noteInRow && trailHeight !== null && noteHeight + noteGap > trailHeight;
+    const noteOverflow = props.isWelcomeStep && cornerNote && noteBelowFooter ? noteHeight + noteGap : 0;
+    const pane = React.useRef<View>(null);
+    const readWebChrome = React.useCallback((scope?: 'shell') => {
+        const root = pane.current;
+        if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];
+        // The opening builds the wordmark. A step move only copies a compact mark that can disappear.
+        const welcomeWordmark = scope === 'shell' || (isMobile && !props.showMobileWordmark)
+            ? ', [data-testid="welcome-mobile-wordmark"]' : '';
+        return Array.from(root.querySelectorAll<HTMLElement>(
+            `[data-testid="unauth-shell-corner"], [data-testid="unauth-shell-welcome-footer"]${welcomeWordmark}`,
+        ));
+    }, [isMobile, props.showMobileWordmark]);
     const cardDimensions = useModalCardDimensions({ size: 'md', width: WORKFLOW_CARD_WIDTH_HINT });
     const layoutMaxWidth = useLayoutMaxWidth();
     // The pane is capped at exactly the wizard card width (~500px) including
     // its own horizontal padding — i.e. the visible right block is at most
     // 500px wide, with the padding absorbed inside that cap. On mobile the
     // cap is undefined so the pane fills the screen.
+    // A choice step claims the wide column (two option cards side by side), and gives it back when it leaves.
+    const [wideColumnClaims, setWideColumnClaims] = React.useState(0);
+    const claimWideColumn = React.useCallback(() => {
+        setWideColumnClaims((count) => count + 1);
+        return () => setWideColumnClaims((count) => count - 1);
+    }, []);
     const paneMaxWidth = isMobile
         ? undefined
-        : Math.min(cardDimensions.width, layoutMaxWidth);
+        : Math.min(wideColumnClaims > 0 ? WIDE_STEP_COLUMN_PX : cardDimensions.width, layoutMaxWidth);
     // Padding lives on the inner scroll content (not the outer pane) so the
     // back-chevron stays anchored to the viewport while the welcome content +
     // footer flow through a single vertically-scrollable column. On tall
@@ -117,123 +189,143 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     // bottom (visual parity with the prior fixed-position layout); on short
     // screens the spacer collapses and the column scrolls — content and
     // footer always remain reachable instead of overlapping.
-    const showMobileWordmark = isMobile && (props.isWelcomeStep || props.showMobileWordmark === true);
-    const wordmarkInBackRow = showMobileWordmark && !props.isWelcomeStep;
+    // The wordmark stands top-left on every welcome step and wherever a step asks for it (direction A).
+    const showMobileWordmark = !isMobile || props.isWelcomeStep || props.showMobileWordmark === true;
+    const mobileBackRow = isMobile && props.onBack != null && !isFullBleed && cornerBack;
+    const mobileBackTop = showMobileWordmark ? MOBILE_WORDMARK_ROW_BOTTOM_PX : MOBILE_BACK_ROW_TOP_PX;
     const contentPaddingStyle: ViewStyle = isMobile
         ? isFullBleed
             ? styles.contentMobileFullBleedPadding
             : {
-                paddingTop: WORKFLOW_MOBILE_TOP_PADDING + safeAreaInsets.top
-                    + (wordmarkInBackRow ? MOBILE_ROW_WORDMARK_CLEARANCE_PX : 0),
+                // A welcome column taller than a short phone scrolls from below the corner wordmark,
+                // never under it.
+                paddingTop: (mobileBackRow
+                    ? mobileBackTop + STEP_ROW_BUTTON_PX + MOBILE_BACK_ROW_CLEARANCE_PX
+                    : showMobileWordmark ? MOBILE_WORDMARK_ROW_BOTTOM_PX : WORKFLOW_MOBILE_TOP_PADDING)
+                    + safeAreaInsets.top,
                 paddingRight: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.right,
                 paddingBottom: WORKFLOW_MOBILE_BOTTOM_PADDING + safeAreaInsets.bottom,
                 paddingLeft: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.left,
             }
-        : styles.contentDesktopPadding;
+        : props.isWelcomeStep ? styles.contentDesktopPadding : styles.contentDesktopStepPadding;
+    const headerBottom = isMobile
+        ? MOBILE_WORDMARK_ROW_BOTTOM_PX + safeAreaInsets.top
+        : DESKTOP_WORDMARK_TOP_PX + DESKTOP_WORDMARK_HEIGHT_PX;
+    const [headerClearance, setHeaderClearance] = React.useState(0);
+    const [welcomeScrollHeight, setWelcomeScrollHeight] = React.useState(0);
+    const [welcomeOverflow, setWelcomeOverflow] = React.useState(0);
+    const onWelcomeScrollLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setWelcomeScrollHeight(event.nativeEvent.layout.height);
+    }, []);
+    // Grow the scroll extent by the same amount as the tail, leaving the original flex space for the column.
+    const scrollOverflow = welcomeOverflow + noteOverflow;
+    const welcomeScrollMinimum = props.isWelcomeStep && scrollOverflow > 0 && welcomeScrollHeight > 0
+        ? { minHeight: welcomeScrollHeight + scrollOverflow }
+        : undefined;
+    // A step's column has the whole window: a tall step scrolls over the planet to the window's edge (owner,
+    // 2026-11-27: the space over the planet is the window's to use). Its Elements stand on glass over the atmosphere.
+    const onPaneLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { width, height } = event.nativeEvent.layout;
+        setPaneSize(current => current?.width === width && current.height === height ? current : { width, height });
+    }, []);
+    const { onColumnLayout } = props;
+    const onOpeningLayout = useFirstOpenContentLayout();
+    const onStepLayout = React.useCallback((event: LayoutChangeEvent) => {
+        onColumnLayout?.(event);
+        onOpeningLayout?.(event, props.planetState);
+    }, [onColumnLayout, onOpeningLayout, props.planetState]);
+    const onWelcomeColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setHeaderClearance(Math.max(0, Math.floor(event.nativeEvent.layout.y - headerBottom)));
+        onStepLayout(event);
+    }, [headerBottom, onStepLayout]);
 
-    // On mobile, the welcome step gets a cosmic backdrop — a heavily oversized,
-    // bottom-anchored planet behind the content. The brand hero on first
-    // launch already shows the same planet imagery; carrying it into the
-    // welcome step keeps the cosmic identity present rather than dropping
-    // back to flat canvas. Scoped to mobile + welcome so other steps stay
-    // clean and desktop uses StagePane for the planet.
-    const showMobileWelcomeBackdrop = isMobile && props.isWelcomeStep;
-    // When the planet backdrop renders, the underlying canvas color must
-    // match the planet's top-edge color so any area not covered by the
-    // oversized image blends seamlessly with it. Outside the welcome step
-    // (or on desktop) we keep the regular canvas color.
-    const brandPaneTokens = useBrandPaneTokens();
-    const paneBackgroundColor = showMobileWelcomeBackdrop
-        ? brandPaneTokens.background
-        : theme.colors.background.canvas;
-    // Same bottom fade the brand hero overlays on its planet (transparent →
-    // canvas color over the bottom 60%). Without it the welcome step's planet
-    // looked subtly different from the brand hero's. The fade also softens the
-    // backdrop behind the bottom-aligned heading + buttons for legibility.
-    const planetFadeColors = [brandPaneTokens.backgroundTransparent, brandPaneTokens.background] as const;
+    // The disclosure stands on the Welcome's glass, as its doors and corner pill do: the planet reads through it, and
+    // its words take the stronger ink the material gives text over the atmosphere.
+    const retentionNote = props.isWelcomeStep && cornerNote ? (
+        <View
+            testID="unauth-shell-retention"
+            onLayout={onCornerNoteLayout}
+            pointerEvents={noteMeasured ? 'auto' : 'none'}
+            style={[noteWidth === null ? styles.cornerNoteCompact : { width: noteWidth }, noteMeasured ? null : styles.measuringNote]}
+        >
+            <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
+                style={[styles.cornerNoteSurface, { borderColor: theme.colors.border.default }]}>
+                <RelayRetentionDisclosure testID="welcome-retention"
+                    disclosure={{ ...cornerNote.disclosure, retry: cornerNote.onRetry }} />
+            </GlassSurface>
+        </View>
+    ) : null;
 
     return (
         <View
+            ref={pane}
             testID={props.testID ?? 'unauth-shell-workflow-pane'}
-            style={[
-                styles.paneOuter,
-                {
-                    backgroundColor: paneBackgroundColor,
-                    maxWidth: paneMaxWidth,
-                },
-            ]}
+            // The pane is transparent: the shell's welcome atmosphere draws the page behind it.
+            style={styles.paneOuter}
+            onLayout={onPaneLayout}
         >
-            {showMobileWelcomeBackdrop ? <PlanetBackground variant="mobile" /> : null}
-            {showMobileWelcomeBackdrop ? (
-                <LinearGradient
-                    pointerEvents="none"
-                    colors={planetFadeColors}
-                    locations={[0, 1]}
-                    style={styles.planetBottomFade}
-                />
-            ) : null}
             {showMobileWordmark ? (
                 <View
                     testID="welcome-mobile-wordmark"
                     style={[
                         styles.mobileWordmark,
-                        wordmarkInBackRow
-                            ? {
-                                top: MOBILE_ROW_WORDMARK_TOP_PX + safeAreaInsets.top,
-                                left: safeAreaInsets.left,
-                                right: safeAreaInsets.right,
-                                alignItems: 'center',
-                            }
-                            : {
-                                top: MOBILE_WORDMARK_INSET_PX + safeAreaInsets.top,
-                                left: MOBILE_WORDMARK_INSET_PX + safeAreaInsets.left,
-                            },
+                        isMobile ? {
+                            top: MOBILE_WORDMARK_TOP_PX + safeAreaInsets.top,
+                            left: MOBILE_WORDMARK_INSET_PX + safeAreaInsets.left,
+                        } : styles.desktopWordmark,
                     ]}
                     pointerEvents="box-none"
                 >
-                    <BrandWordmark height={wordmarkInBackRow ? MOBILE_ROW_WORDMARK_HEIGHT_PX : MOBILE_WORDMARK_HEIGHT_PX} />
+                    <BrandWordmark height={isMobile ? WORDMARK_HEIGHT_PX : DESKTOP_WORDMARK_HEIGHT_PX} />
                 </View>
             ) : null}
-            {props.onBack && isFullBleed ? (
+            {backSlot && isFullBleed ? (
                 <View
                     style={[
                         styles.backChevronContainer,
                         isMobile ? {
-                            top: 12 + safeAreaInsets.top,
-                            left: 12 + safeAreaInsets.left,
+                            top: MOBILE_BACK_ROW_TOP_PX + safeAreaInsets.top,
+                            left: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.left,
                         } : null,
                     ]}
                 >
-                    <BackChevron
-                        onPress={props.onBack}
-                        accessibilityLabel={t('common.back')}
-                    />
+                    <StepRowBackButton onPress={backSlot.onBack} />
                 </View>
             ) : null}
-            {props.onBack && !isFullBleed ? (
+            {backSlot && !isFullBleed && cornerBack ? (
                 <View
                     testID="unauth-shell-back-row"
                     style={[
                         styles.backRowFloating,
                         isMobile
                             ? {
-                                top: -4 + safeAreaInsets.top,
-                                left: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.left - 17,
+                                top: mobileBackTop + safeAreaInsets.top,
+                                left: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.left,
                             }
                             : styles.backRowDesktop,
                     ]}
                 >
-                    <BackChevron
-                        onPress={props.onBack}
-                        accessibilityLabel={t('common.back')}
-                    />
+                    <StepRowBackButton onPress={backSlot.onBack} />
                 </View>
             ) : null}
 
+            {cornerDoor ? (
+                <View testID="unauth-shell-corner" style={styles.cornerDoor} pointerEvents="box-none">
+                    <WelcomeHomeDoor testID={cornerDoor.testID} label={cornerDoor.label}
+                        align="end" chevron onPress={cornerDoor.onPress} />
+                </View>
+            ) : null}
+            <ShellCornerContext.Provider value={cornerSlot}>
+            <ShellCornerNoteContext.Provider value={props.isWelcomeStep ? setCornerNote : null}>
+            <ShellHeaderClearanceContext.Provider value={props.isWelcomeStep ? headerClearance : 0}>
+            <ShellWelcomeOverflowContext.Provider value={props.isWelcomeStep ? setWelcomeOverflow : null}>
+            <StepBackContext.Provider value={backSlot}>
+            <WideStepColumnContext.Provider value={isMobile ? null : claimWideColumn}>
             <ScrollView
                 testID="unauth-shell-workflow-scroll"
                 style={styles.scrollFill}
-                contentContainerStyle={[styles.scrollContent, contentPaddingStyle]}
+                contentContainerStyle={[styles.scrollContent, contentPaddingStyle, welcomeScrollMinimum]}
+                onLayout={props.isWelcomeStep ? onWelcomeScrollLayout : undefined}
                 showsVerticalScrollIndicator={false}
                 bounces={false}
                 keyboardShouldPersistTaps="handled"
@@ -250,65 +342,123 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
                     //    backdrop. Footer sits just below.
                     isMobile ? (
                         <>
-                            <View style={styles.footerSpacer} />
-                            <StepTransitionFrame
-                                testID="unauth-shell-step-transition"
-                                transitionKey={props.transitionKey}
-                                direction={props.transitionDirection}
-                                style={STEP_TRANSITION_NATURAL_STYLE}
-                                contentStyle={STEP_TRANSITION_NATURAL_STYLE}
-                            >
-                                <View style={STEP_TRANSITION_NATURAL_STYLE}>
+                            {/* As on a computer: the column stands above the planet, two parts of the free height above it. */}
+                            <View style={styles.welcomeLead} />
+                            <View onLayout={onWelcomeColumnLayout}>
+                                <StepMotionLayer
+                                    layerKey={FIRST_RUN_WORKFLOW_LAYER}
+                                    webChrome={readWebChrome}
+                                    webAtmosphere={props.webAtmosphere}
+                                    active={focused}
+                                    warmOnMount={props.warmStepMotion}
+                                    backTestID={UNAUTH_BACK_TEST_ID}
+                                    testID="unauth-shell-step-transition"
+                                    stepKey={props.transitionKey}
+                                    compact={isMobile}
+                                    style={STEP_TRANSITION_NATURAL_STYLE}
+                                >
                                     {props.children}
-                                </View>
-                            </StepTransitionFrame>
-                            <WelcomeFooterLinks
-                                variant="mobile"
-                                retentionDisclosure={props.retentionDisclosure}
-                            />
+                                </StepMotionLayer>
+                            </View>
                         </>
                     ) : (
                         <>
-                            <StepTransitionFrame
+                            {/* The welcome's doors stand above the planet: two parts of the free height above, three below. */}
+                            <View style={[styles.welcomeLead, styles.welcomeLeadDesktop]} />
+                            <StepMotionLayer
+                                layerKey={FIRST_RUN_WORKFLOW_LAYER}
+                                webChrome={readWebChrome}
+                                webAtmosphere={props.webAtmosphere}
+                                active={focused}
+                                warmOnMount={props.warmStepMotion}
+                                backTestID={UNAUTH_BACK_TEST_ID}
                                 testID="unauth-shell-step-transition"
-                                transitionKey={props.transitionKey}
-                                direction={props.transitionDirection}
-                                style={STEP_TRANSITION_NATURAL_STYLE}
-                                contentStyle={STEP_TRANSITION_NATURAL_STYLE}
+                                stepKey={props.transitionKey}
+                                compact={isMobile}
+                                onLayout={onWelcomeColumnLayout}
+                                style={[STEP_TRANSITION_NATURAL_STYLE, { maxWidth: paneMaxWidth }, styles.desktopColumn]}
                             >
-                                <View style={STEP_TRANSITION_NATURAL_STYLE}>
-                                    {props.children}
-                                </View>
-                            </StepTransitionFrame>
-                            <View style={styles.footerSpacer} />
-                            <WelcomeFooterLinks
-                                variant="desktop"
-                                retentionDisclosure={props.retentionDisclosure}
-                            />
+                                {props.children}
+                            </StepMotionLayer>
                         </>
                     )
                 ) : (
                     // Non-welcome steps keep the legacy fill behaviour so step
                     // bodies that center themselves vertically (restore, scan…)
                     // continue to look right.
-                    <StepTransitionFrame
-                        testID="unauth-shell-step-transition"
-                        transitionKey={props.transitionKey}
-                        direction={props.transitionDirection}
-                        style={STEP_TRANSITION_FILL_STYLE}
-                        contentStyle={STEP_TRANSITION_FILL_STYLE}
-                    >
-                        <View style={STEP_TRANSITION_FILL_STYLE}>
+                    <>
+                        <StepMotionLayer
+                            layerKey={FIRST_RUN_WORKFLOW_LAYER}
+                            webChrome={readWebChrome}
+                            webAtmosphere={props.webAtmosphere}
+                            active={focused}
+                            warmOnMount={props.warmStepMotion}
+                            backTestID={UNAUTH_BACK_TEST_ID}
+                            testID="unauth-shell-step-transition"
+                            stepKey={props.transitionKey}
+                            compact={isMobile}
+                            onLayout={onColumnLayout || onOpeningLayout ? onStepLayout : undefined}
+                            style={isMobile ? STEP_TRANSITION_FILL_STYLE : [STEP_TRANSITION_FILL_STYLE, { maxWidth: paneMaxWidth }, styles.desktopColumn]}
+                        >
                             {props.children}
-                        </View>
-                    </StepTransitionFrame>
+                        </StepMotionLayer>
+                        {/* The welcome footer's trailing control keeps its corner under every later step: a row of its
+                            own after the column, so it never floats over a step's heading or its actions. */}
+                        {props.footerAccessory ? (
+                            <View
+                                testID="unauth-shell-footer-accessory"
+                                style={[
+                                    styles.footerAccessoryRow,
+                                    isMobile
+                                        ? isFullBleed
+                                            ? {
+                                                paddingRight: WORKFLOW_MOBILE_HORIZONTAL_PADDING + safeAreaInsets.right,
+                                                paddingBottom: WORKFLOW_MOBILE_BOTTOM_PADDING + safeAreaInsets.bottom,
+                                            }
+                                            : null
+                                        : styles.footerAccessoryRowDesktop,
+                                ]}
+                            >
+                                {props.footerAccessory}
+                            </View>
+                        ) : null}
+                    </>
                 )}
+                {props.isWelcomeStep ? (
+                    <>
+                        <View testID="unauth-shell-welcome-trail" style={styles.welcomeTrail} onLayout={onTrailLayout} />
+                        <View testID="unauth-shell-welcome-footer" style={isMobile ? undefined : styles.desktopFooterCorner}>
+                            <WelcomeFooterLinks variant={props.variant} trailing={props.footerAccessory}
+                                trailingSize={FOOTER_CONTROL_SIZE_PX} note={noteInRow ? retentionNote : null} />
+                            {retentionNote && !noteInRow ? (
+                                <View
+                                    pointerEvents="box-none"
+                                    style={[
+                                        styles.cornerNote,
+                                        noteBelowFooter
+                                            ? { top: '100%', marginTop: noteGap }
+                                            : { bottom: '100%', marginBottom: noteGap },
+                                    ]}
+                                >
+                                    {retentionNote}
+                                </View>
+                            ) : null}
+                        </View>
+                        {noteOverflow > 0 ? <View style={{ height: noteOverflow }} /> : null}
+                    </>
+                ) : null}
             </ScrollView>
+            </WideStepColumnContext.Provider>
+            </StepBackContext.Provider>
+            </ShellWelcomeOverflowContext.Provider>
+            </ShellHeaderClearanceContext.Provider>
+            </ShellCornerNoteContext.Provider>
+            </ShellCornerContext.Provider>
         </View>
     );
 });
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     paneOuter: {
         flex: 1,
         minHeight: 0,
@@ -326,9 +476,16 @@ const stylesheet = StyleSheet.create(() => ({
         flexDirection: 'column',
     },
     contentDesktopPadding: {
-        paddingTop: 56,
+        paddingTop: DESKTOP_WELCOME_TOP_PADDING_PX,
         paddingHorizontal: WORKFLOW_DESKTOP_HORIZONTAL_GUTTER,
-        paddingBottom: 28,
+        paddingBottom: DESKTOP_PANE_BOTTOM_PADDING_PX,
+    },
+    // A step after the welcome starts its column where the lab's steps do (direction A: the heading's first line at the
+    // lab's 100 px), clear of the wordmark row, rather than at the welcome's pane edge.
+    contentDesktopStepPadding: {
+        paddingTop: 96,
+        paddingHorizontal: WORKFLOW_DESKTOP_HORIZONTAL_GUTTER,
+        paddingBottom: DESKTOP_PANE_BOTTOM_PADDING_PX,
     },
     contentMobileFullBleedPadding: {
         paddingTop: 0,
@@ -336,12 +493,40 @@ const stylesheet = StyleSheet.create(() => ({
         paddingBottom: 0,
         paddingLeft: 0,
     },
+    welcomeLead: {
+        flex: 2,
+        minHeight: 0,
+    },
+    welcomeLeadDesktop: {
+        minHeight: DESKTOP_WORDMARK_TOP_PX + DESKTOP_WORDMARK_HEIGHT_PX - DESKTOP_WELCOME_TOP_PADDING_PX,
+    },
+    welcomeTrail: {
+        flex: 3,
+        minHeight: 0,
+    },
     footerSpacer: {
         flex: 1,
         // Allow the spacer to collapse below its natural height on short
         // viewports so the column's intrinsic content+footer height exceeds
         // the viewport and the ScrollView takes over.
         minHeight: 0,
+    },
+    // The welcome footer's row height and bottom inset, so the accessory sits in the same corner on
+    // every step: desktop adds the footer's own 28px bottom padding, mobile adds none.
+    footerAccessoryRow: {
+        width: '100%',
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        paddingTop: 20,
+        minHeight: 20 + FOOTER_CONTROL_SIZE_PX,
+    },
+    // The welcome footer's corner: the links' inset from the pane's side and their 28 px from its bottom, reached
+    // from inside the scroll column's gutter and bottom padding as the welcome footer reaches it.
+    footerAccessoryRowDesktop: {
+        marginRight: DESKTOP_WORDMARK_INSET_PX - WORKFLOW_DESKTOP_HORIZONTAL_GUTTER,
+        marginBottom: -DESKTOP_PANE_BOTTOM_PADDING_PX,
+        paddingBottom: 28,
+        minHeight: 20 + FOOTER_CONTROL_SIZE_PX + 28,
     },
     backChevronContainer: {
         position: 'absolute',
@@ -353,22 +538,57 @@ const stylesheet = StyleSheet.create(() => ({
         position: 'absolute',
         zIndex: 1,
     },
+    // Under the wordmark on the page's outer gutter (lab direction A), for a step without its own row.
     backRowDesktop: {
-        top: 12,
-        left: WORKFLOW_DESKTOP_HORIZONTAL_GUTTER - 17,
+        top: DESKTOP_WORDMARK_TOP_PX + WORDMARK_HEIGHT_PX + 16,
+        left: DESKTOP_WORDMARK_INSET_PX,
+    },
+    // Stacked on the footer, right-aligned with its trailing control, outside the main column's flow.
+    cornerNote: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        alignItems: 'flex-end',
+    },
+    // A phone's footer is a centred line of words: the disclosure takes the column's width above it.
+    cornerNoteCompact: {
+        width: '100%',
+        maxWidth: RETENTION_NOTE_MAX_WIDTH_PX,
+    },
+    measuringNote: {
+        opacity: 0,
+    },
+    cornerNoteSurface: {
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: theme.borderRadius.lg,
+        paddingVertical: theme.space.s8,
+        paddingHorizontal: theme.space.s12,
+    },
+    cornerDoor: {
+        position: 'absolute',
+        zIndex: 1,
+        top: DESKTOP_WORDMARK_TOP_PX + (WORDMARK_HEIGHT_PX - CORNER_PILL_HEIGHT_PX) / 2,
+        right: 32,
+        // A long Home address truncates in its middle inside this width instead of reaching the column.
+        maxWidth: 360,
     },
     mobileWordmark: {
         position: 'absolute',
         // top + left are applied inline alongside the safe-area insets.
         zIndex: 1,
     },
-    // Mirrors BrandPanel's bottomFadeMobile so the welcome-step planet fades
-    // to the canvas color over the bottom 60% exactly like the brand hero.
-    planetBottomFade: {
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        height: '60%',
+    // Direction A: the step column stands centred in the window, the wordmark in its top-left corner.
+    desktopColumn: {
+        width: '100%',
+        alignSelf: 'center',
+    },
+    desktopFooterCorner: {
+        marginHorizontal: DESKTOP_WORDMARK_INSET_PX - WORKFLOW_DESKTOP_HORIZONTAL_GUTTER,
+        // The links' own bottom padding is the corner inset; the pane's is not added under it.
+        marginBottom: -DESKTOP_PANE_BOTTOM_PADDING_PX,
+    },
+    desktopWordmark: {
+        top: DESKTOP_WORDMARK_TOP_PX,
+        left: DESKTOP_WORDMARK_INSET_PX,
     },
 }));

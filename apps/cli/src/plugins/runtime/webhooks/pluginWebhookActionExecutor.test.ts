@@ -8,7 +8,13 @@ const transportMocks = vi.hoisted(() => ({
   createPublisherHeader: vi.fn(),
 }));
 
-vi.mock('axios', () => ({ default: { request: transportMocks.request } }));
+vi.mock('axios', () => ({
+  default: {
+    defaults: {},
+    interceptors: { request: { use: vi.fn() } },
+    request: transportMocks.request,
+  },
+}));
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
@@ -28,13 +34,36 @@ const correspondenceSetup = {
 } as const;
 
 describe('createPluginWebhookActionExecutor', () => {
+  it('preserves the Home conflict when rotating a stale webhook credential revision', async () => {
+    transportMocks.request.mockImplementationOnce(async ({ validateStatus }) => {
+      const response = { status: 409, data: { error: 'resource_changed' } };
+      if (validateStatus(response.status)) return response;
+      throw Object.assign(new Error('Request failed with status code 409'), {
+        code: 'ERR_BAD_REQUEST',
+        response,
+      });
+    });
+
+    await expect(createPluginWebhookActionExecutor({ credentials })({
+      actionId: 'plugin.webhook.endpoint.credential.rotate',
+      input: { webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', expectedRevision: 1 },
+      caller: { kind: 'host' },
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'resource_changed',
+      failureCause: { errorCode: 'resource_changed', httpStatus: 409 },
+    });
+  });
+
   it('signs and sends the exact stamped caller materialization on the correspondence HTTP path', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.request.mockResolvedValueOnce({
+      status: 200,
       data: {
         kind: 'ready',
         webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
         revision: 1,
+        readiness: 'providerConfirmationRequired',
       },
     });
     const executor = createPluginWebhookActionExecutor({
@@ -61,6 +90,7 @@ describe('createPluginWebhookActionExecutor', () => {
       kind: 'ready',
       webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
       revision: 1,
+      readiness: 'providerConfirmationRequired',
     });
 
     const body = {
@@ -91,6 +121,7 @@ describe('createPluginWebhookActionExecutor', () => {
     transportMocks.createPublisherHeader.mockClear();
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.request.mockResolvedValueOnce({
+      status: 200,
       data: {
         kind: 'converged',
         webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',

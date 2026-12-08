@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import type { TriageGetInputV1, TriageGetResultV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,12 +7,68 @@ import { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTriageReobserveEntryActionHandler, reobserveTriageEntry } from './reobserveEntry.js';
-import { TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
+import { reobserveTriagePostMutationRow, type TriageExactEntryReadV1 } from '../ui/detail/postMutationReobservation.js';
+import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema } from './configuredActionRunProtocol.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from './entryDetailProtocol.js';
+import { registeredTriageActionHandler } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 
 const fixture = createTriageSourceV1Fixture();
 
 describe('reobserveTriageEntry', () => {
-  it('publishes an authoritative source reread through the strict Action result contract', async () => {
+  it('keeps the source investigation default transient through an exact read', async () => {
+    const result = await reobserveTriageEntry({
+      entryRef: fixture.detailInput.observation.entryRef,
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+    }, {
+      readConfiguredInstance: async () => fixture.configuredInstance,
+      readSourceSnapshot: async () => ({ contributions: [{
+        contributor: { pluginId: fixture.detailInput.observation.entryRef.source.pluginId,
+          contributionId: fixture.detailInput.observation.entryRef.source.localId, immutableGenerationId: 'generation-1' },
+        protocol: { id: 'happier.triage/sources', version: 1 }, descriptor: fixture.descriptor,
+        operations: { get: {} as never }, surfaces: {},
+      }] }),
+      executeGet: async () => ({ ...fixture.getResult, investigationDefaults: { permissionMode: 'default' as const } }),
+      nowMs: () => 1_760_000_800_000,
+    });
+    expect(result).toMatchObject({ kind: 'observed', investigationDefaults: { permissionMode: 'default' } });
+    if (result.kind !== 'observed') throw new Error('Expected exact observation');
+    expect(result.observation).not.toHaveProperty('investigationDefaults');
+    expect(result.observation).not.toHaveProperty('outcome.investigationDefaults');
+  });
+
+  it.each(['plugin_manifest_invalid', 'plugin_disabled'])(
+    'retains source admission cause %s through exact-read failure', async (code) => {
+      const { collections, control } = createTestkitCorpusCollections();
+      const source = fixture.detailInput.observation.entryRef.source;
+      control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`,
+        sourceQualifiedId: `${source.pluginId}/${source.localId}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+        configuredAtMs: 1, configured: fixture.configuredInstance,
+      }));
+      const context = { surface: 'cli', services: {
+        storage: { account: { collection: () => collections.sourceInstances } },
+        targetedContributions: { observeForSelf: () => ({
+          readCurrent: async () => ({ contributions: [], unavailablePlugins: [{ pluginId: source.pluginId, code }] }),
+          dispose: () => {},
+        }) },
+        actions: { executeAdmittedTargetedOperation: async () => { throw new Error('Unavailable source invoked'); } },
+      } } as unknown as PluginInvocationContext;
+      const onReadFailure = vi.fn();
+      const row = await reobserveTriagePostMutationRow({
+        executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+          TriageReobserveEntryInputV1Schema.parse(input), context),
+      }, { entryRef: fixture.detailInput.observation.entryRef }, [], fixture.configuredInstance.instance.sourceInstanceId,
+      { onReadFailure });
+      expect(row).toBeNull();
+      expect(onReadFailure).toHaveBeenCalledWith(expect.objectContaining({ code, message: source.pluginId }));
+      expect(onReadFailure.mock.calls[0]?.[0]).not.toHaveProperty('details.requestId');
+    },
+  );
+
+  it.each([undefined, {}, { assigneeIds: [] }, {
+    assigneeIds: Array.from({ length: 250 }, (_, i) => ({ id: `person-${i}`, label: `Person ${i}` })),
+    labelIds: Array.from({ length: 250 }, (_, i) => ({ id: `label-${i}`, label: `Label ${i}` })),
+  }])('preserves the source directory through the Action producer and opened-detail reader (case %#)', async (taskFieldChoices) => {
     const { collections, control } = createTestkitCorpusCollections();
     const source = fixture.detailInput.observation.entryRef.source;
     control.sourceInstances.seed(toCorpusStoredValue({
@@ -22,11 +78,73 @@ describe('reobserveTriageEntry', () => {
       configuredAtMs: 1,
       configured: fixture.configuredInstance,
     }));
+    // Only host storage, contribution delivery and source dispatch are boundaries.
+    // The real Action handler and UI protocol reader must carry the directory together.
+    const executeGet = vi.fn(async (_operation: unknown, input: TriageGetInputV1) => {
+      expect(input.includeTaskFieldChoices).toBe(true);
+      return { ...fixture.getResult, ...(taskFieldChoices === undefined ? {} : { taskFieldChoices }) };
+    });
+    const context = { surface: 'cli', services: {
+      storage: { account: { collection: (definition: { id: string }) => definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID
+        ? collections.sourceInstances : collections.userMarks } },
+      targetedContributions: { observeForSelf: () => ({
+        readCurrent: async () => ({ contributions: [{
+          contributor: { pluginId: source.pluginId, contributionId: source.localId },
+          descriptor: fixture.descriptor, operations: { get: {} },
+        }] }), dispose: () => {},
+      }) },
+      actions: { executeAdmittedTargetedOperation: executeGet },
+    } } as unknown as PluginInvocationContext;
+    const onExactRead = vi.fn<(read: TriageExactEntryReadV1) => void>();
+    const row = await reobserveTriagePostMutationRow({
+      executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+        TriageReobserveEntryInputV1Schema.parse(input), context),
+    }, { entryRef: fixture.detailInput.observation.entryRef }, [], fixture.configuredInstance.instance.sourceInstanceId,
+    { includeTaskFieldChoices: true, onExactRead });
+    expect(row).not.toBeNull();
+    expect(executeGet).toHaveBeenCalledTimes(1);
+    expect(onExactRead).toHaveBeenCalledTimes(1);
+    const read = onExactRead.mock.calls[0]![0];
+    if (taskFieldChoices === undefined) expect(read).not.toHaveProperty('taskFieldChoices');
+    else expect(read.taskFieldChoices).toEqual(taskFieldChoices);
+    if (taskFieldChoices?.assigneeIds?.length === 250) {
+      expect(read.taskFieldChoices?.assigneeIds).toHaveLength(250);
+      expect(read.taskFieldChoices?.labelIds).toHaveLength(250);
+    }
+    expect(row).not.toHaveProperty('taskFieldChoices');
+  });
+
+  it.each(['host', 'mcp', 'otherPlugin', 'exactRow', 'wrongId', 'retiredRow', 'wrongSource', 'missingRow'] as const)('publishes an authoritative source reread through the strict Action result contract for %s', async (reader) => {
+    const { collections, control } = createTestkitCorpusCollections();
+    const source = fixture.detailInput.observation.entryRef.source;
+    const sourceInstanceRowId = `a${'0'.repeat(42)}`;
+    if (reader !== 'missingRow') control.sourceInstances.seed(toCorpusStoredValue({
+      instanceTag: `a${'0'.repeat(42)}`,
+      sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+      lifecycle: reader === 'retiredRow' ? CORPUS_SOURCE_INSTANCE_LIFECYCLE.retired : CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+      configuredAtMs: 1,
+      configured: { ...fixture.configuredInstance, instance: { ...fixture.configuredInstance.instance,
+        ...(reader === 'wrongId' ? { sourceInstanceId: '33333333-3333-4333-8333-333333333333' } : {}),
+        ...(reader === 'wrongSource' ? { source: { pluginId: 'happier.unrelated', localId: 'source' } } : {}) } },
+    }));
+    const configuredGets = vi.spyOn(collections.sourceInstances, 'get');
+    const configuredQueries = vi.spyOn(collections.sourceInstances, 'query');
+    const exact = reader !== 'host' && reader !== 'mcp' && reader !== 'otherPlugin';
     const getHandle = {};
+    const comparison = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'octo/example',
+      number: 17, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } satisfies
+      Extract<TriageGetResultV1, { kind: 'present' }>['comparisonSource'];
+    const { lastKnownLocator, ...getByIdentity } = fixture.getInput;
+    const executeGet = vi.fn(async (operation: unknown, input: TriageGetInputV1) => {
+      expect(operation).toBe(getHandle);
+      expect(input).toEqual(input.lastKnownLocator === undefined ? getByIdentity : fixture.getInput);
+      return { ...fixture.getResult, taskFields: { title: 'Confirmed title', body: 'Exact notes' }, comparisonSource: comparison };
+    });
     // The host's Collection transport, admitted handle and external-source dispatch
     // are the boundaries; qualification and Action result production stay real.
     const context = {
-      surface: 'cli',
+      surface: reader === 'mcp' ? 'mcp' : 'cli',
+      ...(reader === 'otherPlugin' ? { caller: { kind: 'plugin', pluginId: 'example.other-plugin' } } : {}),
       signal: new AbortController().signal,
       services: {
         storage: { account: { collection: (definition: { id: string }) => (
@@ -41,25 +159,106 @@ describe('reobserveTriageEntry', () => {
           }] }),
           dispose: () => {},
         }) },
-        actions: { executeAdmittedTargetedOperation: async (operation: unknown, input: TriageGetInputV1) => {
-          expect(operation).toBe(getHandle);
-          expect(input).toEqual(fixture.getInput);
-          return fixture.getResult;
-        } },
+        actions: {
+          executeAdmittedTargetedOperation: executeGet,
+          async execute(action: string | { localId: string }, input: JsonValue): Promise<JsonValue | void> {
+            if (typeof action !== 'string' && action.localId === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+              return registeredTriageActionHandler(action.localId)(input, context);
+            }
+            if (typeof action !== 'string' && action.localId === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+              return { kind: 'read', instance: fixture.configuredInstance, linkedSessions: [] };
+            }
+            if (action === 'projects.list') return { items: [], truncated: false };
+            throw new Error('Unexpected host Action');
+          },
+        },
       },
     } as unknown as PluginInvocationContext;
-    const result = await createTriageReobserveEntryActionHandler()({
+    const request = createTriageReobserveEntryActionHandler()(TriageReobserveEntryInputV1Schema.parse({
       v: 1,
       entryRef: fixture.detailInput.observation.entryRef,
       sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
-      lastKnownLocator: fixture.detailInput.observation.locator,
-    }, context);
+      ...(exact ? { sourceInstanceRowId } : {}),
+      lastKnownLocator,
+      includeTaskFields: true,
+      ...(reader === 'mcp' ? { includeComparisonSource: true } : {}),
+    }), context);
+    if (reader === 'retiredRow') {
+      await expect(request).rejects.toMatchObject({ code: 'triage_source_retired', data: { retryable: false } });
+      expect(configuredGets).toHaveBeenCalledTimes(1);
+      expect(configuredQueries).not.toHaveBeenCalled();
+      expect(executeGet).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await request;
+
+    if (exact) {
+      expect(configuredGets).toHaveBeenCalledTimes(1);
+      expect(configuredQueries).not.toHaveBeenCalled();
+      if (reader !== 'exactRow') {
+        expect(result).toEqual({ kind: 'unavailable' });
+        expect(executeGet).not.toHaveBeenCalled();
+        return;
+      }
+    }
 
     expect(fixture.getResult).toHaveProperty('nativeRevision');
     expect(result).toMatchObject({ kind: 'observed', observation: { outcome: { kind: 'present' } } });
     expect(result).toHaveProperty('observation.outcome.snapshot', fixture.detailInput.observation.snapshot);
     expect(result).not.toHaveProperty('observation.outcome.nativeRevision');
-    expect(TriageReobserveEntryResultV1Schema.safeParse(result)).toMatchObject({ success: true });
+    expect(result).toHaveProperty('taskFields', { title: 'Confirmed title', body: 'Exact notes' });
+    expect(result).not.toHaveProperty('observation.outcome.taskFields');
+    const observed = TriageReobserveEntryResultV1Schema.parse(result);
+    if (reader === 'mcp') {
+      expect(observed).toHaveProperty('comparisonSource', comparison);
+      if (observed.kind !== 'observed') throw new Error('Expected exact observation');
+      const selected = { entryRef: observed.entryRef, sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId };
+      const start = TriageRunConfiguredActionInputV1Schema.parse({
+        v: 1,
+        handoff: {
+          task: 'investigate', configuredActionId: 'walk-comparison',
+          context: { kind: 'entries', entries: [selected], destination: 'single' },
+          evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'configured' },
+          agentChoice: { kind: 'configured' }, delivery: 'configured',
+        },
+        singleIntent: { kind: 'comparison', comparison: observed.comparisonSource },
+      });
+      await expect(registeredTriageActionHandler(TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1)(start, context))
+        .resolves.toMatchObject({ status: 'unavailable', reason: 'newSessionUnsupported' });
+    } else {
+      expect(observed).not.toHaveProperty('comparisonSource');
+    }
+  });
+
+  it('asks the source for its field directory and hands it back only for the detail that requested it', async () => {
+    const taskFieldChoices = { assigneeIds: [{ id: 'ada', label: 'ada' }] };
+    const executeGet = vi.fn(async (_operation: unknown, _input: TriageGetInputV1) => ({ ...fixture.getResult, taskFieldChoices }));
+    const read = (includeTaskFieldChoices?: true) => reobserveTriageEntry({
+      entryRef: fixture.detailInput.observation.entryRef,
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      ...(includeTaskFieldChoices === undefined ? {} : { includeTaskFieldChoices }),
+    }, {
+      readConfiguredInstance: async () => fixture.configuredInstance,
+      readSourceSnapshot: async () => ({ contributions: [{
+        contributor: {
+          pluginId: fixture.detailInput.observation.entryRef.source.pluginId,
+          contributionId: fixture.detailInput.observation.entryRef.source.localId,
+          immutableGenerationId: 'generation-1',
+        },
+        protocol: { id: 'happier.triage/sources', version: 1 },
+        descriptor: fixture.descriptor,
+        operations: { get: {} as never },
+        surfaces: {},
+      }] }),
+      executeGet,
+      nowMs: () => 1_760_000_800_000,
+    });
+    const asked = await read(true);
+    expect(executeGet.mock.calls[0]![1]).toMatchObject({ includeTaskFieldChoices: true });
+    expect(asked).toMatchObject({ kind: 'observed', taskFieldChoices });
+    const plain = await read();
+    expect(executeGet.mock.calls[1]![1]).not.toHaveProperty('includeTaskFieldChoices');
+    expect(plain).not.toHaveProperty('taskFieldChoices');
   });
 
   it('uses the exact configured instance and locator, then qualifies the authoritative get once', async () => {
@@ -71,7 +270,7 @@ describe('reobserveTriageEntry', () => {
       lastKnownLocator: fixture.detailInput.observation.locator,
     }, {
       readConfiguredInstance: async () => fixture.configuredInstance,
-      readAdmittedSources: async () => [{
+      readSourceSnapshot: async () => ({ contributions: [{
         contributor: {
           pluginId: fixture.detailInput.observation.entryRef.source.pluginId,
           contributionId: fixture.detailInput.observation.entryRef.source.localId,
@@ -81,7 +280,7 @@ describe('reobserveTriageEntry', () => {
         descriptor: fixture.descriptor,
         operations: { get: {} as never },
         surfaces: {},
-      }],
+      }] }),
       executeGet,
       nowMs: () => 1_760_000_800_000,
     });
@@ -106,7 +305,7 @@ describe('reobserveTriageEntry', () => {
       lastKnownLocator: fixture.detailInput.observation.locator,
     }, {
       readConfiguredInstance: async () => fixture.configuredInstance,
-      readAdmittedSources: async () => [{
+      readSourceSnapshot: async () => ({ contributions: [{
         contributor: {
           pluginId: fixture.detailInput.observation.entryRef.source.pluginId,
           contributionId: fixture.detailInput.observation.entryRef.source.localId,
@@ -116,7 +315,7 @@ describe('reobserveTriageEntry', () => {
         descriptor: fixture.descriptor,
         operations: { get: {} as never },
         surfaces: {},
-      }],
+      }] }),
       executeGet: async () => ({
         ...fixture.getResult,
         localRef: { ...fixture.getResult.localRef, entryId: '18' },
@@ -127,17 +326,20 @@ describe('reobserveTriageEntry', () => {
     expect(result).toEqual({ kind: 'rejected', reason: 'refMismatch' });
   });
 
-  it('settles an unanswered get at the Triage deadline and ignores its late answer', async () => {
+  it('cancels a held source get when its caller aborts and ignores its late answer', async () => {
+    const caller = new AbortController();
+    let started!: () => void;
+    const sourceStarted = new Promise<void>((resolve) => { started = resolve; });
     let sourceSignal: AbortSignal | undefined;
     let resolveLate: ((result: TriageGetResultV1) => void) | undefined;
 
-    const result = await reobserveTriageEntry({
+    const result = reobserveTriageEntry({
       entryRef: fixture.detailInput.observation.entryRef,
       sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
       lastKnownLocator: fixture.detailInput.observation.locator,
     }, {
       readConfiguredInstance: async () => fixture.configuredInstance,
-      readAdmittedSources: async () => [{
+      readSourceSnapshot: async () => ({ contributions: [{
         contributor: {
           pluginId: fixture.detailInput.observation.entryRef.source.pluginId,
           contributionId: fixture.detailInput.observation.entryRef.source.localId,
@@ -147,40 +349,48 @@ describe('reobserveTriageEntry', () => {
         descriptor: fixture.descriptor,
         operations: { get: {} as never },
         surfaces: {},
-      }],
+      }] }),
       executeGet: async (_operation, _input, options) => {
         sourceSignal = options?.signal;
-        return await new Promise<TriageGetResultV1>((resolve) => {
+        return await new Promise<TriageGetResultV1>((resolve, reject) => {
           resolveLate = resolve;
+          sourceSignal?.addEventListener('abort', () => reject(sourceSignal?.reason), { once: true });
+          started();
         });
       },
       nowMs: () => 1_760_000_800_000,
-      getDeadlineMs: 5,
+      signal: caller.signal,
     });
 
-    expect(result).toEqual({ kind: 'unavailable' });
+    const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await sourceStarted;
+    caller.abort();
+    await rejected;
     expect(sourceSignal?.aborted).toBe(true);
 
     resolveLate?.(fixture.getResult);
     await Promise.resolve();
-    expect(result).toEqual({ kind: 'unavailable' });
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('includes configured-instance and contribution discovery in the one invocation deadline', async () => {
-    const result = await Promise.race([
-      reobserveTriageEntry({
-        entryRef: fixture.detailInput.observation.entryRef,
-        sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
-      }, {
-        readConfiguredInstance: async () => await new Promise<null>(() => {}),
-        readAdmittedSources: async () => [],
-        executeGet: async () => fixture.getResult,
-        nowMs: () => 1_760_000_800_000,
-        getDeadlineMs: 5,
+  it('cancels held configuration discovery before dispatching a source read', async () => {
+    const caller = new AbortController();
+    const executeGet = vi.fn(async () => fixture.getResult);
+    const result = reobserveTriageEntry({
+      entryRef: fixture.detailInput.observation.entryRef,
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+    }, {
+      readConfiguredInstance: async (_id, options) => await new Promise<null>((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
       }),
-      new Promise<'test-timeout'>((resolve) => setTimeout(() => resolve('test-timeout'), 50)),
-    ]);
-
-    expect(result).toEqual({ kind: 'unavailable' });
-  }, 1_000);
+      readSourceSnapshot: async () => ({ contributions: [] }),
+      executeGet,
+      nowMs: () => 1_760_000_800_000,
+      signal: caller.signal,
+    });
+    const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    caller.abort();
+    await rejected;
+    expect(executeGet).not.toHaveBeenCalled();
+  });
 });

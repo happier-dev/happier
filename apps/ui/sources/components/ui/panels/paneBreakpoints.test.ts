@@ -1,7 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { resolvePaneLayout } from './paneBreakpoints';
+import { resolveDestinationListYields, resolvePaneLayout } from './paneBreakpoints';
 
 describe('resolvePaneLayout', () => {
+    it('keeps restored Details docked beside the rail when all three minimum widths fit', async () => {
+        const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
+        const { normalizePersistedPaneScopes, serializePersistedPaneScope } = await import('@/components/appShell/panes/model/paneScopePersistence');
+        const { createPluginDetailsDestinationTab } = await import('@/components/appShell/panes/details/workspace/pluginDetailsDestinationResource');
+        const scopeId = 'session:retained';
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 1 }), { type: 'activateScope', scopeId });
+        state = appPaneReduce(state, { type: 'openRight', scopeId });
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, origin: 'side', openAs: 'pinned', tab:
+            createPluginDetailsDestinationTab({ destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, title: 'Statement' }) });
+        const scope = state.scopes[scopeId]!;
+        const restored = normalizePersistedPaneScopes({ [scopeId]: serializePersistedPaneScope(scope, { preserveDesktopVisibility: false }) }, true)[scopeId]!;
+        const input = { containerWidthPx: 1008, deviceType: 'tablet' as const, multiPaneEnabled: true,
+            mainMinPxThreePane: 320, rightPreferredPx: 380, detailsPreferredPx: 600,
+            rightOpen: restored.right.isOpen, detailsOpen: restored.details.isOpen };
+        // A fresh load has no transient opener; it must retain the docked composition.
+        expect(resolvePaneLayout({ ...input, detailsOpenedFrom: scope.details.openedFrom })).toMatchObject({ kind: 'threePane' });
+        expect(resolvePaneLayout({ ...input, detailsOpenedFrom: restored.details.openedFrom })).toMatchObject({ kind: 'threePane', right: 'docked', details: 'docked' });
+        expect(resolvePaneLayout({ ...input, detailsPreferOverlayWhenPreferredDoesNotFit: true })).toMatchObject({ details: 'overlay' });
+    });
+
+    it('never docks an item opened over its page, so the page keeps its width at every size', () => {
+        const input = { deviceType: 'tablet' as const, multiPaneEnabled: true, detailsOpen: true, detailsOverPage: true,
+            detailsPreferredPx: 750, rightPreferredPx: 380 };
+        expect(resolvePaneLayout({ ...input, containerWidthPx: 1440, rightOpen: false }))
+            .toMatchObject({ kind: 'overlayStack', main: 'docked', right: 'hidden', details: 'overlay' });
+        // The side column beside the page stays; only the page is covered.
+        expect(resolvePaneLayout({ ...input, containerWidthPx: 1440, rightOpen: true }))
+            .toMatchObject({ kind: 'twoPane', main: 'docked', right: 'docked', details: 'overlay' });
+        expect(resolvePaneLayout({ ...input, containerWidthPx: 600, rightOpen: true }))
+            .toMatchObject({ kind: 'overlayStack', right: 'hidden', details: 'overlay' });
+    });
     it('keeps the editor permanent and folds side then session in editor-first', () => {
         const input = { arrangement: 'editor' as const, deviceType: 'tablet' as const, multiPaneEnabled: true,
             rightOpen: true, detailsOpen: false, rightPreferredPx: 340, sessionWidthPx: 440 };
@@ -125,7 +156,7 @@ describe('resolvePaneLayout', () => {
         })).toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
     });
 
-    it('prefers overlay details when three-pane mins fit but preferred widths do not', () => {
+    it('honors an explicit overlay preference when three-pane mins fit but preferred widths do not', () => {
         expect(resolvePaneLayout({
             containerWidthPx: 1100,
             deviceType: 'tablet',
@@ -134,6 +165,7 @@ describe('resolvePaneLayout', () => {
             detailsOpen: true,
             rightPreferredPx: 560,
             detailsPreferredPx: 700,
+            detailsPreferOverlayWhenPreferredDoesNotFit: true,
         })).toEqual({ main: 'docked', kind: 'twoPane', right: 'docked', details: 'overlay' });
     });
 
@@ -198,8 +230,16 @@ describe('resolvePaneLayout', () => {
                 .toEqual({ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'docked' });
         });
 
-        it('keeps the sidebar list and draws Details as a drawer when opened from that list', () => {
-            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, detailsOpenedFrom: 'side', rightPreferredPx: 900 }))
+        it('docks Details as a third column when opened from the side list and all three fit at their minimums', () => {
+            // 1200 px holds main 420 + side 260 + Details 320, though not their preferred widths (dbRail/table lab).
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, detailsOpenedFrom: 'side' }))
+                .toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, containerWidthPx: 990, mainMinPxThreePane: 320,
+                detailsOpenedFrom: 'side' })).toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
+        });
+
+        it('keeps the sidebar list and draws Details as a drawer when opened from that list and three do not fit', () => {
+            expect(resolvePaneLayout({ ...wideEnoughForTwoNotThree, containerWidthPx: 900, detailsOpenedFrom: 'side' }))
                 .toEqual({ main: 'docked', kind: 'twoPane', right: 'docked', details: 'overlay' });
         });
 
@@ -212,3 +252,23 @@ describe('resolvePaneLayout', () => {
     });
 });
 
+describe('resolveDestinationListYields', () => {
+    // A page whose detail is its content (a Triage entry beside its list) opens a companion: when list, detail
+    // and companion cannot all dock, the list steps aside and the detail keeps its column; nothing overlays it.
+    const page = { deviceType: 'tablet' as const, multiPaneEnabled: true, destinationOwnsDetails: true,
+        rightPreferredPx: 380, detailsPreferredPx: 750 };
+    it('collapses the list when the detail and its companion cannot both dock beside it', () => {
+        const input = { ...page, containerWidthPx: 1384, rightOpen: true, detailsOpen: true };
+        expect(resolveDestinationListYields(resolvePaneLayout(input), input)).toBe(true);
+    });
+    it('keeps the list while all three fit, or with only the detail open', () => {
+        const wide = { ...page, containerWidthPx: 1800, rightOpen: true, detailsOpen: true };
+        expect(resolveDestinationListYields(resolvePaneLayout(wide), wide)).toBe(false);
+        const detailOnly = { ...page, containerWidthPx: 1384, rightOpen: false, detailsOpen: true };
+        expect(resolveDestinationListYields(resolvePaneLayout(detailOnly), detailOnly)).toBe(false);
+    });
+    it('leaves auxiliary Details (a Session\'s file viewer) to the ordinary rules', () => {
+        const session = { ...page, destinationOwnsDetails: false, containerWidthPx: 1384, rightOpen: true, detailsOpen: true };
+        expect(resolveDestinationListYields(resolvePaneLayout(session), session)).toBe(false);
+    });
+});

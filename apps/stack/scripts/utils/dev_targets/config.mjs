@@ -1,7 +1,8 @@
-import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { resolveStackEnvPath } from '../paths/paths.mjs';
+import { HEAVYWEIGHT_COMMAND_RESOURCES } from './command_resources.mjs';
 import {
   normalizeManagedLimaArchitecture,
   resolveManagedLimaProfile,
@@ -190,6 +191,20 @@ function normalizeTarget(raw, index, version) {
   }
   const cliHomeDir = requireNonEmptyString(raw.cliHomeDir, `target ${name} cliHomeDir`);
   const remotePath = normalizeRemotePath(raw.remotePath, platform, name);
+  const autoResourceClasses = raw.autoResourceClasses;
+  if (autoResourceClasses !== undefined && (!Array.isArray(autoResourceClasses)
+    || autoResourceClasses.some(resourceClass => typeof resourceClass !== 'string'
+      || !Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass)))) {
+    throw new Error(`[dev-targets] target ${name}: autoResourceClasses must list known admission resource classes`);
+  }
+  const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
+  if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
+    throw new Error(`[dev-targets] target ${name}: autoHostMemoryFloorKiB must be a non-negative integer`);
+  }
+  const hostDiskFloorBytes = raw.hostDiskFloorBytes;
+  if (hostDiskFloorBytes !== undefined && (!Number.isSafeInteger(hostDiskFloorBytes) || hostDiskFloorBytes < 0)) {
+    throw new Error(`[dev-targets] target ${name}: hostDiskFloorBytes must be a non-negative integer`);
+  }
   const remoteServerPortRaw = raw.remoteServerPort;
   const remoteServerPort =
     remoteServerPortRaw == null || String(remoteServerPortRaw).trim() === ''
@@ -212,12 +227,15 @@ function normalizeTarget(raw, index, version) {
     ...(raw.executorRepoDir ? { executorRepoDir: requireNonEmptyString(raw.executorRepoDir, `target ${name} executorRepoDir`) } : {}),
     cliHomeDir,
     ...(remotePath.length ? { remotePath } : {}),
+    ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
+    ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
+    ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
     remoteServerPort,
   };
 }
 
 const LOCAL_PLACEMENT = Object.freeze({ mode: 'local' });
-const DEFAULT_LOAD_PROBE_TTL_MS = 15_000;
+export const DEFAULT_LOAD_PROBE_TTL_MS = 15_000;
 const DEFAULT_UNAVAILABLE_PROBE_TTL_MS = 120_000;
 
 function normalizePlacement(
@@ -377,12 +395,18 @@ function normalizePlacedConfig(raw, targets) {
         ? normalizeCommandExecution({ ...runtimePlacementRaw.qa, includeLocal: false }, { targets, targetNames })
         : normalizeBuildPlacement(runtimePlacementRaw.qa, { targetNames, label: 'runtimePlacement.qa' }),
     } : {}),
-    server: normalizePlacement(runtimePlacementRaw?.server, {
-      label: 'runtimePlacement.server',
-      targetNames,
-      canonicalFallback: 'error',
-      acceptedFallbacks: new Set(['error', 'local']),
-    }),
+    server: {
+      ...normalizePlacement(runtimePlacementRaw?.server, {
+        label: 'runtimePlacement.server',
+        targetNames,
+        canonicalFallback: 'error',
+        acceptedFallbacks: new Set(['error', 'local']),
+      }),
+      // Set only by `stack new --qa`: the pinned host has no data yet. The first
+      // server dispatch (persistControlledServerPlacement) rewrites the pin without it.
+      ...(runtimePlacementRaw?.server?.mode === 'prefer-target' && runtimePlacementRaw.server.awaitingData === true
+        ? { awaitingData: true } : {}),
+    },
     expo: normalizePlacement(runtimePlacementRaw?.expo, {
       label: 'runtimePlacement.expo',
       targetNames,
@@ -497,7 +521,21 @@ export function resolveDevTargetExecutionPolicy(
   };
 }
 
-export function resolveDevTargetsConfigPath({ stackName, env = process.env }) {
+export function resolveDevTargetsConfigPath({ stackName, env = process.env,
+  useExecutionOverride = true, explicitStack = false } = {}) {
+  const path = useExecutionOverride ? env.HAPPIER_EXEC_CONFIG_PATH : undefined;
+  if (path) {
+    if (explicitStack) {
+      throw new Error('[dev-targets] --stack cannot be combined with HAPPIER_EXEC_CONFIG_PATH; unset the override to select a stack');
+    }
+    if (!isAbsolute(path)) {
+      throw new Error('[dev-targets] HAPPIER_EXEC_CONFIG_PATH must be an absolute path');
+    }
+    if (/[\0\r\n]/.test(path)) {
+      throw new Error('[dev-targets] invalid HAPPIER_EXEC_CONFIG_PATH');
+    }
+    return resolve(path);
+  }
   const resolvedStack = requireNonEmptyString(stackName, 'stackName');
   return join(resolveStackEnvPath(resolvedStack, env).baseDir, 'dev-targets.json');
 }
@@ -507,19 +545,34 @@ export function resolveDevTargetsConfigPath({ stackName, env = process.env }) {
  * Runtime/service placement continues to load its own Stack configuration.
  */
 export async function loadDevTargetExecutionConfig({ stackName, env = process.env } = {}) {
-  const path = env.HAPPIER_EXEC_CONFIG_PATH;
-  if (path && !isAbsolute(path)) {
-    throw new Error('[dev-targets] HAPPIER_EXEC_CONFIG_PATH must be an absolute path');
+  const path = resolveDevTargetsConfigPath({ stackName, env });
+  return await loadDevTargetsConfig({ path, env, allowMissing: !env.HAPPIER_EXEC_CONFIG_PATH });
+}
+
+/** The one writer of a Stack's dev-targets.json. Atomic, and a change keeps
+ * the replaced bytes beside it as dev-targets.json.<UTC timestamp>.bak, so a
+ * bad write (2026-11-18 08:50Z cross-stack overwrite) is recoverable. */
+export async function writeDevTargetsConfigFile(path, config, { now = new Date() } = {}) {
+  const contents = `${JSON.stringify(config, null, 2)}\n`;
+  const previous = await readFile(path, 'utf8').catch(error => {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (previous === contents) return;
+  await mkdir(dirname(path), { recursive: true });
+  if (previous !== null) {
+    const stamp = now.toISOString().replace(/[-:.]/g, '');
+    await writeFile(`${path}.${stamp}.bak`, previous, { mode: 0o600 });
   }
-  if (path && /[\0\r\n]/.test(path)) {
-    throw new Error('[dev-targets] invalid HAPPIER_EXEC_CONFIG_PATH');
-  }
-  return await loadDevTargetsConfig({ stackName, path: path ? resolve(path) : undefined, env, allowMissing: !path });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, contents, { mode: 0o600 });
+  await rename(temporary, path);
 }
 
 export async function loadDevTargetsConfig({ stackName, path: configPath, env = process.env, allowMissing = true,
-  buildPlacementOwnerPath, logger = console }) {
-  const path = configPath ?? resolveDevTargetsConfigPath({ stackName, env });
+  buildPlacementOwnerPath, registryPath, logger = console }) {
+  // Runtime/service callers select a Stack resource, not command policy.
+  const path = configPath ?? resolveDevTargetsConfigPath({ stackName, env, useExecutionOverride: false });
   try {
     const raw = JSON.parse(await readFile(path, 'utf8'));
     if (buildPlacementOwnerPath && raw?.runtimePlacement?.build != null) {
@@ -528,7 +581,43 @@ export async function loadDevTargetsConfig({ stackName, path: configPath, env = 
       delete raw.runtimePlacement.build;
       logger.warn?.(`[dev-targets] runtimePlacement.build in ${path} ignored; configure the producer's runtimePlacement.build in ${buildPlacementOwnerPath}`);
     }
-    return { path, config: parseDevTargetsConfig(raw), daemonExplicitlySet: raw?.runtimePlacement?.daemon != null };
+    let registryReconciled = false;
+    const producer = registryPath ? await readFile(registryPath, 'utf8').then(JSON.parse).catch(error => {
+      // Standalone Stacks can own a registry without a configured producer.
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }) : null;
+    if (producer) {
+      // The producer owns fleet membership; saved consumer lists are snapshots.
+      // Read only its registry/command policy, never its service placement.
+      const registry = upgradeDevTargetsConfigToVersion3(parseDevTargetsConfig({
+        version: producer.version, targets: producer.targets, commandExecution: producer.commandExecution,
+      }));
+      const previousTargets = parseDevTargetsConfig({ version: raw.version, targets: raw.targets }).targets;
+      registryReconciled = JSON.stringify(previousTargets) !== JSON.stringify(registry.targets);
+      raw.version = 3;
+      raw.targets = registry.targets;
+      const names = new Set(registry.targets.map(target => target.name));
+      const reconcilePool = (policy, fallback) => {
+        if (!policy || !['auto', 'prefer-target'].includes(policy.mode)) return policy;
+        const requested = policy.targets ?? (policy.target == null ? [] : [policy.target]);
+        if (!Array.isArray(requested)) return policy; // The parser reports malformed policies.
+        const retained = requested.filter(name => names.has(String(name).trim().toLowerCase()));
+        if (retained.length === requested.length) return policy;
+        registryReconciled = true;
+        return retained.length ? { ...policy, targets: retained } : fallback;
+      };
+      raw.commandExecution = reconcilePool(raw.commandExecution, registry.commandExecution)
+        ?? registry.commandExecution;
+      if (raw.runtimePlacement?.qa) {
+        raw.runtimePlacement.qa = reconcilePool(raw.runtimePlacement.qa, { mode: 'local' });
+      }
+      // Server and Machine pins retain authority: never move their data or
+      // sessions by dropping a pin when its host leaves the registry.
+      if (registryReconciled) logger.warn?.(`[dev-targets] reconciling saved targets with producer registry ${registryPath}`);
+    }
+    return { path, config: parseDevTargetsConfig(raw), daemonExplicitlySet: raw?.runtimePlacement?.daemon != null,
+      ...(registryPath ? { registryReconciled } : {}) };
   } catch (error) {
     if (allowMissing && error?.code === 'ENOENT') {
       return { path, config: { version: 1, targets: [] } };

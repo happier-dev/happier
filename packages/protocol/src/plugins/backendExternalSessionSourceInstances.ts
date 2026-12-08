@@ -34,6 +34,16 @@ export type ExternalSessionSourceDeclarationInput = Readonly<{
   instances?: readonly ExternalSessionSourceInstanceInput[];
 }>;
 
+/** Account preference roots consumed by declaration-owned source instances. */
+export function configuredExternalSessionSourceSettingsKeys(
+  sources: readonly ExternalSessionSourceDeclarationInput[],
+): readonly string[] {
+  return [...new Set(sources.flatMap(source => (source.instances ?? []).flatMap(instance =>
+    instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride'
+      ? [instance.settingId, instance.byServerIdSettingId].filter((key): key is string => typeof key === 'string')
+      : [])))];
+}
+
 export type ExternalSessionSourceConnectedServiceProfileView = Readonly<{
   profileId: string;
   status: string;

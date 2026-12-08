@@ -14,6 +14,7 @@ import {
   formatPublicReleaseChannel,
   formatPublicReleaseChannelChoices,
   normalizePublicReleaseChannel,
+  resolveNpmDistTagForChannel,
 } from '../release/lib/public-release-rings.mjs';
 import { resolveRollingPublishVersion } from '../release/lib/rolling-version-allocation.mjs';
 import {
@@ -336,7 +337,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
       // with the package selection test that proves no shipped example can
       // reach publication with an unrewritable placeholder dependency.
       exampleDependencyVersions: publicSdkExampleDependencyVersions(version),
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json', 'capability-matrix.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts', 'capability-matrix.json'],
       expectedPeerDependencies: peers,
       apiGovernance: { profileId: 'plugin-sdk' },
     };
@@ -345,7 +346,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
     return {
       expectedPackageName: '@happier-dev/plugin-ui',
       dependencyVersions: { '@happier-dev/plugin-sdk': version },
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts'],
       expectedPeerDependencies: peers,
       apiGovernance: { profileId: 'plugin-ui' },
     };
@@ -353,7 +354,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
   if (packageRelDir === 'packages/sdk') {
     return {
       expectedPackageName: '@happier-dev/sdk',
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts'],
       expectedPeerDependencies: peers,
       // SDK's existing prepack is the single owner that turns its staged
       // workspace dependency links into the physical bundled artifact tree.
@@ -385,7 +386,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
 
 /**
  * @param {string} repoRoot
- * @param {'preview' | 'production'} channel
+ * @param {'preview' | 'production' | 'alpha'} channel
  * @param {string} sdkTarball
  * @param {string} uiTarball
  * @param {{ tag?: string; authorizedSha?: string }} publishOpts
@@ -675,7 +676,7 @@ async function main() {
     const sdkFacts = publicApiAdmissionFacts(publicApiComparisons, 'sdk');
     admitPublicSdkPublication({
       channel,
-      npmTag: channelId === 'stable' ? 'latest' : 'next',
+      npmTag: channelId === 'publicdev' ? 'next' : resolveNpmDistTagForChannel(channelId),
       approved: approvePublicSdkRelease,
       releaseNotesId,
       publishPluginSdk,
@@ -741,6 +742,14 @@ async function main() {
         }
 
         pkg.prepare();
+        if (!dryRun && (pkg.key === 'cli' || pkg.key === 'stack')) {
+          await import('../../../packages/cli-common/registerSourceRuntime.mjs');
+          const { readValidatedWindowsServiceLauncher } = await import('@happier-dev/cli-common/service');
+          await readValidatedWindowsServiceLauncher(withinRepo(repoRoot, path.join(
+            pkg.dir, 'node_modules', '@happier-dev', 'cli-common',
+            'native', 'windows', 'bin', 'windows-x64', 'happier-service-launcher.exe',
+          )));
+        }
 
         const outName = `${pkg.key}-${nextVersion}.tgz`;
         const tarballPath = packTo(repoRoot, pkg.dir, pkg.outDir, outName, opts);

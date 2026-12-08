@@ -5,6 +5,8 @@ import { renderScreen as renderScreenWithProviders, standardCleanup } from '@/de
 import { NavigationContext, useNavigation } from '@react-navigation/native';
 import type { VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
 import { SessionsListWrapper } from './SessionsListWrapper';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { readActiveRetainedSessionListQueryStates, resetSessionListPaneRetentionForTests } from './sessionListPaneRetention';
 
@@ -137,7 +139,7 @@ vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
                 sessionCount,
             },
             visibleSessionListIndex: data,
-            folderFocus: null,
+            
             hasHiddenInactiveSessions: false,
             showLoading: false,
             showEmptyState: sessionCount === 0,
@@ -145,19 +147,13 @@ vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
         };
     },
 }));
-vi.mock('@/components/sessions/model/useSessionListStorageKind', () => ({
-    useSessionListStorageKind: () => ({
-        externalSessionsEnabled: featureDecisionState.enabled,
-        storageKind: featureDecisionState.enabled ? storageKindState.storageKind : 'persisted',
-        setStorageKind: storageKindState.setStorageKind,
-    }),
-}));
 vi.mock('./search/useSessionListViewFilterController', () => ({
     useSessionListViewFilterController: () => {
         const serverIds = [...serverSelectionState.selection.allowedServerIds].sort();
         return {
             sourceAvailable: featureDecisionState.enabled,
             filters: { source: storageKindState.storageKind },
+            displayFilters: { source: storageKindState.storageKind },
             queryHomes: [],
             pagingHomes: [],
             retentionScopeKey: JSON.stringify(serverIds.map((serverId) => [
@@ -167,14 +163,14 @@ vi.mock('./search/useSessionListViewFilterController', () => ({
         };
     },
 }));
-vi.mock('@/components/sessions/shell/SessionsListStorageChrome', () => ({
-    SessionsListStorageChrome: (props: any) => React.createElement('SessionsListStorageChrome', props),
-}));
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({ serverId: 'server-1' }),
 }));
 vi.mock('./SessionsListEmptyState', () => ({
     SessionsListEmptyState: 'SessionsListEmptyState',
+}));
+vi.mock('@/components/hub/HomeHub', () => ({
+    HomeHub: 'HomeHub',
 }));
 vi.mock('./ExternalSessionsEmptyState', () => ({
     ExternalSessionsEmptyState: 'ExternalSessionsEmptyState',
@@ -196,7 +192,8 @@ vi.mock('@/components/sessions/shell/SessionsList', () => ({
     SessionsListView: (props: any) => React.createElement('SessionsListView', props),
     SessionsListViewWithFilterController: (props: any) => React.createElement('SessionsListView', props),
 }));
-vi.mock('@/components/ui/feedback/ActivitySpinner', () => ({
+vi.mock('@/components/ui/feedback/ActivitySpinner', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/feedback/ActivitySpinner')>(),
     ActivitySpinner: (props: any) => React.createElement('ActivitySpinner', props),
 }));
 vi.mock('@/components/ui/text/Text', () => ({
@@ -257,6 +254,7 @@ describe('SessionsListWrapper (empty state)', () => {
                     addresses: [{ serverId: 'team-home', sessionId: 'team-only' }],
                     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     phase: 'ready', freshnessAt: 1, failureReason: null, failureCode: null, appliedSourceKind: 'query',
+                    homeObservation: { phase: 'ready', lastSuccessAt: 1 },
                 },
             },
         };
@@ -273,6 +271,39 @@ describe('SessionsListWrapper (empty state)', () => {
 
         expect(() => screen.findByType('SessionsListEmptyState' as any)).not.toThrow();
         expect(() => screen.findByType('SessionGettingStartedGuidance' as any)).toThrow();
+
+        await screen.unmount();
+    });
+
+    it('lands a phone with no machine yet on Home, under the tab shell line (owner 2026-11-04)', async () => {
+        gettingStartedState.kind = 'connect_machine';
+
+        const screen = await renderScreen(
+            <PhoneTabNavRowProvider leading="home-line" trailing="glyphs">
+                <SessionsListWrapper pathname="/" />
+            </PhoneTabNavRowProvider>,
+        );
+
+        expect(() => screen.findByType('HomeHub' as any)).not.toThrow();
+        expect(() => screen.findByType('SessionsListEmptyState' as any)).toThrow();
+        // Home draws the tab shell's line itself, so the list's own line is not drawn twice.
+        expect(() => screen.findByProps({ testID: 'session-list-phone-nav-row' })).toThrow();
+
+        await screen.unmount();
+    });
+
+    it('keeps the phone Sessions list once a machine exists', async () => {
+        gettingStartedState.kind = 'create_session';
+
+        const screen = await renderScreen(
+            <PhoneTabNavRowProvider leading="home-line" trailing="glyphs">
+                <SessionsListWrapper pathname="/" />
+            </PhoneTabNavRowProvider>,
+        );
+
+        expect(() => screen.findByType('SessionsListEmptyState' as any)).not.toThrow();
+        expect(() => screen.findByType('HomeHub' as any)).toThrow();
+        expect(() => screen.findByProps({ testID: 'session-list-phone-nav-row' })).not.toThrow();
 
         await screen.unmount();
     });
@@ -345,6 +376,23 @@ describe('SessionsListWrapper (empty state)', () => {
         await screen.unmount();
     });
 
+    it('suspends Home projection when the layout covers a retained focused route', async () => {
+        const retainedIndex = [{ type: 'session', sessionId: 'done', serverId: 'server-1' }];
+        sessionListState.data = retainedIndex;
+        const surface = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                <SessionsListWrapper pathname="/" />
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(surface(true));
+        expect(sessionListState.paneCalls).toHaveLength(1);
+        await screen.update(surface(false));
+        expect(screen.findByType('SessionsListView' as any).props.surfaceOwnership.dataActive).toBe(false);
+        await screen.update(surface(true));
+        expect(screen.findByType('SessionsListView' as any).props.paneState.visibleSessionListIndex).toBe(retainedIndex);
+        await screen.unmount();
+    });
+
     it('keeps an initially unfocused phone root list unsubscribed', async () => {
         focusState.focused = false;
         sessionListState.data = [{ type: 'session', session: { id: 'session-1' } }];
@@ -398,6 +446,21 @@ describe('SessionsListWrapper (empty state)', () => {
             dataActive: false,
         });
 
+        await screen.unmount();
+    });
+
+    it('keeps My work painted under the transparent Search route (owner 2026-11-10)', async () => {
+        // Native Search is a transparent overlay: blurred under it, the root list blanked and came back as
+        // skeletons, while Projects behind the same Search stayed on screen.
+        const { UNIVERSAL_SEARCH_ROUTE } = await import('@/components/appShell/search/universalSearchRoutePresentation');
+        sessionListState.data = [{ type: 'session', session: { id: 'session-1' } }];
+        const screen = await renderScreen(<SessionsListWrapper pathname="/" />);
+        focusState.focused = false;
+        routeState.pathname = UNIVERSAL_SEARCH_ROUTE;
+        await screen.update(<SessionsListWrapper pathname="/" />);
+        const list = screen.findByType('SessionsListView' as any);
+        expect(list.props.paneState.summary.sessionCount).toBe(1);
+        expect(list.props.surfaceOwnership).toMatchObject({ visible: true, interactive: false, dataActive: false });
         await screen.unmount();
     });
 
@@ -568,7 +631,7 @@ describe('SessionsListWrapper (empty state)', () => {
         await inactiveScreen.unmount();
     });
 
-    it('shows storage tabs and uses the selected direct storage filter when direct sessions are enabled', async () => {
+    it('uses the selected direct storage filter when direct sessions are enabled', async () => {
         featureDecisionState.enabled = true;
         storageKindState.storageKind = 'direct';
         sessionListState.data = [{ type: 'session', session: { id: 'session-1' } }];
@@ -576,8 +639,6 @@ describe('SessionsListWrapper (empty state)', () => {
         const screen = await renderScreen(<SessionsListWrapper />);
 
         expect(sessionListState.storageKinds).toEqual(['direct']);
-        expect(() => screen.findByType('SessionsListStorageChrome' as any)).not.toThrow();
-        expect(screen.findByType('SessionsListStorageChrome' as any).props.storageKind).toBe('direct');
         expect(screen.findByType('SessionsListView' as any).props.storageKind).toBe('direct');
         expect(screen.findByType('SessionsListView' as any).props.data).toBeUndefined();
         expect(() => screen.findByType('SessionsList' as any)).toThrow();
@@ -585,33 +646,15 @@ describe('SessionsListWrapper (empty state)', () => {
         await screen.unmount();
     });
 
-    it('keeps the storage chrome visible in the direct empty state', async () => {
+    it('shows the external-sessions empty state for an empty direct list', async () => {
         featureDecisionState.enabled = true;
         storageKindState.storageKind = 'direct';
         sessionListState.data = [];
 
         const screen = await renderScreen(<SessionsListWrapper />);
 
-        expect(() => screen.findByType('SessionsListStorageChrome' as any)).not.toThrow();
-        expect(screen.findByType('SessionsListStorageChrome' as any).props.storageKind).toBe('direct');
         expect(() => screen.findByType('ExternalSessionsEmptyState' as any)).not.toThrow();
         expect(() => screen.findByType('SessionGettingStartedGuidance' as any)).toThrow();
-        expect(() => screen.findByType('SessionsList' as any)).toThrow();
-
-        await screen.unmount();
-    });
-
-    it('keeps the storage chrome visible when the direct tab already has sessions', async () => {
-        featureDecisionState.enabled = true;
-        storageKindState.storageKind = 'direct';
-        sessionListState.data = [{ type: 'session', session: { id: 'session-1' } }];
-
-        const screen = await renderScreen(<SessionsListWrapper />);
-
-        expect(() => screen.findByType('SessionsListStorageChrome' as any)).not.toThrow();
-        expect(screen.findByType('SessionsListStorageChrome' as any).props.storageKind).toBe('direct');
-        expect(screen.findByType('SessionsListView' as any).props.storageKind).toBe('direct');
-        expect(screen.findByType('SessionsListView' as any).props.data).toBeUndefined();
         expect(() => screen.findByType('SessionsList' as any)).toThrow();
 
         await screen.unmount();

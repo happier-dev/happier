@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import tweetnacl from 'tweetnacl';
@@ -11,6 +12,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliActionDeps } from './createCliActionDeps';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -22,6 +24,9 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -36,6 +41,84 @@ function deps() {
 }
 
 describe('Source Actions through the CLI Account front door', () => {
+  it('preserves the Source access refusal during move preparation with an explicit App client', async () => {
+    const accountToken = `header.${Buffer.from(JSON.stringify({ sub: 'source-account', tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, source, canManage: false } });
+    const account = createAccountServerActionDeps({ token: accountToken });
+    const owner: ReturnType<typeof createCliActionDeps> = createCliActionDeps({ token: accountToken,
+      credentials: { token: accountToken, encryption: null }, sessionId: 'source-session', mode: 'plain', ctx: null,
+      serverId: 'source-home', serverHttpBaseUrl: 'https://source-home.test',
+    }, () => ({ ...account, ...owner }));
+
+    await expect(owner.prepareHostReviewedChildren!({ actionId: 'projects.sources.moveToTeam', context: {}, input: {
+      serverId: 'source-home', sourceId: source.id, expectedRevision: source.revision, teamId: 'team',
+      requestKey: 'move-to-team', clientId: '1qBAExQcYz6SVbxxAABQ',
+    } })).resolves.toMatchObject({ ok: false, errorCode: 'source_access_denied' });
+  });
+
+  it.each(['signed_phase', 'signed_unknown', 'signed_forbidden', 'bearer'] as const)(
+    'reports %s Home refusal through the real signed Source transport and CLI writer', async scenario => {
+      await withConfiguredDaemonTestHome({ prefix: 'source-http-refusal-' }, async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: 'source-home-identity' } },
+      })));
+      const signed = scenario !== 'bearer';
+      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+      const target = { kind: 'session' as const, sessionId: 'source-session' };
+      // The issued Home response is a network fixture; request signing and the Source/CLI owners stay real.
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'never-copy-signed-proof', binding: {
+        accountId: 'foreign-requester', principalId: 'foreign-requester', credentialId: 'requester-token', grant: API_TOKEN_FULL_GRANT_V1,
+        serverIdentityId: 'source-home-identity', machineId: 'source-machine', custodianAccountId: 'source-account',
+        installationId: 'source-installation', actionId: 'projects.sources.read', requestId: 'source-request',
+        requestEnvelopeDigest: 'A'.repeat(43), target,
+      } });
+      const owner = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'source-session',
+        mode: 'plain', ctx: null, serverId: 'source-home', serverHttpBaseUrl: 'https://source-home.test',
+        serverIdentityId: 'source-home-identity', externalActionMachineRequestPrivateKey: keys.secretKey,
+        externalActionMachineInstallationId: 'source-installation' });
+      vi.spyOn(axios, 'request').mockImplementation(async request => {
+        expect(request.url).toContain('/v1/projects/sources/source%2Fa');
+        if (signed) {
+          expect(request.headers).not.toHaveProperty('Authorization');
+          expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+            effectActionId: 'projects.sources.read', target, installationId: 'source-installation',
+            requestId: authorization.binding.requestId, method: 'GET',
+            path: '/v1/projects/sources/source%2Fa?serverId=source-home-identity',
+            signature: String(request.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? ''), publicKey: keys.publicKey })).toBe(true);
+        } else expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+        return { status: scenario === 'signed_forbidden' ? 403 : 401, data: {
+          error: scenario === 'signed_forbidden' ? 'credential_scope_denied' : 'invalid_token',
+          ...(signed ? { authorizationRefusal: scenario === 'signed_unknown' ? 'never-copy-authored-phase' : 'deployment_preparation' } : {}),
+        } };
+      });
+      const executor = createActionExecutor(owner);
+      let output = '';
+      const previousExitCode = process.exitCode;
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+        output += String(chunk);
+        const callback = args.find(argument => typeof argument === 'function');
+        if (typeof callback === 'function') callback();
+        return true;
+      });
+      try {
+        await handleActionsCommand(['invoke', 'projects.sources.read', '--input-json',
+          JSON.stringify({ serverId: 'source-home', sourceId: source.id }), '--yes', '--json'], {
+          readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
+          createExecutorFn: () => ({ execute: (id, input, context) => executor.execute(id, input, { ...context,
+            ...(signed ? { externalActionExecutionAuthorization: authorization, externalActionTarget: target } : {}) }),
+            resolveSessionTarget: async () => { throw new Error('Source read has no Session lookup'); } }),
+        });
+        const message = signed ? `action_forbidden (home_signed_authorization_rejected${scenario === 'signed_unknown' ? '' : ':deployment_preparation'})`
+          : 'action_home_signed_out';
+        expect(JSON.parse(output), output).toMatchObject({ ok: false, error: {
+          code: signed ? 'action_forbidden' : 'action_home_signed_out', message,
+        } });
+        expect(output).not.toContain('never-copy');
+      } finally { process.exitCode = previousExitCode; }
+      });
+    });
+
   it('admits portable Home private Artifact attachment through real requester custody without borrowing the owner', async () => {
     const currentness = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => currentness.close());
@@ -115,9 +198,11 @@ describe('Source Actions through the CLI Account front door', () => {
         expect(await actions.projectSourcesUpdate!({ ...input, patch: { attachment: { ...input.patch.attachment,
           attachment: { ...input.patch.attachment.attachment, ref: { ...input.patch.attachment.attachment.ref, serverId: 'srv_wrongSource' } } } } }, context))
           .toEqual({ ok: false, error: 'artifact_unavailable' });
-        for (const scenario of ['ambiguous', 'retired'] as const) {
-          await updateSettings((settings): typeof settings => ({ ...settings, servers: scenario === 'retired' ? {}
-            : { [profileId]: profile, duplicate: { ...profile, id: 'duplicate' } } }));
+        // A retired profile is indistinguishable from a pinned daemon Home with no local profile
+        // (admitted since ae9958a541c); only two profiles claiming the pinned Home are refused here.
+        {
+          await updateSettings((settings): typeof settings => ({ ...settings,
+            servers: { [profileId]: profile, duplicate: { ...profile, id: 'duplicate' } } }));
           expect(await carrier.requesterAccountProjection!.readArtifact({ kind: 'doc', serverId: homeId, artifactId })).toBeNull();
           expect(await actions.projectSourcesUpdate!(input, context)).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
           expect(await actions.projectSourcesUpdate!({ ...input, serverId: profileId }, context))
@@ -272,15 +357,38 @@ describe('Source Actions through the CLI Account front door', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it('reports home_unreachable only for a Home request without a response and keeps other typed causes', async () => {
+    const request = vi.spyOn(axios, 'request')
+      .mockRejectedValueOnce(new axios.AxiosError('socket hang up', 'ECONNRESET'))
+      .mockRejectedValueOnce(createActionExecuteFailureError({ ok: false, errorCode: 'database_transaction_timeout', error: 'database_transaction_timeout' }));
+    const owner = deps();
+    const input = { serverId: 'source-home', sourceId: source.id };
+    expect(await owner.projectSourcesRead!(input, {})).toMatchObject({ ok: false, errorCode: 'home_unreachable' });
+    expect(await owner.projectSourcesRead!(input, {})).toMatchObject({ ok: false, errorCode: 'database_transaction_timeout' });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps mutation uncertainty after dispatch and cancels before dispatch without retry', async () => {
     const request = vi.spyOn(axios, 'request').mockRejectedValue(new Error('connection_reset'));
     const owner = deps();
     expect(owner.projectSourcesCreate).toBeTypeOf('function');
     const input = { serverId: 'source-home', requestKey: 'create-uncertain-app', name: source.name, repository: source.repository };
-    expect(await owner.projectSourcesCreate!(input, {})).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(await owner.projectSourcesCreate!(input, {})).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+      failureCause: { phase: 'projects.sources.create', errorClass: 'Error' } });
     const controller = new AbortController(); controller.abort();
     expect(await owner.projectSourcesCreate!(input, { signal: controller.signal })).toMatchObject({ ok: false, errorCode: 'cancelled' });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the captured Source create HTTP 503 cause instead of erasing it at approval execution', async () => {
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 503, data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } });
+    const owner = createActionExecutor(deps());
+    const result = await owner.execute('projects.sources.create', { serverId: 'source-home',
+      requestKey: 'w1-residual-164-source-retry1', name: source.name, repository: source.repository },
+    { surface: 'cli', bypassApprovals: true });
+    expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
+      failureCause: { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+        errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
   });
 
   it('retains the caller create request key across explicit recovery without replacing it with an Action invocation id', async () => {
@@ -304,7 +412,9 @@ describe('Source Actions through the CLI Account front door', () => {
       for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_SERVER_ID', 'HAPPIER_WEBAPP_URL']) vi.stubEnv(key, '');
       try {
         const artifactId = '11111111-1111-4111-8111-111111111111';
-        const foreignToken = `header.${Buffer.from(JSON.stringify({ sub: 'source-account', aud: 'foreign-home' })).toString('base64url')}.signature`;
+        const foreignToken = `header.${Buffer.from(JSON.stringify({ sub: 'source-account', aud: 'foreign-home',
+          provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+        })).toString('base64url')}.signature`;
         // Real profile resolution, credentials and Artifact codecs run above HTTP/FS peers.
         async function home(id: string, actorToken: string) {
           const requests: string[] = [];

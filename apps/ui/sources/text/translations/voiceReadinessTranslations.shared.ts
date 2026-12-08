@@ -2,7 +2,16 @@
 
 export type VoiceReadinessCopy = {
   ready: string;
-  permissionAnnouncement: (params: { summary: string }) => string;
+  permissionQuestion: (params: { approve: string; deny: string }) => string;
+  permissionTapRequired: string;
+  permissionCommandStopped: string;
+  permissionAnnouncement: (params: { session: string; summary: string }) => string;
+  requestingSession: string;
+  permissionNamedSession: (params: { session: string }) => string;
+  permissionChangeFiles: string;
+  permissionContinueAction: string;
+  permissionRunCommand: string;
+  permissionAccessFile: (params: { path: string }) => string;
   userActionAnnouncement: (params: { question: string }) => string;
   userActionFallback: string;
   requestedTool: string;
@@ -23,6 +32,8 @@ export type VoiceReadinessCopy = {
   execution_machine_missing: string;
   execution_machine_installing: string;
   execution_machine_incompatible: string;
+  /** The admitted machine, named: the short reason a Voice capsule can read whole. */
+  execution_machine_offline: (params: { machine: string }) => string;
   execution_machine_unknown: string;
   daemon_unreachable: string;
   daemon_relay_disabled: string;
@@ -40,10 +51,12 @@ export type VoiceReadinessCopy = {
   runtime_installing: string;
   runtime_incompatible: string;
   runtime_unknown: string;
+  runtime_unknown_named: (params: { service: string; machine?: string }) => string;
   model_missing: string;
   model_installing: string;
   model_incompatible: string;
   model_unknown: string;
+  voice_capture_recovered: string;
   device_stt_unavailable: string;
   device_stt_availability_unknown: string;
   /** One short status for a choice in a list (a gallery tile); the full reason stays on the card. */
@@ -60,6 +73,10 @@ export type VoiceReadinessCopy = {
     unavailableHere: string;
     needsUpdate: string;
     cantCheck: string;
+    /** A Voice attempt's failure word when its machine or Session can't be reached; the caption says why. */
+    machineUnreachable: string;
+    sessionUnavailable: string;
+    audioBlocked: string;
   };
   actions: {
     select_provider: string;
@@ -70,6 +87,8 @@ export type VoiceReadinessCopy = {
     configure_endpoint: string;
     install_model: string;
     switch_provider: string;
+    open_features: string;
+    check_again: string;
   };
 };
 
@@ -82,7 +101,16 @@ export function defineVoiceReadinessTranslation(readiness: VoiceReadinessCopy) {
 
 export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTranslation({
     ready: 'Ready for Voice.',
-    permissionAnnouncement: ({ summary }) => `The coding session needs permission for ${summary}.`,
+    permissionAnnouncement: ({ session, summary }) => `${session} needs permission to ${summary}.`,
+    requestingSession: 'The coding session',
+    permissionNamedSession: ({ session }) => `The session “${session}”`,
+    permissionChangeFiles: 'change files',
+    permissionContinueAction: 'continue with the requested action',
+    permissionRunCommand: 'run a terminal command',
+    permissionAccessFile: ({ path }) => `work with ${path}`,
+    permissionQuestion: ({ approve, deny }) => `Should I allow it? Say “${approve}” or “${deny}”.`,
+    permissionTapRequired: "Use the approval card to continue.",
+    permissionCommandStopped: "I stopped the command. What would you like to do instead?",
     userActionAnnouncement: ({ question }) => `The coding session needs your input. ${question}`,
     userActionFallback: 'The coding session needs your input. Answer the question so I can continue.',
     requestedTool: 'the requested tool',
@@ -103,6 +131,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     execution_machine_missing: 'Choose a machine that can run this service.',
     execution_machine_installing: 'The selected Voice execution machine is still being prepared.',
     execution_machine_incompatible: 'The selected machine isn’t reachable right now.',
+    execution_machine_offline: ({ machine }) => `${machine} is offline.`,
     execution_machine_unknown: 'The Voice execution machine could not be checked.',
     daemon_unreachable: 'The selected machine has no available route for Voice audio.',
     daemon_relay_disabled: 'The selected machine needs the Voice audio relay, but relay use is disabled.',
@@ -119,11 +148,13 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     runtime_missing: 'Install what this service needs to run.',
     runtime_installing: 'The Voice provider runtime is still being installed.',
     runtime_incompatible: 'The installed runtime is incompatible with this Voice provider.',
-    runtime_unknown: 'The Voice provider runtime could not be checked.',
+    runtime_unknown: 'Couldn’t check Voice.',
+    runtime_unknown_named: ({ service, machine }) => machine ? `Couldn’t check ${service} on ${machine}.` : `Couldn’t check ${service}.`,
     model_missing: 'Install or choose a speech model to start.',
     model_installing: 'The selected Voice model is still being installed.',
     model_incompatible: 'The selected model is incompatible with this Voice provider.',
     model_unknown: 'The Voice provider model could not be checked.',
+    voice_capture_recovered: 'Repeat what Voice missed.',
     device_stt_unavailable: 'Speech recognition is not available on this device.',
     device_stt_availability_unknown: 'Speech recognition availability is still being checked.',
     short: {
@@ -138,7 +169,10 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
       notInstalled: 'Not installed',
       unavailableHere: 'Not available here',
       needsUpdate: 'Needs an update',
-      cantCheck: 'Not checked yet',
+      cantCheck: 'Couldn’t check',
+      machineUnreachable: 'Machine unreachable',
+      sessionUnavailable: 'Session unavailable',
+      audioBlocked: 'Audio blocked',
     },
     actions: {
       select_provider: 'Choose a provider',
@@ -149,5 +183,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
       configure_endpoint: 'Configure endpoint',
       install_model: 'Install a model',
       switch_provider: 'Choose another provider',
+      open_features: 'Open Features',
+      check_again: 'Check again',
     },
   }) } as const;

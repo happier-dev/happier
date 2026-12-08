@@ -8,16 +8,24 @@ import {
 } from '@happier-dev/protocol';
 
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
 import type { BrowserUiAutomationRouteOwner } from '@/daemon/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
+import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
+import { findCatalogEntry } from '@/agent/catalog/registry';
 import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
@@ -35,12 +43,26 @@ function unusedBridgeMethod(): never {
   throw new Error('execution-run bridge should not be used for unavailable runtime action families');
 }
 
-function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
+function createUnusedExecutionRunBridge(
+  overrides: Partial<ExecutionRunHostBridgeContract> = {},
+): ExecutionRunHostBridgeContract {
   return {
     recoverRetainedRuns: async () => {},
     get: () => null,
+    async getForRequest(runId, sessionId) {
+      const run = this.get(runId);
+      return run?.sessionId === sessionId ? run : null;
+    },
+    deleteForRequest: async () => unusedBridgeMethod(),
+    hasAttachedRun(runId) { return this.get(runId)?.sessionId != null; },
+    projectPublicState(run) {
+      const projected = this.getPublic(run.runId);
+      if (!projected) return unusedBridgeMethod();
+      return projected;
+    },
     getRunningCount: () => 0,
     getStructuredMeta: () => null,
+    projectReviewFindings: async () => null,
     getLatestToolResult: () => null,
     waitForTerminal: async () => unusedBridgeMethod(),
     waitForRunStateChange: async () => unusedBridgeMethod(),
@@ -64,6 +86,7 @@ function createUnusedExecutionRunBridge(): ExecutionRunHostBridgeContract {
     respondToPermissionRequest: async () => unusedBridgeMethod(),
     completePermissionRequest: async () => unusedBridgeMethod(),
     applyAction: async () => unusedBridgeMethod(),
+    ...overrides,
   };
 }
 
@@ -204,7 +227,6 @@ function createAgentExecutionRunStartExecutor(start: ExecutionRunHostBridgeContr
     context: { sessionId: 'sess_1', cwd: '/workspace' },
     policy: resolveExecutionRunPolicy({
       defaults: {
-        maxConcurrentRuns: null,
         boundedTimeoutMs: null,
         reviewBoundedTimeoutMs: null,
         maxTurns: null,
@@ -223,7 +245,6 @@ describe('execution-run RPC Action settings provider', () => {
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -276,7 +297,6 @@ describe('execution-run RPC Action settings provider', () => {
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -300,10 +320,36 @@ describe('execution-run RPC Action settings provider', () => {
       serverId: 'server-1',
       runtimeAccountId: 'account-1',
       actionRequestId: 'execution-run-list-request-1',
-    })).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    })).resolves.toMatchObject({ ok: true, result: {
+      kind: 'approval_request_created', artifactId: 'approval_execution_run_list',
+    } });
     expect(approvalsCreate).toHaveBeenCalledOnce();
-    expect(approvalsWaitForDecision).toHaveBeenCalledOnce();
+    expect(approvalsWaitForDecision).not.toHaveBeenCalled();
     expect(listPublicForRequest).not.toHaveBeenCalled();
+  });
+
+  // The shared router owns approval: a Machine-scoped Require reaches it with the admitted scope.
+  it('routes a Machine-scoped Require through the shared approval router', async () => {
+    const approvalsCreate = vi.fn<NonNullable<ExecutionRunRpcApprovalDeps['approvalsCreate']>>(
+      async () => ({ artifactId: 'approval_machine_scope' }),
+    );
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({}),
+      context: { sessionId: 'sess_1', cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({
+        v: 1, actions: {}, scopedApprovalPreferences: [{ actionId: 'machines.reachability.inspect',
+          scope: { kind: 'machine', machineId: 'machine-1' }, approvalRequiredSurfaces: ['agent'], approvalWaivedSurfaces: [] }],
+      })),
+      approvalDeps: { approvalsCreate, approvalsUpdate: async () => ({ ok: true }) },
+    });
+
+    await expect(executor.execute('machines.reachability.inspect', { machineId: 'machine-1' }, {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'sess_1',
+      serverId: 'server-1', runtimeAccountId: 'account-1', actionRequestId: 'machine-scope-request-1',
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval_machine_scope' } });
+    expect(approvalsCreate).toHaveBeenCalledOnce();
   });
 
   it('retains environment overrides through the ordinary Account settings provider', async () => {
@@ -317,7 +363,6 @@ describe('execution-run RPC Action settings provider', () => {
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -355,8 +400,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: createUnusedExecutionRunBridge(),
       context: { sessionId: 'sess_1', cwd: '/workspace', getBrowserUiAutomation: () => owner,
         getServerFeaturesSnapshot: () => BROWSER_DIAGNOSTICS_RUNTIME_ACTIONS_ENABLED },
-      policy: resolveExecutionRunPolicy({ defaults: {
-        maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
       } }),
       isExecutionRunsEnabled: () => true,
     });
@@ -378,8 +422,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: { ...createUnusedExecutionRunBridge(), start },
       context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
-        defaults: {
-          maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
           maxTurns: null
         },
       }),
@@ -394,7 +437,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       localInputId: 'workflow-input-1',
       workflowObservationSink,
-    }));
+    }), undefined);
   });
 
   it('returns a protocol-valid refusal when a private detached send lost its original authority', async () => {
@@ -403,15 +446,15 @@ describe('createExecutionRunRpcActionExecutor', () => {
       instructions: '', permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'long_lived',
       ioMode: 'streaming', status: 'running', startedAtMs: 1 };
     const deps = createExecutionRunRpcActionDeps({
-      manager: { ...createUnusedExecutionRunBridge(), get: id => id === run.runId ? run : null,
+      manager: createUnusedExecutionRunBridge({ get: id => id === run.runId ? run : null,
         send: (id, params) => sendBackendLongLivedRun({ runId: id, params,
           runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
           createRuntime: () => { throw new Error('Refused input must not open a provider'); },
           maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {},
           parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
         }),
-      }, context: { sessionId: null, cwd: '/workspace' },
-      policy: resolveExecutionRunPolicy({ defaults: { maxConcurrentRuns: null, boundedTimeoutMs: null,
+      }), context: { sessionId: null, cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,
         reviewBoundedTimeoutMs: null, maxTurns: null } }), isExecutionRunsEnabled: () => true,
     });
     const result = await deps.detachedExecutionRunSend?.(null, { runId: run.runId, message: 'Refuse lost authority' },
@@ -461,15 +504,13 @@ describe('createExecutionRunRpcActionExecutor', () => {
       instructions: 'Continue the workflow.',
     } satisfies ExecutionRunState;
     const deps = createExecutionRunRpcActionDeps({
-      manager: {
-        ...createUnusedExecutionRunBridge(),
+      manager: createUnusedExecutionRunBridge({
         get: (runId) => runId === run.runId ? run : null,
         send,
-      },
+      }),
       context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -515,8 +556,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       includeInactive: false,
       attention: 'any',
       scope: 'my_work',
-      audiences: [],
-      tagIds: [],
+      audiences: { include: [], exclude: [] },
+      tagIds: { include: [], exclude: [] },
       limit: 17,
     } as const;
     const contextWithScopedList = { sessionId: 'sess_1', cwd: '/workspace', sessionList };
@@ -525,7 +566,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       context: contextWithScopedList,
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -567,7 +607,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       context: contextWithUnsafeAccountList,
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -631,7 +670,23 @@ describe('createExecutionRunRpcActionExecutor', () => {
       defaultSessionId: 'sess_1',
       sessionInputSource: launchOrigin,
     })).resolves.toMatchObject({ ok: true });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }), undefined);
+  });
+
+  it.each([undefined, 'builtin:apply-safe', null])('preserves Team approval profile provenance only for a retained selection (%s)', async approvalProfileId => {
+    const start = vi.fn(async () => ({ runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1' }));
+    const executor = createAgentExecutionRunStartExecutor(start);
+    await expect(executor.execute('execution.run.start', {
+      ...AGENT_EXECUTION_RUN_START_REQUEST,
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+    }, {
+      surface: 'rpc', defaultSessionId: 'sess_1', approvalProfileId: 'builtin:apply-safe',
+      approvalProfileTeamOrGroupDerived: true,
+    })).resolves.toMatchObject({ ok: true });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      approvalProfileId: approvalProfileId === undefined ? 'builtin:apply-safe' : approvalProfileId,
+      approvalProfileTeamOrGroupDerived: approvalProfileId === undefined,
+    }), undefined);
   });
 
   it('accepts the canonical Agent target and lowers it at daemon admission', async () => {
@@ -651,7 +706,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc', agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-    }));
+    }), undefined);
   });
 
   it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('carries the trusted Workflow identity through %s instead of caller input', async actionId => {
@@ -660,7 +715,21 @@ describe('createExecutionRunRpcActionExecutor', () => {
       callId: 'call_workflow_1',
       sidechainId: 'sidechain_workflow_1',
     }));
-    const executor = createAgentExecutionRunStartExecutor(start);
+    const sessionId = AGENT_EXECUTION_RUN_START_REQUEST.sessionId;
+    const machineId = CURRENT_SESSION_AGENT_START_CONTEXT.baseline.machineId;
+    const executor = createActionExecutor({
+      ...createExecutionRunRpcActionDeps({
+        manager: createUnusedExecutionRunBridge({ start }),
+        context: { sessionId, cwd: '/workspace' },
+        policy: resolveExecutionRunPolicy({
+          defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        }),
+        isExecutionRunsEnabled: () => true,
+      }),
+      sessionStatusGet: async ({ sessionId: requestedSessionId }) => requestedSessionId === sessionId
+        ? { session: { machineId } }
+        : { ok: false, errorCode: 'unavailable', error: 'unavailable' },
+    });
     const actionCaller = {
       kind: 'workflowRun' as const,
       runId: 'workflow_run_1',
@@ -682,10 +751,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
       runClass: 'long_lived',
       ioMode: 'streaming',
     };
+    const launchOrigin = { kind: 'discussion' as const, serverId: 'server-1', discussionId: 'discussion-1',
+      messageIds: ['message-1'], draftCorrelationId: 'draft-1' };
     const result = await executor.execute(actionId,
       actionId === 'execution.run.start' ? input : { sessionId: 'sess_1', start: input }, {
       ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT,
       actionCaller,
+      sessionInputSource: launchOrigin,
+      expectedSessionMachineId: machineId,
       agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT,
         caller: { kind: 'originless', runId: actionCaller.runId, runDepth: 0, runOriginSessionId: 'sess_1' } },
       actionRequestId: 'workflow-input-v2:stable:execution-run-start',
@@ -703,7 +776,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       sessionId: 'sess_1',
       initialInput: { kind: 'deferred_session_pending' },
       actionRequestId: 'workflow-input-v2:stable:execution-run-start',
-    }));
+    }), undefined);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }), undefined);
   });
 
   it('rejects deferred Session Pending input in the detached Run host', async () => {
@@ -717,7 +791,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -795,7 +868,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       acpSessionModeId: 'plan',
       runtimeDescriptorV1,
-    }));
+    }), undefined);
   });
 
   it('normalizes partial explicit review intent input before creating a run', async () => {
@@ -817,12 +890,12 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       intentInput: expect.objectContaining({
-        engineIds: ['codex'],
+        reviewers: [{ kind: 'engine', engineId: 'codex' }],
         instructions: 'Inspect the change.',
         changeType: 'committed',
         base: { kind: 'none' },
       }),
-    }));
+    }), undefined);
   });
 
   it.each([
@@ -865,8 +938,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const stop = vi.fn(async () => ({ ok: true }));
     const applyAction = vi.fn(async () => ({ ok: true }));
     const executor = createExecutionRunRpcActionExecutor({
-      manager: {
-        ...createUnusedExecutionRunBridge(),
+      manager: createUnusedExecutionRunBridge({
         start,
         get,
         send,
@@ -876,11 +948,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
         cancelTurnStream,
         stop,
         applyAction,
-      },
+      }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -935,8 +1006,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const stop = vi.fn(async () => ({ ok: true }));
     const applyAction = vi.fn(async () => ({ ok: true }));
     const executor = createExecutionRunRpcActionExecutor({
-      manager: {
-        ...createUnusedExecutionRunBridge(),
+      manager: createUnusedExecutionRunBridge({
         get: (runId) => runId === foreignRun.runId ? foreignRun : null,
         start,
         send,
@@ -946,11 +1016,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
         cancelTurnStream,
         stop,
         applyAction,
-      },
+      }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -974,6 +1043,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
   });
 
   it('keeps a nested ensure-or-start request at its already-authorized scope', async () => {
+    const isExecutionRunsEnabled = vi.fn(() => true);
     const start = vi.fn(async () => ({
       runId: 'run_scoped_1',
       callId: 'call_scoped_1',
@@ -987,13 +1057,12 @@ describe('createExecutionRunRpcActionExecutor', () => {
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
         },
       }),
-      isExecutionRunsEnabled: () => true,
+      isExecutionRunsEnabled,
     });
     const ensureOrStart = deps.executionRunEnsureOrStart;
     if (!ensureOrStart) throw new Error('executionRunEnsureOrStart is required');
@@ -1007,7 +1076,57 @@ describe('createExecutionRunRpcActionExecutor', () => {
     })).resolves.toEqual({ ok: true, runId: 'run_scoped_1', created: true,
       callId: 'call_scoped_1', sidechainId: 'sidechain_scoped_1' });
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1' }));
+    expect(isExecutionRunsEnabled).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1' }), undefined);
+  });
+
+  it('carries the selection owner correction in the Run start response', async () => {
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: { ...createUnusedExecutionRunBridge(), start: async () => {
+        await resolveExecutionRunConnectedServicesSelection({
+          backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('codex'),
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.muse/muse-account': { source: 'team_resource', resourceId: 'private-resource', deliveryMode: 'brokered' },
+          } },
+        });
+        throw new Error('Expected the selection to be refused');
+      } },
+      context: { sessionId: null, cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const response = await executor.execute('execution.run.start', {
+      ...AGENT_EXECUTION_RUN_START_REQUEST, sessionId: null,
+    }, { surface: 'rpc' });
+    expect(response).toMatchObject({
+      ok: false, errorCode: 'connected_service_binding_unsupported',
+      error: expect.stringMatching(/codex.*happier\.agent\.muse\/muse-account.*Remove that binding/u),
+    });
+    expect(JSON.stringify(response)).not.toContain('private-resource');
+  });
+
+  it('returns the Account snapshot refusal phase on a detached execution.run.start', async () => {
+    const readSnapshot = createExecutionRunAccountSettingsSnapshotResolver({
+      machineId: 'run-machine',
+      serverHttpBaseUrl: 'https://run-owner.test',
+      readCredentials: async () => null,
+      isOwnerCurrent: () => true,
+      onSettings() {},
+    });
+    const start = vi.fn(createUnusedExecutionRunBridge().start);
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: { ...createUnusedExecutionRunBridge(), start },
+      context: { sessionId: null, cwd: '/workspace', resolveAccountSettings: async () => (await readSnapshot()).settings },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    await expect(executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc' }))
+      .resolves.toMatchObject({
+        ok: false, errorCode: 'provider_authorization_changed',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } },
+        failureCause: { phase: 'account_snapshot.machine_credentials_unavailable' },
+      });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('distinguishes daemon setup failure before manager.start from an unclassified manager failure', async () => {
@@ -1027,7 +1146,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1082,11 +1200,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'TypeError' } },
     });
 
-    // A preparation failure with no typed code of its own keeps its own reason beside
-    // the host's fallback code, so the caller can say why no Run was created.
+    // A provider can echo private data in an untyped exception before Run creation.
     const preparationStart = vi.fn(async () => {
       throw markExecutionRunStartPreparationFailure(
-        new Error('Account settings could not be read'), 'execution_run_profile_preparation_failed');
+        new Error('PRIVATE_RUN_PREPARATION_RESPONSE'), 'execution_run_profile_preparation_failed');
     });
     await expect(createAgentExecutionRunStartExecutor(preparationStart).execute(
       'execution.run.start',
@@ -1095,9 +1212,18 @@ describe('createExecutionRunRpcActionExecutor', () => {
     )).resolves.toEqual({
       ok: false,
       errorCode: 'execution_run_profile_preparation_failed',
-      error: 'Account settings could not be read',
+      error: 'execution_run_profile_preparation_failed',
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'Error' } },
+      failureCause: { phase: 'execution.run.start', errorClass: 'Error', errorCode: 'execution_run_profile_preparation_failed', httpStatus: null },
     });
+  });
+
+  it('preserves the typed Team credential refusal when Run Start throws it', async () => {
+    const refusal = new SessionTeamCredentialBindingRejectedError('team_context_required');
+    const start = vi.fn(async () => { throw refusal; });
+    await expect(createAgentExecutionRunStartExecutor(start).execute(
+      'execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc' },
+    )).resolves.toMatchObject({ ok: false, errorCode: refusal.code, details: { reason: refusal.reason } });
   });
 
   it('starts an attached Run on its own Team selection without touching its parent Session', async () => {
@@ -1110,7 +1236,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: { ...createUnusedExecutionRunBridge(), start },
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
-        defaults: { maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
       }),
       isExecutionRunsEnabled: () => true,
     });
@@ -1130,7 +1256,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       teamCredentialModel: selection,
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true, result: { runId: 'run_team_own' } });
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1', teamCredentialModel: selection }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1', teamCredentialModel: selection }), undefined);
   });
 
   it('grants the consented Team visibility through the Session access owner before opening the Run', async () => {
@@ -1152,7 +1278,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1208,7 +1333,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: { ...createUnusedExecutionRunBridge(), start },
       context: { sessionId: 'sess_1', cwd: '/workspace', grantAttachedRunTeamVisibility },
       policy: resolveExecutionRunPolicy({
-        defaults: { maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
       }),
       isExecutionRunsEnabled: () => true,
     });
@@ -1240,7 +1365,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: { ...createUnusedExecutionRunBridge(), start },
       context: { sessionId: 'sess_1', cwd: '/workspace', grantAttachedRunTeamVisibility },
       policy: resolveExecutionRunPolicy({
-        defaults: { maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
       }),
       isExecutionRunsEnabled: () => true,
     });
@@ -1279,7 +1404,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager: { ...createUnusedExecutionRunBridge(), start },
       context: { sessionId: null, cwd: '/workspace', grantAttachedRunTeamVisibility },
       policy: resolveExecutionRunPolicy({
-        defaults: { maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
       }),
       isExecutionRunsEnabled: () => true,
     });
@@ -1302,7 +1427,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true, result: { runId: 'run_detached_team' } });
 
     expect(grantAttachedRunTeamVisibility).not.toHaveBeenCalled();
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null, teamCredentialModel: selection }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null, teamCredentialModel: selection }), undefined);
   });
 
   it('rejects escalation above the active turn ceiling after the session mode widens', async () => {
@@ -1339,7 +1464,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ok: false,
       errorCode: 'permission_exceeds_ceiling',
       error: 'permission_exceeds_ceiling',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      details: {
+        agentStartRefusal: { code: 'permission_exceeds_ceiling' },
+        executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+      },
     });
     expect(start).not.toHaveBeenCalled();
 
@@ -1366,7 +1494,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({
       permissionMode: 'yolo',
       causalPermissionAuthority: laterTurnAuthority,
-    }));
+    }), undefined);
   });
 
   it('does not start an agent execution run when its active-turn authority is missing or malformed', async () => {
@@ -1376,15 +1504,18 @@ describe('createExecutionRunRpcActionExecutor', () => {
       sidechainId: 'side_causal_missing_1',
     }));
     const executor = createAgentExecutionRunStartExecutor(start);
+    const agentStartContext = CURRENT_SESSION_AGENT_START_CONTEXT;
 
     await expect(executor.execute(
       'execution.run.start',
       AGENT_EXECUTION_RUN_START_REQUEST,
       {
         surface: 'agent',
+        actionCaller: { kind: 'session', sessionId: AGENT_EXECUTION_RUN_START_REQUEST.sessionId, starterDepth: 0, turnDepth: 0 },
         defaultSessionId: AGENT_EXECUTION_RUN_START_REQUEST.sessionId,
         callerPermissionMode: 'yolo',
-        causalPermissionAuthority: null,
+        causalPermissionAuthority: { kind: 'not-admitted' },
+        agentStartContext,
       } as unknown as Parameters<typeof executor.execute>[2],
     )).resolves.toEqual({
       ok: false,
@@ -1398,12 +1529,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
       AGENT_EXECUTION_RUN_START_REQUEST,
       {
         surface: 'agent',
+        actionCaller: { kind: 'session', sessionId: AGENT_EXECUTION_RUN_START_REQUEST.sessionId, starterDepth: 0, turnDepth: 0 },
         defaultSessionId: AGENT_EXECUTION_RUN_START_REQUEST.sessionId,
         callerPermissionMode: 'yolo',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
           admittedPermissionCeiling: 'not-a-permission-mode',
         },
+        agentStartContext,
       } as unknown as Parameters<typeof executor.execute>[2],
     )).resolves.toEqual({
       ok: false,
@@ -1444,18 +1577,16 @@ describe('createExecutionRunRpcActionExecutor', () => {
     } satisfies ExecutionRunState;
     const getPublic = vi.fn(() => publicRun);
     const executor = createExecutionRunRpcActionExecutor({
-      manager: {
-        ...createUnusedExecutionRunBridge(),
+      manager: createUnusedExecutionRunBridge({
         start,
         get: (runId) => runId === publicRun.runId ? runState : null,
         getPublic,
         // Terminal projection is published only after this fixture's custody has settled.
         waitForTerminal: async () => {},
-      },
+      }),
       context: { sessionId: null, cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1492,7 +1623,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     });
 
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }), undefined);
     expect(getPublic).toHaveBeenCalledWith('run_detached_1');
   });
 
@@ -1526,8 +1657,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         instructions: 'Summarize the change.',
       } satisfies ExecutionRunState;
       const executor = createExecutionRunRpcActionExecutor({
-        manager: {
-          ...createUnusedExecutionRunBridge(),
+        manager: createUnusedExecutionRunBridge({
           start,
           stop,
           get: (runId) => runId === publicRun.runId ? runState : null,
@@ -1539,11 +1669,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
             signal.addEventListener('abort', onAbort, { once: true });
             if (signal.aborted) onAbort();
           }),
-        },
+        }),
         context: { sessionId: null, cwd: '/workspace' },
         policy: resolveExecutionRunPolicy({
           defaults: {
-            maxConcurrentRuns: null,
             boundedTimeoutMs: null,
             reviewBoundedTimeoutMs: null,
             maxTurns: null,
@@ -1615,7 +1744,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
         },
         policy: resolveExecutionRunPolicy({
           defaults: {
-            maxConcurrentRuns: null,
             boundedTimeoutMs: null,
             reviewBoundedTimeoutMs: null,
             maxTurns: null,
@@ -1659,7 +1787,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
         context: { sessionId: 'sess_1', cwd: '/workspace', serverUrl: 'https://must-not-be-read.example' },
         policy: resolveExecutionRunPolicy({
           defaults: {
-            maxConcurrentRuns: null,
             boundedTimeoutMs: null,
             reviewBoundedTimeoutMs: null,
             maxTurns: null,
@@ -1712,7 +1839,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
         },
         policy: resolveExecutionRunPolicy({
           defaults: {
-            maxConcurrentRuns: null,
             boundedTimeoutMs: null,
             reviewBoundedTimeoutMs: null,
             maxTurns: null,
@@ -1771,7 +1897,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
         },
         policy: resolveExecutionRunPolicy({
           defaults: {
-            maxConcurrentRuns: null,
             boundedTimeoutMs: null,
             reviewBoundedTimeoutMs: null,
             maxTurns: null,
@@ -1828,7 +1953,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1875,7 +1999,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1921,7 +2044,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1948,7 +2070,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -1983,17 +2104,27 @@ describe('createExecutionRunRpcActionExecutor', () => {
         events: [],
       };
     });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter({
+      adapterKind: 'chromiumSidecar',
+      ownsView: view => view.browserSessionId === 'sess_1' && view.viewId === 'view_1',
+      supportsOpenView: () => false,
+      dispatchCommand,
+    });
     const executor = createExecutionRunRpcActionExecutor({
       manager: createUnusedExecutionRunBridge(),
       context: {
         sessionId: 'sess_1',
         cwd: '/workspace',
-        browserControl: { dispatchCommand, listViews: () => { throw new Error('Unexpected browser view listing'); } },
+        browserControl: createBrowserDaemonControlRoutes({ broker }),
+        getBrowserUiAutomation: () => ({
+          ownsAutomationView: broker.ownsView,
+          uiAutomation: createBrowserAutomationReverseDispatcher({ getMachineClient: () => null }),
+        }),
         getServerFeaturesSnapshot: () => BROWSER_CONTROL_RUNTIME_ACTIONS_ENABLED,
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2025,7 +2156,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         events: [],
       },
     });
-    expect(dispatchCommand).toHaveBeenCalledWith(command, APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT);
+    expect(dispatchCommand).toHaveBeenCalledWith(command, { signal: undefined });
   });
 
   it('routes execution.run.action runtime ids through the canonical daemon runtime executor', async () => {
@@ -2055,7 +2186,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2082,6 +2212,75 @@ describe('createExecutionRunRpcActionExecutor', () => {
       viewId: 'view_1',
     });
     expect(applyAction).not.toHaveBeenCalled();
+  });
+
+  // SEC-BATCH-BI-1115 D3: the runtime sub-executor reaches the shared router with the host's settings.
+  it('honors an explicit agent Require for execution.run.action runtime ids', async () => {
+    const diagnostics = { dispatch: vi.fn(async () => ({ v: 1 as const, machineId: 'machine_1',
+      generatedAt: 2_000, refreshState: 'idle' as const, events: [], diagnostics: [] })) };
+    const approvalsCreate = vi.fn<NonNullable<ExecutionRunRpcApprovalDeps['approvalsCreate']>>(
+      async () => ({ artifactId: 'approval_runtime_require' }),
+    );
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun(),
+      context: { sessionId: 'sess_1', cwd: '/workspace', browserDiagnostics: diagnostics,
+        getServerFeaturesSnapshot: () => BROWSER_DIAGNOSTICS_RUNTIME_ACTIONS_ENABLED },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({
+        v: 1, actions: { 'browser.diagnostics.snapshot': { approvalRequiredSurfaces: ['agent'] } },
+      })),
+      approvalDeps: { approvalsCreate, approvalsUpdate: async () => ({ ok: true }) },
+    });
+
+    const result = await executor.execute('execution.run.action', {
+      runId: 'run_1', actionId: 'browser.diagnostics.snapshot', input: { browserSessionId: 'sess_1', viewId: 'view_1' },
+    }, { surface: 'rpc', authority: 'account_automation', defaultSessionId: 'sess_1',
+      serverId: 'server-1', runtimeAccountId: 'account-1', actionRequestId: 'runtime-require-request-1' });
+
+    expect(result).toMatchObject({ ok: true, result: { ok: true, result: {
+      kind: 'approval_request_created', artifactId: 'approval_runtime_require',
+    } } });
+    expect(diagnostics.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask-diagnostics', null])('binds child Action approval to retained Run selection (%s)', async approvalProfileId => {
+    const original = createExecutionRunBridgeWithRun();
+    const run = original.get('run_1')!;
+    const diagnostics = { dispatch: vi.fn(async () => ({ v: 1 as const, machineId: 'machine_1',
+      generatedAt: 2_000, refreshState: 'idle' as const, events: [], diagnostics: [] })) };
+    const deps = createExecutionRunRpcActionDeps({
+      manager: { ...original, getForRequest: async id => id === run.runId ? { ...run, approvalProfileId } : null },
+      context: { sessionId: 'sess_1', cwd: '/workspace', browserDiagnostics: diagnostics,
+        getServerFeaturesSnapshot: () => BROWSER_DIAGNOSTICS_RUNTIME_ACTIONS_ENABLED },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,
+        reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+      actionsSettingsProvider: (() => {
+        const provider = createActionSettingsProvider({ allowEnvironmentOverride: false,
+          accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {} } }) });
+        const profile = ApprovalProfileV1Schema.parse({ id: 'ask-diagnostics', name: 'Ask before diagnostics',
+          actions: { 'browser.diagnostics.snapshot': {
+            approvalRequiredSurfaces: ['agent', 'mcp', 'cli', 'rpc', 'api', 'plugin'] } } });
+        return { ...provider, getApprovalProfiles: () => [{ id: profile.id, profile, access: 'owner' as const,
+          revision: { headerVersion: 1, bodyVersion: 1 } }] };
+      })(),
+      approvalDeps: {
+        approvalsCreate: async () => ({ artifactId: 'approval_profile_child' }),
+        approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request: {
+          ...request, status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 }, updatedAtMs: 2,
+        } }),
+        approvalsUpdate: async () => ({ ok: true }),
+      },
+    });
+    const result = await deps.executionRunAction?.('sess_1', { runId: run.runId,
+      actionId: 'browser.diagnostics.snapshot', input: { browserSessionId: 'sess_1', viewId: 'view_1' },
+    }, { authority: 'account_automation', runtimeAccountId: 'account-1', serverId: 'server-1',
+      actionRequestId: 'profile-child', approvalProfileId: 'unrelated-caller-profile' });
+    expect(result).toMatchObject(approvalProfileId
+      ? { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval_profile_child' } }
+      : { ok: true });
+    expect(diagnostics.dispatch).toHaveBeenCalledTimes(approvalProfileId ? 0 : 1);
   });
 
   it('refuses execution.run.action mutating browser runtime ids until agent approval is granted', async () => {
@@ -2118,7 +2317,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2156,11 +2354,9 @@ describe('createExecutionRunRpcActionExecutor', () => {
       actionRequestId: 'browser-click-request-1',
     });
 
-    expect(result).toEqual({
-      ok: false,
-      errorCode: 'approval_rejected',
-      error: 'approval_rejected',
-    });
+    expect(result).toMatchObject({ ok: true, result: { ok: true, result: {
+      kind: 'approval_request_created', artifactId: 'approval_browser_click',
+    } } });
     expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         actionId: 'browser.automation.click',
@@ -2168,7 +2364,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         requestedSurface: 'agent',
       }),
     }));
-    expect(approvalsWaitForDecision).toHaveBeenCalledOnce();
+    expect(approvalsWaitForDecision).not.toHaveBeenCalled();
     expect(automationDispatch).not.toHaveBeenCalled();
   });
 
@@ -2185,7 +2381,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2206,6 +2401,24 @@ describe('createExecutionRunRpcActionExecutor', () => {
       error: 'runtime_action_disabled:browser:browser_diagnostics_route_unavailable',
     });
     expect(diagnostics.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('admits a plain execution-run get once', async () => {
+    const manager = createExecutionRunBridgeWithRun();
+    const lookup = vi.spyOn(manager, 'getForRequest');
+    const deps = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId: 'sess_1', cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+      }),
+      isExecutionRunsEnabled: () => true,
+    });
+
+    await expect(deps.executionRunGet('sess_1', { runId: 'run_1' })).resolves.toMatchObject({
+      run: { runId: 'run_1', status: 'running' },
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 
   it('returns the same lossless terminal projection from execution-run get and wait', async () => {
@@ -2231,6 +2444,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
       backendId: 'codex',
       instructions: 'Inspect the change.',
       latestToolResult: false,
+      structuredMeta: {
+        kind: 'execution_result',
+        payload: { accepted: false, count: 0 },
+      },
     } satisfies ExecutionRunState;
     const manager: ExecutionRunHostBridgeContract = {
       ...createUnusedExecutionRunBridge(),
@@ -2238,18 +2455,12 @@ describe('createExecutionRunRpcActionExecutor', () => {
       get: (runId) => runId === run.runId ? runState : null,
       getPublic: (runId) => runId === run.runId ? run : null,
       waitForTerminal: async () => {},
-      getLatestToolResult: () => false,
-      getStructuredMeta: () => ({
-        kind: 'execution_result',
-        payload: { accepted: false, count: 0 },
-      }),
     };
     const deps = createExecutionRunRpcActionDeps({
       manager,
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2315,8 +2526,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       manager,
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
-        defaults: {
-          maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+        defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
           maxTurns: null
         },
       }),
@@ -2349,7 +2559,6 @@ describe('createExecutionRunRpcActionExecutor', () => {
       context: { sessionId: 'sess_1', cwd: '/workspace' },
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -2376,5 +2585,52 @@ describe('createExecutionRunRpcActionExecutor', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves typed failureCause, requestId, details, and effectAttempted from manager.applyAction failures', async () => {
+    const failureCause = {
+      phase: 'review.comments.create',
+      errorClass: 'HttpStatusError',
+      errorCode: 'rate_limited',
+      httpStatus: 429,
+    } as const;
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createExecutionRunBridgeWithRun({
+        applyAction: async () => ({
+          ok: false,
+          errorCode: 'review_comment_rate_limited',
+          error: 'Rate limit exceeded.',
+          requestId: 'req-rpc-action-1',
+          failureCause,
+          details: { retryAfterSeconds: 30 },
+          effectAttempted: false,
+        }),
+      }),
+      context: { sessionId: 'sess_1', cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({
+        defaults: {
+          boundedTimeoutMs: null,
+          reviewBoundedTimeoutMs: null,
+          maxTurns: null,
+        },
+      }),
+      isExecutionRunsEnabled: () => true,
+    });
+
+    const result = await deps.executionRunAction('sess_1', {
+      runId: 'run_1',
+      actionId: 'reviews.comments.create',
+      input: {},
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'review_comment_rate_limited',
+      error: 'Rate limit exceeded.',
+      requestId: 'req-rpc-action-1',
+      failureCause,
+      details: { retryAfterSeconds: 30 },
+      effectAttempted: false,
+    });
   });
 });

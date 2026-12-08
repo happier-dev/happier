@@ -1,11 +1,21 @@
+import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { HappierStorageCategoryIdV1 } from '@happier-dev/protocol/storage/storageV1';
 
 /** Pure route types: core callers do not depend on the visual tab table and its component graph. */
-export type MachinePageTabId = 'overview' | 'processes' | 'storage' | 'guard';
+export type MachinePageTabId = 'overview' | 'services' | 'processes' | 'storage' | 'guard' | 'setup' | 'security' | 'sandboxes' | 'scheduled' | 'tools' | 'settings' | 'plugin';
+
+export function machinePageTabEntryKey(entry: Readonly<{ id: MachinePageTabId; key?: string }>): string {
+    return entry.key ?? entry.id;
+}
 
 /** A tab and the params it owns (one arm per tab; each tab's plan adds its params with its row). */
 export type MachinePageTabParams =
     | Readonly<{ id: 'overview' }>
+    /**
+     * Plan 30 S30-6e: the services list, one service's page with its logs (`page=service&service=<serviceId>`), or
+     * every Environment the Machine has a deployment role for (`page=roles`).
+     */
+    | Readonly<{ id: 'services'; page?: 'service' | 'roles'; service?: string }>
     /**
      * Plan 30 §10: sorted by a column; on a phone an owner (`page=owner&owner=<row>`), one external app
      * (`page=app&app=<name>`, All processes) or one process pushes.
@@ -18,10 +28,31 @@ export type MachinePageTabParams =
      * a pushed page (a kind, Worktrees, Suggestions, Protected folders), or the low-disk moment
      * (`prepare=lowDisk&volumeId=…`, plan 20's `free_up_space` step).
      */
-    | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected';
+    | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected' | 'agentSessions';
         categoryId?: HappierStorageCategoryIdV1; nodeId?: string; files?: 'large' | 'old'; prepare?: 'lowDisk'; volumeId?: string }>
     /** Plan 50 §5.4: the rules, or the full Activity page (`page=activity`). */
-    | Readonly<{ id: 'guard'; page?: 'activity' }>;
+    | Readonly<{ id: 'guard'; page?: 'activity' }>
+    /** MACH-COMPOSE D1: what the Machine is set up with, or the Tools page it pushes (`page=tools`). */
+    | Readonly<{ id: 'setup'; page?: 'tools' }>
+    /** MACH-COMPOSE D1: who can do what on the Machine, or a page it pushes: Network, Sharing or Isolation (`page=isolation`). */
+    | Readonly<{ id: 'security'; page?: 'network' | 'sharing' | 'isolation';
+        /** Isolation only: open the add flow for this kind of work (`add=sessions`), from another door. */
+        add?: keyof MachineIsolationPolicyV1['workKinds'];
+        /** The tab only: bring Administrator power into view once (`reveal=admin`), from a page whose read needs it. */
+        reveal?: 'admin' }>
+    /** The sandboxes this Machine hosts for its work (machine sandboxes plan r3 F6, lab machine-sandboxes-1115). */
+    | Readonly<{ id: 'sandboxes' }>
+    /** pfc-redesign mSched: what runs on a schedule (MACH-SCHEDULED-READ-1112). */
+    | Readonly<{ id: 'scheduled' }>
+    /** machine-surfaces-1204 b4: every agent, skill, MCP server, installed tool, app and plugin, then what it is set up with. */
+    | Readonly<{ id: 'tools' }>
+    /** The machine's own settings, last in the tab bar (machine-surfaces-1204; its redesign is round b5's). */
+    | Readonly<{ id: 'settings' }>
+    /**
+     * Plan 30 §3.7: one admitted plugin Machine page (`appPage × machine`), named by its qualified destination, at its
+     * plugin-local location (`pluginPath`, absent at the page root).
+     */
+    | Readonly<{ id: 'plugin'; pluginId: string; localId: string; pluginPath?: string }>;
 
 export type MachinePageTabBodyProps = Readonly<{
     serverId: string;
@@ -63,6 +94,8 @@ type MachinePageTabParamKey = MachinePageTabParams extends infer Arm ? Arm exten
 const MACHINE_PAGE_TAB_PARAM_KEYS = Object.keys({
     sort: true, page: true, owner: true, process: true, app: true, scope: true, filter: true,
     view: true, categoryId: true, nodeId: true, files: true, prepare: true, volumeId: true,
+    pluginId: true, localId: true, pluginPath: true,
+    service: true, add: true, reveal: true,
 } satisfies Record<MachinePageTabParamKey, true>);
 
 /**
@@ -81,7 +114,26 @@ export function machinePageTabRouteParams(next: MachinePageTabParams): Record<st
  * Whether the params name the tab itself. A page the tab pushes (a category, one process, full Activity) or its
  * Whole disk view is a destination of its own: blocks that close a tab (Ask an agent) belong to the root only.
  */
+/**
+ * Whether the params name a page the tab pushes (a service, a category, one process, full Activity, a plugin page's
+ * own location): it owns the top of the page, so a phone draws no Machine header above it. A tab's alternate view
+ * (Storage's Whole disk) is not pushed.
+ */
+export function isMachinePageTabPushed(params: MachinePageTabParams): boolean {
+    if (params.id === 'plugin') return params.pluginPath !== undefined;
+    return 'page' in params && params.page !== undefined;
+}
+
 export function isMachinePageTabRoot(params: MachinePageTabParams): boolean {
+    if (params.id === 'plugin') return params.pluginPath === undefined;
     if ('page' in params && params.page !== undefined) return false;
     return !(params.id === 'storage' && params.view === 'disk');
+}
+
+/**
+ * A tab's identity in the strip and among the retained bodies: a core tab's id, or one plugin page's qualified
+ * destination (two pages of one plugin, or one page id in two plugins, are different tabs).
+ */
+export function machinePageTabKey(params: MachinePageTabParams): string {
+    return params.id === 'plugin' ? `plugin:${JSON.stringify([params.pluginId, params.localId])}` : params.id;
 }

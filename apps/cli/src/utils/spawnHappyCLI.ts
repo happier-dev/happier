@@ -50,6 +50,7 @@
  */
 
 import { spawn, SpawnOptions, type ChildProcess } from 'child_process';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import type { ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
 import {
@@ -64,7 +65,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
@@ -79,7 +80,7 @@ import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanE
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from '@happier-dev/cli-common/cliRuntimeSidecars';
-import { assertHostCanExcludeBundledPlugin, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
+import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
 import { readAdmittedBundledPluginPublicationFailures } from '@/plugins/projection/registry/builtIn/locators';
 import {
   copyCliNodeWorkspaceRuntimePackages,
@@ -110,7 +111,7 @@ const PINNED_RUNNER_NO_WORKSPACE_RUNTIME_SHA256 = createHash('sha256')
   .update('happier:pinned-runner:no-workspace-runtime:v1')
   .digest('hex');
 
-function getSubprocessRuntime(env: NodeJS.ProcessEnv = process.env): 'node' | 'bun' {
+function getSubprocessRuntime(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): 'node' | 'bun' {
   const override = env.HAPPIER_CLI_SUBPROCESS_RUNTIME;
   if (override === 'node' || override === 'bun') return override;
   return isBun() ? 'bun' : 'node';
@@ -140,15 +141,7 @@ export function toNodeImportSpecifier(importPath: string, platform: NodeJS.Platf
   return importPath;
 }
 
-export function resolveTsxImportHookSpecifier(platform: NodeJS.Platform = process.platform): string | null {
-  const hookPath = resolveTsxImportHookPath();
-  if (!hookPath) {
-    return null;
-  }
-  return toNodeImportSpecifier(hookPath, platform);
-}
-
-function resolveSubprocessEntrypoint(env: NodeJS.ProcessEnv = process.env): string {
+function resolveSubprocessEntrypoint(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string {
   const override = env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT;
   if (typeof override === 'string' && override.trim().length > 0) {
     return override.trim();
@@ -191,7 +184,7 @@ export function resolveCliTsxTsconfigPath(): string {
   return join(projectPath(), 'tsconfig.runtime.json');
 }
 
-function shouldAllowDevTsxFallback(env: NodeJS.ProcessEnv = process.env): boolean {
+function shouldAllowDevTsxFallback(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): boolean {
   const explicit = parseOptionalBooleanEnv(env.HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK);
   if (explicit !== null) return explicit;
   const isDevVariant = env.HAPPIER_VARIANT === 'dev';
@@ -201,7 +194,7 @@ function shouldAllowDevTsxFallback(env: NodeJS.ProcessEnv = process.env): boolea
   return true;
 }
 
-function hasStackSubprocessContext(env: NodeJS.ProcessEnv = process.env): boolean {
+function hasStackSubprocessContext(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): boolean {
   return Boolean(
     env.HAPPIER_STACK_REPO_DIR ||
       env.HAPPIER_STACK_CLI_ROOT_DIR ||
@@ -209,7 +202,7 @@ function hasStackSubprocessContext(env: NodeJS.ProcessEnv = process.env): boolea
   );
 }
 
-function shouldPreferDevTsxSubprocess(env: NodeJS.ProcessEnv = process.env): boolean {
+function shouldPreferDevTsxSubprocess(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): boolean {
   if (typeof env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT === 'string' && env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT.trim().length > 0) {
     return false;
   }
@@ -228,6 +221,7 @@ export type HappyCliSubprocessLaunchOptions = Readonly<{
   runtimeDecision?: HappyCliSubprocessRuntimeDecision;
   liveRunnerSnapshotFingerprints?: LiveRunnerSnapshotFingerprints | null;
   environment?: NodeJS.ProcessEnv;
+  cwd?: string;
 }>;
 
 export type HappyCliSubprocessRuntimeDecision = Readonly<{
@@ -310,10 +304,10 @@ function resolveSiblingWindowsPackagedBinary(entrypoint: string): string | null 
   return existsSync(binaryPath) ? binaryPath : null;
 }
 
-function shouldPreferWindowsPackagedBinary(options: HappyCliSubprocessLaunchOptions | undefined): boolean {
+function shouldPreferWindowsPackagedBinary(options: HappyCliSubprocessLaunchOptions | undefined, environment: NodeJS.ProcessEnv): boolean {
   if (!options?.preferWindowsPackagedBinary) return false;
   if (process.platform !== 'win32') return false;
-  const enabled = parseOptionalBooleanEnv(process.env.HAPPIER_WINDOWS_SESSION_RUNNER_BINARY);
+  const enabled = parseOptionalBooleanEnv(environment.HAPPIER_WINDOWS_SESSION_RUNNER_BINARY);
   return enabled !== false;
 }
 
@@ -321,8 +315,9 @@ function buildWindowsPackagedBinaryInvocation(
   args: string[],
   entrypoint: string,
   options: HappyCliSubprocessLaunchOptions | undefined,
+  environment: NodeJS.ProcessEnv,
 ): HappyCliSubprocessInvocation | null {
-  if (!shouldPreferWindowsPackagedBinary(options)) return null;
+  if (!shouldPreferWindowsPackagedBinary(options, environment)) return null;
   const binaryPath = resolveSiblingWindowsPackagedBinary(entrypoint);
   if (!binaryPath) return null;
   return {
@@ -357,7 +352,8 @@ function buildCurrentProcessBundledBunFallbackInvocation(
 
 function resolveSubprocessRuntimeExecutable(
   runtime: Exclude<HappyCliSubprocessRuntime, 'binary'>,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+  cwd?: string,
 ): string {
   // Prefer the currently-running runtime binary when possible. This avoids PATH
   // issues on Windows (and GUI-launched shells) where `node`/`bun` may not resolve.
@@ -365,6 +361,7 @@ function resolveSubprocessRuntimeExecutable(
     const javaScriptRuntime = resolveJavaScriptRuntimeExecutable({
       isBunRuntime: isBun(),
       processEnv: environment,
+      cwd,
     });
     if (!javaScriptRuntime) {
       throw new ReferenceError(buildMissingJavaScriptRuntimeMessage('Happier CLI subprocess'));
@@ -390,12 +387,12 @@ function readInheritedNodeLaunchFlags(): string[] {
   return [...inherited];
 }
 
-function readNonEmptyEnv(name: string, env: NodeJS.ProcessEnv = process.env): string | null {
+function readNonEmptyEnv(name: string, env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string | null {
   const value = String(env[name] ?? '').trim();
   return value ? value : null;
 }
 
-export function isRuntimeBackedHappyCliSubprocess(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isRuntimeBackedHappyCliSubprocess(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): boolean {
   return parseOptionalBooleanEnv(env[RUNTIME_BACKED_SUBPROCESS_ENV]) === true;
 }
 
@@ -417,7 +414,7 @@ function describeImmutableClosureRefusal(summary: string, refusal: string | null
   return refusal ? `${summary}\nThe admitted closure was refused because ${refusal}` : summary;
 }
 
-function resolveStackRuntimeStatePath(env: NodeJS.ProcessEnv = process.env): string | null {
+function resolveStackRuntimeStatePath(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string | null {
   const explicit = readNonEmptyEnv(STACK_RUNTIME_STATE_PATH_ENV, env);
   if (explicit) return explicit;
 
@@ -436,7 +433,7 @@ function resolveStackRuntimeStatePath(env: NodeJS.ProcessEnv = process.env): str
   return null;
 }
 
-function readRuntimeStateDistClosureFingerprint(env: NodeJS.ProcessEnv = process.env): string | null {
+function readRuntimeStateDistClosureFingerprint(env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string | null {
   const runtimeStatePath = resolveStackRuntimeStatePath(env);
   if (!runtimeStatePath) return null;
   try {
@@ -450,7 +447,7 @@ function readRuntimeStateDistClosureFingerprint(env: NodeJS.ProcessEnv = process
   }
 }
 
-function resolveStackDistEntrypoint(defaultEntrypoint: string, env: NodeJS.ProcessEnv = process.env): string {
+function resolveStackDistEntrypoint(defaultEntrypoint: string, env: NodeJS.ProcessEnv = sessionProcessEnvironment()): string {
   return readNonEmptyEnv(STACK_DIST_ENTRYPOINT_ENV, env) ?? defaultEntrypoint;
 }
 
@@ -540,9 +537,7 @@ function resolvePinnedSnapshotLocation(input: Readonly<{
   try {
     publicationFailuresBytes = readAdmittedBundledPluginPublicationFailures()
       ?? readFileSync(join(runtimeRoot, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH), 'utf8');
-    for (const failure of parseBundledPluginPublicationFailures(publicationFailuresBytes)) {
-      assertHostCanExcludeBundledPlugin('', failure.packageName, new Error(failure.diagnostic.message));
-    }
+    parseBundledPluginPublicationFailures(publicationFailuresBytes);
   } catch { return null; }
   const publicationIdentity = createHash('sha256').update(publicationFailuresBytes).digest('hex');
   const snapshotsDir = resolvePinnedRunnerSnapshotsDir(input.entrypoint, input.env);
@@ -590,7 +585,7 @@ function resolvePinnedRunnerSnapshotsDir(
 function readReadyPinnedSnapshotLocations(
   entrypoint: string,
   fingerprint: string | null = null,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): ReadonlyArray<Readonly<{ location: PinnedRunnerSnapshotLocation; mtimeMs: number }>> {
   const snapshotsDir = resolvePinnedRunnerSnapshotsDir(entrypoint, env);
   if (!snapshotsDir) return [];
@@ -600,7 +595,7 @@ function readReadyPinnedSnapshotLocations(
 function resolveCurrentPinnedSnapshotLocation(
   entrypoint: string,
   fingerprint: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
   workspaceRuntimeIdentityOverride = '',
 ): PreparedPinnedRunnerSnapshotLocation | null {
   const manifest = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
@@ -629,7 +624,7 @@ function resolveCurrentPinnedSnapshotLocation(
 function resolveReadyPinnedSnapshotLocation(
   entrypoint: string,
   fingerprint: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): PinnedRunnerSnapshotLocation | null {
   if (!/^[a-f0-9]{16}$/u.test(fingerprint)) return null;
   const currentManifest = cliDistBuildManifest.readCliDistBuildManifest(entrypoint);
@@ -644,7 +639,7 @@ function resolveReadyPinnedSnapshotLocation(
 
 function resolveNewestReadyPinnedSnapshotLocation(
   entrypoint: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): PinnedRunnerSnapshotLocation | null {
   const snapshotsDir = resolvePinnedRunnerSnapshotsDir(entrypoint, env);
   if (!snapshotsDir) return null;
@@ -701,7 +696,7 @@ function prunePinnedRunnerSnapshots(
  */
 export function pruneHappyCliRunnerSnapshots(
   live: LiveRunnerSnapshotFingerprints,
-  environment: NodeJS.ProcessEnv = process.env,
+  environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): void {
   const daemonFingerprint = readNonEmptyEnv(DAEMON_DIST_CLOSURE_FINGERPRINT_ENV, environment);
   if (!daemonFingerprint) return;
@@ -882,7 +877,7 @@ function buildCurrentStackDistSubprocessInvocation(
   defaultEntrypoint: string,
   live: LiveRunnerSnapshotFingerprints | null | undefined,
   allowAdmittedDaemonStartupClosure: boolean,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): StackDistInvocationOutcome {
   if (!hasStackSubprocessContext(env)) return NO_STACK_DIST_INVOCATION;
   const runtimeBacked = isRuntimeBackedHappyCliSubprocess(env);
@@ -1016,6 +1011,14 @@ function buildCurrentStackDistSubprocessInvocation(
   };
 }
 
+export function resolveCliSourceRuntimeFlags(): string[] {
+  // Source children share the source-tool workspace resolver. Published
+  // bundled copies omit happier-source and must not capture source imports.
+  return ['--conditions=happier-source', '--import', toNodeImportSpecifier(
+    join(projectPath(), '..', '..', 'packages', 'cli-common', 'registerSourceRuntime.mjs'),
+  )];
+}
+
 function readInheritedNodeSourceRuntimeFlags(): string[] {
   const normalizeModuleSpecifier = (value: string): string => {
     if (isAbsolute(value)) {
@@ -1050,31 +1053,24 @@ function readInheritedNodeSourceRuntimeFlags(): string[] {
   return inherited;
 }
 
-function buildCurrentProcessSourceInvocation(args: string[]): HappyCliSubprocessInvocation | null {
-  if (typeof process.env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT === 'string' && process.env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT.trim().length > 0) {
+export function buildCurrentProcessSourceInvocation(
+  args: string[],
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+): HappyCliSubprocessInvocation | null {
+  if (typeof env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT === 'string' && env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT.trim().length > 0) {
     return null;
   }
 
   const sourceEntrypoint = resolveCurrentProcessSourceEntrypoint();
   if (!sourceEntrypoint) return null;
 
-  const inheritedRuntimeFlags = readInheritedNodeSourceRuntimeFlags();
   const sourceTsconfigPath = resolveTsconfigPathForSourceEntrypoint(sourceEntrypoint);
-  const runtimeFlags = inheritedRuntimeFlags.length > 0
-    ? inheritedRuntimeFlags
-    : (() => {
-      const tsxHook = resolveTsxImportHookPath();
-      if (!tsxHook) {
-        return null;
-      }
-      return ['--import', tsxHook];
-    })();
-  if (!runtimeFlags) return null;
 
   return {
     runtime: 'node',
     argv: [
-      ...runtimeFlags,
+      ...readInheritedNodeSourceRuntimeFlags(),
+      ...resolveCliSourceRuntimeFlags(),
       '--no-warnings',
       '--no-deprecation',
       sourceEntrypoint,
@@ -1089,15 +1085,9 @@ function buildCurrentProcessSourceInvocation(args: string[]): HappyCliSubprocess
 function buildDevTsxSubprocessInvocation(args: string[], entrypoint: string): HappyCliSubprocessInvocation | null {
   const tsxEntrypoint = resolveDevTsxFallbackEntrypoint(entrypoint);
   if (!existsSync(tsxEntrypoint)) return null;
-  const tsxHookSpecifier = resolveTsxImportHookSpecifier();
-  if (!tsxHookSpecifier) {
-    const errorMessage = `tsx is required for TSX fallback but could not be resolved from the cli package`;
-    logger.debug(`[SPAWN HAPPIER CLI] ${errorMessage}`);
-    throw new Error(errorMessage);
-  }
   return {
     runtime: 'node',
-    argv: ['--no-warnings', '--no-deprecation', '--import', tsxHookSpecifier, tsxEntrypoint, ...args],
+    argv: ['--no-warnings', '--no-deprecation', ...resolveCliSourceRuntimeFlags(), tsxEntrypoint, ...args],
     env: { TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath() },
   };
 }
@@ -1114,11 +1104,11 @@ export function buildHappyCliSubprocessInvocation(
     };
   }
 
-  const environment = options?.environment ?? process.env;
+  const environment = options?.environment ?? sessionProcessEnvironment();
   const runtime = getSubprocessRuntime(environment);
   const runtimeBacked = isRuntimeBackedHappyCliSubprocess(environment);
   if (runtime === 'node' && !runtimeBacked) {
-    const currentProcessSourceInvocation = buildCurrentProcessSourceInvocation(args);
+    const currentProcessSourceInvocation = buildCurrentProcessSourceInvocation(args, environment);
     if (currentProcessSourceInvocation) return currentProcessSourceInvocation;
   }
 
@@ -1175,7 +1165,7 @@ export function buildHappyCliSubprocessInvocation(
   }
 
   if (runtime === 'node') {
-    const windowsBinaryInvocation = buildWindowsPackagedBinaryInvocation(args, entrypoint, options);
+    const windowsBinaryInvocation = buildWindowsPackagedBinaryInvocation(args, entrypoint, options, environment);
     if (windowsBinaryInvocation) return windowsBinaryInvocation;
   }
 
@@ -1227,9 +1217,9 @@ export function buildHappyCliSubprocessInvocation(
 export function resolveHappyCliSubprocessRuntimeDecision(
   options?: Omit<HappyCliSubprocessLaunchOptions, 'runtimeDecision'>,
 ): HappyCliSubprocessRuntimeDecision | null {
-  const environment = options?.environment ?? process.env;
+  const environment = options?.environment ?? sessionProcessEnvironment();
   if (!isRuntimeBackedHappyCliSubprocess(environment)) return null;
-  const invocation = buildHappyCliSubprocessInvocation([], options);
+  const invocation = buildHappyCliSubprocessInvocation([], { ...options, environment });
   if (invocation.runtime !== 'node') {
     throw new HappyCliImmutableRuntimeClosureError(
       'Runtime-backed Happier CLI runner did not resolve to the admitted Node.js closure.',
@@ -1246,7 +1236,8 @@ export function buildHappyCliSubprocessLaunchSpec(
   args: string[],
   options?: HappyCliSubprocessLaunchOptions,
 ): HappyCliSubprocessLaunchSpec {
-  const invocation = buildHappyCliSubprocessInvocation(args, options);
+  const environment = options?.environment ?? sessionProcessEnvironment();
+  const invocation = buildHappyCliSubprocessInvocation(args, { ...options, environment });
   if (invocation.runtime === 'binary') {
     return {
       runtime: invocation.runtime,
@@ -1257,7 +1248,7 @@ export function buildHappyCliSubprocessLaunchSpec(
   }
   return {
     runtime: invocation.runtime,
-    filePath: resolveSubprocessRuntimeExecutable(invocation.runtime, options?.environment),
+    filePath: resolveSubprocessRuntimeExecutable(invocation.runtime, environment, options?.cwd),
     args: invocation.argv,
     env: invocation.env,
   };
@@ -1279,12 +1270,11 @@ export function spawnHappyCLI(
   options: SpawnOptions = {},
   launchOptions?: HappyCliSubprocessLaunchOptions,
 ): ChildProcess {
-  let directory: string | URL | undefined;
-  if ('cwd' in options) {
-    directory = options.cwd
-  } else {
-    directory = process.cwd()
-  }
+  const environment = sessionProcessEnvironment();
+  const directory = 'cwd' in options ? options.cwd : sessionWorkingDirectory();
+  const runtimeDirectory = typeof directory === 'string' || directory === undefined
+    ? directory ?? process.cwd()
+    : fileURLToPath(directory);
   // Note: We're actually executing 'node' with the calculated entrypoint path below,
   // bypassing the 'happier' wrapper that would normally be found in the shell's PATH.
   // However, we log it as 'happier' here because other engineers are typically looking
@@ -1293,11 +1283,14 @@ export function spawnHappyCLI(
   const fullCommand = `happier ${args.join(' ')}`;
   logger.debug(`[SPAWN HAPPIER CLI] Spawning: ${fullCommand} in ${directory}`);
 
-  const launchSpec = buildHappyCliSubprocessLaunchSpec(args, launchOptions);
+  const launchSpec = buildHappyCliSubprocessLaunchSpec(args, {
+    ...launchOptions, environment: launchOptions?.environment ?? environment, cwd: runtimeDirectory,
+  });
   const spawnOptions: SpawnOptions = {
     ...options,
+    cwd: directory,
     env: stripCliApiTokenEnvironment({
-      ...(options.env ?? process.env),
+      ...(options.env ?? environment),
       ...(launchSpec.env ?? {}),
     }),
   };

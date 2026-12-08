@@ -1,22 +1,26 @@
-import { countConversationTextUnits, rethrowConversationProviderLifecycleFailureV1, type ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
+import { rethrowConversationProviderLifecycleFailureV1, type ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 
 const TELEGRAM_BOT_API_BASE_URL = 'https://api.telegram.org';
+const TELEGRAM_CHANNEL_UPDATE_TYPES = ['message', 'edited_message'] as const;
 // Cloud Bot API getFile boundary: https://core.telegram.org/bots/api#getfile
 // Exact bytes: telegram-bot-api/Client.h MAX_DOWNLOAD_FILE_SIZE = 20 << 20.
 export const TELEGRAM_MAX_DOWNLOAD_FILE_BYTES = 20 * 1024 * 1024;
 const TELEGRAM_MAX_UPDATE_ID = 2 ** 52 - 1;
 const TELEGRAM_MAX_UPDATE_OFFSET = TELEGRAM_MAX_UPDATE_ID + 1;
-const TELEGRAM_API_REQUEST_TIMEOUT_MS = 15_000;
+// Native getUpdates page bound: https://core.telegram.org/bots/api#getupdates
+export const TELEGRAM_MAX_GET_UPDATES_LIMIT = 100;
+// Telegram's server clamps getUpdates timeout to LONG_POLL_MAX_TIMEOUT.
+// https://github.com/tdlib/telegram-bot-api/blob/master/telegram-bot-api/Client.h
 export const TELEGRAM_MAX_LONG_POLL_TIMEOUT_SECONDS = 50;
-const TELEGRAM_LONG_POLL_DEADLINE_OVERHEAD_MS = 10_000;
 /**
  * Telegram's native per-message ceiling. Setup publishes it to the Channels
- * chunking owner, and the Bot API adapter rejects an oversized single message.
+ * chunking owner.
  */
 export const TELEGRAM_MAX_MESSAGE_CODE_POINTS = 4_096;
-const TELEGRAM_BOT_USERNAME = /^[A-Za-z0-9_]{5,32}$/;
-const NORMALIZED_CROCKFORD_TOKEN = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+export const TELEGRAM_MAX_TOPIC_NAME_CODE_POINTS = 128;
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 type TelegramHttp = Pick<HttpService, 'request'>;
@@ -24,6 +28,7 @@ type TelegramRequestOptions = Readonly<{ signal?: AbortSignal }>;
 type TelegramUser = Readonly<{
   id: number;
   isBot: boolean;
+  label?: string;
 }>;
 
 export type TelegramBotIdentity = Readonly<{
@@ -59,9 +64,10 @@ export type TelegramIncomingMessage = Readonly<{
   chatType: 'private' | 'group' | 'supergroup' | 'channel';
   messageThreadId: string | null;
   isTopicMessage: boolean;
+  topicLabel?: string;
   senderId: string | null;
   senderIsBot: boolean;
-  senderIsChat: boolean;
+  senderLabel?: string;
   text: string | null;
   textEntities: readonly TelegramTextEntity[];
   attachments: readonly TelegramIncomingAttachment[];
@@ -117,6 +123,10 @@ export type TelegramSendMessageResult =
     }>
   | Readonly<{ kind: 'outcomeUnknown' }>;
 
+export type TelegramCreateForumTopicResult =
+  | Readonly<{ kind: 'created'; messageThreadId: string }>
+  | Exclude<TelegramSendMessageResult, { kind: 'sent' }>;
+
 /**
  * A webhook deletion is externally observable. A response loss or a Telegram
  * 5xx cannot prove that the webhook remained installed, so callers must
@@ -127,12 +137,18 @@ export type TelegramDeleteWebhookResult =
   | TelegramReadFailureResult
   | Readonly<{ kind: 'outcomeUnknown' }>;
 
+export type TelegramSetWebhookResult =
+  | Readonly<{ kind: 'configured' }>
+  | Exclude<TelegramDeleteWebhookResult, { kind: 'deleted' }>;
+
 export type TelegramBotApi = Readonly<{
+  createForumTopic(input: Readonly<{ chatId: string; name: string }>, options?: TelegramRequestOptions): Promise<TelegramCreateForumTopicResult>;
   downloadFile(input: Readonly<{ fileId: string; byteLength?: number }>, options?: TelegramRequestOptions): Promise<
     Readonly<{ kind: 'downloaded'; bytes: Uint8Array }> | ConversationProviderFailureV1
   >;
   getMe(options?: TelegramRequestOptions): Promise<TelegramBotIdentity | TelegramGetUpdatesResult>;
   getWebhookInfo(options?: TelegramRequestOptions): Promise<TelegramWebhookInfo | TelegramGetUpdatesResult>;
+  setWebhook(input: Readonly<{ url: string; secretToken: string }>, options?: TelegramRequestOptions): Promise<TelegramSetWebhookResult>;
   deleteWebhook(options?: TelegramRequestOptions): Promise<TelegramDeleteWebhookResult>;
   getChat(input: Readonly<{ chatId: string }>, options?: TelegramRequestOptions): Promise<TelegramChat | TelegramGetUpdatesResult>;
   getUpdates(input: Readonly<{
@@ -148,6 +164,8 @@ export type TelegramBotApi = Readonly<{
     replyToMessageId?: string;
     messageThreadId?: string;
   }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
+  sendPhoto(input: Readonly<{ chatId: string; filename: string; mime: string; bytes: Uint8Array;
+    messageThreadId?: string }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
 }>;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -172,7 +190,9 @@ function parseTelegramUser(value: unknown): TelegramUser | null {
   if (!isRecord(value)) return null;
   const id = readSafeInteger(value.id);
   if (id === null || typeof value.is_bot !== 'boolean') return null;
-  return { id, isBot: value.is_bot };
+  const name = [readString(value.first_name)?.trim(), readString(value.last_name)?.trim()].filter(Boolean).join(' ');
+  const label = name || readString(value.username)?.trim();
+  return { id, isBot: value.is_bot, ...(label ? { label: label.normalize('NFC') } : {}) };
 }
 
 function parseBotApiEnvelope(body: Uint8Array):
@@ -227,7 +247,7 @@ function mapReadFailure(envelope: Exclude<ReturnType<typeof parseBotApiEnvelope>
   return { kind: 'notReady', reason: 'network', diagnostic: envelope.description };
 }
 
-function mapSendFailure(envelope: Exclude<ReturnType<typeof parseBotApiEnvelope>, null | { ok: true }>): TelegramSendMessageResult {
+function mapSendFailure(envelope: Exclude<ReturnType<typeof parseBotApiEnvelope>, null | { ok: true }>): Exclude<TelegramSendMessageResult, { kind: 'sent' }> {
   if (envelope.errorCode === 429) {
     return envelope.retryAfterMs === undefined
       ? { kind: 'notSent', retry: 'safe', diagnostic: envelope.description }
@@ -316,11 +336,9 @@ function parseIncomingAttachments(message: JsonRecord, messageId: string): reado
   return attachments;
 }
 
-function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
-  if (!isRecord(value)) return null;
+function readIncomingMessageIdentity(value: JsonRecord) {
   const messageId = readSafeInteger(value.message_id);
   const dateSeconds = readSafeInteger(value.date);
-  const editDateSeconds = readSafeInteger(value.edit_date);
   const chat = isRecord(value.chat) ? value.chat : null;
   const chatId = chat ? readSafeInteger(chat.id) : null;
   const chatType = chat ? readString(chat.type) : null;
@@ -337,31 +355,87 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   // the synthetic user identity.
   const senderIsChat = Object.hasOwn(value, 'sender_chat');
   const sender = senderIsChat ? null : parseTelegramUser(value.from);
-  const senderId = sender?.id ?? null;
   const messageThreadId = readSafeInteger(value.message_thread_id);
+  return { messageId, dateSeconds, chatId, chatType, sender, messageThreadId };
+}
+
+function readIncomingMessageText(value: JsonRecord) {
+  const nativeText = readString(value.text);
+  const text = nativeText ?? readString(value.caption);
+  const textEntities = parseTextEntities(nativeText === null ? value.caption_entities : value.entities, text);
+  return textEntities === null ? null : { text, textEntities };
+}
+
+function readTelegramUpdateId(value: unknown): number | null {
+  const updateId = readSafeInteger(value);
+  return updateId !== null && updateId >= 0 && updateId <= TELEGRAM_MAX_UPDATE_ID ? updateId : null;
+}
+
+/** Project sender authorization and the notice address without retaining message content. */
+export function readTelegramWebhookRouting(value: unknown): Readonly<{
+  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string }>;
+  statusNoticeChatId?: string;
+}> | null {
+  if (!isRecord(value)) return null;
+  const message = value.message ?? value.edited_message;
+  if (!isRecord(message)) return null;
+  const identity = readIncomingMessageIdentity(message);
+  if (!identity || !identity.sender || identity.sender.isBot) return null;
+  if (Object.hasOwn(message, 'message_thread_id') && identity.messageThreadId === null) return null;
+  const chatId = String(identity.chatId);
+  const newDirectMessage = value.message === message && identity.chatType === 'private'
+    && identity.sender.id === identity.chatId && readTelegramUpdateId(value.update_id) !== null
+    && readIncomingMessageText(message) !== null;
+  return {
+    sender: {
+      chatId,
+      messageThreadId: identity.messageThreadId === null ? null : String(identity.messageThreadId),
+      senderId: String(identity.sender.id),
+    },
+    ...(newDirectMessage ? { statusNoticeChatId: chatId } : {}),
+  };
+}
+
+function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
+  if (!isRecord(value)) return null;
+  const identity = readIncomingMessageIdentity(value);
+  if (!identity) return null;
+  const { messageId, dateSeconds, chatId, chatType, sender, messageThreadId } = identity;
+  const senderId = sender?.id ?? null;
+  const editDateSeconds = readSafeInteger(value.edit_date);
   const reply = isRecord(value.reply_to_message) ? value.reply_to_message : null;
   const replyToMessageId = reply ? readSafeInteger(reply.message_id) : null;
+  // Telegram attaches the creation service message as the implicit reply to
+  // ordinary supergroup topic messages. An explicit reply may hide that root.
+  const replyChat = reply && isRecord(reply.chat) ? reply.chat : null;
+  const topicCreated = reply && isRecord(reply.forum_topic_created) ? reply.forum_topic_created : null;
+  const topicLabel = value.is_topic_message === true
+    && messageThreadId !== null
+    && replyToMessageId === messageThreadId
+    && replyChat !== null
+    && readSafeInteger(replyChat.id) === chatId
+    && topicCreated !== null
+    ? readString(topicCreated.name)
+    : null;
   const replySender = reply !== null && !Object.hasOwn(reply, 'sender_chat')
     ? parseTelegramUser(reply.from)
     : null;
   const replyToSenderId = replySender?.isBot === true ? replySender.id : null;
   const viaBot = isRecord(value.via_bot) ? value.via_bot : null;
   const viaBotId = viaBot ? readSafeInteger(viaBot.id) : null;
-  const nativeText = readString(value.text);
-  const text = nativeText ?? readString(value.caption);
-  const textEntities = parseTextEntities(nativeText === null ? value.caption_entities : value.entities, text);
-  if (textEntities === null) return null;
+  const content = readIncomingMessageText(value);
+  if (content === null) return null;
   return {
     messageId: String(messageId),
     chatId: String(chatId),
     chatType,
     messageThreadId: messageThreadId === null ? null : String(messageThreadId),
     isTopicMessage: value.is_topic_message === true,
+    ...(topicLabel ? { topicLabel } : {}),
     senderId: senderId === null ? null : String(senderId),
     senderIsBot: sender?.isBot === true,
-    senderIsChat,
-    text,
-    textEntities,
+    ...(sender?.label === undefined ? {} : { senderLabel: sender.label }),
+    ...content,
     attachments: parseIncomingAttachments(value, String(messageId)),
     replyToMessageId: replyToMessageId === null ? null : String(replyToMessageId),
     replyToSenderId: replyToSenderId === null ? null : String(replyToSenderId),
@@ -375,10 +449,10 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   };
 }
 
-function parseUpdate(value: unknown): TelegramUpdate | null {
+export function readTelegramUpdate(value: unknown): TelegramUpdate | null {
   if (!isRecord(value)) return null;
-  const updateId = readSafeInteger(value.update_id);
-  if (updateId === null || updateId < 0 || updateId > TELEGRAM_MAX_UPDATE_ID) return null;
+  const updateId = readTelegramUpdateId(value.update_id);
+  if (updateId === null) return null;
   const message = parseIncomingMessage(value.message);
   if (message) return { updateId: String(updateId), kind: 'message', message };
   const editedMessage = parseIncomingMessage(value.edited_message);
@@ -390,21 +464,10 @@ function jsonBody(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
 }
 
-export function createTelegramPairingDeepLink(input: Readonly<{
-  username: string;
-  token: string;
-}>): string | null {
-  const username = input.username.trim();
-  const token = input.token.trim();
-  if (!TELEGRAM_BOT_USERNAME.test(username) || !/bot$/i.test(username) || !NORMALIZED_CROCKFORD_TOKEN.test(token)) {
-    return null;
-  }
-  return `https://t.me/${username}?start=${token}`;
-}
-
 export function createTelegramBotApi(input: Readonly<{
   token: string;
   http: TelegramHttp;
+  logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'>;
 }>): TelegramBotApi {
   const token = input.token.trim();
   if (!token) throw new Error('Telegram bot token is required');
@@ -414,24 +477,58 @@ export function createTelegramBotApi(input: Readonly<{
     method: string,
     body?: unknown,
     options?: TelegramRequestOptions,
-    timeoutMs = TELEGRAM_API_REQUEST_TIMEOUT_MS,
   ): Promise<ReturnType<typeof parseBotApiEnvelope>> {
     try {
+      const multipart = body instanceof FormData ? new Response(body) : undefined;
       const response = await input.http.request({
         url: methodUrl(method),
         method: 'POST',
-        ...(body === undefined ? {} : { body: jsonBody(body), headers: { 'content-type': 'application/json' } }),
+        ...(body === undefined ? {} : multipart === undefined
+          ? { body: jsonBody(body), headers: { 'content-type': 'application/json' } }
+          : { body: new Uint8Array(await multipart.arrayBuffer()), headers: { 'content-type': multipart.headers.get('content-type')! } }),
         redirect: 'error',
-        timeoutMs,
       }, options);
       return parseBotApiEnvelope(response.body);
     } catch (error) {
+      input.logger?.warn('[Telegram] request failed', {
+        failureCause: projectActionFailureCauseV1(error, 'telegram.request', { allowUnknownErrorCode: false }),
+      });
       rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
       return null;
     }
   }
 
+  async function changeWebhook<TKind extends 'configured' | 'deleted'>(
+    method: 'setWebhook' | 'deleteWebhook',
+    kind: TKind,
+    body: unknown,
+    options?: TelegramRequestOptions,
+  ): Promise<{ kind: TKind } | Exclude<TelegramDeleteWebhookResult, { kind: 'deleted' }>> {
+    options?.signal?.throwIfAborted();
+    const envelope = await request(method, body, options);
+    if (!envelope || (!envelope.ok && envelope.errorCode !== null && envelope.errorCode >= 500)) {
+      return { kind: 'outcomeUnknown' };
+    }
+    if (!envelope.ok) return mapReadFailure(envelope);
+    return envelope.result === true ? { kind } : { kind: 'outcomeUnknown' };
+  }
+
   return {
+    async sendPhoto(sendInput, options) {
+      if (!sendInput.chatId || !sendInput.filename || !sendInput.mime || !sendInput.mime.startsWith('image/')) {
+        return { kind: 'notSent', retry: 'never' };
+      }
+      const form = new FormData();
+      form.set('chat_id', sendInput.chatId);
+      if (sendInput.messageThreadId !== undefined) form.set('message_thread_id', sendInput.messageThreadId);
+      form.set('photo', new Blob([Uint8Array.from(sendInput.bytes).buffer], { type: sendInput.mime }), sendInput.filename);
+      const envelope = await request('sendPhoto', form, options);
+      if (!envelope) return { kind: 'outcomeUnknown' };
+      if (!envelope.ok) return mapSendFailure(envelope);
+      const result = isRecord(envelope.result) ? envelope.result : null;
+      const messageId = result ? readSafeInteger(result.message_id) : null;
+      return messageId === null ? { kind: 'outcomeUnknown' } : { kind: 'sent', messageId: String(messageId) };
+    },
     async downloadFile(file, options) {
       options?.signal?.throwIfAborted();
       const unsupported = { kind: 'notReady', reason: 'unsupported', diagnostic: 'The Telegram attachment is unavailable or exceeds the Cloud Bot API 20 MiB download limit.' } as const;
@@ -505,20 +602,22 @@ export function createTelegramBotApi(input: Readonly<{
       return { url, pendingUpdateCount };
     },
 
-    async deleteWebhook(options) {
+    async setWebhook({ url, secretToken }, options) {
+      const target = URL.parse(url);
+      if (target?.protocol !== 'https:' || target.username || target.password || !/^[A-Za-z0-9_-]{1,256}$/u.test(secretToken)) {
+        return { kind: 'notReady', reason: 'invalidConfiguration' };
+      }
+      // Telegram suspends getUpdates until the separately confirmed deleteWebhook.
+      return changeWebhook('setWebhook', 'configured', {
+        url: target.href, secret_token: secretToken, allowed_updates: TELEGRAM_CHANNEL_UPDATE_TYPES,
+      }, options);
+    },
+
+    deleteWebhook(options) {
       // Omit `drop_pending_updates` deliberately. Telegram documents that its
       // default is false, so a confirmed switch back to polling leaves queued
       // user updates available to the canonical checkpointed-pull owner.
-      const envelope = await request('deleteWebhook', undefined, options);
-      if (!envelope) return { kind: 'outcomeUnknown' };
-      if (!envelope.ok) {
-        return envelope.errorCode !== null && envelope.errorCode >= 500
-          ? { kind: 'outcomeUnknown' }
-          : mapReadFailure(envelope);
-      }
-      return envelope.result === true
-        ? { kind: 'deleted' }
-        : { kind: 'outcomeUnknown' };
+      return changeWebhook('deleteWebhook', 'deleted', undefined, options);
     },
 
     async getChat(chatInput, options) {
@@ -555,7 +654,7 @@ export function createTelegramBotApi(input: Readonly<{
         offset === null
         || !Number.isInteger(requestInput.limit)
         || requestInput.limit < 1
-        || requestInput.limit > 100
+        || requestInput.limit > TELEGRAM_MAX_GET_UPDATES_LIMIT
         || !Number.isInteger(requestInput.timeoutSeconds)
         || requestInput.timeoutSeconds < 0
         || requestInput.timeoutSeconds > TELEGRAM_MAX_LONG_POLL_TIMEOUT_SECONDS
@@ -566,11 +665,8 @@ export function createTelegramBotApi(input: Readonly<{
         offset,
         limit: requestInput.limit,
         timeout: requestInput.timeoutSeconds,
-        allowed_updates: ['message', 'edited_message'],
-      }, options, Math.max(
-        TELEGRAM_API_REQUEST_TIMEOUT_MS,
-        requestInput.timeoutSeconds * 1_000 + TELEGRAM_LONG_POLL_DEADLINE_OVERHEAD_MS,
-      ));
+        allowed_updates: TELEGRAM_CHANNEL_UPDATE_TYPES,
+      }, options);
       if (!envelope) return { kind: 'notReady', reason: 'network' };
       // Telegram serves one exclusive getUpdates consumer. A 409 here is the
       // restart-overlap conflict that Channels' bounded poll-failure budget
@@ -589,7 +685,7 @@ export function createTelegramBotApi(input: Readonly<{
       if (!Array.isArray(envelope.result)) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned invalid updates.' };
       }
-      const updates = envelope.result.map(parseUpdate);
+      const updates = envelope.result.map(readTelegramUpdate);
       if (updates.some((update) => update === null)) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned an invalid update.' };
       }
@@ -605,9 +701,23 @@ export function createTelegramBotApi(input: Readonly<{
       };
     },
 
+    async createForumTopic(topicInput, options) {
+      // Native Bot API topic-name boundary, not a Channels content limit.
+      if (!topicInput.chatId || !topicInput.name.trim() || [...topicInput.name].length > TELEGRAM_MAX_TOPIC_NAME_CODE_POINTS) {
+        return { kind: 'notSent', retry: 'never', diagnostic: 'Invalid Telegram topic name.' };
+      }
+      const envelope = await request('createForumTopic', { chat_id: topicInput.chatId, name: topicInput.name }, options);
+      if (!envelope) return { kind: 'outcomeUnknown' };
+      if (!envelope.ok) return mapSendFailure(envelope);
+      const result = isRecord(envelope.result) ? envelope.result : null;
+      const messageThreadId = result ? readSafeInteger(result.message_thread_id) : null;
+      return messageThreadId !== null && messageThreadId > 0
+        ? { kind: 'created', messageThreadId: String(messageThreadId) }
+        : { kind: 'outcomeUnknown' };
+    },
+
     async sendMessage(sendInput, options) {
-      if (!sendInput.chatId || !sendInput.text
-        || countConversationTextUnits(sendInput.text, 'unicodeCodePoints') > TELEGRAM_MAX_MESSAGE_CODE_POINTS) {
+      if (!sendInput.chatId || !sendInput.text) {
         return { kind: 'notSent', retry: 'never', diagnostic: 'Invalid Telegram message.' };
       }
       const replyToMessageId = sendInput.replyToMessageId ? parseOffset(sendInput.replyToMessageId) : null;

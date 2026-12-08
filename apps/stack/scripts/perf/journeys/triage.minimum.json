@@ -1,0 +1,62 @@
+{
+  "basis": "Triage PRs & Issues (/plugins/happier.triage/triage) on a warm authenticated document with configured sources (one live external forge source, built-in Reviews, built-in internal Tasks), pins, saved views, linked-session pills, and PR preview badges; static code-split chunks and host-owned plugin bootstrap excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "corpus-collections",
+      "consumer": "Triage shell, pinned section, and linked-session pills (source-instances, user-marks, session-links)",
+      "reason": "feature",
+      "why": "Read each Triage Account collection (configured sources, pinned entries, session links) once on route open.",
+      "http": [
+        { "endpoint": "POST /v1/plugins/data/query", "count": 3, "bytes": 20480 }
+      ]
+    },
+    {
+      "id": "durable-views-and-actions",
+      "consumer": "Triage saved views and configured actions (accountDurableState)",
+      "reason": "feature",
+      "why": "Read Account-scoped saved views and triage actions once per Account lifetime.",
+      "http": [
+        { "endpoint": "GET /v1/account/plugin-storage/happier.triage", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "builtin-reviews",
+      "consumer": "Triage built-in Reviews source (reviews/source.ts)",
+      "reason": "feature",
+      "why": "List built-in Reviews and hydrate their summary artifacts once for the PRs & Issues lens.",
+      "http": [
+        { "endpoint": "POST /v1/reviews/list", "count": 1, "bytes": 32768 },
+        { "endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 65536 }
+      ]
+    },
+    {
+      "id": "builtin-internal-tasks",
+      "consumer": "Triage built-in internal Tasks source (readPassInternalTaskList / tasks.internal.list)",
+      "reason": "feature",
+      "why": "Read the Account's internal tasks and batched label-colors + manual order KV keys once per pass.",
+      "http": [
+        { "endpoint": "GET /v1/tasks", "count": 1, "bytes": 8192 },
+        { "endpoint": "POST /v1/kv/bulk", "count": 1, "bytes": 2048 }
+      ]
+    },
+    {
+      "id": "pr-preview-badges",
+      "consumer": "Triage PR preview badges (TriagePreviewBadgesProvider)",
+      "reason": "feature",
+      "why": "Read matching preview deployment environments once for visible pull requests.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "live-external-source-scan",
+      "consumer": "Triage live external source scan (entries/list-v1)",
+      "reason": "feature",
+      "why": "Invoke the admitted external source scan once per live configured forge source.",
+      "http": [
+        { "endpoint": "POST /v1/actions/action.invoke", "count": 1, "bytes": 65536 }
+      ]
+    }
+  ]
+}

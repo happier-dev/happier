@@ -1,26 +1,45 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import axios from "axios";
-import { projectPluginAccountCollectionDeclaration } from "@happier-dev/plugin-sdk/host/registration";
+import tweetnacl from "tweetnacl";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
+import { projectPluginAccountCollectionDeclaration } from "@happier-dev/plugin-sdk/collections";
 import { CORPUS_ACCOUNT_COLLECTIONS } from "../../../../../../packages/plugins/triage/src/corpus/collections/definitions.js";
+import historicalUiGraphPublication from "./historicalUiGraphPublication.fixture.json";
+import historicalTriageCollections from "./historicalTriageCollections.fixture.json";
+import { createReleaseLessDeclarationV1, readStoredPluginManifestV2 } from "./currentDeclaration";
+import * as manifestDigest from "@happier-dev/protocol/plugins/manifest/digest";
+import * as availabilityProtocol from "@happier-dev/protocol/plugins/availability/v1";
 
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
     PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
     PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
     PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
     PluginAccountCollectionContributionV1Schema,
     PluginAvailabilityReleaseReadActionOutputV1Schema,
     PluginAvailabilityMaterializationsReportActionInputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    PluginMachineMaterializationSnapshotV1Schema,
+    PluginMachineMaterializationV1Schema,
     PluginReleaseFactsV1Schema,
     type PluginAvailabilityMaterializationsReportActionOutputV1,
-    type FeaturesResponse,
     normalizePluginAccountCollectionContractsV1,
+    ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
 } from "@happier-dev/protocol";
 import {
     createPackageAssetArchiveV1,
     encodePackageAssetArchiveBodyV1,
+    PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
 } from "@happier-dev/protocol/plugins/availability";
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
@@ -30,10 +49,16 @@ import {
 } from "@happier-dev/protocol/plugins/ui";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import * as prismaStorage from "@/storage/prisma";
+import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { logger } from "@/utils/logging/log";
+import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
+import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
 import {
     retirePluginCollectionCandidatePreparation,
     pagePluginCollectionCandidatePreparationSource,
@@ -47,8 +72,12 @@ import { decodePluginCollectionLogicalRowV1 } from "@happier-dev/protocol/plugin
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { createAccountPluginDataStorageHost } from "../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
+import { ingestBundledPluginManifest, readBundledPluginManifest } from "../../../../../cli/src/plugins/projection/registry/builtIn/manifestFile";
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { ACTION_INVOKE_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
 import { AccountEncryptionCurrentnessResponseSchema, PluginManifestV2Schema } from "@happier-dev/protocol";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
@@ -59,10 +88,8 @@ import {
     resolveCurrentAutomationEventContributionTx,
 } from "@/app/automations/automationEventCurrentness";
 
-import {
-    createPluginAvailabilityOperations,
-    resolveCurrentClaimablePluginMachineMaterializationTx,
-} from "./operations";
+import { createPluginAvailabilityOperations } from "./operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { registerPluginAvailabilityRoutes } from "./routes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -74,6 +101,15 @@ const PLUGIN_ID = "com.acme.fixture";
 const RELEASE = { pluginId: PLUGIN_ID, version: "1.2.3" } as const;
 const DISABLED_PLUGIN_ID = "com.acme.disabled";
 const DISABLED_RELEASE = { pluginId: DISABLED_PLUGIN_ID, version: "1.2.3" } as const;
+
+/** Exact reads carry declaration digests; a consumer requests the current body by its digest. */
+async function readCurrentDeclarationBody(service: ReturnType<typeof createPluginAvailabilityOperations>, pluginId: string) {
+    const read = await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId } });
+    const digest = read.currentDeclaration?.declarationDigestSha256;
+    if (!digest) return { read, declaration: null };
+    const withBody = await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId, declarationDigests: [digest] } });
+    return { read, declaration: withBody.declarationBodies?.[0] ?? null };
+}
 
 function releaseFacts(overrides: Record<string, unknown> = {}) {
     return {
@@ -238,6 +274,7 @@ describe("plugin Availability operations", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-plugin-availability-",
+            env: { HAPPIER_WEB_LATENCY_TRACE: "1" },
             initAuth: false,
             initEncrypt: true,
             initFiles: false,
@@ -276,14 +313,17 @@ describe("plugin Availability operations", () => {
     });
 
     async function seedAccountAndMachine(options: Readonly<{
+        accountId?: string;
         encryptionMode?: "plain" | "e2ee";
+        contentPublicKey?: Uint8Array;
     }> = {}) {
+        const accountId = options.accountId ?? ACCOUNT_ID;
         const encryptionMode = options.encryptionMode ?? "plain";
         await db.account.create({
             data: {
-                id: ACCOUNT_ID,
+                id: accountId,
                 ...(encryptionMode === "e2ee"
-                    ? createSignedAccountContentBinding()
+                    ? createSignedAccountContentBinding(options.contentPublicKey)
                     : { publicKey: null }),
                 encryptionMode,
             },
@@ -291,7 +331,7 @@ describe("plugin Availability operations", () => {
         await db.machine.create({
             data: {
                 id: MACHINE_ID,
-                accountId: ACCOUNT_ID,
+                accountId,
                 metadata: "{}",
                 installationId: "machine-installation-availability",
             },
@@ -308,6 +348,260 @@ describe("plugin Availability operations", () => {
             resolveServerIdentityId: async () => SERVER_IDENTITY_ID,
         });
     }
+
+    it.each(["plain", "e2ee"] as const)("publishes the reviewed install's Account executable on a %s Account without a client lease", async encryptionMode => {
+        const accountId = `${ACCOUNT_ID}-${encryptionMode}`;
+        const keys = encryptionMode === "e2ee" ? tweetnacl.box.keyPair() : null;
+        await seedAccountAndMachine({ accountId, encryptionMode, contentPublicKey: keys?.publicKey });
+        const service = operations();
+        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+        await db.machine.update({
+            where: { id: MACHINE_ID },
+            data: { installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) },
+        });
+        const { packLocalPlugin } = await import("../../../../../cli/src/plugins/packaging/pack");
+        const { createPluginReloadController } = await import("../../../../../cli/src/plugins/runtime/reload/controller");
+        const { createDaemonPluginRegistryRuntimeLifecycle } = await import("../../../../../cli/src/plugins/runtime/reload/registryRuntimeLifecycle");
+        const { createDaemonArchivePluginChangePreparer } = await import("../../../../../cli/src/plugins/daemon/archiveChangePreparer");
+        const { createDaemonPluginChangeService } = await import("../../../../../cli/src/plugins/daemon/changeService");
+        const { createPluginRegistryStateStore } = await import("../../../../../cli/src/plugins/store/registry/currentState");
+        const { createDaemonPluginAvailabilityReporter } = await import("../../../../../cli/src/plugins/availability/daemonReporter");
+        const { createDaemonPluginRuntimeOwner } = await import("../../../../../cli/src/plugins/daemon/runtimeOwner");
+        const { runWithServerHttpBaseUrl } = await import("../../../../../cli/src/api/client/serverHttpBaseUrl");
+        const { buildCurrentAccountStoredContentCompatibilityHttpHeaders } = await import("../../../../../cli/src/api/clientCompatibility/cliClientCompatibility");
+        const { resolveAccountSettingsScopeKey } = await import("../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey");
+        const { publishPluginAccountAvailabilityChanges } = await import("../../../../../cli/src/plugins/runtime/context/pluginAccountSettingsChangeBroker");
+        const { resolveExecutablePluginRuntimeRegistry } = await import("../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry");
+        const { createCommittedContributedActionInvoker } = await import("../../../../../cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps");
+        const { createUnavailableActionTransportDeps } = await import("../../../../../cli/src/testkit/actionTransportDeps");
+        const { getResolvedContributionRegistry } = await import("../../../../../cli/src/plugins/projection/registry/builtIn/snapshot");
+        const manifest = PluginManifestV2Schema.parse({
+            schemaVersion: 2, id: PLUGIN_ID, version: RELEASE.version, displayName: "Portable Note",
+            entrypoints: { daemon: "./daemon.mjs" }, engines: { happier: "^0.3.0" }, runtime: { apiVersion: 1 },
+            contributes: { actions: [{
+                id: "note", title: "Note", scopes: ["global"], surfaces: ["cli"], dangerLevel: "safe",
+                execution: { target: "account", account: { artifactId: "account-runtime", exportName: "activate" } },
+            }] },
+        });
+        const relativePath = "react-native/account-runtime/entry.cjs.bundle";
+        const bytes = Buffer.from('exports.activate = api => api.actions.register("note", () => "portable-note");\n');
+        const digest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]);
+        const graph = {
+            artifactId: "account-runtime", tier: "reactNative", entry: relativePath, digest,
+            files: [{ relativePath, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
+            hostUiApiRange: "^1.0.0", executable: { exports: ["activate"] }, builtWith: { bundler: "esbuild", version: "0.27.2" },
+        };
+        const root = await mkdtemp(join(tmpdir(), "happier-publication-install-"));
+        const project = join(root, "plugin");
+        const machineHome = join(root, "machine");
+        const accountHome = join(root, "account");
+        const archivePath = join(root, "portable-note.tgz");
+        const reloadController = createPluginReloadController({ happyHomeDir: machineHome });
+        try {
+            const generated = join(project, "dist", "happier-plugin-ui");
+            await mkdir(join(project, ".happier-plugin"), { recursive: true });
+            await mkdir(join(generated, "react-native", "account-runtime"), { recursive: true });
+            await writeFile(join(project, "package.json"), JSON.stringify({
+                name: "@acme/portable-note", version: RELEASE.version, keywords: ["happier-plugin"],
+                happier: { manifest: ".happier-plugin/plugin.json" }, files: [".happier-plugin", "daemon.mjs", "dist"],
+            }));
+            await writeFile(join(project, ".happier-plugin", "plugin.json"), JSON.stringify(manifest));
+            await writeFile(join(project, "daemon.mjs"), "export function activate() {}\n");
+            await writeFile(join(generated, "ui-artifacts.json"), JSON.stringify({ version: 2, entries: [graph] }));
+            await writeFile(join(generated, relativePath), bytes);
+            const packed = await packLocalPlugin({ locator: join(project, ".happier-plugin", "plugin.json"), outPath: archivePath });
+            expect(packed, JSON.stringify(packed)).toMatchObject({ ok: true });
+            const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir: machineHome, reloadController });
+            const stateStore = createPluginRegistryStateStore({ happyHomeDir: machineHome, runtimeLifecycle });
+            await stateStore.initialize();
+            const initial = await reloadController.acquireRuntimeRegistry({
+                resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                    happyHomeDir: machineHome, generation: reloadController.getState().generation + 1,
+                }),
+            });
+            await initial.release();
+            const changes = createDaemonPluginChangeService({
+                prepare: createDaemonArchivePluginChangePreparer({ happyHomeDir: machineHome, runtimeLifecycle }),
+            });
+            const review = await changes.requestPluginChange({ kind: "installArchive", locator: archivePath });
+            expect(review, JSON.stringify(review)).toMatchObject({ kind: "reviewRequired" });
+            if (review.kind !== "reviewRequired") throw new Error("Expected archived installation review");
+            const committed = await changes.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: "installAndTrust" });
+            expect(committed, JSON.stringify(committed)).toMatchObject({ kind: "committed", pluginId: PLUGIN_ID });
+            const inventory = await stateStore.readAvailabilityInventory();
+            expect(inventory.releasePublications[0]?.facts.uiSlots).toEqual(expect.arrayContaining([
+                expect.objectContaining({ tier: "reactNative", platform: "web", artifactDigest: digest }),
+            ]));
+            const credentials = {
+                token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString("base64url")}.signature`,
+                encryption: keys ? { type: "dataKey" as const, publicKey: keys.publicKey, machineKey: keys.secretKey } : null,
+            };
+            const reporter = createDaemonPluginAvailabilityReporter({
+                credentials, getMachineId: () => MACHINE_ID,
+                getHomeServerIdentityId: () => SERVER_IDENTITY_ID,
+            });
+            const post = PluginAvailabilityActionHttpPathsV1;
+            const writes: Readonly<{ status: number; code?: string }>[] = [];
+            const accountModeReads: number[] = [];
+            await withAuthenticatedTestApp(app => {
+                registerPluginAvailabilityRoutes(app, { operations: service });
+                registerAccountEncryptionRoutes(app);
+                changesRoutes(app);
+            }, async app => {
+                const originalAdapter = axios.defaults.adapter;
+                axios.defaults.adapter = async config => {
+                    const path = new URL(config.url!).pathname;
+                    const body = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+                    const signed = path === post["account.plugins.availability.release.publish"]
+                        || path === post["account.plugins.availability.materializations.report"];
+                    const response = await app.inject({
+                        method: config.method?.toUpperCase(), url: path, payload: body,
+                        headers: {
+                            ...config.headers.toJSON(), "x-test-user-id": accountId,
+                            ...(signed ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                                createSignedPluginInstallationPublisherHeader({ ...publisher, path, body }) } : {}),
+                        },
+                    });
+                    const result = { data: response.json(), status: response.statusCode, statusText: "", headers: {}, config };
+                    if (path === "/v1/account/encryption" || path === "/v1/account/encryption/currentness") accountModeReads.push(result.status);
+                    if (path === post["account.plugins.availability.uiArtifact.publish"]) {
+                        writes.push({ status: result.status, ...(result.status >= 400 ? { code: result.data.error } : {}) });
+                    }
+                    if (config.validateStatus && !config.validateStatus(result.status)) {
+                        throw new axios.AxiosError(`Fixture HTTP ${result.status}`, undefined, config, undefined, result);
+                    }
+                    return result;
+                };
+                try {
+                    const origin = `http://${encryptionMode}-account-artifact-publication.test`;
+                    await runWithServerHttpBaseUrl(origin, async () => {
+                        const sources = inventory.accountExecutableSources ?? [];
+                        expect(sources).toHaveLength(1);
+                        await reloadController.shutdown();
+                        const machineController = createPluginReloadController({ happyHomeDir: machineHome });
+                        const abort = new AbortController();
+                        const scopeKey = resolveAccountSettingsScopeKey(credentials);
+                        const unexpectedCredentialRequest = (): never => { throw new Error("Fixture has no Connected Account"); };
+                        const publications: Promise<void>[] = [];
+                        const owner = createDaemonPluginRuntimeOwner({
+                            happyHomeDir: machineHome, staleCandidateCleanup: "disabled", reloadController: machineController,
+                            startupMode: "pluginRecovery", signal: abort.signal,
+                            accountStorageDependencies: { readCredentials: async () => credentials,
+                                isCurrentAccount: () => true, resolveAccountScopeKey: () => scopeKey, resolveBaseUrl: () => origin },
+                            connectedAccounts: { getBinding: unexpectedCredentialRequest, requestSelection: unexpectedCredentialRequest,
+                                materialize: unexpectedCredentialRequest, listAccounts: unexpectedCredentialRequest,
+                                materializeListedAccount: unexpectedCredentialRequest, watch: unexpectedCredentialRequest },
+                            availabilityReporter: { ...reporter, publishAccountExecutables: current => {
+                                const publication = reporter.publishAccountExecutables!(current);
+                                publications.push(publication);
+                                return publication;
+                            } },
+                        });
+                        try {
+                            await owner.initialize();
+                            expect(publications.length).toBeGreaterThan(0);
+                            await Promise.all(publications);
+                            expect(writes).toEqual([]);
+                            const requestHeaders = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), "x-test-user-id": accountId };
+                            const cursor = await app.inject({ method: "GET", url: "/v2/cursor", headers: requestHeaders });
+                            expect(cursor.statusCode, cursor.body).toBe(200);
+                            const enabled = await app.inject({
+                                method: "POST", url: post["account.plugins.availability.intent.set"],
+                                headers: requestHeaders,
+                                payload: { pluginId: PLUGIN_ID, enabled: true, desiredVersion: RELEASE.version,
+                                    offlineUiHosting: "enabled", writableCollections: [], expectedRevision: null },
+                            });
+                            expect(enabled.statusCode, enabled.body).toBe(200);
+                            const source = sources[0]!;
+                            const slot = source.artifacts[0]!.slots.find(candidate => candidate.platform === "web")!;
+                            const tampered = Buffer.from(bytes);
+                            tampered[0] ^= 1;
+                            if (encryptionMode === "plain") {
+                                const archive = createPluginUiArtifactArchiveV1({ pluginId: PLUGIN_ID, artifactGraph: graph, files: [{ relativePath, bytes }] })!;
+                                const invalid = await app.inject({
+                                    method: "POST", url: post["account.plugins.availability.uiArtifact.publish"],
+                                    headers: { "x-test-user-id": accountId },
+                                    payload: { release: source.release.ref, slot, accountArtifactId: randomUUID(), artifact: {
+                                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                                        header: encodePlainArtifactStoredContent(archive.header),
+                                        body: encodePlainArtifactStoredContent({ body: encodePluginUiArtifactArchiveBodyV1({
+                                            v: 1, files: [{ relativePath, bytesBase64: tampered.toString("base64") }],
+                                        }) }),
+                                    } },
+                                });
+                                expect(invalid.statusCode, invalid.body).toBe(400);
+                                expect(invalid.json()).toEqual({ error: "plugin_ui_artifact_invalid_content" });
+                            }
+                            const installedFile = join(source.installedRoot, "dist", "happier-plugin-ui", relativePath);
+                            await writeFile(installedFile, tampered);
+                            await reporter.publishAccountExecutables?.(await stateStore.readAccountExecutableSources([PLUGIN_ID]));
+                            expect(writes).toEqual([]);
+                            await writeFile(installedFile, bytes);
+                            const page = await app.inject({ method: "GET", url: `/v2/changes?after=${cursor.json().cursor}&kinds=pluginDomain`, headers: requestHeaders });
+                            expect(page.statusCode, page.body).toBe(200);
+                            const changes = page.json().changes;
+                            expect(changes, page.body).toEqual(expect.arrayContaining([
+                                expect.objectContaining({ hint: { pluginDomain: "availability", pluginId: PLUGIN_ID } }),
+                            ]));
+                            const startupPublications = publications.length;
+                            // Deliver the real Home change page at the socket boundary.
+                            publishPluginAccountAvailabilityChanges(scopeKey, changes);
+                            await vi.waitFor(() => expect(publications.length).toBeGreaterThan(startupPublications));
+                            await Promise.all(publications.slice(startupPublications));
+                            expect(writes, JSON.stringify({ writes, accountModeReads })).toEqual(
+                                inventory.releasePublications[0]!.facts.uiSlots.map(() => ({ status: 200 })),
+                            );
+                            const headless = createPluginReloadController({ happyHomeDir: accountHome });
+                            try {
+                                const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                                    invokeContributedAction: createCommittedContributedActionInvoker({
+                                        acquireRuntimeRegistryLease: () => headless.acquireRuntimeRegistry({
+                                            resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                                                happyHomeDir: accountHome, contributes: getResolvedContributionRegistry(),
+                                                accountExecution: { credentials, serverUrl: origin, isCurrent: () => true },
+                                            }),
+                                        }),
+                                    }),
+                                });
+                                const result = await executor.execute(ACTION_INVOKE_ACTION_ID_V1,
+                                    { action: { pluginId: PLUGIN_ID, localId: "note" }, input: {} }, { surface: "cli" });
+                                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: "portable-note" });
+                            } finally { await headless.shutdown(); }
+                            await reporter.publishAccountExecutables?.(sources);
+                            expect(writes).toHaveLength(inventory.releasePublications[0]!.facts.uiSlots.length);
+                        } finally {
+                            abort.abort();
+                            await owner.changeService.shutdown();
+                            await machineController.shutdown();
+                            await Promise.allSettled(publications);
+                        }
+                    });
+                } finally { axios.defaults.adapter = originalAdapter; }
+            });
+        } finally {
+            await reloadController.shutdown();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it("retains a release-less bundled Account disable intent and re-enables it without a release", async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const pluginId = "happier.language.markdown";
+        const disabled = await service.setIntent({ accountId: ACCOUNT_ID, input: {
+            pluginId, desiredVersion: null, enabled: false, offlineUiHosting: "disabled",
+            writableCollections: [], expectedRevision: null,
+        } });
+        expect(disabled.intent).toMatchObject({ pluginId, enabled: false, desiredVersion: null });
+        const enabled = await service.setIntent({ accountId: ACCOUNT_ID, input: {
+            pluginId, desiredVersion: null, enabled: true, offlineUiHosting: "disabled",
+            writableCollections: [], expectedRevision: disabled.intent.revision,
+        } });
+        expect(enabled.intent).toMatchObject({ pluginId, enabled: true, desiredVersion: null });
+        expect(await db.accountPluginRelease.count()).toBe(0);
+        expect(await db.accountPluginIntent.findUnique({ where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId } } }))
+            .toMatchObject({ enabled: true, desiredVersion: null });
+    });
 
     it("reviews retained native resources before disabling their provisioner and permits exact manual responsibility", async () => {
         await seedAccountAndMachine();
@@ -359,7 +653,7 @@ describe("plugin Availability operations", () => {
             controllerInstallationId: machine.installationId!, admittedActionRequestId: 'local-controller-resource', admittedInput: {},
             launch: { provider, schemaVersion: 1, name: 'Local controller', choices: {} },
             allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            archivedAt: new Date(1), creationState: 'retired',
+            archivedAt: new Date(1), creationState: 'canceled',
         } });
         await db.managedMachine.create({ data: {
             homeId, custodianAccountId: ACCOUNT_ID, controllerMachineId: 'another-controller',
@@ -426,6 +720,280 @@ describe("plugin Availability operations", () => {
         });
     }
 
+    it('reads the Account cursor and intent page in one statement, then projects declaration identities after the snapshot', async () => {
+        await seedAccountAndMachine();
+        const manifest = { ...releaseFacts().normalizedManifest, description: 'availability-transaction-probe' };
+        const declaration = { manifest, manifestDigestSha256: `sha256:${'a'.repeat(64)}` };
+        await db.accountPluginIntent.create({ data: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID,
+            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [],
+            releaseLessDeclaration: declaration } });
+        let statements = 0;
+        let insideSnapshot = false;
+        const snapshot = prismaStorage.withSqliteReadSnapshot;
+        // Observe the real DB adapter, including its dedicated read connection.
+        const observed = vi.spyOn(prismaStorage, 'withSqliteReadSnapshot').mockImplementation((read, options) => snapshot(async tx => {
+            const counted = new Proxy(tx, { get(target, key) {
+                const value = Reflect.get(target, key, target);
+                if (key === '$queryRaw') return (...args: unknown[]) => { statements += 1; return Reflect.apply(value, target, args); };
+                if (key === 'account' || key === 'accountPluginIntent') return new Proxy(value, { get(model, method) {
+                    const query = Reflect.get(model, method, model);
+                    return typeof query === 'function' ? (...args: unknown[]) => { statements += 1; return Reflect.apply(query, model, args); } : query;
+                } });
+                return value;
+            } });
+            insideSnapshot = true;
+            try { return await read(counted); } finally { insideSnapshot = false; }
+        }, options));
+        const parse = JSON.parse;
+        let bodyDecodes = 0;
+        let summaryDecodes = 0;
+        const decoding = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+            // Engine responses are parsed here too: any transferred body counts.
+            if (text.includes('availability-transaction-probe')) bodyDecodes += 1;
+            else if (text.startsWith('{"manifestDigestSha256":') && !insideSnapshot) summaryDecodes += 1;
+            return parse(text, reviver);
+        });
+        try {
+            const listed = await operations().listIntentIds({ accountId: ACCOUNT_ID, input: {} });
+            expect(listed.intentReads[0]?.response.currentDeclaration)
+                .toEqual({ declarationDigestSha256: declaration.manifestDigestSha256 });
+            expect(statements).toBe(1);
+            // The page reads the body-free identity summary; no manifest body is read or decoded.
+            expect(summaryDecodes).toBe(1);
+            expect(bodyDecodes).toBe(0);
+        } finally { observed.mockRestore(); decoding.mockRestore(); }
+    });
+
+    it('admits Machine reports once and serves repeated full and named reads without full-schema parses', async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const machineIds = [MACHINE_ID, ...Array.from({ length: 7 }, (_, index) => `machine-ui-set-${index}`)];
+        for (const machineId of machineIds.slice(1)) {
+            await db.machine.create({ data: { id: machineId, accountId: ACCOUNT_ID, metadata: "{}", installationId: `${machineId}-installation` } });
+        }
+        const marker = (index: number) => `sha256:${index.toString(16).padStart(2, '0')}${'e'.repeat(62)}`;
+        const artifactsForPlugin = (offset: number) => Array.from({ length: 6 }, (_, index) => ({
+            contributionId: `panel-${index}`, artifactId: `panel-${index}`,
+            tier: 'reactNative' as const, platform: 'web' as const, artifactDigest: marker(offset + index), hostUiApiRange: '^1.0.0',
+        }));
+        const pluginIds = [PLUGIN_ID, DISABLED_PLUGIN_ID];
+        const declarationMarker = 'Live installation declaration stays with its Machine';
+        // Observe Zod's real execution, including when it runs these schemas as nested fields.
+        const snapshotParser = vi.spyOn(PluginMachineMaterializationSnapshotV1Schema._zod, 'run');
+        const rowParser = vi.spyOn(PluginMachineMaterializationV1Schema._zod, 'run');
+        try {
+            for (const machineId of machineIds) {
+                await expect(service.reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: machineId,
+                    input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId, materializations: pluginIds.map((pluginId, index) => ({
+                        serverIdentityId: SERVER_IDENTITY_ID, machineId, materializationId: `bundled-${pluginId}`, pluginId,
+                        version: RELEASE.version, sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: artifactsForPlugin(index * 6),
+                        declaredManifest: { ...releaseFacts().normalizedManifest, id: pluginId, displayName: declarationMarker },
+                        enabled: true, trustState: 'trusted', observedAt: 1,
+                    })) } } })).resolves.toMatchObject({ outcome: 'replaced' });
+            }
+            const writeCounts = { snapshots: snapshotParser.mock.calls.length, rows: rowParser.mock.calls.length };
+            snapshotParser.mockClear();
+            rowParser.mockClear();
+            let loadedRows = 0;
+            const snapshot = prismaStorage.withSqliteReadSnapshot;
+            const observed = vi.spyOn(prismaStorage, 'withSqliteReadSnapshot').mockImplementation((read, options) => snapshot(async tx => {
+                const materializations = new Proxy(tx.pluginMachineMaterialization, {
+                    get(model, key, receiver) {
+                        if (key !== 'findMany') return Reflect.get(model, key, receiver);
+                        return async (args: Parameters<typeof model.findMany>[0]) => {
+                            const rows = await model.findMany(args);
+                            loadedRows += rows.length;
+                            return rows;
+                        };
+                    },
+                });
+                return read(new Proxy(tx, {
+                    get(target, key, receiver) {
+                        return key === 'pluginMachineMaterialization' ? materializations : Reflect.get(target, key, receiver);
+                    },
+                }));
+            }, options));
+            try {
+                await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
+                    for (const payload of [{}, {}, { pluginIds: [PLUGIN_ID] }, { pluginIds: [PLUGIN_ID] }]) {
+                        loadedRows = 0;
+                        const response = await app.inject({ method: 'POST', headers: { 'x-test-user-id': ACCOUNT_ID }, payload,
+                            url: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'] });
+                        expect(response.statusCode, response.body).toBe(200);
+                        const named = 'pluginIds' in payload;
+                        const expectedRows = machineIds.length * (named ? 1 : 2);
+                        expect(loadedRows).toBe(expectedRows);
+                        expect(response.body.split(marker(0)).length - 1).toBe(1);
+                        expect(response.body.split(marker(6)).length - 1).toBe(named ? 0 : 1);
+                        const decoded = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.json());
+                        expect(decoded.inventoryComplete).toBe(true);
+                        expect(decoded.snapshots.map(item => item.machineId)).toEqual([...machineIds].sort());
+                        const rows = decoded.snapshots.flatMap(item => item.materializations);
+                        expect(rows).toHaveLength(expectedRows);
+                        const lists = rows.filter(row => row.pluginId === PLUGIN_ID).map(row => row.uiArtifacts);
+                        expect(lists[0]).toEqual(artifactsForPlugin(0));
+                        expect(new Set(lists).size).toBe(1);
+                        expect(rows.every(row => row.serverIdentityId === SERVER_IDENTITY_ID && row.declaredManifest === undefined)).toBe(true);
+                        expect(response.body).not.toContain(declarationMarker);
+                        // Identity bytes scale with Machine envelopes, even when an installation repeats either value.
+                        expect(response.body.split(`"${SERVER_IDENTITY_ID}"`).length - 1).toBe(machineIds.length);
+                        expect(response.body.split(`"${MACHINE_ID}"`).length - 1).toBe(1);
+                    }
+                    expect({ snapshots: snapshotParser.mock.calls.length, rows: rowParser.mock.calls.length })
+                        .toEqual({ snapshots: 0, rows: 0 });
+                    expect(writeCounts).toEqual({ snapshots: machineIds.length, rows: machineIds.length * pluginIds.length });
+                });
+            } finally {
+                observed.mockRestore();
+            }
+        } finally {
+            snapshotParser.mockRestore();
+            rowParser.mockRestore();
+        }
+    });
+
+    it('correlates a cold materialization census with its server inventory trace', async () => {
+        await seedAccountAndMachine();
+        let inventoryRequestId: string | undefined;
+        await withAuthenticatedTestApp(app => {
+            enableMonitoring(app);
+            app.addHook('preHandler', async () => { inventoryRequestId = readWebLatencyRequestId(); });
+            registerPluginAvailabilityRoutes(app);
+        }, async app => {
+            const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+            const response = await app.inject({ method: 'POST', url: `${path}?includeIntentCensus=1`, payload: {},
+                headers: { 'x-test-user-id': ACCOUNT_ID } });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['server-timing']).toMatch(/\binventory;dur=\d+\.\d+/u);
+            expect(inventoryRequestId).toMatch(/^req-[0-9a-z]+$/u);
+            expect(response.headers['x-request-id']).toBe(inventoryRequestId);
+        });
+    });
+
+    it('serves the canonical first intent page with the opted-in materialization census', async () => {
+        await seedAccountAndMachine();
+        const accountOnly = 'com.acme.account-only';
+        const declarationDigest = `sha256:${'a'.repeat(64)}`;
+        await db.accountPluginIntent.create({ data: { accountId: ACCOUNT_ID, pluginId: accountOnly,
+            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [],
+            releaseLessDeclaration: { schemaVersion: 2, legacyDeclaration: null,
+                machines: [{ machineId: MACHINE_ID, machineInstallationId: 'account-only-installation',
+                    declaration: { manifest: { ...releaseFacts().normalizedManifest, id: accountOnly }, manifestDigestSha256: declarationDigest } }] } } });
+        const reported = await operations().reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                materializations: [{ serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                    materializationId: 'census-installation', pluginId: PLUGIN_ID, version: RELEASE.version,
+                    sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: [],
+                    enabled: true, trustState: 'trusted', observedAt: 1 }] } } });
+        expect(reported.outcome).toBe('replaced');
+
+        await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+            const post = (url: string, payload: unknown, accept?: string) => app.inject({ method: 'POST', url, payload,
+                headers: { 'x-test-user-id': ACCOUNT_ID, ...(accept ? { accept } : {}) } });
+            const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+            const accept = 'application/vnd.happier.plugin-availability-census-v1+json';
+            const bundled = await post(`${path}?includeIntentCensus=1`, {}, accept);
+            const factsOnly = await post(`${path}?includeIntentCensus=1&omitIntentDeclarations=1`, {}, accept);
+            const legacy = await post(path, {}, accept);
+            const separatePage = await post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
+                { knownPluginIds: [PLUGIN_ID] });
+            expect(bundled.statusCode, bundled.body).toBe(200);
+            expect(factsOnly.statusCode, factsOnly.body).toBe(200);
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(separatePage.statusCode, separatePage.body).toBe(200);
+            const { intentCensus, ...inventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(bundled.json());
+            expect(inventory).toEqual(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(legacy.json()));
+            expect(legacy.json()).not.toHaveProperty('intentCensus');
+            expect(intentCensus).toEqual(PluginAvailabilityIntentsListActionOutputV1Schema.parse(separatePage.json()));
+            expect(intentCensus?.intentReads.find(entry => entry.pluginId === PLUGIN_ID)?.response.intent).toBeNull();
+            expect(intentCensus?.intentReads.find(entry => entry.pluginId === accountOnly)?.response.machineDeclarations)
+                .toMatchObject([{ machineId: MACHINE_ID, declaration: { declarationDigestSha256: declarationDigest } }]);
+            const { intentCensus: factsCensus, ...factsInventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(factsOnly.json());
+            expect(factsInventory).toEqual(inventory);
+            expect(factsCensus?.intentReads).toEqual(intentCensus?.intentReads.map(({ pluginId, response }) => {
+                const { currentDeclaration: _current, machineDeclarations: _machines, ...facts } = response;
+                return { pluginId, response: facts };
+            }));
+            expect(factsOnly.body.length).toBeLessThan(bundled.body.length);
+        });
+    });
+
+    it('reads a named plugin set in one exact request with the single-read projection, Account-scoped', async () => {
+        await seedAccountAndMachine();
+        const otherAccountId = 'account-plugin-availability-other';
+        await db.account.create({ data: { id: otherAccountId, publicKey: null, encryptionMode: 'plain' } });
+        const intent = (accountId: string, pluginId: string, enabled: boolean) => db.accountPluginIntent.create({ data: {
+            accountId, pluginId, desiredVersion: null, enabled, offlineUiHosting: 'disabled', writableCollections: [] } });
+        await intent(ACCOUNT_ID, 'com.acme.alpha', true);
+        await intent(ACCOUNT_ID, 'com.acme.beta', false);
+        await intent(ACCOUNT_ID, 'com.acme.unnamed', true);
+        await intent(otherAccountId, 'com.acme.foreign', false);
+        const named = ['com.acme.beta', 'com.acme.alpha', 'com.acme.absent', 'com.acme.foreign'];
+        const listPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+        const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'];
+        await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+            const post = (url: string, payload: unknown, accountId: string | null = ACCOUNT_ID) => app.inject({ method: 'POST', url, payload,
+                headers: accountId ? { 'x-test-user-id': accountId } : {} });
+            const response = await post(listPath, { pluginIds: named });
+            expect(response.statusCode, response.body).toBe(200);
+            const batch = PluginAvailabilityIntentsListActionOutputV1Schema.parse(response.json());
+            // Exactly the named plugins: no census page, no continuation, no other Account's intent.
+            expect(batch.pluginIds).toEqual(['com.acme.alpha', 'com.acme.beta']);
+            expect(batch.failedPluginIds).toEqual([]);
+            expect(batch.nextCursor ?? null).toBeNull();
+            expect(batch.intentReads.map(entry => entry.pluginId)).toEqual([...named].sort());
+            // Each entry is the single exact read's projection, absent intents included.
+            for (const entry of batch.intentReads) {
+                const single = await post(readPath, { pluginId: entry.pluginId });
+                expect(single.statusCode, single.body).toBe(200);
+                expect(entry.response).toEqual(single.json());
+            }
+            expect(batch.intentReads.find(entry => entry.pluginId === 'com.acme.foreign')?.response.intent).toBeNull();
+            expect(batch.intentReads.find(entry => entry.pluginId === 'com.acme.beta')?.response.intent?.enabled).toBe(false);
+            // The same authentication and request-shape boundaries as the single read.
+            expect((await post(listPath, { pluginIds: named }, null)).statusCode).toBe(401);
+            const tooMany = Array.from({ length: PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1 }, (_, index) => `com.acme.p${index}`);
+            expect((await post(listPath, { pluginIds: tooMany })).statusCode).toBe(400);
+            expect((await post(listPath, { pluginIds: ['com.acme.alpha'], knownPluginIds: ['com.acme.alpha'] })).statusCode).toBe(400);
+        });
+    });
+
+    it('reads declaration digests only and sends each requested body once, however many Machines share it', async () => {
+        await seedAccountAndMachine();
+        const manifest = { ...releaseFacts().normalizedManifest, description: 'declaration-body-marker' };
+        const declaration = { manifest, manifestDigestSha256: `sha256:${'a'.repeat(64)}` };
+        const machineIds = Array.from({ length: 8 }, (_, index) => `machine-${index}`);
+        await db.accountPluginIntent.create({ data: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID,
+            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [],
+            releaseLessDeclaration: { schemaVersion: 2, legacyDeclaration: null,
+                machines: machineIds.map(machineId => ({ machineId, machineInstallationId: `${machineId}-installation`, declaration })) } } });
+        const service = operations();
+        const bodies = (value: unknown) => JSON.stringify(value).split('declaration-body-marker').length - 1;
+        const listed = await service.listIntentIds({ accountId: ACCOUNT_ID, input: {} });
+        const exact = await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } });
+        // Delivery follows consumption: the census and plain exact reads carry identities only.
+        expect({ list: bodies(listed), exact: bodies(exact) }).toEqual({ list: 0, exact: 0 });
+        const withBodies = await service.readIntent({ accountId: ACCOUNT_ID,
+            input: { pluginId: PLUGIN_ID, declarationDigests: [declaration.manifestDigestSha256] } });
+        expect(bodies(withBodies)).toBe(1);
+        // CLI execution selection and UI hydration consume these strict Action readers.
+        // Exercise the real producer so adding a declaration cannot leave its reader behind.
+        expect(PluginAvailabilityIntentReadActionOutputV1Schema.parse(exact)).toMatchObject(exact);
+        expect(PluginAvailabilityIntentReadActionOutputV1Schema.parse(withBodies)).toMatchObject(withBodies);
+        expect(PluginAvailabilityIntentsListActionOutputV1Schema.parse(listed)).toMatchObject(listed);
+        const identities = machineIds.map(machineId => ({ machineId, machineInstallationId: `${machineId}-installation`,
+            declaration: { declarationDigestSha256: declaration.manifestDigestSha256 } }));
+        for (const response of [listed.intentReads[0]!.response, exact, withBodies]) {
+            expect(response.currentDeclaration).toEqual({ declarationDigestSha256: declaration.manifestDigestSha256 });
+            expect(response.machineDeclarations).toEqual(identities);
+        }
+        expect(withBodies.declarationBodies).toEqual([{ declarationDigestSha256: declaration.manifestDigestSha256, manifest }]);
+        // A digest the plugin row does not hold is not resolved from another row.
+        const unknown = await service.readIntent({ accountId: ACCOUNT_ID,
+            input: { pluginId: PLUGIN_ID, declarationDigests: [`sha256:${'b'.repeat(64)}`] } });
+        expect(unknown.declarationBodies).toEqual([]);
+    });
+
     it('lists canonical intent projections including hosted archives, machine-only plugins and deleted known intents', async () => {
         await seedAccountAndMachine();
         const service = operations();
@@ -464,6 +1032,18 @@ describe("plugin Availability operations", () => {
             packageAssets: [expect.objectContaining({ artifactId: fixture.packageArtifactId })],
         });
         expect(listed.intentReads.find(entry => entry.pluginId === removedPluginId)?.response.intent).toBeNull();
+        const withoutDeclarations = await service.listIntentIds({ accountId: ACCOUNT_ID,
+            input: { knownPluginIds: [machineOnlyPluginId, removedPluginId], omitDeclarations: true } });
+        expect(withoutDeclarations.intentReads.map(entry => entry.pluginId)).toEqual(listed.intentReads.map(entry => entry.pluginId));
+        for (const entry of withoutDeclarations.intentReads) {
+            expect(entry.response).not.toHaveProperty('currentDeclaration');
+            expect(entry.response).not.toHaveProperty('machineDeclarations');
+            const { currentDeclaration: _full, machineDeclarations: _machines, ...kept } = listed.intentReads.find(other => other.pluginId === entry.pluginId)!.response;
+            expect(entry.response).toEqual(kept);
+            const exactWithoutDeclarations = await service.readIntent({ accountId: ACCOUNT_ID,
+                input: { pluginId: entry.pluginId, omitDeclarations: true } });
+            expect(exactWithoutDeclarations).toEqual(kept);
+        }
         // Exercise Fastify's real route and its default operations owner, not
         // the operation stub used by the separate route admission unit tests.
         await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
@@ -684,6 +1264,66 @@ describe("plugin Availability operations", () => {
         await expect(db.accountPluginRelease.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(1);
     });
 
+    it("rejoins the same archive after the UI-slot producer adds its verified graph", async () => {
+        await seedAccountAndMachine();
+        const { historicalFacts, currentFacts, archiveBase64 } = historicalUiGraphPublication;
+        const digest = computePluginUiArtifactSha256DigestV1(new Uint8Array(Buffer.from(archiveBase64, "base64")));
+        expect(historicalFacts.archiveDigestSha256).toBe(digest);
+        expect(currentFacts.archiveDigestSha256).toBe(digest);
+
+        // The historical CLI's actual captured output is retained as its server
+        // persisted it, before the verified graph was added by 6b7a6252.
+        await db.accountPluginRelease.create({ data: {
+            accountId: ACCOUNT_ID,
+            pluginId: historicalFacts.ref.pluginId,
+            version: historicalFacts.ref.version,
+            archiveDigestSha256: historicalFacts.archiveDigestSha256,
+            normalizedManifest: historicalFacts.normalizedManifest,
+            collectionContracts: historicalFacts.collectionContracts,
+            uiSlots: historicalFacts.uiSlots,
+            packageAssetArchive: historicalFacts.packageAssetArchive,
+        } });
+
+        // A current publisher emits the canonical manifest shape; its graph is
+        // what the historical publisher lacked.
+        const manifest = readStoredPluginManifestV2(currentFacts.normalizedManifest, currentFacts.ref.pluginId);
+        const enrichedFacts = { ...currentFacts, normalizedManifest: manifest };
+        const graphs = () => db.accountPluginRelease.findFirstOrThrow({
+            where: { accountId: ACCOUNT_ID, pluginId: currentFacts.ref.pluginId },
+            select: { uiSlots: true },
+        }).then(row => (row.uiSlots as readonly { artifactGraph?: unknown }[]).map(slot => slot.artifactGraph));
+        const expectedGraphs = currentFacts.uiSlots.map(slot => slot.artifactGraph);
+        expect(expectedGraphs.every(Boolean)).toBe(true);
+
+        await expect(operations().publishRelease({
+            accountId: ACCOUNT_ID,
+            input: { facts: enrichedFacts, sourceClass: "versionedArchive" },
+        })).resolves.toMatchObject({ outcome: "rejoined", facts: { ref: currentFacts.ref } });
+        await expect(graphs()).resolves.toEqual(expectedGraphs);
+
+        // A later publish from the older CLI rejoins and never strips the graph.
+        await expect(operations().publishRelease({
+            accountId: ACCOUNT_ID,
+            input: { facts: { ...enrichedFacts, uiSlots: historicalFacts.uiSlots }, sourceClass: "versionedArchive" },
+        })).resolves.toMatchObject({ outcome: "rejoined" });
+        await expect(graphs()).resolves.toEqual(expectedGraphs);
+
+        // A declared manifest difference on the same archive stays a conflict.
+        await expect(operations().publishRelease({
+            accountId: ACCOUNT_ID,
+            input: { facts: { ...enrichedFacts, normalizedManifest: { ...manifest, displayName: "Other" } }, sourceClass: "versionedArchive" },
+        })).rejects.toMatchObject({ code: "plugin_release_content_conflict" });
+
+        // A contradictory graph for the same slot is a real conflict.
+        await expect(operations().publishRelease({
+            accountId: ACCOUNT_ID,
+            input: { facts: { ...enrichedFacts, uiSlots: currentFacts.uiSlots.map(slot => ({
+                ...slot, artifactGraph: { ...slot.artifactGraph, builtWith: { bundler: "esbuild", version: "0.0.1" } },
+            })) }, sourceClass: "versionedArchive" },
+        })).rejects.toMatchObject({ code: "plugin_release_content_conflict" });
+        await expect(graphs()).resolves.toEqual(expectedGraphs);
+    });
+
     it("reads exact immutable facts for an unselected release with the current Availability cursor", async () => {
         await seedAccountAndMachine();
         const service = operations();
@@ -767,13 +1407,16 @@ describe("plugin Availability operations", () => {
             contractDigest,
         }));
 
-        await expect(operations().publishRelease({
-            accountId: ACCOUNT_ID,
-            input: {
-                facts: releaseFacts({ normalizedManifest, collectionContracts }),
-                sourceClass: "registryPackage",
-            },
-        })).resolves.toMatchObject({ outcome: "created" });
+        const facts = releaseFacts({ normalizedManifest, collectionContracts });
+        const parse = vi.spyOn(PluginManifestV2Schema, "parse");
+        let manifestReadmissions = 0;
+        try {
+            await expect(operations().publishRelease({
+                accountId: ACCOUNT_ID,
+                input: { facts, sourceClass: "registryPackage" },
+            })).resolves.toMatchObject({ outcome: "created" });
+            manifestReadmissions = parse.mock.calls.length;
+        } finally { parse.mockRestore(); }
         await expect(db.pluginCollectionContract.findFirst({
             where: {
                 pluginId: PLUGIN_ID,
@@ -792,6 +1435,7 @@ describe("plugin Availability operations", () => {
                 uiQueries: [expect.objectContaining({ id: "open" })],
             }),
         });
+        expect(manifestReadmissions).toBe(0);
     });
 
     it("keeps an intent unset until Data confirms the selected release writer contracts, then uses its exact revision CAS", async () => {
@@ -1336,6 +1980,114 @@ describe("plugin Availability operations", () => {
             } finally { parse.mockRestore(); safeParse.mockRestore(); }
         });
 
+        it("admits a signed startup batch, keeps per-plugin receipts, and refuses a changed signature", async () => {
+            await seedAccountAndMachine();
+            const installationId = "machine-installation-availability";
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const publisher = { machineId: MACHINE_ID, installationId, keyPair };
+            const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
+            const manifest = PluginManifestV2Schema.parse(claimManifest([CLAIMED_TASKS_V1]));
+            const missingId = 'com.acme.unpublished-writer';
+            const missing = { pluginId: missingId, manifestDigestSha256: `sha256:${"f".repeat(64)}` };
+            const pending = { claims: [{ manifest }, missing] };
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const send = (payload: unknown, signed = payload) => app.inject({ method: "POST", url: path, payload,
+                    headers: { "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...publisher, path, body: signed }) } });
+                const bad = await send({ claims: [{ manifest }] }, pending);
+                expect(bad.statusCode, bad.body).toBe(403);
+                const digestManifest = vi.spyOn(manifestDigest, 'computePluginManifestDigestV2');
+                try {
+                    const fresh = await send(pending);
+                    expect(fresh.statusCode, fresh.body).toBe(200);
+                    expect(fresh.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }, { pluginId: missingId, error: 'plugin_declaration_not_found' }] });
+                    expect(digestManifest).not.toHaveBeenCalled();
+                    const normalized = await send({ claims: [{ manifest: { ...manifest, version: ` ${manifest.version} ` } }] });
+                    expect(normalized.statusCode, normalized.body).toBe(200);
+                    expect(digestManifest).toHaveBeenCalledTimes(1);
+                } finally {
+                    digestManifest.mockRestore();
+                }
+                const held = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } });
+                expect(held.intent?.writableCollections).toEqual([claimedRef(CLAIMED_TASKS_V1)]);
+                expect(held.machineDeclarations?.[0]).toMatchObject({ machineId: MACHINE_ID, machineInstallationId: installationId });
+                const digest = held.machineDeclarations?.[0]?.declaration.declarationDigestSha256;
+                expect(digest).toBe(manifestDigest.computePluginManifestDigestV2(manifest));
+                const rejoin = await send({ claims: [{ pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
+                expect(rejoin.statusCode, rejoin.body).toBe(200);
+                expect(rejoin.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }] });
+                const duplicate = await send({ claims: [{ manifest }, { pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
+                expect(duplicate.statusCode, duplicate.body).toBe(400);
+            });
+        });
+
+        it("publishes the first signed bundled declarations from a freshly enrolled daemon despite an incompatible peer", async () => {
+            await seedAccountAndMachine();
+            const installationId = "machine-installation-availability";
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const cliRoot = new URL("../../../../../cli/", import.meta.url);
+            const manifests = new Map(["machine-services", "machine-vercel", "machine-railway"].map(name => {
+                const locator = { manifestRelativePath: `assets/bundled-plugin-manifests/${name}.json` };
+                const result = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, fileURLToPath(cliRoot)));
+                if (!result.ok) throw new Error(`Bundled declaration failed admission: ${name}`);
+                return [result.manifest.id, result.manifest] as const;
+            }));
+            const newer = { ...manifests.get("happier.machine.railway")!,
+                // A newer daemon can publish a field this Home's closed manifest schema has never seen.
+                newerDeclarationField: true };
+            manifests.set(newer.id, newer);
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const responses: Array<{ status: number; data: unknown }> = [];
+                const host = createAccountPluginDataStorageHost({
+                    contracts: [],
+                    readCredentials: async () => ({ token: "fresh-daemon", encryption: null }),
+                    isCurrentAccount: () => true,
+                    resolveAccountScopeKey: () => ACCOUNT_ID,
+                    resolveBaseUrl: () => "http://fresh-daemon.test",
+                    resolveReleaseLessDeclaration: pluginId => manifests.get(pluginId) ?? null,
+                    http: {
+                        get: async () => { throw new Error("Unexpected startup GET"); },
+                        post: async (url, body) => {
+                            const path = new URL(url).pathname;
+                            const payload: unknown = JSON.parse(body);
+                            const signature = createSignedPluginInstallationPublisherHeader({
+                                machineId: MACHINE_ID, installationId, keyPair, path, body: payload,
+                            });
+                            const response = await app.inject({ method: "POST", url: path, payload: body,
+                                headers: { "content-type": "application/json", "x-test-user-id": ACCOUNT_ID,
+                                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signature } });
+                            const result = { status: response.statusCode, data: response.json() };
+                            responses.push(result);
+                            return result;
+                        },
+                    },
+                });
+                const bindings = [...manifests.keys()].map(pluginId => ({
+                    pluginId, occurrenceId: "fresh-daemon", signal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true,
+                }));
+                await host.claimReleaseLessDeclarations(bindings);
+                const [digestResponse, publicationResponse] = responses;
+                expect(digestResponse).toEqual({ status: 200, data: { results: [...manifests.keys()].map(pluginId =>
+                    ({ pluginId, error: "plugin_declaration_not_found" })) } });
+                expect(publicationResponse).toEqual({ status: 200, data: { results: [
+                    { pluginId: "happier.machine.services" },
+                    { pluginId: "happier.machine.vercel" },
+                    { pluginId: newer.id, error: "plugin_availability_invalid_request" },
+                ] } });
+                const refused = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: newer.id } });
+                expect(refused.intent).toBeNull();
+                for (const pluginId of [...manifests.keys()].filter(pluginId => pluginId !== newer.id)) {
+                    const read = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId } });
+                    expect(read.intent).toMatchObject({ pluginId, desiredVersion: null });
+                    expect(read.machineDeclarations).toEqual([expect.objectContaining({ machineId: MACHINE_ID,
+                        machineInstallationId: installationId })]);
+                }
+            });
+        });
+
         const CLAIMED_TASKS_V1 = {
             id: "tasks",
             schemaVersion: 1,
@@ -1428,7 +2180,48 @@ describe("plugin Availability operations", () => {
                 .resolves.toMatchObject({ pluginIds: [PLUGIN_ID] });
         });
 
-        it("promotes a populated release-less Collection through candidate preparation with retained rows", async () => {
+        it("withdraws and restores a release-less plugin while preserving its claimed collection contracts", async () => {
+            await seedAccountAndMachine();
+            const service = operations();
+            const { intent } = await service.claimCollectionWriters({
+                accountId: ACCOUNT_ID,
+                input: { manifest: claimManifest([CLAIMED_TASKS_V1]) },
+            });
+            expect(intent.writableCollections).toEqual([claimedRef(CLAIMED_TASKS_V1)]);
+            await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
+                const setIntent = (enabled: boolean, expectedRevision: string, writableCollections = intent.writableCollections) =>
+                    app.inject({
+                        method: "POST",
+                        url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.intent.set"],
+                        headers: { "x-test-user-id": ACCOUNT_ID },
+                        payload: { pluginId: PLUGIN_ID, desiredVersion: null, offlineUiHosting: "disabled",
+                            enabled, expectedRevision, writableCollections },
+                    });
+
+                const disabled = await setIntent(false, intent.revision);
+                expect(disabled.json()).toMatchObject({ intent: { ...intent, enabled: false, revision: "1" } });
+                expect(disabled.statusCode).toBe(200);
+                const afterDisable = await readAccountSeq();
+                const repeat = await setIntent(false, "1");
+                expect(repeat.json()).toEqual(disabled.json());
+                expect(await readAccountSeq()).toBe(afterDisable);
+
+                const dropped = await setIntent(true, "1", []);
+                expect(dropped.statusCode).toBe(400);
+                expect(dropped.json()).toEqual({ error: "plugin_release_collection_contract_mismatch" });
+                expect(await readAccountSeq()).toBe(afterDisable);
+
+                const enabled = await setIntent(true, "1");
+                expect(enabled.statusCode).toBe(200);
+                expect(enabled.json()).toMatchObject({ intent: { ...intent, revision: "2" } });
+            });
+            await expect(readCurrentPluginCollectionContract({
+                accountId: ACCOUNT_ID,
+                request: { ref: claimedRef(CLAIMED_TASKS_V1) },
+            })).resolves.toMatchObject({ access: "writable" });
+        });
+
+        it("promotes a populated release-less Collection at a lower plugin version through candidate preparation with retained rows", async () => {
             await seedAccountAndMachine();
             await db.account.update({ where: { id: ACCOUNT_ID }, data: { encryptionMode: "plain" } });
             const service = operations();
@@ -1437,6 +2230,7 @@ describe("plugin Availability operations", () => {
                 input: { manifest: claimManifest([CLAIMED_TASKS_V1]) },
             });
             const source = claimedRef(CLAIMED_TASKS_V1);
+            const targetManifest = claimManifest([CLAIMED_TASKS_V2], "1.2.2");
             const contract = await db.pluginCollectionContract.findFirstOrThrow({
                 where: { pluginId: PLUGIN_ID, collectionId: source.collectionId, contractDigest: source.contractDigest },
                 select: { id: true },
@@ -1460,7 +2254,7 @@ describe("plugin Availability operations", () => {
 
             await expect(service.claimCollectionWriters({
                 accountId: ACCOUNT_ID,
-                input: { manifest: claimManifest([CLAIMED_TASKS_V2]) },
+                input: { manifest: targetManifest },
             })).rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
             await expect(db.pluginCollectionRow.findUnique({ where: { id: retained.id } })).resolves.toEqual(retained);
             await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
@@ -1470,7 +2264,7 @@ describe("plugin Availability operations", () => {
 
             const preparation = await service.claimCollectionWriters({
                 accountId: ACCOUNT_ID,
-                input: { manifest: claimManifest([CLAIMED_TASKS_V2]), prepare: true },
+                input: { manifest: targetManifest, prepare: true },
             });
             expect(preparation.intent.writableCollections).toEqual([source]);
             const binding = preparation.preparation![0]!.binding;
@@ -1501,7 +2295,7 @@ describe("plugin Availability operations", () => {
             // refuse the obsolete stage atomically, then accept a fresh retry.
             await db.pluginCollectionRow.update({ where: { id: retained.id }, data: { revision: 2 } });
             await db.pluginCollectionProjection.updateMany({ where: { rowDbId: retained.id }, data: { rowRevision: 2 } });
-            await expect(service.claimCollectionWriters({ accountId: ACCOUNT_ID, input: { manifest: claimManifest([CLAIMED_TASKS_V2]) } }))
+            await expect(service.claimCollectionWriters({ accountId: ACCOUNT_ID, input: { manifest: targetManifest } }))
                 .rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
             await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
                 .resolves.toMatchObject({ intent: { writableCollections: [source], revision: "0" } });
@@ -1511,7 +2305,7 @@ describe("plugin Availability operations", () => {
                 request: { binding, items: [{ source: { rowId: retained.rowId, revision: 2 }, target: { content: retained.contentEnvelope, projection: { status: "open", title: null } } }] },
             });
             await expect(service.claimCollectionWriters({
-                accountId: ACCOUNT_ID, input: { manifest: claimManifest([CLAIMED_TASKS_V2]) },
+                accountId: ACCOUNT_ID, input: { manifest: targetManifest },
             })).resolves.toMatchObject({
                 intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "1" },
             });
@@ -1544,13 +2338,12 @@ describe("plugin Availability operations", () => {
             await expect(claim(CLAIMED_TASKS_V2)).resolves.toMatchObject({
                 intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "1" },
             });
-            // A lagging machine's lower claim is settled by the monotonic rule:
-            // the pointer stays at v2, the newer declaration stays, and nothing
-            // semantic changes.
+            // Writer schema selection stays monotonic; declaration versions do
+            // not order claims. A changed declaration advances publication.
             await expect(claim(CLAIMED_TASKS_V1, "1.2.2")).resolves.toMatchObject({
-                intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "1" },
+                intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "2" },
             });
-            await expect(readAccountSeq()).resolves.toBe(seqAfterClaim);
+            expect(await readAccountSeq()).toBeGreaterThan(seqAfterClaim);
 
             await expect(claim({
                 ...CLAIMED_TASKS_V2,
@@ -1567,7 +2360,7 @@ describe("plugin Availability operations", () => {
                 accountId: ACCOUNT_ID,
                 input: { pluginId: PLUGIN_ID },
             })).resolves.toMatchObject({
-                intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "1" },
+                intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "2" },
             });
         });
 
@@ -1692,35 +2485,159 @@ describe("plugin Availability operations", () => {
             expect(await decode(targetRef)).toMatchObject({ status: "decoded", value: newContent });
         });
 
+        async function measureCollectionPost<T>(path: string, post: () => PromiseLike<T>) {
+            const reads = new Map<string, number>();
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model && /^(find|count|groupBy|aggregate)/.test(action)) {
+                    reads.set(model, (reads.get(model) ?? 0) + 1);
+                }
+            } });
+            let statements: number | undefined;
+            const previousLevel = logger.level;
+            logger.level = "debug";
+            const logging = vi.spyOn(logger, "debug").mockImplementation((record: unknown) => {
+                if (record && typeof record === "object" && "phase" in record
+                    && record.phase === `http.POST.${path}` && "sqliteStatementAttempts" in record
+                    && typeof record.sqliteStatementAttempts === "number") {
+                    statements = record.sqliteStatementAttempts;
+                }
+            });
+            try {
+                const response = await post();
+                expect(statements, "real SQLite statements recorded for the HTTP POST").toBeGreaterThan(0);
+                return { response, statements, reads: (model: string) => reads.get(model) ?? 0 };
+            } finally {
+                logging.mockRestore();
+                logger.level = previousLevel;
+                stop();
+            }
+        }
+
+        function statusIndexes(count: number) {
+            return Array.from({ length: count }, (_, index) => ({
+                ...CLAIMED_TASKS_V1.indexes[0],
+                id: `by-status-${index}`,
+            }));
+        }
+
+        it.each([[1, 1], [4, 4]])("bounds readiness reads for a claim with %i collections and %i indexes each", async (collections, indexes) => {
+            await seedAccountAndMachine();
+            const contributions = Array.from({ length: collections }, (_, index) => ({
+                ...CLAIMED_TASKS_V1,
+                id: `tasks-${index}`,
+                indexes: statusIndexes(indexes),
+            }));
+            await withAuthenticatedTestApp(app => {
+                enableMonitoring(app);
+                registerPluginAvailabilityRoutes(app);
+            }, async app => {
+                const url = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+                const { response, statements, reads } = await measureCollectionPost(url, () => app.inject({
+                    method: "POST", url, headers: { "x-test-user-id": ACCOUNT_ID },
+                    payload: { manifest: claimManifest(contributions) },
+                }));
+                expect(response.statusCode, response.body).toBe(200);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(response.json()).intent.writableCollections)
+                    .toEqual(contributions.map(claimedRef));
+                expect(await db.pluginCollectionIndexState.count({
+                    where: { accountId: ACCOUNT_ID, buildState: "ready", indexedThroughRevision: 0 },
+                })).toBe(collections * indexes);
+                expect.soft(reads("PluginCollectionContract"), "readiness reuses the materialized contract set").toBe(1);
+                expect.soft(reads("PluginCollectionRow"), "the claim uses its row censuses for readiness").toBeLessThanOrEqual(2);
+                // Fixed request work plus one insert per new contract and index state.
+                expect.soft(statements).toBeLessThanOrEqual(19 + collections + collections * indexes);
+                expect.soft(reads("PluginCollectionIndexState"), "readiness reads the index-state set once").toBe(1);
+            });
+        });
+
+        it.each([1, 4])("re-admits a same-version reference layout with %i indexes through the HTTP claim", async (indexes) => {
+            await seedAccountAndMachine();
+            const source = { ...CLAIMED_TASKS_V1, indexes: statusIndexes(indexes), schema: { ...CLAIMED_TASKS_V1.schema,
+                properties: { ...CLAIMED_TASKS_V1.schema.properties,
+                    config: { type: "object", properties: { label: { type: "string" } },
+                        required: ["label"], additionalProperties: false },
+                },
+            } };
+            const target = { ...source, schema: { ...source.schema,
+                properties: { ...source.schema.properties, config: { $ref: "#/$defs/config" } },
+                $defs: { config: source.schema.properties.config },
+            } };
+            const sourceRef = claimedRef(source);
+            const targetRef = claimedRef(target);
+            const content = { privateNote: "retained", config: { label: "unchanged" } };
+            const put = (ref: typeof sourceRef, expectedRevision: number | "absent") => mutatePluginCollection({
+                accountId: ACCOUNT_ID, authentication: createPresentUserSessionAccessAuthentication(),
+                request: { pluginId: PLUGIN_ID, collectionId: "tasks",
+                    writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
+                    operations: [{ kind: "put", rowId: "layout-task", expectedRevision,
+                        ...(expectedRevision === "absent" ? { expectedAbsenceEpoch: 0 } : {}),
+                        content: { t: "plain", v: content }, projection: { status: "open" } }],
+                },
+            });
+            await withAuthenticatedTestApp(app => {
+                enableMonitoring(app);
+                registerPluginAvailabilityRoutes(app);
+                pluginDataRoutes(app);
+            }, async app => {
+                const claim = (collection: unknown) => app.inject({ method: "POST",
+                    url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"],
+                    headers: { "x-test-user-id": ACCOUNT_ID }, payload: { manifest: claimManifest([collection]) },
+                });
+                expect((await claim(source)).statusCode).toBe(200);
+                await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: claimManifest([target]) }));
+                const materializedTarget = await db.pluginCollectionContract.findFirstOrThrow({ where: targetRef, select: { id: true } });
+                await db.pluginCollectionIndexState.createMany({ data: target.indexes.map(index => ({
+                    accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, collectionId: targetRef.collectionId, indexId: index.id,
+                    contractId: materializedTarget.id, contractDigest: targetRef.contractDigest, buildState: "ready", indexedThroughRevision: 0,
+                })) });
+                await put(sourceRef, "absent");
+                const retained = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId: ACCOUNT_ID, rowId: "layout-task" } });
+                const claimPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+                const { response: adopted, statements, reads } = await measureCollectionPost(claimPath, () => claim(target));
+                expect(adopted.statusCode, adopted.body).toBe(200);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(adopted.json()).intent)
+                    .toMatchObject({ writableCollections: [targetRef], revision: "1" });
+                expect(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: retained.id } }))
+                    .toMatchObject({ revision: retained.revision, contentEnvelope: retained.contentEnvelope, contractDigest: targetRef.contractDigest });
+                for (const [ref, access] of [[sourceRef, "readOnly"], [targetRef, "writable"]] as const) {
+                    const url = "/v1/plugins/data/contract";
+                    const { response, statements } = await measureCollectionPost(url, () => app.inject({ method: "POST", url,
+                        headers: { "x-test-user-id": ACCOUNT_ID,
+                            "x-happier-account-stored-content-protocol": String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION) },
+                        payload: { ref } }));
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ access });
+                    expect(statements).toBeLessThanOrEqual(6);
+                }
+                await expect(getPluginCollection({ accountId: ACCOUNT_ID, request: {
+                    pluginId: PLUGIN_ID, collectionId: "tasks", rowId: "layout-task", readerContext: targetRef,
+                } })).resolves.toMatchObject({ row: { rowId: "layout-task", revision: retained.revision } });
+                await expect(put(sourceRef, retained.revision)).rejects.toMatchObject({ code: "collection_writer_contract_unavailable" });
+                await expect(put(targetRef, retained.revision)).resolves.toBeDefined();
+                const narrowed = await claim({ ...target, schema: { ...target.schema,
+                    $defs: { config: { ...source.schema.properties.config, properties: { label: { type: "string", maxLength: 1 } } } },
+                } });
+                expect(narrowed.statusCode).toBe(409);
+                expect(narrowed.json()).toMatchObject({ error: "plugin_collection_contract_conflict" });
+                expect.soft(reads("PluginCollectionIndexState"), "source, target, verification and readiness each read one set").toBe(4);
+                expect.soft(reads("PluginCollectionIndexEntry"), "target index emptiness is checked as a set").toBe(1);
+                // Fixed request work plus one target retirement and source adoption per index.
+                expect.soft(statements).toBeLessThanOrEqual(38 + 2 * indexes);
+            });
+        });
+
         it("claims the real Triage declaration after its embedded Connected Account schema widens", async () => {
             await seedAccountAndMachine();
             const pluginId = "happier.triage";
             const current = CORPUS_ACCOUNT_COLLECTIONS.map(definition =>
                 PluginAccountCollectionContributionV1Schema.parse(projectPluginAccountCollectionDeclaration(definition.id, definition)));
-            // PP's retained declaration differs only at the embedded service
-            // schema. Rebuild that projection from the real schema owners and
-            // pin its observed digest, rather than copying a Collection fixture.
-            const retainOldService = (value: unknown, path = ""): unknown => {
-                if (path === "properties.configured.properties.binding.anyOf.0.properties.account.properties.service") {
-                    if (value !== null && typeof value === "object" && "anyOf" in value && Array.isArray(value.anyOf)) {
-                        return value.anyOf[0];
-                    }
-                    throw new Error("Expected the canonical Connected Account service union");
-                }
-                const childPath = (key: string) => path ? `${path}.${key}` : key;
-                if (Array.isArray(value)) return value.map((child, index) => retainOldService(child, childPath(String(index))));
-                if (value !== null && typeof value === "object") {
-                    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, retainOldService(child, childPath(key))]));
-                }
-                return value;
-            };
-            const incumbent = current.map(collection => collection.id === "source-instances"
-                ? PluginAccountCollectionContributionV1Schema.parse({
-                    ...collection, schemaVersion: 2, readableSchemaVersions: [1, 2],
-                    migrations: collection.migrations?.filter(migration => migration.toSchemaVersion <= 2),
-                    schema: retainOldService(collection.schema),
-                })
-                : collection);
+            // Development regression vector from ea442f386c5dd3168c955c24c13113a49ff90d02:
+            // packages/plugins/triage/.happier-plugin/plugin.json contributes.accountCollections.
+            // These exact v2 declarations match the original golden reconstruction;
+            // later schema widenings must not rewrite the incumbent under its pinned digests.
+            // This fixture establishes no released-version support obligation.
+            const incumbent = historicalTriageCollections.map(collection =>
+                PluginAccountCollectionContributionV1Schema.parse(collection));
             const contracts = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: incumbent });
             expect(Object.fromEntries(contracts.map(contract => [contract.collectionId, contract.contractDigest]))).toEqual({
                 "source-instances": "fnxQ5XZRR8KaIcNU0L-qljTn1OP9KGakoTJhglng13Q",
@@ -1753,9 +2670,23 @@ describe("plugin Availability operations", () => {
                 const published = await claim(current);
                 expect(published.statusCode, published.body).toBe(200);
                 const parsed = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(published.json());
-                expect(parsed.intent?.writableCollections.map(ref => [ref.collectionId, ref.schemaVersion])).toEqual([
-                    ["session-links", 2], ["source-instances", 3], ["user-marks", 2],
-                ]);
+                const currentRefs = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: current })
+                    .map(({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }));
+                expect(parsed.intent?.writableCollections).toEqual(currentRefs);
+                const exactRead = await app.inject({
+                    method: "POST",
+                    url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.intents.list"],
+                    headers: { "x-test-user-id": ACCOUNT_ID },
+                    payload: { pluginIds: [pluginId] },
+                });
+                expect(exactRead.statusCode, exactRead.body).toBe(200);
+                const listed = PluginAvailabilityIntentsListActionOutputV1Schema.parse(exactRead.json());
+                expect(listed.failedPluginIds).toEqual([]);
+                expect(listed.intentReads).toMatchObject([{ pluginId, response: {
+                    intent: parsed.intent,
+                    release: null,
+                    currentDeclaration: { declarationDigestSha256: expect.any(String) },
+                } }]);
                 const repeated = await claim(current);
                 expect(repeated.statusCode, repeated.body).toBe(200);
                 expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(repeated.json()).intent).toEqual(parsed.intent);
@@ -2003,7 +2934,8 @@ describe("plugin Availability operations", () => {
                 const claimAuthorities = await resolveCurrentPluginWebhookClaimAuthoritiesTxV1({
                     tx,
                     accountId: ACCOUNT_ID,
-                    targets: [{ materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID, version }],
+                    targets: [{ materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID, version,
+                        machineId: MACHINE_ID, machineInstallationId: TARGET.machineInstallationId }],
                 });
                 return { materialization, webhook, claimAuthorities };
             });
@@ -2024,10 +2956,137 @@ describe("plugin Availability operations", () => {
                     version: caller.version,
                     eventLocalId: EVENT_LOCAL_ID,
                     sourceContractVersion: 1,
+                    machineId: MACHINE_ID,
+                    machineInstallationId: CALLER.machineInstallationId,
                 });
                 return { caller, event };
             });
         }
+
+        it('uses the verified custodian materialization for an admitted requester Event without moving its physical watcher', async () => {
+            await seedWebhookCapableMachine();
+            const service = operations();
+            await service.claimCollectionWriters({ accountId: ACCOUNT_ID, input: { manifest: declaredManifest() } });
+            await reportMaterialization(service, { sourceClass: 'bundledFirstParty', version: DECLARED_VERSION });
+            const requesterAccountId = 'requester-event-account';
+            await db.account.create({ data: { id: requesterAccountId, publicKey: null, encryptionMode: 'plain' } });
+            const read = (caller: typeof CALLER & { materializationAccountId?: string }) => inTx(tx =>
+                assertCurrentAutomationEventCallerMaterializationTx({ tx, accountId: requesterAccountId,
+                    serverIdentityId: SERVER_IDENTITY_ID, caller }));
+            await expect(read({ ...CALLER, materializationAccountId: ACCOUNT_ID })).resolves.toMatchObject({ version: DECLARED_VERSION });
+            await expect(read(CALLER)).rejects.toMatchObject({ code: 'caller_materialization_not_current' });
+            await expect(read({ ...CALLER, materializationAccountId: requesterAccountId })).rejects.toMatchObject({ code: 'caller_materialization_not_current' });
+        });
+
+        it("rejoins digest-only declarations without manifest bytes and requests the full declaration only on a miss", async () => {
+            await seedWebhookCapableMachine();
+            const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const full = PluginManifestV2Schema.parse(declaredManifest());
+            const digest = createReleaseLessDeclarationV1(full).manifestDigestSha256;
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'];
+                const claim = (body: unknown, accountId = ACCOUNT_ID) => app.inject({ method: 'POST', url: path, payload: body,
+                    headers: { 'x-test-user-id': accountId, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...publisher, keyPair, path, body }) } });
+                const identity = { pluginId: PLUGIN_ID, manifestDigestSha256: digest };
+                const missing = await claim(identity);
+                expect(missing.statusCode, missing.body).toBe(404);
+                expect(missing.json()).toEqual({ error: 'plugin_declaration_not_found' });
+                const digestManifest = vi.spyOn(manifestDigest, 'computePluginManifestDigestV2');
+                const validateManifest = vi.spyOn(PluginManifestV2Schema._zod, 'run');
+                const originalTransaction = db.$transaction;
+                let replayRequested = false;
+                // Simulate a rolled-back first write at the database adapter.
+                // The real transaction owner and claim admission run both attempts.
+                db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args: unknown[]) {
+                    const callback = args[0];
+                    if (replayRequested || typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+                    return Reflect.apply(target, receiver, [async (tx: Tx) => {
+                        await callback(tx);
+                        replayRequested = true;
+                        throw new TransactionReplayRequiredError('plugin-intent-changed');
+                    }, args[1]]);
+                } });
+                try {
+                    const admitted = await claim({ manifest: full });
+                    expect(admitted.statusCode, admitted.body).toBe(200);
+                    expect(replayRequested).toBe(true);
+                    expect(validateManifest).toHaveBeenCalledTimes(1);
+                    expect(digestManifest).toHaveBeenCalledTimes(1);
+                    const revision = admitted.json().intent.revision;
+                    for (let restart = 0; restart < 3; restart++) {
+                        const response = await claim(identity);
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json().intent.revision).toBe(revision);
+                    }
+                    expect(validateManifest).toHaveBeenCalledTimes(1);
+                    expect(digestManifest).toHaveBeenCalledTimes(1);
+                } finally {
+                    db.$transaction = originalTransaction;
+                    validateManifest.mockRestore();
+                    digestManifest.mockRestore();
+                }
+                const changed = PluginManifestV2Schema.parse({ ...full, displayName: 'Same-version declaration edit' });
+                const changedIdentity = { pluginId: PLUGIN_ID, manifestDigestSha256: createReleaseLessDeclarationV1(changed).manifestDigestSha256 };
+                expect((await claim(changedIdentity)).statusCode).toBe(404);
+                expect((await claim({ manifest: changed })).statusCode).toBe(200);
+                expect((await claim(changedIdentity)).statusCode).toBe(200);
+                // Another Account cannot resolve this Account's declaration or borrow its publisher.
+                expect((await claim(identity, 'another-declaration-account')).statusCode).toBe(403);
+                const unrelated = await operations().claimCollectionWriters({ accountId: 'another-declaration-account', input: identity })
+                    .then(() => null, (error: unknown) => error);
+                expect(unrelated).toMatchObject({ code: 'plugin_declaration_not_found' });
+                const { declaration } = await readCurrentDeclarationBody(operations(), PLUGIN_ID);
+                expect(declaration?.manifest.displayName).toBe('Same-version declaration edit');
+            });
+        });
+
+        it("keeps equal-version declarations isolated by Machine and updates a same-Machine localPath edit", async () => {
+            await seedWebhookCapableMachine();
+            const service = operations();
+            const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
+            const sibling = { machineId: "machine-declaration-sibling", installationId: "installation-declaration-sibling" };
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            await db.machine.create({ data: { id: sibling.machineId, accountId: ACCOUNT_ID,
+                metadata: "{}", installationId: sibling.installationId, installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const claim = (manifest: ReturnType<typeof declaredManifest>, identity = publisher) => withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'];
+                const body = { manifest };
+                const response = await app.inject({ method: 'POST', url: path, payload: body,
+                    headers: { 'x-test-user-id': ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...identity, keyPair, path, body }) } });
+                expect(response.statusCode, response.body).toBe(200);
+            });
+            await claim(declaredManifest());
+            await reportMaterialization(service, { sourceClass: "localPath", version: DECLARED_VERSION });
+            const full = declaredManifest();
+            await claim({ ...full, contributes: { ...full.contributes, events: [], webhooks: [] } }, sibling);
+            const read = () => inTx(tx => resolveCurrentAutomationEventContributionTx({ tx, accountId: ACCOUNT_ID,
+                pluginId: PLUGIN_ID, version: DECLARED_VERSION, eventLocalId: EVENT_LOCAL_ID,
+                ...{ machineId: MACHINE_ID, machineInstallationId: publisher.installationId } }));
+            expect((await read()).title).toBe("Repository event");
+            expect((await readCurrentness(DECLARED_VERSION)).materialization.kind).toBe("current");
+            const before = await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } });
+            for (let repetition = 0; repetition < 3; repetition++) await claim(full);
+            expect((await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } })).intent?.revision)
+                .toBe(before.intent?.revision);
+            await claim(declaredManifest(DECLARED_VERSION, "Same Machine edit"));
+            expect((await read()).title).toBe("Same Machine edit");
+            const current = (await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } })).intent!;
+            const { revision, ...intent } = current;
+            const disabled = await service.setIntent({ accountId: ACCOUNT_ID,
+                input: { ...intent, enabled: false, expectedRevision: revision } });
+            await service.setIntent({ accountId: ACCOUNT_ID,
+                input: { ...intent, expectedRevision: disabled.intent.revision } });
+            expect((await read()).title).toBe("Same Machine edit");
+            // Historical unsigned daemons remain unable to displace attributed declarations.
+            await service.claimCollectionWriters({ accountId: ACCOUNT_ID,
+                input: { manifest: { ...full, contributes: { ...full.contributes, events: [], webhooks: [] } } } });
+            expect((await read()).title).toBe("Same Machine edit");
+        });
 
         it.each([
             ["bundled first-party", "bundledFirstParty"],
@@ -2057,6 +3116,15 @@ describe("plugin Availability operations", () => {
                 archiveDigestSha256: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
             });
             expect(first.event).toMatchObject({ id: EVENT_LOCAL_ID, kind: "event" });
+            const firstRead = await readCurrentDeclarationBody(service, PLUGIN_ID);
+            expect(firstRead.read).toMatchObject({ release: null, currentDeclaration: {
+                declarationDigestSha256: first.caller.eventDeclarationRelease.archiveDigestSha256,
+            } });
+            expect(firstRead.declaration).toMatchObject({
+                manifest: { id: PLUGIN_ID, version: DECLARED_VERSION,
+                    contributes: { events: [expect.objectContaining({ id: EVENT_LOCAL_ID, title: "Repository event" })] } },
+                declarationDigestSha256: first.caller.eventDeclarationRelease.archiveDigestSha256,
+            });
 
             // A development edit that keeps its version re-claims in place, and
             // the Event declaration identity follows the new declaration.
@@ -2068,6 +3136,10 @@ describe("plugin Availability operations", () => {
             expect(edited.event).toMatchObject({ title: "Edited repository event" });
             expect(edited.caller.eventDeclarationRelease.archiveDigestSha256)
                 .not.toBe(first.caller.eventDeclarationRelease.archiveDigestSha256);
+            expect((await readCurrentDeclarationBody(service, PLUGIN_ID)).declaration)
+                .toMatchObject({ manifest: { contributes: { events: [
+                    expect.objectContaining({ id: EVENT_LOCAL_ID, title: "Edited repository event" }),
+                ] } }, declarationDigestSha256: edited.caller.eventDeclarationRelease.archiveDigestSha256 });
         });
 
         it("reads an externally authored admitted declaration without reparsing its body and keeps fresh authority checks", async () => {
@@ -2087,13 +3159,31 @@ describe("plugin Availability operations", () => {
                 expect(rejected.statusCode).toBe(400);
                 expect(rejected.json()).toEqual({ error: "plugin_availability_invalid_request" });
             });
+            const portableFacts = (await service.publishRelease({ accountId: ACCOUNT_ID,
+                input: { facts: releaseFacts(), sourceClass: "versionedArchive" } })).facts;
+            await expect(service.publishRelease({ accountId: ACCOUNT_ID, input: {
+                facts: { ...portableFacts, normalizedManifest: { ...portableFacts.normalizedManifest, schemaVersion: 1 } },
+                sourceClass: "versionedArchive",
+            } })).rejects.toMatchObject({ code: "plugin_availability_invalid_request" });
             await reportMaterialization(service, { sourceClass: "localPath", version: DECLARED_VERSION });
             const where = { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } };
             const parse = vi.spyOn(PluginManifestV2Schema, "safeParse");
+            const manifestAdmissions = { list: 0, release: 0 };
             try {
                 for (let index = 0; index < 5; index++) {
                     expect((await readCurrentness(DECLARED_VERSION)).materialization.kind).toBe("current");
                     expect((await readEventCurrentness()).event.title).toBe("Repository event");
+                    expect(parse).not.toHaveBeenCalled();
+                    const listed = await service.listIntentIds({ accountId: ACCOUNT_ID, input: {} });
+                    expect(listed.failedPluginIds).toEqual([]);
+                    expect(listed.intentReads.find(entry => entry.pluginId === PLUGIN_ID)?.response.currentDeclaration)
+                        .toEqual({ declarationDigestSha256: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) });
+                    manifestAdmissions.list += parse.mock.calls.length;
+                    parse.mockClear();
+                    expect((await service.readRelease({ accountId: ACCOUNT_ID, input: { release: portableFacts.ref } })).facts)
+                        .toEqual(portableFacts);
+                    manifestAdmissions.release += parse.mock.calls.length;
+                    parse.mockClear();
                 }
                 expect(parse).not.toHaveBeenCalled();
                 await service.claimCollectionWriters({ accountId: ACCOUNT_ID,
@@ -2107,11 +3197,14 @@ describe("plugin Availability operations", () => {
                 } });
                 expect(await readCurrentness(DECLARED_VERSION)).toMatchObject({ webhook: null, claimAuthorities: [] });
                 await expect(readEventCurrentness()).rejects.toMatchObject({ code: "event_contribution_not_current" });
+                expect(await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
+                    .toHaveProperty("currentDeclaration", null);
                 await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
                     data: { revokedAt: new Date() } });
                 expect((await readCurrentness(DECLARED_VERSION)).materialization.kind).toBe("notCurrent");
                 await expect(readEventCurrentness()).rejects.toMatchObject({ code: "caller_materialization_not_current" });
                 expect(parse).not.toHaveBeenCalled();
+                expect(manifestAdmissions).toEqual({ list: 0, release: 0 });
             } finally { parse.mockRestore(); }
         });
 
@@ -2133,14 +3226,14 @@ describe("plugin Availability operations", () => {
                 code: "caller_materialization_not_current",
             });
 
-            // A lagging machine's lower claim never replaces the newer declaration.
+            // A same-publisher re-declaration replaces its previous version.
             await reportMaterialization(service, { sourceClass: "bundledFirstParty", version: DECLARED_VERSION });
             await service.claimCollectionWriters({
                 accountId: ACCOUNT_ID,
                 input: { manifest: declaredManifest("1.9.0") },
             });
             await expect(readCurrentness(DECLARED_VERSION)).resolves.toMatchObject({
-                materialization: { kind: "current" },
+                materialization: { kind: "notCurrent" },
             });
         });
 
@@ -2181,6 +3274,9 @@ describe("plugin Availability operations", () => {
                 accountId: ACCOUNT_ID,
                 input: { manifest: declaredManifest() },
             })).rejects.toMatchObject({ code: "plugin_intent_release_selected" });
+            expect(await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
+                .toMatchObject({ release: { normalizedManifest: { id: PLUGIN_ID, version: RELEASE.version } },
+                    currentDeclaration: { declarationDigestSha256: facts.archiveDigestSha256 } });
 
             await reportMaterialization(service, {
                 sourceClass: "registryPackage",
@@ -2294,6 +3390,65 @@ describe("plugin Availability operations", () => {
         await expect(db.pluginMachineMaterialization.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
     });
 
+    it("replaces the old Home inventory when the same installation reports through its new Home", async () => {
+        await seedAccountAndMachine();
+        const oldHome = "srv_availabilityRetiredHome";
+        let currentHome = oldHome;
+        const service = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => currentHome });
+        const keyPair = tweetnacl.sign.keyPair();
+        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair };
+        await db.machine.update({
+            where: { id: MACHINE_ID },
+            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) },
+        });
+
+        const reportPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.report"];
+        const readPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.read"];
+        const headers = { "x-test-user-id": ACCOUNT_ID };
+        await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
+            const report = async (serverIdentityId: string, expectedRevision: number | null) => {
+                const body = { expectedRevision, snapshot: { serverIdentityId, machineId: MACHINE_ID, materializations: [{
+                    serverIdentityId, machineId: MACHINE_ID, materializationId: "bundled-starters",
+                    pluginId: "happier.deployment.templates", version: "1.0.0", sourceClass: "bundledFirstParty",
+                    portableRelease: false, uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: 1,
+                }] } };
+                return await app.inject({ method: "POST", url: reportPath, payload: body, headers: {
+                    ...headers,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...publisher, path: reportPath, body }),
+                } });
+            };
+            const read = async () => {
+                const response = await app.inject({ method: "POST", url: readPath, headers, payload: {} });
+                expect(response.statusCode, response.body).toBe(200);
+                return PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.json());
+            };
+
+            expect((await report(oldHome, null)).json()).toEqual({ outcome: "replaced", revision: 1 });
+            currentHome = SERVER_IDENTITY_ID;
+            // A read alone cannot attribute the installed plugin to a different Home.
+            const before = await read();
+            expect(before.snapshots[0]?.serverIdentityId).toBe(oldHome);
+            const unrelatedReport = await report(oldHome, 1);
+            expect(unrelatedReport.json()).toMatchObject({ error: "plugin_materialization_server_identity_mismatch" });
+
+            const conflict = await report(currentHome, null);
+            expect(conflict.statusCode, conflict.body).toBe(200);
+            expect(conflict.json()).toEqual({ outcome: "conflict", revision: 1 });
+            expect((await read()).snapshots[0]?.serverIdentityId).toBe(oldHome);
+
+            expect((await report(currentHome, 1)).json()).toEqual({ outcome: "replaced", revision: 2 });
+            const rebound = await read();
+            expect(rebound.availabilityCursor).toBe(before.availabilityCursor + 1);
+            expect(rebound.snapshots).toMatchObject([{
+                serverIdentityId: currentHome, machineId: MACHINE_ID,
+                materializations: [{ serverIdentityId: currentHome, materializationId: "bundled-starters" }],
+            }]);
+            expect((await report(currentHome, null)).json()).toEqual({ outcome: "rejoined", revision: 2 });
+            expect((await read()).availabilityCursor).toBe(rebound.availabilityCursor);
+        });
+    });
+
     it("rejoins descriptor-bearing reports from fresh reporter lifetimes without revising installation facts", async () => {
         await seedAccountAndMachine();
         // The canonical Vitest test Home is established before CLI imports.
@@ -2329,21 +3484,12 @@ describe("plugin Availability operations", () => {
         const inventory = (enabled = true) => ({ revision: 1, releasePublications: [], materializations: freshReport(enabled).materializations });
         // Nearest-project Vitest resolution loads the real CLI source. This
         // test-only exercised boundary avoids applying Server TS aliases to CLI.
-        const { createDaemonPluginAvailabilityReporter } = await vi.importActual<{
-            createDaemonPluginAvailabilityReporter: (params: Readonly<{
-                credentials: { token: string; encryption: null };
-                serverFeaturesSnapshotStore: { getSnapshot: () => { status: "ready"; features: FeaturesResponse } };
-                getMachineId: () => string;
-            }>) => Readonly<{ report: (input: ReturnType<typeof inventory>) => Promise<void> }>;
-        }>("../../../../../cli/src/plugins/availability/daemonReporter");
+        const { createDaemonPluginAvailabilityReporter } = await vi.importActual<
+            typeof import("../../../../../cli/src/plugins/availability/daemonReporter")
+        >("../../../../../cli/src/plugins/availability/daemonReporter");
         const freshReporter = () => createDaemonPluginAvailabilityReporter({
             credentials: { token: "disposable-test-account", encryption: null },
-            serverFeaturesSnapshotStore: { getSnapshot: () => ({
-                status: "ready",
-                // This transport fixture supplies only the identity the real
-                // reporter reads; it is not a feature/domain implementation.
-                features: { capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } } as unknown as FeaturesResponse,
-            }) },
+            getHomeServerIdentityId: () => SERVER_IDENTITY_ID,
             getMachineId: () => MACHINE_ID,
         });
         // Only HTTP is substituted: real CLI reporter/publisher, Protocol
@@ -2397,8 +3543,7 @@ describe("plugin Availability operations", () => {
                 pluginId: PLUGIN_ID,
                 version: RELEASE.version,
                 sourceClass: "bundledFirstParty",
-                portableRelease: true,
-                archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+                portableRelease: false,
                 uiArtifacts: [{
                     contributionId: "hosted",
                     tier: "hostedWeb",
@@ -2411,6 +3556,8 @@ describe("plugin Availability operations", () => {
             },
         });
         const service = operations();
+        await expect(service.readMaterializations({ accountId: ACCOUNT_ID, input: {} }))
+            .resolves.toMatchObject({ inventoryComplete: false, snapshots: [] });
         const currentSnapshot = {
             serverIdentityId: SERVER_IDENTITY_ID,
             machineId: MACHINE_ID,
@@ -2472,6 +3619,46 @@ describe("plugin Availability operations", () => {
             cursor: 1,
             hint: { pluginDomain: "availability", pluginId: PLUGIN_ID },
         }]);
+    });
+
+    it('loads stored release contributions before publishing the strict Availability response', async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const facts = releaseFacts();
+        await service.publishRelease({ accountId: ACCOUNT_ID, input: { facts, sourceClass: 'registryPackage' } });
+        const stored = await db.accountPluginRelease.findFirstOrThrow({ where: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } });
+        // Reproduced loaded shape: development releases persisted before the
+        // contribution-family retirement still contain these two old arrays.
+        const manifest = PluginReleaseFactsV1Schema.parse(facts).normalizedManifest;
+        await db.accountPluginRelease.update({ where: { id: stored.id }, data: {
+            normalizedManifest: { ...manifest, contributes: { ...manifest.contributes, tools: [], commands: [] } },
+        } });
+        await service.reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                materializations: [{ serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                    materializationId: 'stored-release', pluginId: PLUGIN_ID, version: RELEASE.version,
+                    sourceClass: 'registryPackage', portableRelease: true,
+                    archiveDigestSha256: facts.archiveDigestSha256, uiArtifacts: facts.uiSlots,
+                    enabled: true, trustState: 'trusted', observedAt: 1 }] } } });
+        await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
+            const response = await app.inject({ method: 'POST',
+                url: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
+                headers: { 'x-test-user-id': ACCOUNT_ID }, payload: {} });
+            expect(response.statusCode, response.body).toBe(200);
+            const admitted = PluginAvailabilityMaterializationsReadActionOutputV1Schema.safeParse(response.json());
+            expect(admitted.success, admitted.success ? undefined : JSON.stringify(admitted.error.issues)).toBe(true);
+            if (!admitted.success) throw admitted.error;
+            expect(admitted.data.snapshots[0]?.materializations[0]?.pluginId).toBe(PLUGIN_ID);
+            expect(admitted.data.releases?.[0]?.normalizedManifest.id).toBe(PLUGIN_ID);
+            expect(admitted.data.releases?.[0]?.normalizedManifest.contributes).not.toHaveProperty('tools');
+            expect(admitted.data.releases?.[0]?.normalizedManifest.contributes).not.toHaveProperty('commands');
+            // Load admission must not loosen the publication/author boundary.
+            await expect(service.publishRelease({ accountId: ACCOUNT_ID, input: { facts: { ...facts,
+                    normalizedManifest: { ...manifest, contributes: { ...manifest.contributes, tools: [], commands: [] } } },
+                    sourceClass: 'registryPackage' } })).rejects.toMatchObject({ code: 'plugin_availability_invalid_request' });
+        });
+        const retained = await db.accountPluginRelease.findUniqueOrThrow({ where: { id: stored.id } });
+        expect(retained.normalizedManifest).toMatchObject({ contributes: { tools: [], commands: [] } });
     });
 
     it("keeps valid machine availability readable when an offline machine has unreadable projection rows", async () => {
@@ -2615,6 +3802,36 @@ describe("plugin Availability operations", () => {
             input: {},
         });
         expect(result.snapshots.map((snapshot) => snapshot.machineId)).toEqual([MACHINE_ID]);
+    });
+
+    it("serves only the addressed plugins' materializations when a reader names them", async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const unrelatedPluginIds = Array.from({ length: 24 }, (_, index) => `com.acme.unrelated${index}`);
+        const otherMachineId = "machine-plugin-availability-other";
+        await db.machine.create({ data: { id: otherMachineId, accountId: ACCOUNT_ID, metadata: "{}",
+            installationId: `${otherMachineId}-installation`, pluginMaterializationRevision: BigInt(1) } });
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { pluginMaterializationRevision: BigInt(1) } });
+        for (const machineId of [MACHINE_ID, otherMachineId]) {
+            for (const pluginId of [PLUGIN_ID, ...unrelatedPluginIds]) {
+                await db.pluginMachineMaterialization.create({ data: {
+                    accountId: ACCOUNT_ID, serverIdentityId: SERVER_IDENTITY_ID, machineId,
+                    materializationId: `${machineId}-${pluginId}`, pluginId, version: "1.0.0",
+                    sourceClass: "localPath", portableRelease: false, archiveDigestSha256: null, uiArtifacts: [],
+                    enabled: true, trustState: "trusted", observedAt: new Date(1_700_000_000_000),
+                } });
+            }
+        }
+        const served = (read: Awaited<ReturnType<typeof service.readMaterializations>>) => read.snapshots
+            .flatMap((snapshot) => snapshot.materializations.map((row) => `${snapshot.machineId}:${row.pluginId}`)).sort();
+
+        const full = await service.readMaterializations({ accountId: ACCOUNT_ID, input: {} });
+        expect(served(full)).toHaveLength(2 * (1 + unrelatedPluginIds.length));
+        const addressed = await service.readMaterializations({ accountId: ACCOUNT_ID, input: { pluginIds: [PLUGIN_ID] } });
+        expect({ rows: served(addressed), inventoryComplete: addressed.inventoryComplete,
+            availabilityCursor: addressed.availabilityCursor }).toEqual({
+            rows: [`${MACHINE_ID}:${PLUGIN_ID}`, `${otherMachineId}:${PLUGIN_ID}`].sort(),
+            inventoryComplete: true, availabilityCursor: full.availabilityCursor });
     });
 
     it("hints only plugin materializations whose effective rows changed", async () => {
@@ -3223,6 +4440,37 @@ describe("plugin Availability operations", () => {
         });
         expect(read.snapshots[0]?.materializations[0]).not.toHaveProperty("releaseFacts");
         await expect(db.pluginMachineMaterialization.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(1);
+    });
+
+    it("checks release correspondence only within the installed coordinate", async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const releases = Array.from({ length: 12 }, (_, index) => {
+            const pluginId = `fixture.coordinate-${index}`;
+            return PluginReleaseFactsV1Schema.parse(releaseFacts({ ref: { ...RELEASE, pluginId },
+                normalizedManifest: { ...releaseFacts().normalizedManifest, id: pluginId } }));
+        });
+        for (const facts of releases) {
+            await service.publishRelease({ accountId: ACCOUNT_ID, input: { facts, sourceClass: 'registryPackage' } });
+        }
+        const materializations = releases.map((facts, index) => ({
+            serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+            materializationId: `coordinate-install-${index}`, pluginId: facts.ref.pluginId, version: facts.ref.version,
+            sourceClass: 'registryPackage' as const, portableRelease: true,
+            archiveDigestSha256: index === 0 ? `sha256:${'d'.repeat(64)}` : facts.archiveDigestSha256,
+            uiArtifacts: facts.uiSlots, enabled: true, trustState: 'trusted' as const, observedAt: 1,
+        }));
+        await service.reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID, materializations } } });
+
+        const correspondence = vi.spyOn(availabilityProtocol, 'isExactPluginMachineMaterializationReleaseCorrespondenceV1');
+        try {
+            const full = await service.readMaterializations({ accountId: ACCOUNT_ID, input: {} });
+            expect(full.snapshots[0]?.materializations).toHaveLength(releases.length);
+            expect(full.releases?.map(release => release.ref.pluginId).sort())
+                .toEqual(releases.slice(1).map(release => release.ref.pluginId).sort());
+            expect(correspondence).toHaveBeenCalledTimes(releases.length);
+        } finally { correspondence.mockRestore(); }
     });
 
     it("admits only the exact current, trusted materialization tuple through one transaction-local owner", async () => {
@@ -4600,6 +5848,16 @@ describe("plugin Availability operations", () => {
                 "X-Content-Type-Options": "nosniff",
             }),
         });
+
+        const document = await service.readBrowserArtifactFrame({
+            capability,
+            requestPath: "index.html",
+            request: { protocol: "https", host: "artifacts.happier.test" },
+        });
+        // Plugin UI is trusted (owner ruling 2026-10-29): the plugin's verified
+        // page is served byte-for-byte, with no Artifact egress-ceiling script.
+        expect(new TextDecoder().decode(document.bytes)).toBe('<script type="module" src="./assets/app.js"></script>');
+        expect(document.headers["Content-Security-Policy"]).not.toMatch(/sha256-|unsafe-inline|unsafe-eval|data:/u);
 
         await expect(service.readBrowserArtifactFrame({
             capability,

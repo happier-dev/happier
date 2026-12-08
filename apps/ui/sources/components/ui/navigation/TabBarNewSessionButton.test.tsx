@@ -40,6 +40,26 @@ describe('TabBarNewSessionButton', () => {
         expoRouterMock.spies.push.mockReset();
     });
 
+    it('warms the composer on sidebar hover or press-in without opening a draft', async () => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const { NewSessionScreenEntry } = await import('@/components/sessions/new/NewSessionScreenEntry');
+        const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
+        const screen = await renderScreen(<TabBarNewSessionButton placement="sidebar" />);
+        const button = screen.findByTestId('sidebar-start-new-session')!;
+        try {
+            expect(preload).not.toHaveBeenCalled();
+            const { act } = await import('react-test-renderer');
+            await act(async () => button.props.onHoverIn({ nativeEvent: { pointerType: 'mouse' } }));
+            expect(preload).toHaveBeenCalledTimes(1);
+            await act(async () => button.props.onPressIn());
+            expect(preload).toHaveBeenCalledTimes(2);
+            expect(expoRouterMock.spies.push).not.toHaveBeenCalled();
+        } finally {
+            preload.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('opens an explicit ordinary-entry draft route when pressed', async () => {
         const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
 
@@ -55,6 +75,63 @@ describe('TabBarNewSessionButton', () => {
         });
     });
 
+    it.each(['web', 'ios', 'android'] as const)('focuses the same Docked draft on %s and starts another only on an explicit modified press', async (platform) => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('@/components/sessions/new/navigation/newSessionEntry');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const storage = getStorage();
+        const { Platform } = await import('react-native');
+        const previousOS = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        const initialState = storage.getState();
+        storage.setState({ settings: { ...initialState.settings, newSessionPresentationModeV1: 'docked' } });
+        function ShellState() {
+            const shell = useNewSessionShellHost();
+            return React.createElement('ShellState', {
+                visible: shell?.visible,
+                draftId: shell?.host.params.draftId,
+                focusRequest: shell?.focusRequest,
+            });
+        }
+        try {
+            const screen = await renderScreen(<NewSessionShellHostProvider><TabBarNewSessionButton /><ShellState /></NewSessionShellHostProvider>);
+            await screen.pressByTestIdAsync('tabbar-start-new-session');
+            const first = screen.tree.root.findByType('ShellState' as never).props;
+            expect(first.visible).toBe(true);
+            expect(first.draftId).toEqual(expect.any(String));
+            expect(expoRouterMock.spies.push).not.toHaveBeenCalled();
+
+            await screen.pressByTestIdAsync('tabbar-start-new-session');
+            const repeated = screen.tree.root.findByType('ShellState' as never).props;
+            expect(repeated.draftId).toBe(first.draftId);
+            expect(repeated.focusRequest).toBeGreaterThan(first.focusRequest);
+
+            const { act } = await import('react-test-renderer');
+            await act(async () => {
+                screen.findByTestId('tabbar-start-new-session')!.props.onPress({ nativeEvent: { ctrlKey: true, metaKey: true } });
+            });
+            expect(screen.tree.root.findByType('ShellState' as never).props.draftId).not.toBe(first.draftId);
+            expect(expoRouterMock.spies.push).not.toHaveBeenCalled();
+        } finally {
+            standardCleanup();
+            storage.setState(initialState, true);
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previousOS });
+        }
+    });
+
+    // The sidebar "+" floats over the session list; the QA hit-area probe accepts only a control its owner marks this way.
+    it('marks the sidebar placement as a floating overlay and leaves the tab bar placement unmarked', async () => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const marked = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.tree.root.findAll(
+            (node) => (node.props as { dataSet?: { happierFloatingOverlay?: string } }).dataSet?.happierFloatingOverlay === 'true',
+        );
+
+        const sidebar = await renderScreen(<TabBarNewSessionButton placement="sidebar" />);
+        expect(marked(sidebar).some((node) => node.findAll((inner) => inner.props.testID === 'sidebar-start-new-session').length > 0)).toBe(true);
+        const tabBar = await renderScreen(<TabBarNewSessionButton />);
+        expect(marked(tabBar)).toHaveLength(0);
+    });
+
     it('exposes the new-session action to assistive technology', async () => {
         const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
 
@@ -66,6 +143,44 @@ describe('TabBarNewSessionButton', () => {
         // The shared pressable exposes its role as `role` on web and `accessibilityRole` on native.
         expect(button?.props.role ?? button?.props.accessibilityRole).toBe('button');
         expect(button?.props.accessibilityLabel).toBe('newSession.title');
+    });
+
+    // Owner 2026-11-11: the desktop sidebar's "+" is the phone's floating create button, not a restyled second
+    // control. Only its frame's size differs (a fixed circle with no bar to measure); the glass, its shadow and
+    // the glyph are the bar capsule's, and nothing inside the frame re-derives a size.
+    it('draws the desktop sidebar "+" as the bar capsule at the compact control size: same glass and shadow, its glyph an icon button\'s of that size', async () => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const capsule = async (element: React.ReactElement) => {
+            const screen = await renderScreen(element);
+            // The capsule's GlassPanel: the composite that takes the full-pill radius.
+            const panel = screen.tree.root.findAll((node) => typeof node.type !== 'string' && node.props.radius === 999)[0]!;
+            const glyph = screen.tree.root.findAll((node) => node.props.name === 'plus' && typeof node.props.size === 'number')[0]!;
+            return { panel: panel.props as Record<string, unknown>, glyphSize: glyph.props.size as number };
+        };
+        const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
+            ? Object.assign({}, ...style.map(flatten))
+            : (style && typeof style === 'object' ? style as Record<string, unknown> : {});
+
+        const bar = await capsule(<TabBarNewSessionButton />);
+        const sidebar = await capsule(<TabBarNewSessionButton placement="sidebar" />);
+        expect(sidebar.panel.shadowLevel).toBe(bar.panel.shadowLevel);
+        expect(sidebar.panel.style).toBe(bar.panel.style);
+        // The rail's 18 px glyph in a circle twice its size (owner 2026-12-01).
+        const { HAPPIER_SHELL_RAIL_GLYPH_PX } = await import('@happier-dev/plugin-ui/presentation');
+        expect(sidebar.glyphSize).toBe(HAPPIER_SHELL_RAIL_GLYPH_PX);
+        expect(flatten(sidebar.panel.frameStyle)).toMatchObject({ width: 2 * HAPPIER_SHELL_RAIL_GLYPH_PX, height: 2 * HAPPIER_SHELL_RAIL_GLYPH_PX });
+    });
+
+    // Owner 2026-11-16: on light, a white rim reads as a ring wherever the glass stands on anything but white (the
+    // sidebar's grey list). Light glass carries its edge with the cast shadow and inner shade, never a full ring.
+    it('draws no ring around the light glass capsule', async () => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const screen = await renderScreen(<TabBarNewSessionButton placement="sidebar" />);
+        const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
+            ? Object.assign({}, ...style.map(flatten))
+            : (style && typeof style === 'object' ? style as Record<string, unknown> : {});
+        const ringed = screen.findAllByType('View' as never).filter((view) => Number(flatten(view.props.style).borderWidth ?? 0) > 0);
+        expect(ringed).toHaveLength(0);
     });
 
     // The tab-bar row gives the capsule a square cell (`FloatingTabBarSurface`). The panel's

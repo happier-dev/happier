@@ -10,6 +10,9 @@ import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKey
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { createSessionInputFailureError } from '@/components/sessions/pending/pendingMessageVisualState';
 import { createUiExecutionRunActionDeps } from '@/sync/ops/actions/executionRunActionDeps';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import type { DetachedExecutionRunProtocolObservation } from './useDetachedExecutionRunProtocolSupport';
 import { t } from '@/text';
 
 import { ensureExecutionRunHostSessionActive } from './ensureExecutionRunHostSessionActive';
@@ -55,6 +58,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     runBackendTargets?: readonly PersistedBackendTargetRefV2[];
     requirements: Readonly<{ secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean }>;
     readinessOperationId: string;
+    detachedProtocolObservation?: DetachedExecutionRunProtocolObservation | null;
 }>) {
     const { session, exactSettings, accountLifetime, machineId, serverId, sessionId, requirements } = input;
     input.signal?.throwIfAborted();
@@ -69,10 +73,16 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     let admittedMachineId: string | undefined;
     const runScopedAgentBindings = requirements.teamCredentialModel || requirements.roleBinding === true;
     if (detached || requirements.secretReferenceOverlay || runScopedAgentBindings) {
-        const capability = await createUiExecutionRunActionDeps().executionRunCheckProtocolV2?.(sessionId, {
+        const requirement = {
             detachedScope: detached, startAndWait: false, exactInputResults: false,
             runScopedAgentBindings, secretReferenceOverlay: requirements.secretReferenceOverlay,
-        }, { ...(serverId ? { serverId } : {}), ...(machineId ? { targetMachineId: machineId } : {}),
+        };
+        const observed = input.detachedProtocolObservation;
+        const capability = detached && observed?.machineId === machineId
+            && areServerAccountScopesEqual(observed.scope, accountLifetime.scope)
+            ? { ...readExecutionRunProtocolV2Support(observed.capability, requirement, input.signal), exactMachineId: observed.machineId }
+            : await createUiExecutionRunActionDeps(accountLifetime.scope).executionRunCheckProtocolV2?.(sessionId, requirement,
+            { ...(serverId ? { serverId } : {}), ...(machineId ? { targetMachineId: machineId } : {}),
             ...(input.signal ? { signal: input.signal } : {}) });
         if (!capability) throw createSessionInputFailureError('execution_run_target_changed');
         if (capability.ok === false) {

@@ -13,9 +13,12 @@ import {
   PluginUiFocusComposerRequestV1Schema,
   PluginUiInspectComposerContentRequestV1Schema,
   PluginUiReadComposerRequestV1Schema,
+  PluginUiReadMachineDisplayNameRequestV1Schema,
+  PluginUiReadMachineDisplayNameResultV1Schema,
   PluginUiPickComposerMediaRequestV1Schema,
   PluginUiReleaseComposerContentRequestV1Schema,
   PluginUiSetComposerDecorationsRequestV1Schema,
+  PluginUiSetUnsavedChangesRequestV1Schema,
   PluginUiWatchComposerRequestV1Schema,
   PluginUiDeclarativeOpenSurfaceSelectorV1Schema,
   PluginUiExecuteActionRequestV1Schema,
@@ -40,9 +43,21 @@ import type {
   PluginUiNewSessionSeedAttachmentV1,
   PluginUiJsonObjectV1,
   PluginUiNewSessionSeedV1,
-  PluginUiSessionPlacementCandidateV1,
 } from './hostApiRequests.js';
 import type { SessionServerStartSpawnDraftV1 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+
+it('selects a saved Session placement without requiring an Agent recipe or admitting raw paths', () => {
+  const candidate = { projectKey: { id: 'project-a' }, serverId: 'server-a', machineId: 'machine-a',
+    rootPath: '/workspace', reachable: true, worktrees: [] };
+  expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
+    hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, projectQuery: { kind: 'saved' },
+  }).success).toBe(true);
+  expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
+    hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, candidates: [candidate],
+  }).success).toBe(false);
+  expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'sessionPlacement', candidate }).success).toBe(true);
+  expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'sessionPlacement', candidate: { directory: '/guessed' } }).success).toBe(false);
+});
 
 const surface = {
   pluginId: 'acme.preview',
@@ -54,6 +69,31 @@ const surface = {
   channel: 'internal',
 } as const;
 
+describe('mounted page unsaved changes', () => {
+  it('admits only the dirty boolean, without author navigation or target authority', () => {
+    expect(PluginUiSetUnsavedChangesRequestV1Schema.parse({ isDirty: true })).toEqual({ isDirty: true });
+    expect(PluginUiSetUnsavedChangesRequestV1Schema.parse({ isDirty: false })).toEqual({ isDirty: false });
+    for (const payload of [{}, { isDirty: 'true' }, { isDirty: true, target: 'other' }, { isDirty: false, onLeave: 'callback' }]) {
+      expect(PluginUiSetUnsavedChangesRequestV1Schema.safeParse(payload).success).toBe(false);
+    }
+  });
+});
+
+describe('qualified Machine display read', () => {
+  it('keeps the identity and disclosure envelopes closed and unknown Machines unavailable', () => {
+    const request = { serverId: 'home-a', machineId: 'machine-a' };
+    expect(PluginUiReadMachineDisplayNameRequestV1Schema.parse(request)).toEqual(request);
+    expect(PluginUiHostMethodV1Schema.parse('readMachineDisplayName')).toBe('readMachineDisplayName');
+    expect(PluginUiReadMachineDisplayNameRequestV1Schema.safeParse({ machineId: 'machine-a' }).success).toBe(false);
+    expect(PluginUiReadMachineDisplayNameRequestV1Schema.safeParse({ ...request, accountId: 'forged' }).success).toBe(false);
+    expect(PluginUiReadMachineDisplayNameResultV1Schema.parse({ status: 'ready', displayName: 'Studio' }))
+      .toEqual({ status: 'ready', displayName: 'Studio' });
+    expect(PluginUiReadMachineDisplayNameResultV1Schema.parse({ status: 'unavailable' })).toEqual({ status: 'unavailable' });
+    expect(PluginUiReadMachineDisplayNameResultV1Schema.safeParse({ status: 'unavailable', displayName: 'secret' }).success).toBe(false);
+    expect(PluginUiReadMachineDisplayNameResultV1Schema.safeParse({ status: 'ready', displayName: 'Studio', metadata: {} }).success).toBe(false);
+  });
+});
+
 describe('qualified Project new-Session origin', () => {
   it('accepts closed ordinary dashboard/file/companion provenance and projects stored extras without granting route authority', () => {
     const origin = { kind: 'project', purpose: 'session', accountId: 'account-a', page: 'overview',
@@ -62,6 +102,8 @@ describe('qualified Project new-Session origin', () => {
       resource: { kind: 'file', path: 'src/a.ts', anchor: { kind: 'fileLine', startLine: 3 } },
     };
     expect(PluginUiNewSessionSeedOriginV1Schema.safeParse(origin).success).toBe(true);
+    expect(PluginUiNewSessionSeedOriginV1Schema.safeParse({ ...origin, page: 'unknown-page' }).success).toBe(false);
+    expect(PluginUiNewSessionSeedOriginV1Schema.safeParse({ ...origin, surface: 'unknown-surface' }).success).toBe(false);
     expect(PluginUiNewSessionSeedOriginV1Schema.safeParse({ ...origin, href: '/foreign' }).success).toBe(false);
     expect(PluginUiNewSessionSeedOriginV1Schema.safeParse({ ...origin, resource: { ...origin.resource, href: '/foreign' } }).success).toBe(false);
     expect(StoredPluginUiNewSessionSeedOriginV1Schema.parse({ ...origin, future: true,
@@ -157,6 +199,27 @@ function nestedJson(depth: number): unknown {
 }
 
 describe('plugin UI diagnostic bounds', () => {
+  it('admits Action data beyond the surface launch budget without relaxing strict JSON or launch admission', () => {
+    const input = { entries: Array.from({ length: 100 }, (_, index) => ({
+      entryRef: { source: { pluginId: 'acme.forge', localId: 'forge' }, kindId: 'pull-request',
+        collisionScope: 'acme/repository', entryId: String(index) },
+    })) };
+    expect(new TextEncoder().encode(JSON.stringify(input)).byteLength).toBeGreaterThan(PLUGIN_UI_LAUNCH_INPUT_MAX_UTF8_BYTES_V1);
+    expect(PluginUiExecuteActionRequestV1Schema.safeParse({ action: 'sessions/read-links', input }).success).toBe(true);
+    expect(PluginUiLaunchInputV1Schema.safeParse(input).success).toBe(false);
+    expect(PluginUiExecuteActionRequestV1Schema.safeParse({ action: 'sessions/read-links',
+      input: { entries: undefined } }).success).toBe(false);
+  });
+  it('carries only an exact Session address beside ordinary strict Action input', () => {
+    const request = { action: 'session.message.send', input: { sessionId: 'reviewed', text: 'Repair' },
+      sessionAddress: { serverId: 'reviewed-home', sessionId: 'reviewed' } };
+    expect(PluginUiExecuteActionRequestV1Schema.parse(request)).toEqual(request);
+    expect(PluginUiExecuteActionRequestV1Schema.parse({ action: 'plugins.list' })).toEqual({ action: 'plugins.list' });
+    for (const sessionAddress of [{ selector: 'manager' }, { serverId: 'home', sessionId: 'reviewed', extra: true }]) {
+      expect(PluginUiExecuteActionRequestV1Schema.safeParse({ ...request, sessionAddress }).success).toBe(false);
+    }
+  });
+
   it('rejects deep oversized details without entering recursive JSON.stringify', () => {
     expect(() => PluginUiHostApiDiagnosticV1Schema.safeParse({
       code: 'deep-diagnostic',
@@ -394,6 +457,17 @@ describe('plugin UI open and Action components', () => {
       blob: 'a'.repeat(PLUGIN_UI_LAUNCH_INPUT_MAX_UTF8_BYTES_V1),
     })).toBe(false);
   });
+    it('selects an exact Session address without accepting a caller Home, inventory or execution authority', () => {
+    const request = { hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' } };
+    expect(PluginUiSelectActionInputRequestV1Schema.parse(request)).toEqual(request);
+    for (const extra of [{ serverId: 'another-home' }, { sessionId: 'picked-by-plugin' }, { draft: {} }, { candidates: [] }]) {
+      expect(PluginUiSelectActionInputRequestV1Schema.safeParse({ ...request, ...extra }).success).toBe(false);
+    }
+    const selected = { kind: 'sessionAddress', session: { serverId: 'home', sessionId: 'selected-session' } };
+    expect(PluginUiSelectActionInputResultV1Schema.parse(selected)).toEqual(selected);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({ ...selected, action: admittedOperation.action }).success).toBe(false);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({ ...selected, session: { ...selected.session, recursive: true } }).success).toBe(false);
+  });
     it('accepts only one exact mounted admitted operation and keeps its result closed', () => {
     expect(PluginUiSelectActionInputRequestV1Schema.parse({
       operation: admittedOperation,
@@ -437,28 +511,34 @@ describe('plugin UI open and Action components', () => {
       service: { pluginId: 'happier.scm.forge.github', localId: 'github' },
       accountId: 'account-1',
     };
-    expect(PluginUiSelectActionInputResultV1Schema.parse({
-      kind: 'submitted',
-      action: {
-        pluginId: 'happier.scm.forge.github',
-        localId: 'connection/prepare-v1',
-      },
-      input: { repository: 'happier-dev/happier' },
-      selection: admittedSelection,
-      connectedAccount: {
-        kind: 'selected',
-        fieldPath: 'credentialRef',
-        ref: selectedAccount,
-      },
-      presentation: {
-        connectedAccountLabel: 'Work account',
-        machineDisplayName: 'Development Mac',
-      },
-    })).toMatchObject({
-      kind: 'submitted',
-      selection: admittedSelection,
-      connectedAccount: { kind: 'selected' },
-    });
+    const selectedTeamAccount = {
+      teamId: 'team-a',
+      selection: { source: 'team_resource', resourceId: 'github-resource-a', deliveryMode: 'brokered' },
+    };
+    for (const ref of [selectedAccount, selectedTeamAccount]) {
+      expect(PluginUiSelectActionInputResultV1Schema.parse({
+        kind: 'submitted',
+        action: {
+          pluginId: 'happier.scm.forge.github',
+          localId: 'connection/prepare-v1',
+        },
+        input: { repository: 'happier-dev/happier' },
+        selection: admittedSelection,
+        connectedAccount: {
+          kind: 'selected',
+          fieldPath: 'credentialRef',
+          ref,
+        },
+        presentation: {
+          connectedAccountLabel: 'Work account',
+          machineDisplayName: 'Development Mac',
+        },
+      })).toMatchObject({
+        kind: 'submitted',
+        selection: admittedSelection,
+        connectedAccount: { kind: 'selected', ref },
+      });
+    }
     expect(PluginUiSelectActionInputResultV1Schema.safeParse({
       kind: 'submitted',
       action: admittedOperation.action,
@@ -543,7 +623,7 @@ describe('plugin UI open and Action components', () => {
                 action: 'session.spawn_new',
                 projection: 'serverStartDraft',
             },
-            draft: { blob: `${exactDraft.blob}a` },
+            draft: [],
         }).success).toBe(false);
 
         const serverStartDraft = {
@@ -577,19 +657,19 @@ describe('plugin UI open and Action components', () => {
             hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
             sessionId: 'session-1',
             serverId: 'server-1',
-            draft: { engineIds: ['  reviewer  '], instructions: '  Review this change  ' },
+            draft: { reviewers: [{ kind: 'engine', engineId: '  reviewer  ' }], instructions: '  Review this change  ' },
         };
         expect(PluginUiSelectActionInputRequestV1Schema.parse(request)).toEqual({
             ...request,
-            draft: { engineIds: ['reviewer'], instructions: 'Review this change' },
+            draft: { reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: 'Review this change' },
         });
         for (const invalid of [
             { ...request, sessionId: undefined },
             { ...request, sessionId: '' },
             { ...request, serverId: '' },
             { ...request, draft: undefined },
-            { ...request, draft: { engineIds: [], instructions: 'Review' } },
-            { ...request, draft: { engineIds: ['reviewer'], instructions: '  ' } },
+            { ...request, draft: { reviewers: [], instructions: 'Review' } },
+            { ...request, draft: { reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: '  ' } },
             { ...request, draft: { ...request.draft, outputs: ['walkthrough'] } },
             { ...request, hostAction: { action: 'review.start', projection: 'serverStartDraft' } },
             { ...request, operation: admittedOperation },
@@ -670,30 +750,12 @@ describe('plugin UI open and Action components', () => {
             placement: { kind: 'exactTarget', machineId: 'machine-1', directory: '/workspace' },
         }).success).toBe(false);
 
-        // An ambiguous repository join stays a reader choice. The seed carries
-        // the incumbent server-start candidate grammar verbatim, rather than
-        // collapsing it into an arbitrary directory or inventing a second
-        // candidate shape for the New Session route.
-        const candidateSeed = {
-            candidates: [{
-                projectKey: { id: 'project-api' },
-                serverId: 'server-1',
-                machineId: 'machine-1',
-                rootPath: '/worktrees/api',
-                label: 'API',
-                reachable: true,
-                worktrees: [{
-                    path: '/worktrees/api',
-                    branch: 'main',
-                    isMain: true,
-                    isCurrent: true,
-                }],
-            }],
-        } as const;
-        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse(candidateSeed).success).toBe(true);
         expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({
-            candidates: [],
-        }).success).toBe(false);
+            projectQuery: { kind: 'repository', repository: {
+                kind: 'github', deployment: 'https://github.com', repository: 'acme/api',
+            } },
+        }).success).toBe(true);
+        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({ candidates: [] }).success).toBe(false);
 
         // Attachments are the author-shaped half of the incumbent
         // `attachment.add` request. The mounted New Session composer, rather
@@ -711,15 +773,13 @@ describe('plugin UI open and Action components', () => {
         }).success).toBe(true);
 
         // A seed is caller-authored: the canonical producers hand the host
-        // their own readonly delivery plans (frozen attachment drafts) and
-        // placement answers without giving up array ownership. The contract
+        // their own readonly delivery plans (frozen attachment drafts)
+        // without giving up array ownership. The contract
         // must admit those readonly arrays directly — forcing a defensive
         // copy at every plugin would be a workaround for a contract that
         // never needed mutability, and the host consumes the seed read-only.
         expectTypeOf<readonly PluginUiNewSessionSeedAttachmentV1[]>()
             .toMatchTypeOf<PluginUiNewSessionSeedV1['attachments']>();
-        expectTypeOf<readonly PluginUiSessionPlacementCandidateV1[]>()
-            .toMatchTypeOf<PluginUiNewSessionSeedV1['candidates']>();
         // The same holds at the wire boundary: a frozen caller array parses.
         expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({
             attachments: Object.freeze([
@@ -777,7 +837,7 @@ describe('plugin UI open and Action components', () => {
         }).success).toBe(false);
     });
 
-    it('applies the canonical host-input byte bound to selection drafts and submissions', () => {
+  it('admits selection drafts above the launch-input bound and retains the submitted input bound', () => {
     const oversized = { blob: 'a'.repeat(PLUGIN_UI_LAUNCH_INPUT_MAX_UTF8_BYTES_V1) };
 
     expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
@@ -793,12 +853,19 @@ describe('plugin UI open and Action components', () => {
         action: { pluginId: 'acme.provider', localId: 'connection/prepare-v1' },
       },
       draft: oversized,
-    }).success).toBe(false);
-    expect(PluginUiSelectActionInputResultV1Schema.safeParse({
+    }).success).toBe(true);
+    const submission = {
       kind: 'submitted',
-      action: { pluginId: 'acme.provider', localId: 'connection/prepare-v1' },
-      input: oversized,
+      action: admittedOperation.action,
+      selection: admittedSelection,
       connectedAccount: { kind: 'none' },
+      presentation: { connectedAccountLabel: null, machineDisplayName: null },
+    };
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({
+      ...submission, input: {},
+    }).success).toBe(true);
+    expect(PluginUiSelectActionInputResultV1Schema.safeParse({
+      ...submission, input: oversized,
     }).success).toBe(false);
   });
 
@@ -808,6 +875,7 @@ describe('plugin UI open and Action components', () => {
       input: { itemId: 'review-1' },
       subPath: '/activity/recent/',
       instanceKey: 'review-1',
+      presentation: 'window',
     });
     const crossPlugin = PluginUiOpenSurfaceRequestV1Schema.parse({
       destination: { pluginId: 'acme.provider', localId: 'repair' },
@@ -815,6 +883,7 @@ describe('plugin UI open and Action components', () => {
 
     expect(samePlugin.destination).toEqual({ pluginId: 'acme.review', localId: 'details' });
     expect(samePlugin.subPath).toBe('activity/recent');
+    expect(samePlugin.presentation).toBe('window');
     expect(crossPlugin.destination).toEqual({ pluginId: 'acme.provider', localId: 'repair' });
     expect(PluginUiOpenSurfaceRequestV1Schema.safeParse({ destination: 'details' }).success).toBe(false);
   });

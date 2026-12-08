@@ -4,11 +4,17 @@ import type {
   ResolvedSystemTool as PluginResolvedSystemTool,
   SystemToolDiagnostic as PluginSystemToolDiagnostic,
 } from '@happier-dev/plugin-sdk/exec';
+import { delimiter, basename, dirname } from 'node:path';
+import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 
-import { buildDeepSecCommand, type DeepSecReviewMode } from './command.js';
-import { buildDeepSecCostWarning, type DeepSecCostWarningInput, type DeepSecCostWarningResult } from './costWarning.js';
+import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
+import { buildDeepSecCommand, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { buildDeepSecCostWarning, type DeepSecCostWarningResult } from './costWarning.js';
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
+import type { DeepSecProviderRoute } from '../providerBinding.js';
+import type { ParsedDeepSecCommentOutEntry } from './commentOut.js';
+import { parseDeepSecExport } from './exportOutput.js';
 
 export type DeepSecTempFileRequest = Readonly<{
   suffix: string;
@@ -35,21 +41,32 @@ export type DeepSecTempFiles = Readonly<{
   createTextFile(request: DeepSecTempFileRequest): Promise<string>;
   createScopedPathListFile?(request: DeepSecScopedPathListFileInput): Promise<DeepSecScopedPathListFileResult>;
   readText(path: string): Promise<string>;
+  /** An empty home owned by this Run, removed by `cleanup`. */
+  createPrivateHome(): Promise<string>;
   cleanup(): Promise<void>;
 }>;
 
 export type DeepSecReviewRunResult =
   | Readonly<{
-      status: 'completed' | 'failed';
+      status: 'completed';
       result: PluginProcessResult;
       commentOutMarkdown: string;
+      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
+    }>
+  | Readonly<{
+      status: 'failed';
+      diagnostic: PluginDiagnosticData;
+      result: PluginProcessResult;
+      commentOutMarkdown: string;
+      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
     }>
   | Readonly<{
       status: 'partial';
       stage: 'process';
-      diagnostics: readonly DeepSecRuntimeDiagnostic[];
+      diagnostics: readonly PluginDiagnosticData[];
       result: PluginProcessResult;
       commentOutMarkdown: string;
+      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
     }>
   | Readonly<{
       status: 'requires_confirmation';
@@ -57,7 +74,7 @@ export type DeepSecReviewRunResult =
     }>
   | Readonly<{
       status: 'readiness_failed';
-      readiness: Extract<DeepSecReadiness, { status: 'missing' | 'blocked' }>;
+      readiness: Extract<DeepSecReadiness, { status: 'missing' }>;
       commentOutMarkdown: '';
     }>
   | Readonly<{
@@ -66,75 +83,53 @@ export type DeepSecReviewRunResult =
       commentOutMarkdown: '';
     }>;
 
-export type DeepSecRuntimeDiagnostic = Readonly<{
-  code: string;
-  severity: 'warning' | 'error';
-  messageKey: string;
-  detail: Readonly<{
-      exitCode: number | null;
-      signal: string | null;
-  }>;
-}>;
+/** Keep the plugin-root name while the SDK owns the diagnostic shape. */
+export type DeepSecRuntimeDiagnostic = PluginDiagnosticData;
 
 export type RunDeepSecReviewParams = Readonly<{
   cwd: string;
   mode: DeepSecReviewMode;
+  /** Workspace-relative paths already admitted by the host filesystem. */
   selectedFiles?: readonly string[];
   confirmedCostWarning: boolean;
-  cost?: Omit<DeepSecCostWarningInput, 'mode'>;
   preferredExecutablePath?: string | null;
-  exec: Pick<ExecService, 'systemTools' | 'run'>;
+  exec: Pick<ExecService, 'systemTools' | 'run' | 'readEnvironment'>;
   tempFiles: DeepSecTempFiles;
   environment?: Readonly<Record<string, string>>;
+  provider?: DeepSecProviderRoute;
+  claudeSubscription?: boolean;
+  gateway?: boolean;
+  nativeLogin?: boolean;
+  model?: string;
+  thinkingLevel?: DeepSecThinkingLevel;
+  agentCli?: 'claude' | 'codex';
   readiness?: Readonly<{
     toolRuntime?: DeepSecReadiness['toolRuntime'];
     agentCli?: 'claude' | 'codex' | 'both' | null;
-    hasGatewayKey?: boolean | null;
   }>;
   signal?: AbortSignal;
-  timeoutMs?: number;
-  maxStdoutBytes?: number;
-  maxStderrBytes?: number;
+  /** Report cleanup separately so it cannot replace the review result. */
+  onCleanupFailure?: () => void;
 }>;
 
-function normalizeSelectedFiles(selectedFiles: readonly string[] | undefined): readonly string[] {
+/** Containment and path identity are already admitted by the host filesystem.
+ * Native 2.3.12 splits --files-from on newlines and trims entries, so only
+ * representability in that format belongs here. */
+function selectedFilesForNativeList(selectedFiles: readonly string[] | undefined): readonly string[] {
   if (!selectedFiles || selectedFiles.length === 0) {
     throw new Error('selectedFiles must include at least one file path');
   }
-
-  const normalizedFiles: string[] = [];
-  const seen = new Set<string>();
-  for (const filePath of selectedFiles) {
-    const normalized = filePath.trim();
-    if (!normalized || /[\r\n]/.test(normalized)) {
-      throw new Error('selectedFiles must be non-empty single-line paths');
-    }
-    const slashNormalized = normalized.replace(/\\/g, '/');
-    if (
-      slashNormalized.includes('\0')
-      || slashNormalized.startsWith('/')
-      || slashNormalized.startsWith('~')
-      || /^[A-Za-z]:/.test(slashNormalized)
-    ) {
-      throw new Error('selectedFiles must be safe workspace-relative paths');
-    }
-    const segments = slashNormalized.split('/').filter((segment) => segment && segment !== '.');
-    if (segments.length === 0 || segments.includes('..')) {
-      throw new Error('selectedFiles must be safe workspace-relative paths');
-    }
-    const safePath = segments.join('/');
-    if (!seen.has(safePath)) {
-      seen.add(safePath);
-      normalizedFiles.push(safePath);
-    }
+  if (selectedFiles.some(filePath => !filePath || filePath !== filePath.trim() || /[\r\n]/.test(filePath))) {
+    throw new Error('selectedFiles must be non-empty single-line paths without leading or trailing whitespace');
   }
-
-  return Object.freeze(normalizedFiles);
+  return selectedFiles;
 }
 
-function commandFailed(result: PluginProcessResult): boolean {
+function commandFailed(result: PluginProcessResult, directFindingReport = false): boolean {
   const observed = result.termination.observed;
-  return observed.kind !== 'exit' || observed.exitCode !== 0;
+  return result.termination.requestedBy.kind !== 'none'
+    || observed.kind !== 'exit'
+    || (observed.exitCode !== 0 && !(observed.exitCode === 1 && directFindingReport));
 }
 
 function readTermination(result: PluginProcessResult): Readonly<{ exitCode: number | null; signal: string | null }> {
@@ -144,12 +139,22 @@ function readTermination(result: PluginProcessResult): Readonly<{ exitCode: numb
   return { exitCode: null, signal: null };
 }
 
-function processPartialDiagnostic(result: PluginProcessResult): DeepSecRuntimeDiagnostic {
+function processFailureDiagnostic(
+  result: PluginProcessResult,
+  phase: 'scan' | 'process' | 'export',
+  severity: 'warning' | 'error' = 'error',
+): PluginDiagnosticData {
+  if (result.termination.observed.kind === 'failed') return result.termination.observed.diagnostic;
+  const termination = readTermination(result);
+  const reason = new TextDecoder().decode(result.stderr).trim() || new TextDecoder().decode(result.stdout).trim();
+  const message = reason ? `DeepSec ${phase} failed: ${projectPluginFailureText(new Error(reason))}`
+    : termination.signal ? `DeepSec ${phase} stopped with signal ${termination.signal}.`
+      : `DeepSec ${phase} exited with code ${termination.exitCode}.`;
   return {
     code: 'deepsec_process_failed',
-    severity: 'warning',
-    messageKey: 'plugins.deepsec.runtime.partial',
-    detail: readTermination(result),
+    severity,
+    message,
+    details: { ...termination, phase, stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated },
   };
 }
 
@@ -157,10 +162,6 @@ function resolveReadinessAgentCli(
   readiness: RunDeepSecReviewParams['readiness'],
 ): 'claude' | 'codex' | 'both' | null {
   return readiness && 'agentCli' in readiness ? readiness.agentCli ?? null : 'both';
-}
-
-function resolveReadinessGatewayKey(readiness: RunDeepSecReviewParams['readiness']): boolean {
-  return readiness && 'hasGatewayKey' in readiness ? readiness.hasGatewayKey === true : true;
 }
 
 function readDiagnosticString(
@@ -213,13 +214,13 @@ function missingScopedPathListDiagnostic(): DeepSecScopedPathListDiagnostic {
 
 export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<DeepSecReviewRunResult> {
   try {
-    const selectedFiles = params.mode === 'selected_files'
-      ? normalizeSelectedFiles(params.selectedFiles)
-      : undefined;
-    const warning = buildDeepSecCostWarning({ mode: params.mode, ...(params.cost ?? {}) });
-    if (warning.status === 'requires_confirmation' && !params.confirmedCostWarning) {
+    const warning = buildDeepSecCostWarning({ mode: params.mode, confirmedCostWarning: params.confirmedCostWarning });
+    if (warning.status === 'requires_confirmation') {
       return { status: 'requires_confirmation', warning };
     }
+    const selectedFiles = params.mode === 'selected_files' || params.mode === 'current_diff'
+      ? selectedFilesForNativeList(params.selectedFiles)
+      : undefined;
 
     const grant = await resolveDeepSecExecutable({
       systemTools: params.exec.systemTools,
@@ -231,7 +232,6 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       executablePath: grant.executablePath,
       toolRuntime: params.readiness?.toolRuntime ?? resolveToolRuntimeFromGrant(grant),
       agentCli: resolveReadinessAgentCli(params.readiness),
-      hasGatewayKey: resolveReadinessGatewayKey(params.readiness),
     });
     if (readiness.status !== 'ready') {
       return {
@@ -243,7 +243,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
 
     let commentOutPath: string | undefined;
     let filesFromPath: string | undefined;
-    if (params.mode === 'selected_files') {
+    if (selectedFiles) {
       const selectedFileList = await params.tempFiles.createScopedPathListFile?.({
         suffix: '.files.txt',
         paths: selectedFiles ?? [],
@@ -265,45 +265,91 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       mode: params.mode,
       commentOutPath,
       filesFromPath,
+      provider: params.provider,
+      claudeSubscription: params.claudeSubscription,
+      gateway: params.gateway,
+      nativeLogin: params.nativeLogin,
+      model: params.model,
+      thinkingLevel: params.thinkingLevel,
+      agentCli: params.agentCli,
+      rootPath: params.cwd,
     });
+    // Export defaults to every project in the native data root. Reuse this
+    // Run's existing temporary workspace so it cannot read stale/other projects.
+    const dataEnvironment = params.mode === 'repository_security_audit'
+      ? { ...params.environment, DEEPSEC_DATA_ROOT: `${commentOutPath}.data` }
+      : params.environment;
+    // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
+    // it is given, which sent the admitted key to whatever origin a settings file named (probe 12-07, DeepSec
+    // 2.3.16). A Provider-bound, subscription or Gateway Claude review starts it through a launcher that adds the
+    // route DeepSec passed as a --settings layer, which outranks those files; a Provider-bound review also runs
+    // in an empty home. A native-login review keeps the user's own Claude configuration.
+    const nestedClaude = params.provider?.agent === 'claude' || params.claudeSubscription === true
+      || (params.gateway === true && params.agentCli === 'claude');
+    const privateHome = params.provider?.agent === 'claude' ? await params.tempFiles.createPrivateHome() : undefined;
+    let environment = privateHome ? { ...dataEnvironment, HOME: privateHome, USERPROFILE: privateHome } : dataEnvironment;
+    if (nestedClaude) {
+      const bundledClaude = await findDeepSecBundledClaude(grant.executablePath);
+      if (!bundledClaude) throw new PluginError({ code: 'deepsec_claude_launcher_unavailable',
+        message: 'DeepSec does not bundle a Claude binary Happier can start with the selected route. Reinstall DeepSec or choose another model access route.' });
+      const launcherPath = await params.tempFiles.createTextFile({ suffix: '.claude-launcher.mjs',
+        contents: buildDeepSecClaudeLauncherSource({ executable: bundledClaude }) });
+      environment = { ...environment, CLAUDE_CODE_EXECUTABLE: launcherPath };
+      // DeepSec's SDK starts the .mjs launcher as `node launcher.mjs` with the PATH DeepSec forwards. Put the
+      // runtime Happier itself runs on first so the launcher never depends on a system Node.
+      const inheritedPath = environment.PATH ?? params.exec.readEnvironment?.(['PATH']).PATH;
+      if (/^node(?:\.exe)?$/iu.test(basename(process.execPath)) && inheritedPath !== undefined) {
+        environment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${inheritedPath}` };
+      }
+    }
     const run = (args: readonly string[]) => params.exec.run({
       executable: grant.executable,
       args,
       cwd: { root: 'workspace', relativePath: '' },
-      ...(params.environment ? { env: params.environment } : {}),
-      ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
-      ...(params.maxStdoutBytes === undefined ? {} : { maxStdoutBytes: params.maxStdoutBytes }),
-      ...(params.maxStderrBytes === undefined ? {} : { maxStderrBytes: params.maxStderrBytes }),
+      ...(environment ? { env: environment } : {}),
     }, { signal: params.signal });
     const result = await run(commandArgs);
     if (params.mode === 'repository_security_audit' && !commandFailed(result)) {
       const processResult = await run(buildDeepSecCommand({
         mode: 'repository_security_audit_process',
         commentOutPath,
+        provider: params.provider,
+        claudeSubscription: params.claudeSubscription,
+        gateway: params.gateway,
+        nativeLogin: params.nativeLogin,
+        model: params.model,
+        thinkingLevel: params.thinkingLevel,
+        agentCli: params.agentCli,
+        rootPath: params.cwd,
       }));
-      const commentOutMarkdown = await params.tempFiles.readText(commentOutPath);
+      // Successful batches are persisted even when another batch fails. The
+      // existing export reads those records independently of the process exit.
+      const exportPath = `${commentOutPath}.json`;
+      const exportResult = await run(buildDeepSecCommand({ mode: 'repository_security_audit_export', exportPath }));
+      if (commandFailed(exportResult)) return { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'),
+        result: exportResult, commentOutMarkdown: '' };
+      const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
       if (commandFailed(processResult)) {
         return {
           status: 'partial',
           stage: 'process',
-          diagnostics: [processPartialDiagnostic(processResult)],
+          diagnostics: [processFailureDiagnostic(processResult, 'process', 'warning')],
           result: processResult,
-          commentOutMarkdown,
+          commentOutMarkdown: '',
+          exportedEntries,
         };
       }
-      return {
-        status: 'completed',
-        result: processResult,
-        commentOutMarkdown,
-      };
+      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries };
     }
     const commentOutMarkdown = commentOutPath ? await params.tempFiles.readText(commentOutPath) : '';
-    return {
-      status: commandFailed(result) ? 'failed' : 'completed',
-      result,
-      commentOutMarkdown,
-    };
+    // DeepSec direct mode writes this newly-created report only after agent
+    // error/quota checks. Exit 1 alone also represents those failures.
+    return commandFailed(result, params.mode !== 'repository_security_audit' && Boolean(commentOutMarkdown.trim()))
+      ? { status: 'failed', diagnostic: processFailureDiagnostic(result, params.mode === 'repository_security_audit' ? 'scan' : 'process'),
+          result, commentOutMarkdown }
+      : { status: 'completed', result, commentOutMarkdown };
   } finally {
-    await params.tempFiles.cleanup();
+    try { await params.tempFiles.cleanup(); }
+    catch { params.onCleanupFailure?.(); }
   }
 }

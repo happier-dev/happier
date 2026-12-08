@@ -24,6 +24,10 @@ export function createSessionCreationSpawnNonce(sessionCreationTag: SessionCreat
   return createStableSpawnNonce('session.spawn_new.creation', { sessionCreationTag });
 }
 
+export function createSessionHandoffTargetSpawnNonce(handoffId: string): string {
+  return createStableSpawnNonce('session.handoff.target', { handoffId });
+}
+
 export function createRandomSpawnNonce(namespace: string): string {
   const normalizedNamespace = namespace.trim();
   if (!normalizedNamespace) {
@@ -34,6 +38,8 @@ export function createRandomSpawnNonce(namespace: string): string {
 
 export function isAmbiguousSpawnSessionFailure(
   result: SpawnSessionResult,
-): result is Extract<SpawnSessionResult, { type: 'error' }> {
+): result is Extract<SpawnSessionResult, { type: 'error' }> & {
+  errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
+} {
   return result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
 }

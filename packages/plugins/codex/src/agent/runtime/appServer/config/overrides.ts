@@ -1,12 +1,13 @@
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import type { AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import {
     createCodexInjectedMcpServerKey,
     isFirstPartyHappierMcpBridgeServerName,
 } from '../../../mcp/serverKeys.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
+import { readCodexMcpServerKeysFromConfigToml } from '../../../mcp/configServers.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
 export type CodexAppServerMcpServerConfig = Readonly<{
@@ -18,6 +19,27 @@ export type CodexAppServerMcpServerConfig = Readonly<{
 
 type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>;
 
+export type CodexCodeModePreference = Readonly<{
+    sessionsCodeModeEnabled?: boolean;
+    codexCodeModeEnabled?: 'default' | 'on' | 'off';
+}>;
+
+export function buildCodexPromptProfileConfig(
+    promptProfile: AgentSessionOpenRequest['promptProfile'],
+): Readonly<Record<string, number | boolean>> {
+    // Codex 0.162.1 supports both controls independently of host dynamic tools.
+    return promptProfile === 'conversation'
+        ? { project_doc_max_bytes: 0, 'skills.include_instructions': false }
+        : {};
+}
+
+export function resolveCodexHostFunctionNamespace(configuration?: CodexToolRestrictionConfiguration): string | null {
+    // Restricted recipes exclude native `functions` (including MCP resource readers).
+    // Otherwise advertise flat functions: OpenAI-compatible providers can flatten a
+    // custom namespace into a dotted name that Codex cannot dispatch.
+    return configuration?.unlistedTools === 'deny' ? 'happier_host' : null;
+}
+
 export function listCodexAppServerMcpServerNames(
     mcpServers: Readonly<Record<string, CodexAppServerMcpServerConfig>>,
     configuration?: CodexToolRestrictionConfiguration,
@@ -26,33 +48,36 @@ export function listCodexAppServerMcpServerNames(
         ? [] : Object.keys(mcpServers);
 }
 
-export function buildCodexUnlistedToolConfigOverrides(configuration?: CodexToolRestrictionConfiguration): string[] {
-    if (configuration?.unlistedTools !== 'deny') return [];
+function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
+    if (configuration?.unlistedTools !== 'deny') return {};
     const policy = resolveCodexTerminalPermissionPolicy('default', undefined, configuration.unlistedTools);
     // Native tools can bypass Happier approval callbacks. Remove their capability
     // at launch; the host's canonical matcher supplies each MCP enabledTools list.
     // Keep code-mode host available for listed MCP tools, but exclude the native
     // functions namespace, which includes MCP resource readers outside enabled_tools.
-    return [
-        'features.shell_tool=false',
-        'features.view_image=false',
-        'features.apps=false',
-        'features.plugins=false',
-        'features.multi_agent=false',
-        'features.multi_agent_v2=false',
-        'features.browser_use=false',
-        'features.browser_use_external=false',
-        'features.computer_use=false',
-        'features.code_mode.enabled=false',
-        'features.code_mode.excluded_tool_namespaces=["functions"]',
-        'features.code_mode.direct_only_tool_namespaces=[]',
-        'features.image_generation=false',
-        'features.hooks=false',
-        'features.workspace_dependencies=false',
-        `approval_policy=${quoteTomlString(policy.approvalPolicy)}`,
-        `sandbox_mode=${quoteTomlString(policy.sandbox)}`,
-        `web_search=${quoteTomlString(configuration.allowedTools?.some((tool) => tool.toLowerCase() === 'websearch') ? 'cached' : 'disabled')}`,
-    ];
+    return {
+        'features.shell_tool': false,
+        'features.view_image': false,
+        'features.apps': false,
+        'features.plugins': false,
+        'features.multi_agent': false,
+        'features.multi_agent_v2': false,
+        'features.browser_use': false,
+        'features.browser_use_external': false,
+        'features.computer_use': false,
+        'features.code_mode.enabled': false,
+        'features.code_mode.excluded_tool_namespaces': ['functions'],
+        'features.image_generation': false,
+        'features.hooks': false,
+        'features.workspace_dependencies': false,
+        approval_policy: policy.approvalPolicy,
+        sandbox_mode: policy.sandbox,
+        web_search: configuration.allowedTools?.some((tool) => tool.toLowerCase() === 'websearch') ? 'cached' : 'disabled',
+    };
+}
+
+export function buildCodexUnlistedToolConfigOverrides(configuration?: CodexToolRestrictionConfiguration): string[] {
+    return serializeTomlConfigEntries(buildCodexUnlistedToolConfigRecord(configuration));
 }
 
 const MAX_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = 2_147_000_000;
@@ -79,15 +104,34 @@ function quoteTomlString(value: string): string {
     return JSON.stringify(value);
 }
 
-function serializeTomlStringArray(values: readonly string[]): string {
-    return `[${values.map((value) => quoteTomlString(value)).join(',')}]`;
+function serializeTomlValue(value: JsonValue): string {
+    if (typeof value === 'string') return quoteTomlString(value);
+    if (typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map((item) => serializeTomlValue(item)).join(',')}]`;
+    if (value && typeof value === 'object') {
+        const entries = Object.entries(value)
+            .map(([key, item]) => `${key}=${serializeTomlValue(item as JsonValue)}`);
+        return `{${entries.join(',')}}`;
+    }
+    throw new Error('Unsupported Codex TOML override value.');
 }
 
-function serializeTomlInlineTable(values: Readonly<Record<string, string>>): string {
-    const entries = Object.entries(values)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, value]) => `${key}=${quoteTomlString(value)}`);
-    return `{${entries.join(',')}}`;
+function serializeTomlConfigEntries(config: Readonly<Record<string, JsonValue>>): string[] {
+    return Object.entries(config).map(([key, value]) => `${key}=${serializeTomlValue(value)}`);
+}
+
+/** Disables every MCP server the user's Codex config declares; the host supplies the Session's own. */
+export function buildCodexUserMcpServerDisableConfig(env: Readonly<Record<string, string | undefined>>): Record<string, JsonValue> {
+    const config: Record<string, JsonValue> = {};
+    for (const key of readCodexMcpServerKeysFromConfigToml(env)) {
+        config[`mcp_servers.${key}.enabled`] = false;
+    }
+    return config;
+}
+
+/** Disables every MCP server the user's Codex config declares; the host supplies the Session's own. */
+export function buildCodexUserMcpServerDisableOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
+    return readCodexMcpServerKeysFromConfigToml(env).map((key) => `mcp_servers.${key}.enabled=false`);
 }
 
 export function assignInjectedServerKeys(serverNames: readonly string[]): Map<string, string> {
@@ -115,9 +159,9 @@ export function assignInjectedServerKeys(serverNames: readonly string[]): Map<st
     return assigned;
 }
 
-function appendHappierMcpStaticApprovalOverrides(overrides: string[], injectedKey: string): void {
+function appendHappierMcpStaticApprovalConfig(config: Record<string, JsonValue>, injectedKey: string): void {
     for (const toolName of listHappierToolAutoApprovedNamesV1()) {
-        overrides.push(`mcp_servers.${injectedKey}.tools.${toolName}.approval_mode=${quoteTomlString('approve')}`);
+        config[`mcp_servers.${injectedKey}.tools.${toolName}.approval_mode`] = 'approve';
     }
 }
 
@@ -126,31 +170,48 @@ export function buildCodexAppServerConfigOverrides(
     options: Readonly<{
         processEnv?: Readonly<Record<string, string | undefined>>;
         skills?: AgentSessionSkillDelivery;
+        functionTools?: AgentSessionOpenRequest['functionTools'];
+        promptProfile?: AgentSessionOpenRequest['promptProfile'];
         mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
-    }> & CodexToolRestrictionConfiguration = {},
-): string[] {
+    }> & CodexToolRestrictionConfiguration & CodexCodeModePreference = {},
+): Readonly<{
+    processOverrides: readonly string[];
+    mcpOverrides: readonly string[];
+    processConfig: Record<string, JsonValue>;
+    mcpConfig: Record<string, JsonValue>;
+}> {
     const serverNames = listCodexAppServerMcpServerNames(mcpServers, options);
     const injectedKeys = assignInjectedServerKeys(serverNames);
-    const overrides = buildCodexUnlistedToolConfigOverrides(options);
+    const processConfig: Record<string, JsonValue> = buildCodexUnlistedToolConfigRecord(options);
+    if (options.unlistedTools !== 'deny' && options.sessionsCodeModeEnabled === true) {
+        if (options.codexCodeModeEnabled === 'on') processConfig['features.code_mode.enabled'] = true;
+        if (options.codexCodeModeEnabled === 'off') processConfig['features.code_mode.enabled'] = false;
+    }
+    for (const [key, value] of Object.entries(buildCodexPromptProfileConfig(options.promptProfile))) {
+        processConfig[key] = value;
+    }
+    // Code-mode-only models hide ordinary dynamic functions from the direct
+    // catalog. Host callbacks must stay callable independently of native policy.
+    if (options.functionTools?.length || options.unlistedTools === 'deny') {
+        processConfig['features.code_mode.direct_only_tool_namespaces'] = [resolveCodexHostFunctionNamespace(options) ?? 'functions'];
+    }
     if (options.skills?.nativeDisables.length) {
-        const disables = options.skills.nativeDisables.map(({ path }) => `{path=${quoteTomlString(path)},enabled=false}`);
-        overrides.push(`skills.config=[${disables.join(',')}]`);
+        processConfig['skills.config'] = options.skills.nativeDisables.map(({ path }) => ({ path, enabled: false }));
     }
 
-    const mcpStartupTimeoutMs = readCodexAppServerStartupRpcTimeoutMs(options.processEnv ?? {});
-    if (serverNames.length > 0) {
-        // Recent Codex versions otherwise give optional MCP servers only a short shared grace
-        // while building the first turn's tool catalog. Keep injected servers optional, but let their tools
-        // use the same bounded startup budget as the app-server connection itself.
-        overrides.push(`mcp_optional_startup_grace_ms=${mcpStartupTimeoutMs}`);
-    }
+    // Codex fully awaits a required server before the first turn and fails thread/start
+    // when it cannot initialize. Optional servers only get Codex's own short grace, so
+    // a slow or hung third-party server joins later instead of holding the first turn.
+    const happierMcpStartupTimeoutMs = readCodexAppServerStartupRpcTimeoutMs(options.processEnv ?? {});
     if (serverNames.some(name => !isFirstPartyHappierMcpBridgeServerName(name) && options.mcpToolPolicy?.[name])) {
         // Codex 0.162.1's tool-approval elicitation contains a human title but
         // no tool id or call id. Its requestUserInput path carries itemId and
         // reaches the existing canonical MCP correlation/host permission codec.
-        overrides.push('features.tool_call_mcp_elicitation=false');
+        processConfig['features.tool_call_mcp_elicitation'] = false;
     }
 
+    // These entries carry Session values and are delivered only by thread RPC.
+    const mcpConfig: Record<string, JsonValue> = {};
     for (const serverName of [...serverNames].sort((left, right) => left.localeCompare(right))) {
         const config = mcpServers[serverName];
         const injectedKey = injectedKeys.get(serverName);
@@ -162,15 +223,22 @@ export function buildCodexAppServerConfigOverrides(
             });
         }
 
-        overrides.push(`mcp_servers.${injectedKey}.command=${quoteTomlString(config.command)}`);
+        mcpConfig[`mcp_servers.${injectedKey}.command`] = config.command;
         if (Array.isArray(config.args) && config.args.length > 0) {
-            overrides.push(`mcp_servers.${injectedKey}.args=${serializeTomlStringArray(config.args)}`);
+            mcpConfig[`mcp_servers.${injectedKey}.args`] = [...config.args];
         }
         if (config.env && Object.keys(config.env).length > 0) {
-            overrides.push(`mcp_servers.${injectedKey}.env=${serializeTomlInlineTable(config.env)}`);
+            const sortedEnv: Record<string, string> = {};
+            for (const [key, value] of Object.entries(config.env).sort(([left], [right]) => left.localeCompare(right))) {
+                sortedEnv[key] = value;
+            }
+            mcpConfig[`mcp_servers.${injectedKey}.env`] = sortedEnv;
         }
-        overrides.push(`mcp_servers.${injectedKey}.enabled=true`);
-        overrides.push(`mcp_servers.${injectedKey}.startup_timeout_sec=${mcpStartupTimeoutMs / 1_000}`);
+        mcpConfig[`mcp_servers.${injectedKey}.enabled`] = true;
+        if (isFirstPartyHappierMcpBridgeServerName(serverName)) {
+            mcpConfig[`mcp_servers.${injectedKey}.required`] = true;
+            mcpConfig[`mcp_servers.${injectedKey}.startup_timeout_sec`] = happierMcpStartupTimeoutMs / 1_000;
+        }
         const policy = isFirstPartyHappierMcpBridgeServerName(serverName) ? undefined : options.mcpToolPolicy?.[serverName];
         const disabledTools = policy ? Object.entries(policy.tools)
             .filter(([, setting]) => setting === 'off' || setting === 'deny').map(([tool]) => tool) : [];
@@ -179,27 +247,32 @@ export function buildCodexAppServerConfigOverrides(
             : policy?.unlisted === 'deny' ? Object.entries(policy.tools)
                 .filter(([, setting]) => setting === 'ask' || setting === 'allow').map(([tool]) => tool) : undefined;
         if (enabledTools) {
-            overrides.push(`mcp_servers.${injectedKey}.enabled_tools=${serializeTomlStringArray(enabledTools)}`);
+            mcpConfig[`mcp_servers.${injectedKey}.enabled_tools`] = enabledTools;
         }
         if (policy) {
-            if (disabledTools.length) overrides.push(`mcp_servers.${injectedKey}.disabled_tools=${serializeTomlStringArray(disabledTools)}`);
+            if (disabledTools.length) mcpConfig[`mcp_servers.${injectedKey}.disabled_tools`] = disabledTools;
             // Native Runs have no live configuration setter. Even Allow must
             // ask the existing host handler rather than bypass revocation.
-            overrides.push(`mcp_servers.${injectedKey}.default_tools_approval_mode=${quoteTomlString('prompt')}`);
+            mcpConfig[`mcp_servers.${injectedKey}.default_tools_approval_mode`] = 'prompt';
             for (const [tool, setting] of Object.entries(policy.tools)) {
                 if (setting === 'ask' || setting === 'allow') {
-                    overrides.push(`mcp_servers.${injectedKey}.tools.${quoteTomlString(tool)}.approval_mode=${quoteTomlString('prompt')}`);
+                    mcpConfig[`mcp_servers.${injectedKey}.tools.${quoteTomlString(tool)}.approval_mode`] = 'prompt';
                 }
             }
         } else if (config.enabledTools) {
-            overrides.push(`mcp_servers.${injectedKey}.default_tools_approval_mode=${quoteTomlString('approve')}`);
+            mcpConfig[`mcp_servers.${injectedKey}.default_tools_approval_mode`] = 'approve';
         }
         if (isFirstPartyHappierMcpBridgeServerName(serverName)) {
             const timeoutMs = readCodexHappierMcpToolCallTimeoutMs(options.processEnv);
-            overrides.push(`mcp_servers.${injectedKey}.tool_timeout_sec=${timeoutMs / 1_000}`);
-            appendHappierMcpStaticApprovalOverrides(overrides, injectedKey);
+            mcpConfig[`mcp_servers.${injectedKey}.tool_timeout_sec`] = timeoutMs / 1_000;
+            appendHappierMcpStaticApprovalConfig(mcpConfig, injectedKey);
         }
     }
 
-    return overrides;
+    return {
+        processOverrides: serializeTomlConfigEntries(processConfig),
+        mcpOverrides: serializeTomlConfigEntries(mcpConfig),
+        processConfig,
+        mcpConfig,
+    };
 }

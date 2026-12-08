@@ -1,7 +1,15 @@
 import * as React from 'react';
-import { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } from './generatedBundledPluginUiArtifacts';
+import { useShallow } from 'zustand/react/shallow';
+import {
+    loadBundledPluginUiArtifacts,
+    markBundledPluginUiArtifactsConsumerLoaded,
+    peekLoadedBundledPluginUiArtifacts,
+} from './bundledPluginUiArtifactsLoader';
+
+markBundledPluginUiArtifactsConsumerLoaded();
 
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
+import type { PluginAvailabilityResponseFailure } from './responseFailure';
 
 import {
     getInstalledPluginReactNativeBundleCache,
@@ -14,25 +22,65 @@ import {
     areServerAccountScopesEqual,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { sync } from '@/sync/sync';
 import {
     forgetPluginUiProjectionAdmissionSnapshots,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
+import { forgetDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
+import type { PluginAccountAvailabilityInitialFailure } from './initialReadiness';
+import { registerPluginAccountAvailabilityCursorReader } from './availabilityCursor';
 
 import {
     createPluginAccountAvailabilityReaderStore,
     projectPluginAccountAvailabilityMaterializationIdentity,
+    type PluginAccountInstalledPluginsAdmission,
     type PluginAccountAvailabilityReader,
     type PluginAccountAvailabilityReleaseClassificationV1,
     type PluginAccountAvailabilitySnapshot,
     type PluginAccountUiProjectionInputs,
 } from './reader';
 
+/** Loads the generated bundled plugin UI declaration inventory chunk on demand before Account Availability publishes. */
+export async function ensureBundledPluginUiDeclarationsLoaded() {
+    const mod = await loadBundledPluginUiArtifacts();
+    if (!mod.BUNDLED_PLUGIN_UI_APP_DECLARATIONS) {
+        throw new Error('Bundled Plugin UI declarations are not prepared');
+    }
+    return mod.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+}
+
 const readerStore = createPluginAccountAvailabilityReaderStore({
-    loadHostBundledUi: () => {
-        if (!BUNDLED_PLUGIN_UI_APP_DECLARATIONS) throw new Error('Bundled Plugin UI declarations are not prepared');
-        return BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+    loadExactMaterializations: async (scope, pluginId, signal) => {
+        const { sync } = await import('@/sync/sync');
+        return sync.readExactPluginMaterializations(scope, pluginId, signal);
     },
+    loadDeclarationBodies: async (scope, pluginId, digests) => {
+        if (!currentProjectionLifetime(scope)) return [];
+        const { sync } = await import('@/sync/sync');
+        return await sync.readPluginAccountDeclarationBodies(pluginId, digests);
+    },
+    loadPluginAvailability: async (scope, pluginId) => {
+        const lifetime = currentProjectionLifetime(scope);
+        if (!lifetime) return;
+        const { sync } = await import('@/sync/sync');
+        await sync.ensureNamedPluginAccountAvailability(lifetime, pluginId);
+    },
+    loadEventDeclarationIntent: async (scope, pluginId) => {
+        if (!currentProjectionLifetime(scope)) return null;
+        const { sync } = await import('@/sync/sync');
+        return sync.readPluginEventDeclarationIntent(scope, pluginId);
+    },
+    loadHostBundledUi: () => {
+        const declarations = peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+        if (!declarations) throw new Error('Bundled Plugin UI declarations are not prepared');
+        return declarations;
+    },
+});
+
+registerPluginAccountAvailabilityCursorReader((scope) => {
+    const current = readerStore.getSnapshot();
+    return current && areServerAccountScopesEqual(current.scope, scope) ? current.snapshot.availabilityCursor : null;
 });
 
 function subscribeToReactProjection(listener: () => void): () => void {
@@ -57,6 +105,12 @@ function currentProjectionLifetime(scope: ServerAccountScope): ActiveServerAccou
     return lifetime;
 }
 
+/** Failed acquisition is observable readiness, never a fabricated empty Account snapshot. */
+export function failPluginAccountAvailabilityProjection(failure: PluginAccountAvailabilityInitialFailure): void {
+    if (!currentProjectionLifetime(failure.scope)) return;
+    readerStore.fail(failure);
+}
+
 /**
  * The sole UI projection writer. The Account Availability HTTP/change owner
  * replaces one complete verified snapshot; consumers only read Account
@@ -68,6 +122,9 @@ export function replacePluginAccountAvailabilityProjection(input: Readonly<{
     snapshot: PluginAccountAvailabilitySnapshot;
     failedPluginIds?: readonly string[];
     intentCensusIncomplete?: boolean;
+    initialFailure?: PluginAccountAvailabilityInitialFailure;
+    /** A row-level read of only these plugins, merged into the held complete projection. */
+    pluginIds?: readonly string[];
 }>): void {
     readerStore.replace(input);
     const lifetime = currentProjectionLifetime(input.scope);
@@ -92,14 +149,30 @@ export function applyPluginAccountAvailabilityProjectionRefresh(input: Readonly<
     snapshot: PluginAccountAvailabilitySnapshot;
     failedPluginIds: readonly string[];
     intentCensusIncomplete?: boolean;
+    terminalFailure?: PluginAvailabilityResponseFailure;
+    pluginIds?: readonly string[];
 }>): void {
-    replacePluginAccountAvailabilityProjection(input);
+    replacePluginAccountAvailabilityProjection({ ...input, initialFailure: input.terminalFailure });
+    if (input.terminalFailure) throw input.terminalFailure;
     if (input.failedPluginIds.length > 0) {
         throw new Error(`Plugin Availability refresh failed for: ${input.failedPluginIds.join(', ')}`);
     }
     if (input.intentCensusIncomplete) {
         throw new Error('Plugin Availability intent census is incomplete.');
     }
+}
+
+/**
+ * Whether a row-level Availability read for `scope` can be merged: this owner
+ * holds that Account's complete projection (every Machine readable, intent
+ * census complete). Otherwise the refresh reads the whole inventory.
+ */
+export function canMergePluginAccountAvailabilityRows(scope: ServerAccountScope): boolean {
+    const current = readerStore.getSnapshot();
+    return current !== null
+        && areServerAccountScopesEqual(current.scope, scope)
+        && current.snapshot.inventoryComplete !== false
+        && current.intentCensusIncomplete !== true;
 }
 
 /**
@@ -115,6 +188,7 @@ export function applyPluginAccountAvailabilityProjectionRefresh(input: Readonly<
 export function forgetPluginAccountAvailabilityArtifacts(scope: ServerAccountScope): void {
     clearPluginAccountAvailabilityProjection();
     forgetPluginUiProjectionAdmissionSnapshots(scope);
+    void forgetDaemonProjectionSectionStore(scope);
     // The Artifact custody owner fences the Account synchronously and owns the physical
     // deletion, its retry, and its quarantine. This adds no second cleanup
     // owner, timer or worker.
@@ -139,10 +213,25 @@ export function retirePluginAccountAvailabilityProjection(pluginIds: readonly st
  * accidentally pass a local server id or machine choice into currentness.
  */
 export function useActivePluginAccountAvailabilityReader(pluginId?: string,
-    options?: Readonly<{ enabled?: boolean }>): PluginAccountAvailabilityReader | null {
-    const scope = useActiveServerAccountScope();
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
+    return usePluginAccountAvailabilityReader(undefined, pluginId, options);
+}
+
+/** Explicit readers retain native scope-mismatch admission instead of borrowing the focused Account. */
+export function usePluginAccountAvailabilityReader(requestedScope: ServerAccountScope | null | undefined, pluginId?: string,
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
+    const activeScope = useActiveServerAccountScope();
+    const scope = requestedScope === undefined ? activeScope : requestedScope;
     const readSnapshot = React.useCallback(() => readerStore.getObservationSnapshot(pluginId), [pluginId]);
-    const subscribe = options?.enabled === false ? noAvailabilitySubscription : subscribeToReactProjection;
+    const enabled = options?.enabled !== false;
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true, options?.exact ? pluginId : undefined);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!enabled) return noAvailabilitySubscription();
+        if (scope && pluginId !== undefined) {
+            return readPluginAccountAvailability(scope).subscribe(() => queueMicrotask(listener), pluginId);
+        }
+        return subscribeToReactProjection(listener);
+    }, [enabled, pluginId, scope]);
     const snapshot = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
@@ -161,6 +250,7 @@ function noAvailabilitySubscription(): () => void { return () => {}; }
 
 function useAvailabilityScopeRetirement(accountId: string | null, serverId: string | null): void {
     React.useEffect(() => {
+        if (!accountId || !serverId) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
         const subscription = lifetime.onRetire(clearPluginAccountAvailabilityProjection);
@@ -168,13 +258,74 @@ function useAvailabilityScopeRetirement(accountId: string | null, serverId: stri
     }, [accountId, serverId]);
 }
 
+/** Only a presented reader of the active Account starts its existing Availability queue. */
+export function usePluginAccountAvailabilityDemand(scope: ServerAccountScope | null, enabled: boolean, pluginId?: string): void {
+    const lifetime = useActiveServerAccountScopeLifetime(enabled && scope !== null);
+    const matchesScope = scope !== null && lifetime !== null && areServerAccountScopesEqual(scope, lifetime.scope);
+    React.useEffect(() => {
+        if (matchesScope && lifetime?.isCurrent()) return sync?.acquirePluginAccountAvailability?.(lifetime, pluginId);
+    }, [lifetime, matchesScope, pluginId]);
+}
+
 /** Descriptive App/UI consumers do not subscribe to transport observation revisions. */
 export function useActivePluginAccountUiProjectionInputs(): PluginAccountUiProjectionInputs | null {
     const scope = useActiveServerAccountScope();
+    return usePluginAccountUiProjectionInputs(scope, { observeOnly: true });
+}
+
+/** Installation membership for index presentation, independent of Machine and cursor observations. */
+export function usePluginAccountInstallationCensus(scope: ServerAccountScope | null, enabled: boolean) {
+    usePluginAccountAvailabilityDemand(scope, enabled);
+    const read = useShallow(React.useCallback((): readonly [boolean, ...string[]] | null => {
+        if (!scope) return null;
+        const installed = readPluginAccountAvailability(scope).readInstalledPlugins();
+        return installed.kind === 'available'
+            ? [installed.completeness === 'complete', ...installed.plugins.map(plugin => plugin.pluginId)]
+            : null;
+    }, [scope]));
+    const subscribe = enabled && scope ? subscribeToReactProjection : noAvailabilitySubscription;
     useAvailabilityScopeRetirement(scope?.accountId ?? null, scope?.serverId ?? null);
-    const readSnapshot = React.useCallback(() => scope
-        ? readPluginAccountAvailability(scope).readUiProjectionInputs() : null, [scope]);
-    return React.useSyncExternalStore(subscribeToReactProjection, readSnapshot, readSnapshot);
+    const census = React.useSyncExternalStore(subscribe, read, read);
+    return React.useMemo(() => {
+        if (!census) return null;
+        const [complete, ...pluginIds] = census;
+        return { pluginIds: new Set(pluginIds), complete };
+    }, [census]);
+}
+
+/** Settings reads Account inventory and exact Machine-Home intent from one Availability observation. */
+export function usePluginSettingsAvailability(
+    machineScope: ServerAccountScope | null,
+    machinePluginIds: readonly string[],
+    enabled: boolean,
+) {
+    const activeScope = useActiveServerAccountScope();
+    usePluginAccountAvailabilityDemand(activeScope, enabled);
+    const read = useShallow(React.useCallback((): readonly [
+        Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
+        ...(boolean | null)[],
+    ] => {
+        const installed = activeScope ? readPluginAccountAvailability(activeScope).readInstalledPlugins() : null;
+        const machine = machineScope ? readPluginAccountAvailability(machineScope) : null;
+        return [installed?.kind === 'available' ? installed.plugins : null,
+            ...machinePluginIds.map(id => machine?.readCurrentAccountEnablement(id) ?? null)];
+    }, [activeScope, machineScope, machinePluginIds]));
+    useAvailabilityScopeRetirement(activeScope?.accountId ?? null, activeScope?.serverId ?? null);
+    return React.useSyncExternalStore(enabled && (activeScope || machineScope) ? subscribeToReactProjection
+        : noAvailabilitySubscription, read, read);
+}
+
+/** Exact Home consumers share Availability's descriptive projection and scope admission. */
+export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountUiProjectionInputs | null {
+    const enabled = options?.enabled !== false;
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true);
+    useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
+    const readSnapshot = React.useCallback(() => enabled && scope
+        ? readPluginAccountAvailability(scope).readUiProjectionInputs() : null, [enabled, scope]);
+    const subscribe = React.useCallback((listener: () => void) => enabled && scope
+        ? subscribeToReactProjection(listener) : noAvailabilitySubscription(), [enabled, scope]);
+    return React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
 }
 
 /**
@@ -182,14 +333,14 @@ export function useActivePluginAccountUiProjectionInputs(): PluginAccountUiProje
  * Account projection is an explicit fail-closed release result, not a local
  * version or source fallback.
  */
-export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: string): (
+export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: string, enabled = true): (
     materialization: PluginMachineMaterializationV1,
 ) => PluginAccountAvailabilityReleaseClassificationV1 {
-    const reader = useActivePluginAccountAvailabilityReader(pluginId);
-    return reader?.classifyRelease ?? classifyUnavailableRelease;
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled, exact: true });
+    return reader?.classifyRelease ?? classifyUnavailablePluginRelease;
 }
 
-function classifyUnavailableRelease(materialization: PluginMachineMaterializationV1): PluginAccountAvailabilityReleaseClassificationV1 {
+export function classifyUnavailablePluginRelease(materialization: PluginMachineMaterializationV1): PluginAccountAvailabilityReleaseClassificationV1 {
     return Object.freeze({
         ...projectPluginAccountAvailabilityMaterializationIdentity(materialization),
         releaseContent: 'unknown',

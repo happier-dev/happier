@@ -1,0 +1,993 @@
+import * as React from 'react';
+import { router } from 'expo-router';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type {
+  DatabaseCaptureEndpointV1,
+  DatabaseCaptureSummaryV1,
+} from '@happier-dev/database-protocol';
+import { buildProductionCaptureFindingDismissalInputV1, buildProductionCaptureFindingWorkflowSeedV1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import {
+  CaptureEndpoints,
+  CaptureLogs,
+  CaptureQueries,
+  CaptureTraces,
+  CapturedRequestLogs,
+  CapturedRequestSlowest,
+  CapturedRequestWaterfall,
+  captureSummaryFailed,
+  countCapturedQueryExecutions,
+  requestLabelOf,
+  type CaptureEndpointAction,
+  type CaptureListDetail,
+} from '@happier-dev/plugins-telemetry/capture-views';
+import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
+import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
+import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
+import { AddCheckSetup } from './AddCheckSetup';
+import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
+import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
+import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
+import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
+import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
+import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
+import { TelemetryMetrics } from './TelemetryMetrics';
+import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
+import { TelemetryCapabilityReadiness } from './TelemetryCapabilityReadiness';
+import { Typography } from '@/constants/Typography';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { getPreferredLanguage, t } from '@/text';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { readDeploymentActionError } from './deploymentActionOutcome';
+import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { HappyError } from '@/utils/errors/errors';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createDeploymentActions } from './deploymentActions';
+import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
+import {
+  TelemetryCaptureTransportContext,
+  createHostedAnalyticsReads,
+  createTelemetryCaptureReads,
+  createTelemetryCaptureTransport,
+  readTelemetryCaptureListSnapshot,
+  readTelemetryCaptureStatusSnapshot,
+  type TelemetryCaptureListPage,
+  type TelemetryCaptureListSnapshot,
+  telemetryCaptureFailure,
+  type TelemetryCaptureList,
+  type TelemetryCaptureReads,
+  type TelemetryAppLlmCallSelection,
+} from './telemetryCaptureReads';
+
+const ALL_LLM_CALLS: TelemetryAppLlmCallSelection = {};
+
+/**
+ * An Environment's Telemetry tab (P7 J1, P6 F14d). Not set up, it says what telemetry is for and opens the one setup
+ * sheet. Set up, it shows what the collector kept for the chosen window: Endpoints, Traces (a row opens its request),
+ * Logs and Queries, the selected view follows its collector while open. Settings is in its "…".
+ */
+export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryPanel(
+  props: Readonly<{
+    detail: DeploymentEnvironmentDetailV1;
+    lifetime: ServerAccountScopeLifetime | null;
+    environmentName: string;
+    active?: boolean;
+    initialTelemetryTab?: TelemetryTab;
+    openTelemetrySetup?: boolean;
+    /** Whether the serving native deployment delivered this collector's bindings, when observed. */
+    telemetryApplied?: boolean;
+    /** The hosted selection also demands status while a serving deployment is pending. */
+    hostedServingDeploymentId?: string | null;
+    appAuthoredSampling?: boolean;
+    appCollectorServices?: readonly string[];
+    eventsEndpoint?: ProductEventsEndpoint;
+    /** Re-read the Environment after a save, so the next save carries its new revision. */
+    onChanged: () => void;
+    onApproval?: (artifactId: string) => void;
+  }>,
+) {
+  const { detail, lifetime } = props;
+  const environment = detail.environment;
+  const collectorId = environment.telemetryMachineId ?? null;
+  const canManage = environment.capabilities.manageBindings;
+  const appCollectorLabel = props.appCollectorServices?.length
+    ? t('deploymentTelemetry.recording.appCollector', { name: props.appCollectorServices.join(', ') })
+    : undefined;
+  const eventsEndpoint = React.useMemo(() => props.eventsEndpoint ?? readProductEventsEndpoint(detail.content),
+    [detail.content, props.eventsEndpoint]);
+  const open = React.useCallback((readCaptureStatus?: TelemetryCaptureReads['status']) => {
+    if (!lifetime) return;
+    showDeploymentTelemetrySheet({
+      detail,
+      lifetime,
+      environmentName: props.environmentName,
+      appAuthoredSampling: props.appAuthoredSampling,
+      readCaptureStatus,
+      eventsEndpoint,
+      setTelemetry: input => createDeploymentActions(lifetime, environment.projectSourceId).setTelemetry(environment, input),
+      setBindings: input => createDeploymentActions(lifetime, environment.projectSourceId).setBindings(input),
+      onSaved: props.onChanged,
+      onApproval: props.onApproval,
+    });
+  }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
+  const openSetupOnRoute = useEventCallback(() => open());
+  // A server without Hosted Analytics, or an owner plan without it, leaves this Environment on the setup state.
+  const [hostedUnavailableFor, setHostedUnavailableFor] = React.useState<string | null>(null);
+  const markHostedUnavailable = useEventCallback(() => setHostedUnavailableFor(environment.id));
+  const setupRequested = props.openTelemetrySetup === true && props.active !== false && canManage && lifetime !== null;
+  React.useEffect(() => {
+    if (setupRequested) openSetupOnRoute();
+  }, [setupRequested, openSetupOnRoute]);
+  if (!collectorId) {
+    if (detail.content?.telemetry?.events === true && lifetime && hostedUnavailableFor !== environment.id) {
+      return (
+        <HostedProductAnalyticsPanel
+          detail={detail}
+          lifetime={lifetime}
+          onUnavailable={markHostedUnavailable}
+          active={props.active ?? true}
+          environmentName={props.environmentName}
+          hostedServingDeploymentId={props.hostedServingDeploymentId}
+          eventsEndpoint={eventsEndpoint}
+        />
+      );
+    }
+    return (
+      <EmptyState
+        testID="project-deployments.telemetry.off"
+        layout="page"
+        scene="nothingListening"
+        title={t('deploymentTelemetry.empty.title', {
+          name: props.environmentName,
+        })}
+        subtitle={appCollectorLabel ?? t('deploymentTelemetry.empty.body')}
+        {...(canManage && lifetime
+          ? {
+              primaryAction: {
+                label: t('deploymentTelemetry.empty.action'),
+                onPress: () => open(),
+                testID: 'project-deployments.telemetry.setup',
+              },
+            }
+          : {
+              actionUnavailableReason: t('deploymentTelemetry.sheet.noAccess'),
+            })}
+      />
+    );
+  }
+  return (
+    <DeploymentTelemetryTabs
+      detail={detail}
+      lifetime={lifetime}
+      collectorId={collectorId}
+      active={props.active ?? true}
+      initialTelemetryTab={props.initialTelemetryTab}
+      telemetryApplied={props.telemetryApplied}
+      hostedServingDeploymentId={props.hostedServingDeploymentId}
+      appCollectorLabel={appCollectorLabel}
+      environmentName={props.environmentName}
+      eventsEndpoint={eventsEndpoint}
+      onOpenSettings={canManage && lifetime ? open : null}
+    />
+  );
+});
+
+type WindowId = 'hour' | 'day' | 'week';
+const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
+
+function HostedProductAnalyticsPanel(
+  props: Readonly<{
+    detail: DeploymentEnvironmentDetailV1;
+    lifetime: ServerAccountScopeLifetime;
+    active: boolean;
+    environmentName: string;
+    hostedServingDeploymentId?: string | null;
+    eventsEndpoint: ProductEventsEndpoint;
+    onUnavailable: () => void;
+  }>,
+) {
+  const { detail, lifetime, active, onUnavailable } = props;
+  const environment = detail.environment;
+  const transportOverride = React.useContext(TelemetryCaptureTransportContext);
+  const [windowId, setWindowId] = React.useState<WindowId>('day');
+  const windowTabs = React.useMemo(
+    () => [
+      { id: 'hour' as const, label: t('deploymentTelemetry.window.hour') },
+      { id: 'day' as const, label: t('deploymentTelemetry.window.day') },
+      { id: 'week' as const, label: t('deploymentTelemetry.window.week') },
+    ],
+    [],
+  );
+  const reads = React.useMemo(
+    () => createHostedAnalyticsReads(
+      {
+        scope: lifetime.scope,
+        serverIdentityId: environment.serverIdentityId ?? lifetime.scope.serverId,
+        environmentId: environment.id,
+      },
+      {
+        queryHostedAnalytics: transportOverride.queryHostedAnalytics,
+        readReceipts: transportOverride.readReceipts,
+        onUnavailable,
+      },
+    ),
+    [environment.id, environment.serverIdentityId, lifetime.scope, onUnavailable, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
+  );
+  return (
+    <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
+      <View style={styles.panel}>
+        <SegmentedTabBar<WindowId>
+          compact
+          segmentSizing="content"
+          testIDPrefix="project-deployments.telemetry.hosted.window"
+          accessibilityLabel={t('deploymentTelemetry.window.label')}
+          activeTabId={windowId}
+          tabs={windowTabs}
+          onSelectTab={setWindowId}
+        />
+        <CoreCollectionScope>
+          <ProductAnalyticsTab
+            key={JSON.stringify([lifetime.scope, environment.id, 'hosted'])}
+            reads={reads}
+            active={active}
+            environmentName={props.environmentName}
+            collectorName="Happier Cloud"
+            window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+            refreshKey={null}
+            lifetime={lifetime}
+            servingDeploymentId={props.hostedServingDeploymentId}
+            collectorReadiness={null}
+            endpoint={props.eventsEndpoint}
+            canEditFunnel={false}
+          />
+        </CoreCollectionScope>
+      </View>
+    </PageContentColumn>
+  );
+}
+/** The capture lists, then a view per enabled capability (P7 J4 LLM calls, J5 Metrics; lab p7Cost-env, p7Flows-metrics). */
+export type TelemetryTab = TelemetryCaptureList | 'llmCalls' | 'metrics' | 'product';
+const CAPTURE_TAB_IDS: readonly TelemetryCaptureList[] = ['endpoints', 'traces', 'logs', 'queries'];
+const isCaptureTab = (tab: TelemetryTab): tab is TelemetryCaptureList => (CAPTURE_TAB_IDS as readonly string[]).includes(tab);
+const TAB_LABELS: Readonly<Record<TelemetryTab, () => string>> = {
+  endpoints: () => t('deploymentTelemetry.tabs.endpoints'),
+  traces: () => t('deploymentTelemetry.tabs.traces'),
+  logs: () => t('deploymentTelemetry.tabs.logs'),
+  queries: () => t('deploymentTelemetry.tabs.queries'),
+  llmCalls: () => t('deploymentTelemetry.tabs.llmCalls'),
+  metrics: () => t('deploymentTelemetry.tabs.metrics'),
+  product: () => t('deploymentTelemetry.product.tab'),
+};
+
+/** Only presence decides the offline words; an unanswered presence (null) is never offline. */
+const selectCollectorOnline = (machine: Machine | null): boolean | null => (machine ? isMachineOnline(machine) : null);
+
+type KeyFlowRoute = Pick<DatabaseCaptureEndpointV1, 'serviceName' | 'method' | 'route'>;
+
+const captureProjection = (list: TelemetryCaptureList): PluginUiResourceProjection<TelemetryCaptureListSnapshot> => ({
+  decode: content => readTelemetryCaptureListSnapshot(list, content.bytes),
+});
+const CAPTURE_PROJECTIONS = {
+  endpoints: captureProjection('endpoints'),
+  traces: captureProjection('traces'),
+  logs: captureProjection('logs'),
+  queries: captureProjection('queries'),
+} satisfies Record<TelemetryCaptureList, PluginUiResourceProjection<TelemetryCaptureListSnapshot>>;
+const CAPTURE_STATUS_PROJECTION = {
+  decode: ({ bytes }: Readonly<{ bytes: Uint8Array }>) => readTelemetryCaptureStatusSnapshot(bytes),
+};
+
+function captureResourceFailure(error: PluginUiResourceError | undefined) {
+  return error ? telemetryCaptureFailure({ ...error, ok: false,
+    errorCode: error.code ?? 'telemetry_unavailable', error: error.message }) : null;
+}
+
+/** Follow the selected first page. Older pages are valid only for the collector window that produced their cursor. */
+export function useTelemetryCaptureList(
+  lifetime: ServerAccountScopeLifetime | null,
+  reads: TelemetryCaptureReads | null,
+  active: boolean,
+  list: TelemetryCaptureList,
+  windowMs: number,
+) {
+  const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
+  const reference = React.useMemo(() => reads?.listReference(list, windowMs) ?? null, [reads, list, windowMs]);
+  const resource = useMachineServiceResource({
+    accountLifetime: lifetime,
+    reference,
+    targetMachineId: reads?.targetMachineId,
+    active,
+    follow: true,
+    projection: CAPTURE_PROJECTIONS[list],
+    createClient: createResourceClient,
+  });
+  const snapshot = resource?.value;
+  const [older, setOlder] = React.useState<Readonly<{
+    snapshot: TelemetryCaptureListSnapshot;
+    page: TelemetryCaptureListPage;
+    failure: ReturnType<typeof telemetryCaptureFailure> | null;
+    pending: boolean;
+  }> | null>(null);
+  const pendingPage = React.useRef<AbortController | null>(null);
+  const discardOlder = React.useCallback(() => {
+    pendingPage.current?.abort();
+    pendingPage.current = null;
+    setOlder(null);
+  }, []);
+  React.useEffect(() => {
+    return () => {
+      pendingPage.current?.abort();
+      pendingPage.current = null;
+    };
+  }, [active, snapshot]);
+  const current = older?.snapshot === snapshot ? older : null;
+  const data = current?.page ?? snapshot?.page ?? null;
+  const reading = resource ? resource.pending !== 'idle' : active;
+  const more = React.useCallback(() => {
+    if (!active || !reads || !snapshot || !data?.nextCursor || reading || pendingPage.current) return;
+    const controller = new AbortController();
+    pendingPage.current = controller;
+    const { since, until } = snapshot.window;
+    setOlder({ snapshot, page: data, failure: null, pending: true });
+    const next: Promise<TelemetryCaptureListPage> = data.list === 'endpoints'
+      ? reads.endpoints(since, until, data.nextCursor, controller.signal).then(page => ({
+        list: 'endpoints', items: [...data.items, ...page.items], nextCursor: page.nextCursor,
+      }))
+      : reads.summaries(data.list, since, until, data.nextCursor, controller.signal).then(page => ({
+        list: data.list, items: [...data.items, ...page.items], nextCursor: page.nextCursor,
+      }));
+    next.then(
+      page => {
+        if (!controller.signal.aborted) {
+          pendingPage.current = null;
+          setOlder({ snapshot, page, failure: null, pending: false });
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          pendingPage.current = null;
+          setOlder({ snapshot, page: data, failure: telemetryCaptureFailure(error), pending: false });
+        }
+      },
+    );
+  }, [active, reads, snapshot, data, reading]);
+  const resourceFailure = captureResourceFailure(resource?.error);
+  return {
+    state: {
+      data,
+      window: snapshot?.window,
+      coverage: snapshot?.coverage,
+      readAt: snapshot?.window.until ?? null,
+      // A push refresh keeps the last admitted page, including an empty page.
+      reading: data === null && reading,
+      failure: resourceFailure ?? current?.failure ?? null,
+      loadingMore: active && current?.pending === true && pendingPage.current !== null,
+    },
+    more,
+    discardOlder,
+    refresh: current?.failure ? more : resource?.refresh,
+  };
+}
+
+const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(props: Readonly<{
+  detail: DeploymentEnvironmentDetailV1;
+  lifetime: ServerAccountScopeLifetime | null;
+  collectorId: string;
+  active: boolean;
+  initialTelemetryTab?: TelemetryTab;
+  telemetryApplied: boolean | undefined;
+  hostedServingDeploymentId: string | null | undefined;
+  appCollectorLabel?: string;
+  environmentName: string;
+  eventsEndpoint: ProductEventsEndpoint;
+  onOpenSettings: ((readStatus?: TelemetryCaptureReads['status']) => void) | null;
+}>) {
+  const { detail, lifetime, collectorId, active, telemetryApplied, hostedServingDeploymentId } = props;
+  const hosted = hostedServingDeploymentId !== undefined;
+  const demandCollectorStatus = hosted || telemetryApplied === true;
+  const environment = detail.environment;
+  const serverId = lifetime?.scope.serverId ?? null;
+  const locale = getPreferredLanguage();
+  const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
+  const machine = collectorLabel ?? t('projects.deployments.aMachine');
+  const collectorOnline = useServerScopedMachine(serverId, collectorId, selectCollectorOnline);
+  const fixtures = React.useContext(TelemetryCaptureTransportContext);
+  const { createResourceClient } = fixtures;
+  const transport = React.useMemo(() => lifetime ? createTelemetryCaptureTransport(
+    createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),
+  ) : null, [lifetime]);
+  const invoke = fixtures.invoke ?? transport?.invoke;
+  const readPrices = fixtures.readPrices ?? transport?.readPrices;
+  const readReceipts = fixtures.readReceipts ?? transport?.readReceipts;
+  const reads = React.useMemo(() => lifetime && invoke
+    ? createTelemetryCaptureReads(invoke, { scope: lifetime.scope, environmentId: environment.id,
+      serverIdentityId: environment.serverId, collectorMachineId: collectorId }, readReceipts)
+    : null, [invoke, lifetime, environment.id, environment.serverId, collectorId, readReceipts]);
+  const capabilities = resolveDeploymentTelemetryCapabilitiesV1(detail.content?.telemetry);
+  const tabIdsKey = [...CAPTURE_TAB_IDS, ...(capabilities.appLlmCost ? ['llmCalls'] : []),
+    ...(capabilities.metrics ? ['metrics'] : []), ...(capabilities.events ? ['product'] : [])].join(',');
+  const tabIds = React.useMemo<readonly TelemetryTab[]>(
+    () => tabIdsKey.split(',') as TelemetryTab[],
+    [tabIdsKey],
+  );
+  const tabItems = React.useMemo(
+    () => tabIds.map(id => ({ id, label: TAB_LABELS[id]() })),
+    [tabIds, locale],
+  );
+  const windowTabs = React.useMemo<readonly { id: WindowId; label: string }[]>(() => [
+    { id: 'hour', label: t('deploymentTelemetry.window.hour') },
+    { id: 'day', label: t('deploymentTelemetry.window.day') },
+    { id: 'week', label: t('deploymentTelemetry.window.week') },
+  ], [locale]);
+  const [selection, setSelection] = React.useState<{ entry: TelemetryTab | undefined; tab: TelemetryTab } | null>(null);
+  const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
+  // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
+  const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
+  const [windowId, setWindowId] = React.useState<WindowId>('day');
+  const [llmFilter, setLlmFilter] = React.useState<Readonly<{
+    reads: TelemetryCaptureReads;
+    selection: TelemetryAppLlmCallSelection;
+  }> | null>(null);
+  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); }, [props.initialTelemetryTab]);
+  const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
+  const collectorStatus = useMachineServiceResource({
+    accountLifetime: lifetime,
+    reference: active && (demandCollectorStatus || tab === 'product') ? reads?.statusReference() ?? null : null,
+    targetMachineId: reads?.targetMachineId,
+    admissionKey: JSON.stringify([environment.revision, hostedServingDeploymentId]),
+    active,
+    follow: true,
+    projection: CAPTURE_STATUS_PROJECTION,
+    createClient: createResourceClient,
+  });
+  const status = collectorStatus?.value;
+  const openSettings = useEventCallback(() => {
+    const current = collectorStatus?.freshness === 'fresh' && !collectorStatus.error ? status : undefined;
+    props.onOpenSettings?.(current ? async () => current : reads?.status);
+  });
+  const onOpenSettingsMenu = props.onOpenSettings ? openSettings : null;
+  const refreshStatus = collectorStatus?.refresh;
+  const [openTrace, setOpenTrace] = React.useState<Readonly<{
+    reads: TelemetryCaptureReads;
+    request: DatabaseCaptureSummaryV1;
+  }> | null>(null);
+  const openRequest = React.useCallback((request: DatabaseCaptureSummaryV1) => {
+    if (reads) setOpenTrace({ reads, request });
+  }, [reads]);
+  const [addingCheck, setAddingCheck] = React.useState<KeyFlowRoute | null>(null);
+  // An LLM call's trace replaces its list; Traces opens its requests beside the list (`CaptureTraces` detail).
+  const trace = tab === 'llmCalls' && openTrace?.reads === reads ? openTrace : null;
+  const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
+  const captureTab = isCaptureTab(tab) ? tab : null;
+  const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && captureTab !== null,
+    captureTab ?? 'endpoints', WINDOW_MS[windowId]);
+  const retry = React.useCallback(() => {
+    void refreshStatus?.();
+    void refresh?.();
+  }, [refresh, refreshStatus]);
+  const clear = reads && environment.capabilities.manage ? async () => {
+    try {
+      await reads.clear();
+    } catch (error) {
+      const failure = telemetryCaptureFailure(error);
+      if (lifetime?.isCurrent() && failure.code !== 'approval_canceled' && failure.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+        const outcome = readDeploymentActionError(error);
+        const reason = outcome.kind === 'refused' && outcome.code !== 'unknown_error'
+          ? presentActionFailureOutcome(outcome.failure ?? { errorCode: outcome.code, error: outcome.code }, 'deployment').reason : null;
+        alertActionFailure({ ...failure, reason: reason ?? t('deploymentTelemetry.menu.clearFailed') });
+      }
+      return;
+    }
+    if (!lifetime?.isCurrent()) return;
+    discardOlder();
+    setOpenTrace(current => current?.reads === reads ? null : current);
+    setOpenTraceId(null);
+  } : null;
+  const offline = collectorOnline === false;
+  const readLogBody = React.useCallback((id: string) => active && reads ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
+
+  // An Environment-linked check requires a controller, even when the collector observes it.
+  const checkSetup = environment.capabilities.role === 'manager' && lifetime && environment.controllerMachineId !== null
+    ? { lifetime, controllerMachineId: environment.controllerMachineId } : null;
+  const canAddCheck = checkSetup !== null;
+  const endpointDemand = active && tab === 'endpoints' ? reads : null;
+  const { openBrief } = useDeploymentTelemetryBrief(lifetime, endpointDemand);
+  const setupDemand = active && environment.capabilities.manageBindings ? environment : null;
+  const { openingBrief: openingSetup, openBrief: openSetup } = useDeploymentTelemetryBrief(lifetime, setupDemand);
+  const addTelemetry = setupDemand && lifetime ? () => {
+    const { serverId } = lifetime.scope;
+    void openSetup(() => ({
+      kind: 'add_telemetry',
+      environment: { serverId, projectSourceId: setupDemand.projectSourceId, environmentId: setupDemand.id },
+      sourceScope: { serverId, machineId: collectorId },
+    }));
+  } : null;
+  const captureWindow = state.window;
+  const endpointActions = React.useMemo<readonly CaptureEndpointAction[]>(() => [
+    ...(canAddCheck ? [{ id: 'add-check', label: t('deploymentTelemetry.addCheck'), onSelect: setAddingCheck }] : []),
+    ...(endpointDemand && captureWindow ? [{
+      id: 'send-to-agent', label: t('deploymentTelemetry.request.investigate'),
+      onSelect: ({ serviceName, method, route }: DatabaseCaptureEndpointV1) => {
+        void openBrief(signal => endpointDemand.endpointFinding({ serviceName, method, route }, captureWindow.since, captureWindow.until, signal));
+      },
+    }] : []),
+  ], [canAddCheck, endpointDemand, openBrief, captureWindow]);
+
+  const traceDetail = React.useMemo<CaptureListDetail<DatabaseCaptureSummaryV1>>(() => ({
+    openId: openTraceId,
+    onOpenChange: setOpenTraceId,
+    render: (request) => reads ? (
+      <TelemetryRequestDetail key={request.id} reads={reads} lifetime={lifetime} active={active} request={request}
+        locale={locale} onAddCheck={canAddCheck ? setAddingCheck : undefined} />
+    ) : null,
+  }), [openTraceId, reads, lifetime, active, locale, canAddCheck]);
+  const data = captureTab ? state.data : null;
+  const failed = captureTab !== null && state.failure !== null && !state.reading;
+  const statusFailure = captureResourceFailure(collectorStatus?.error);
+  const readiness = status?.environmentReadiness;
+  const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
+  // On a capability's own view the bar says that capability's delivery; the capture lists say the collector's.
+  const capabilitySample = tab === 'llmCalls' ? status?.capabilityLastSampleAt?.appLlmCost
+    : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
+  const waitsForDeploy = telemetryApplied === false || readiness === 'redeploy_required';
+  // A full collector drops what arrives: it needs the person, so it speaks in the attention ink (Clear is in "…").
+  const storageFull = !waitsForDeploy && status?.storageFull === true;
+  const collectorLabelText = waitsForDeploy
+    ? `${keptOn} ${t('deploymentTelemetry.recording.nextDeploy')}`
+    : storageFull ? t('deploymentTelemetry.recording.storageFull')
+    : hosted && readiness === 'waiting_for_first_data'
+      ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
+    : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)
+    : !hosted && status?.lastReceivedAt === null ? t('deploymentTelemetry.recording.waiting')
+    : (!hosted || readiness === 'receiving') && typeof status?.lastReceivedAt === 'number' ? t('deploymentTelemetry.recording.receiving', {
+      time: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(status.lastReceivedAt),
+    }) : keptOn;
+  const body = failed && data === null ? (
+    <SurfaceStateCard
+      testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.unavailable'}
+      kind="unavailable"
+      title={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
+      reason={offline ? t('deploymentTelemetry.offline.body') : undefined}
+      diagnosticCode={offline ? null : state.failure?.code}
+      diagnosticDetail={!offline && state.failure ? formatActionFailureDetails(state.failure) : undefined}
+      action={{ label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.retry' }}
+    />
+  ) : trace ? (
+    <TelemetryRequestDetail
+      reads={trace.reads}
+      lifetime={lifetime}
+      active={active}
+      request={trace.request}
+      locale={locale}
+      onBack={() => setOpenTrace(null)}
+      backLabel={t('deploymentTelemetry.request.backToCalls')}
+      onAddCheck={canAddCheck ? setAddingCheck : undefined}
+    />
+  ) : tab === 'llmCalls' && reads && readPrices ? (
+    <TelemetryAppLlmCalls key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
+      reads={reads} readPrices={readPrices} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
+      selection={llmFilter?.reads === reads ? llmFilter.selection : ALL_LLM_CALLS}
+      onSelect={selection => setLlmFilter({ reads, selection })} />
+  ) : tab === 'product' && reads ? (
+    <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
+      reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
+      window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+      refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
+      lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={hostedServingDeploymentId}
+      collectorReadiness={readiness === 'redeploy_required' ? 'redeploy_required' : null}
+      endpoint={props.eventsEndpoint} canEditFunnel={environment.capabilities.manage} />
+  ) : tab === 'metrics' && reads ? (
+    <TelemetryMetrics key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
+      reads={reads} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} />
+  ) : data?.list === 'endpoints' ? (
+    <CaptureEndpoints items={data.items} loading={state.reading} locale={locale}
+      actions={endpointActions}
+      more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
+  ) : data?.list === 'traces' ? (
+    <CaptureTraces items={data.items} loading={state.reading} locale={locale}
+      detail={traceDetail}
+      more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
+  ) : data?.list === 'logs' ? (
+    <CaptureLogs items={data.items} loading={state.reading} locale={locale} readBody={readLogBody}
+      more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
+  ) : data?.list === 'queries' ? (
+    <CaptureQueries items={data.items} loading={state.reading} locale={locale}
+      more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
+  ) : (
+    <SurfaceStateCard testID="project-deployments.telemetry.reading" kind="loading" size="line" title={t('common.loading')} />
+  );
+
+  return (
+    <PageContentColumn testID="project-deployments.telemetry.recording">
+    <View style={styles.panel}>
+      {capabilities.exceptions ? (
+        <TelemetryExceptionSummary active={active} environmentId={environment.id} lifetime={lifetime}
+          retainedLastSeen={status?.capabilityLastSampleAt?.exceptions} />
+      ) : null}
+      {status?.capabilityLastSampleAt && status.lastReceivedAt !== undefined ? (
+        <TelemetryCapabilityReadiness lastReceivedAt={status.lastReceivedAt} samples={status.capabilityLastSampleAt}
+          recorded={capabilities} onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
+      ) : null}
+      <View style={styles.lines}>
+      {!failed && statusFailure ? (
+        <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.unavailable.title')}
+          diagnosticCode={statusFailure?.code} diagnosticDetail={statusFailure ? formatActionFailureDetails(statusFailure) : undefined}
+          action={{ label: t('common.retry'), onPress: retry }} />
+      ) : null}
+      {failed && data !== null ? (
+        <SurfaceFreshnessLine
+          testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.stale'}
+          tone="warning"
+          glyph={offline ? 'wifi-slash' : undefined}
+          asOf={state.readAt}
+          emphasis={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
+          reason={`${offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')} · ${
+            offline ? t('deploymentTelemetry.offline.reason') : t('deploymentTelemetry.unavailable.reason')}`}
+          actions={[
+            { label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.retry' },
+            ...(state.failure ? [{ label: t('approvals.technicalDetails'),
+              onPress: () => { if (state.failure) showActionFailureDetails(state.failure); },
+              testID: 'project-deployments.telemetry.failure-details' }] : []),
+          ]}
+        />
+      ) : null}
+      {props.appCollectorLabel ? (
+        <Text variant="meta" style={styles.facts} testID="project-deployments.telemetry.app-collector">
+          {props.appCollectorLabel}
+        </Text>
+      ) : null}
+      <DeploymentTelemetryToolbar
+        tabs={(
+          <SegmentedTabBar<TelemetryTab>
+            accessibilityLabel={t('deploymentTelemetry.tabs.label')}
+            testIDPrefix="project-deployments.telemetry.tab"
+            segmentSizing="content"
+            activeTabId={tab}
+            tabs={tabItems}
+            // Six views outgrow a phone: the trailing ones move behind More, the selected one stays (D44).
+            overflow={{ label: t('common.more'), testID: 'project-deployments.telemetry.tab.more' }}
+            onSelectTab={onSelectTab}
+          />
+        )}
+        status={(
+          <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
+            {collectorLabelText}
+          </Text>
+        )}
+        controls={(
+          <View style={styles.barControls}>
+            <SegmentedTabBar<WindowId>
+              role="radiogroup"
+              accessibilityLabel={t('deploymentTelemetry.window.label')}
+              testIDPrefix="project-deployments.telemetry.window"
+              segmentSizing="content"
+              activeTabId={windowId}
+              tabs={windowTabs}
+              onSelectTab={onSelectWindow}
+            />
+            {onOpenSettingsMenu || addTelemetry || clear
+              ? <TelemetryMenu onOpenSettings={onOpenSettingsMenu}
+                  onAddTelemetry={addTelemetry}
+                  openingSetup={openingSetup} onClear={clear} /> : null}
+          </View>
+        )}
+      />
+      </View>
+      {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
+      <CoreCollectionScope>{body}</CoreCollectionScope>
+      {addingCheck && checkSetup ? (
+        <AddCheckSetup
+          testID="project-deployments.telemetry.add-check"
+          collectorPlacement
+          onClose={() => setAddingCheck(null)}
+          lifetime={checkSetup.lifetime}
+          deploymentEnvironment={{ serverId: environment.serverId,
+            projectSourceId: environment.projectSourceId, environmentId: environment.id }}
+          seed={subjectStarterEventSeed('addCheck', {
+            subject: { kind: 'environment', environmentId: environment.id, machineId: checkSetup.controllerMachineId },
+            // A Key flow is checked on the collector that keeps its requests (J5 "Check from").
+            controllerMachineId: collectorId,
+            newContributedCheck: {
+              kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
+              config: {
+                environmentId: environment.id,
+                serviceName: addingCheck.serviceName,
+                measure: {
+                  kind: 'route',
+                  routes: [{ method: addingCheck.method, route: addingCheck.route }],
+                  statistic: 'p95',
+                },
+              },
+            },
+          })}
+        />
+      ) : null}
+    </View>
+    </PageContentColumn>
+  );
+});
+
+/**
+ * The one "…" of a capture view, on an Environment's Telemetry tab and a checkout's Dev servers page: its rare
+ * moves (settings, retrying after a gap, turning capture off) and Clear, the destructive one, last.
+ */
+export function TelemetryMenu({ onOpenSettings = null, onAddTelemetry = null, openingSetup = false, onRetry = null,
+  onRestart = null, restarting = false, onTurnOff = null,
+  onClear,
+  testID = 'project-deployments.telemetry.menu' }: Readonly<{
+  onOpenSettings?: (() => void) | null;
+  onAddTelemetry?: (() => void) | null;
+  openingSetup?: boolean;
+  onRetry?: (() => Promise<void>) | null;
+  onRestart?: (() => void) | null;
+  restarting?: boolean;
+  onTurnOff?: (() => Promise<void>) | null;
+  onClear: (() => Promise<void>) | null;
+  testID?: string;
+}>) {
+  const [open, setOpen] = React.useState(false);
+  const [clearing, setClearing] = React.useState(false);
+  const [turningOff, setTurningOff] = React.useState(false);
+  const [retrying, setRetrying] = React.useState(false);
+  const items = [
+    ...(onOpenSettings ? [{ id: 'settings', testID: `${testID}.settings`,
+      title: t('deploymentTelemetry.menu.settings') }] : []),
+    ...(onAddTelemetry ? [{ id: 'add-telemetry', testID: `${testID}.add-telemetry`,
+      title: t('deploymentTelemetry.menu.addTelemetry'), disabled: openingSetup }] : []),
+    ...(onRetry ? [{ id: 'retry', testID: `${testID}.retry`,
+      title: t('deploymentTelemetry.local.retry'), disabled: retrying }] : []),
+    ...(onRestart ? [{ id: 'restart', testID: `${testID}.restart`,
+      title: t('localServices.actions.restartTitle'), disabled: restarting }] : []),
+    ...(onTurnOff ? [{ id: 'turn-off', testID: `${testID}.turn-off`,
+      title: t('deploymentTelemetry.local.turnOff'), disabled: turningOff }] : []),
+    ...(onClear ? [{ id: 'clear', testID: `${testID}.clear`,
+      title: t('deploymentTelemetry.menu.clear'), destructive: true, disabled: clearing }] : []),
+  ];
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={setOpen}
+      items={items}
+      matchTriggerWidth={false}
+      placement="bottom"
+      popoverAccessibilityLabel={t('common.more')}
+      onSelect={id => {
+        setOpen(false);
+        if (id === 'settings') onOpenSettings?.();
+        if (id === 'add-telemetry') onAddTelemetry?.();
+        if (id === 'restart') onRestart?.();
+        if (id === 'retry' && onRetry && !retrying) {
+          setRetrying(true);
+          void onRetry().finally(() => setRetrying(false));
+        }
+        if (id === 'turn-off' && onTurnOff && !turningOff) {
+          setTurningOff(true);
+          void onTurnOff().finally(() => setTurningOff(false));
+        }
+        if (id === 'clear' && onClear && !clearing) {
+          setClearing(true);
+          void onClear().finally(() => setClearing(false));
+        }
+      }}
+      trigger={({ toggle }) => (
+        <IconButton testID={testID} iconName="dots-three" variant="plain"
+          accessibilityLabel={t('common.more')} onPress={toggle} />
+      )}
+    />
+  );
+}
+
+type RequestRead =
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{ kind: 'ready'; trace: Awaited<ReturnType<TelemetryCaptureReads['trace']>>; queryCount: number }>
+  | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
+
+/** A trace row's request (lab p7AddNow-trace): what it was, where its time went, its waterfall and its logs. */
+export function TelemetryRequestDetail(props: Readonly<{
+  reads: TelemetryCaptureReads;
+  lifetime: ServerAccountScopeLifetime | null;
+  active: boolean;
+  request: DatabaseCaptureSummaryV1;
+  locale: string;
+  /** The way back, where the detail replaced its list itself; omitted where its Collection owns the way back. */
+  onBack?: () => void;
+  /** The list the detail returns to, when it is not Traces (an LLM call opens its trace here too). */
+  backLabel?: string;
+  onAddCheck?: (route: KeyFlowRoute) => void;
+}>) {
+  const { reads, lifetime, active, request, locale, onAddCheck } = props;
+  const { serviceName, endpointMethod, endpointRoute } = request;
+  const traceId = request.traceId ?? null;
+  // The whole detail stands on the sheet edge, its header and its sections alike (lab dbCapture-traces): beside the
+  // list the column draws none of that edge, so the detail insets itself and its sections read it as their edge.
+  const columnEdgePx = React.useContext(HappierColumnEdgeContext);
+  const detailInsetPx = Math.max(0, PAGE_LIST_METRICS.sheetInsetPx - columnEdgePx);
+  const [read, setRead] = React.useState<RequestRead>({ kind: 'loading' });
+  const [attempt, setAttempt] = React.useState(0);
+  React.useEffect(() => {
+    if (!active) return;
+    if (!traceId) {
+      setRead({ kind: 'unavailable', code: 'telemetry_trace_missing' });
+      return;
+    }
+    const controller = new AbortController();
+    setRead({ kind: 'loading' });
+    reads.trace(traceId, controller.signal).then(
+      trace => {
+        if (!controller.signal.aborted) setRead({ kind: 'ready', trace, queryCount: countCapturedQueryExecutions(trace.summaries) });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        const failure = telemetryCaptureFailure(error);
+        const code = failure.code;
+        const reason = error instanceof HappyError && error.message !== code ? error.message : undefined;
+        setRead({ kind: 'unavailable', code, reason, failure });
+      },
+    );
+    return () => controller.abort();
+  }, [reads, active, traceId, attempt]);
+  const readBody = React.useCallback((id: string) => active ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
+  const queries = read.kind === 'ready' ? read.queryCount : null;
+  const findings = active && read.kind === 'ready'
+    ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
+    : undefined;
+  const selectedFinding = findings?.[0];
+  const dismissal = React.useMemo(() => selectedFinding && buildProductionCaptureFindingDismissalInputV1(selectedFinding), [selectedFinding]);
+  const [dismissedFinding, setDismissedFinding] = React.useState<typeof dismissal>();
+  const [dismissalReady, setDismissalReady] = React.useState<typeof dismissal>();
+  const [dismissing, setDismissing] = React.useState(false);
+  const dismissalLifetime = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    if (!dismissal || !lifetime?.isCurrent()) return;
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => controller.abort());
+    dismissalLifetime.current = controller;
+    setDismissing(false);
+    void reads.readFindingDismissal(dismissal, controller.signal).then(dismissed => {
+      if (controller.signal.aborted) return;
+      if (dismissed) setDismissedFinding(dismissal);
+      setDismissalReady(dismissal);
+    }, () => {
+      // A collector without the Workbench Action still serves its trace.
+    });
+    return () => {
+      controller.abort();
+      retirement.dispose();
+      dismissalLifetime.current = null;
+    };
+  }, [dismissal, lifetime, reads]);
+  const dismiss = async () => {
+    const signal = dismissalLifetime.current?.signal;
+    if (!dismissal || !signal || signal.aborted) return;
+    setDismissing(true);
+    try {
+      await reads.dismissFinding(dismissal, signal);
+      if (!signal.aborted) setDismissedFinding(dismissal);
+    } catch (error) {
+      if (!signal.aborted) alertActionFailure({ ...telemetryCaptureFailure(error),
+        reason: t('plugins.database.insights.dismissFailed') });
+    } finally {
+      if (!signal.aborted) setDismissing(false);
+    }
+  };
+  const hidden = dismissal !== undefined && dismissedFinding === dismissal;
+  const finding = hidden ? undefined : selectedFinding;
+  const eventSeed = (hidden ? findings?.slice(1) : findings)?.map(buildProductionCaptureFindingWorkflowSeedV1)
+    .find(seed => seed !== undefined);
+  const openWorkflow = () => {
+    if (!lifetime || !eventSeed) return;
+    const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabelOf(request), eventSeed }, lifetime);
+    if (entry) router.push(entry);
+  };
+  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, active ? reads : null);
+  const status = request.httpStatusCode === null || request.httpStatusCode === undefined ? null : String(request.httpStatusCode);
+  const facts = [
+    request.serviceName ?? null,
+    status,
+    request.durationMs === null || request.durationMs === undefined ? null : formatHappierDuration(request.durationMs, locale),
+    new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(request.at),
+  ].filter((part): part is string => part !== null && part.length > 0);
+  return (
+    <HappierColumnEdgeContext.Provider value={columnEdgePx + detailInsetPx}>
+    <View style={[styles.detail, { paddingHorizontal: detailInsetPx }]} testID="project-deployments.telemetry.request">
+      <View style={styles.detailHeader}>
+        {props.onBack ? (
+          <TextLinkButton testID="project-deployments.telemetry.request.back" label={props.backLabel ?? t('deploymentTelemetry.request.back')}
+            onPress={props.onBack} tone="quiet" size="meta" />
+        ) : null}
+        {/* The request's identity (title step, its facts under it) leads; its actions stand at the line's end and, where
+            the line is short, wrap under the whole identity (lab dbCapture-traces: "GET /invoices/48210 … Logs for this
+            request"; tracep: title, then facts). */}
+        <View style={styles.titleLine}>
+          <View style={styles.identity}>
+            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{requestLabelOf(request)}</Text>
+            <Text variant="meta" style={styles.facts}>
+              {[...facts, ...(queries === null ? [] : [t('deploymentTelemetry.request.queries', { count: queries })])].map((part, index) => (
+                <React.Fragment key={index}>
+                  {index === 0 ? null : ' · '}
+                  {/* Only the failing status speaks; the rest of the line stays quiet (lab p7AddNow-trace "500"). */}
+                  {part === status && captureSummaryFailed(request) ? <Text variant="meta" style={styles.failedStatus}>{part}</Text> : part}
+                </React.Fragment>
+              ))}
+            </Text>
+          </View>
+          {onAddCheck && serviceName && endpointMethod && endpointRoute ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.add-check"
+              title={t('deploymentTelemetry.addCheck')}
+              onPress={() => onAddCheck({ serviceName, method: endpointMethod, route: endpointRoute })} />
+          ) : null}
+          {finding && lifetime ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.investigate"
+              title={t('deploymentTelemetry.request.investigate')}
+              onPress={() => { void openBrief(() => finding); }} disabled={openingBrief} loading={openingBrief} />
+          ) : null}
+          {dismissal && dismissalReady === dismissal && !hidden ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.dismiss"
+              title={t('plugins.database.insights.dismissFinding')}
+              onPress={() => { void dismiss(); }} disabled={dismissing} loading={dismissing} />
+          ) : null}
+          {eventSeed && lifetime ? (
+            <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.automate"
+              title={t('workflows.triggers.section.automate')} onPress={openWorkflow} />
+          ) : null}
+        </View>
+      </View>
+      {read.kind === 'loading' ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('deploymentTelemetry.request.reading')} />
+      ) : read.kind === 'unavailable' ? (
+        <SurfaceStateCard testID="project-deployments.telemetry.request.unavailable" kind="unavailable" size="line"
+          title={read.reason ?? t('deploymentTelemetry.request.unavailable')} diagnosticCode={read.code}
+          diagnosticDetail={read.failure ? formatActionFailureDetails(read.failure) : undefined}
+          action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />
+      ) : (
+        <>
+          <CapturedRequestSlowest trace={read.trace} locale={locale} />
+          <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} />
+          <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
+        </>
+      )}
+    </View>
+    </HappierColumnEdgeContext.Provider>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  panel: { gap: theme.space.s16 },
+  // The tab's own lines stand on the edge its Collection and the page's sections inset to.
+  // Its bar keeps the section gap under the page's own tabs (lab p7Flows-mark).
+  lines: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
+  facts: { color: theme.colors.text.secondary },
+  factsAttention: { color: theme.colors.state.attention.textForeground },
+  failedStatus: { color: theme.colors.state.danger.foreground },
+  barControls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  detail: { gap: theme.space.s16 },
+  // The detail's header stands on the same edge as the tab bar and its sections.
+  detailHeader: { gap: theme.space.s4 },
+  // The title takes the line; the actions keep their width at its end and wrap under it when the line is short.
+  titleLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
+  // The request's identity in identifier type and the theme's ink, legible on either sheet.
+  requestTitle: { ...Typography.mono(), color: theme.colors.text.primary },
+  identity: { gap: theme.space.s4, flexGrow: 1, flexShrink: 1, flexBasis: 240 },
+}));

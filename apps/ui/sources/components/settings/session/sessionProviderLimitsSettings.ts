@@ -2,7 +2,7 @@ import { PROVIDER_USAGE_GAUGE_SETTINGS_SECTION } from '@/components/settings/con
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { defineSettingsPage } from '@/components/settings/catalog/settingDeclarations';
 
-import { personalPaceTargetStorage, autoWaitStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import { personalPaceTargetStorage, poolPaceTargetStorage, autoWaitStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 
 /** The searchable settings of Sessions › Provider limits (a sub-page linked from Sessions). */
 export const SESSION_PROVIDER_LIMITS_SETTINGS = defineSettingsPage({
@@ -24,6 +24,7 @@ export const SESSION_PROVIDER_LIMITS_SETTINGS = defineSettingsPage({
             featureId: 'connectedServices.quotas',
             settings: {
                 personalPaceTarget: { storage: personalPaceTargetStorage },
+                poolPaceTarget: { storage: poolPaceTargetStorage },
                 alertPace: {},
                 alertDepletion: {},
                 alertAlmostOut: {},

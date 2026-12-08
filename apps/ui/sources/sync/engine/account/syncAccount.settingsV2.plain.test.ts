@@ -12,14 +12,6 @@ vi.mock('expo-notifications', () => ({
     getExpoPushTokenAsync: vi.fn(),
 }));
 
-vi.mock('@/sync/encryption/secretSettings', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/encryption/secretSettings')>();
-    return {
-        ...actual,
-        deriveSettingsSecretsKey: async () => new Uint8Array(32).fill(9),
-    };
-});
-
 describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
     it('applies settingsV2 plaintext content and preserves local server-selection keys', async () => {
         const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
@@ -36,6 +28,7 @@ describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
             updateCreatedAt: 123,
             currentProfile: { ...profileDefaults },
             encryption: null,
+            credentials: { token: 'plain-account' },
             settingsSecretsKey: new Uint8Array(32).fill(9),
             applyProfile,
             applySettings,
@@ -88,6 +81,7 @@ describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
             updateCreatedAt: 124,
             currentProfile: { ...profileDefaults },
             encryption: null,
+            credentials: { token: 'plain-account' },
             settingsSecretsKey: null,
             applyProfile: vi.fn(),
             applySettings,
@@ -130,6 +124,7 @@ describe('handleUpdateAccountSocketUpdate settingsV2 (plain)', () => {
             updateCreatedAt: 125,
             currentProfile: { ...profileDefaults },
             encryption: null,
+            credentials: { token: 'plain-account' },
             settingsSecretsKey: new Uint8Array(32).fill(9),
             applyProfile: vi.fn(),
             applySettings,

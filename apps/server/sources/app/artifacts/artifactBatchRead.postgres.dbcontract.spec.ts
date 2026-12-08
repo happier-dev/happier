@@ -70,7 +70,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         const body = mode === "plain" ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Captured revision" }))
             : new TextEncoder().encode("opaque body");
         const key = mode === "plain" ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-            : sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
         const transaction = db.$transaction;
         const samples: Array<{ callbackMs: number; databaseOperations: number }> = [];

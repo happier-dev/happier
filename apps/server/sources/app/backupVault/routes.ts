@@ -1,0 +1,73 @@
+import type { Fastify } from '@/app/api/types';
+import { z } from 'zod/mini';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
+import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { readPlansConfig } from '@/app/plans/plansConfig';
+import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
+import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+
+const RequestSchema = z.strictObject({
+    requestedBytes: z.number().check(z.int(), z.minimum(0)),
+});
+
+export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }>): void {
+    app.post('/v1/account/backup-vault/credentials', {
+        preHandler: app.authenticate,
+        schema: { body: RequestSchema },
+    }, async (request, reply) => {
+        const tierConfig = readBackupVaultConfig(deps.env);
+        const b2Config = readBackupVaultB2Config(deps.env);
+        const plansConfig = tierConfig.ok && !tierConfig.config ? readPlansConfig(deps.env) : null;
+        if (!tierConfig.ok || !b2Config || (plansConfig && (!plansConfig.ok || (plansConfig.config?.plans.length ?? 0) > 0))) {
+            return reply.code(503).send({ error: 'vault_unavailable' });
+        }
+        const vaultConfig = tierConfig.config;
+        const readEntitlement = () => inReadSnapshot(async tx => {
+            const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
+            if (account?.status !== 'active') return null;
+            if (!vaultConfig) return { storageBytes: null, readOnly: false };
+            const active = await readAccountBackupVaultInTx(tx, request.userId, vaultConfig);
+            if (active) return { storageBytes: active.storageBytes, readOnly: false };
+            return await isBackupVaultInReadGraceInTx(tx, request.userId, new Date())
+                ? { storageBytes: null, readOnly: true } : null;
+        });
+        const entitlement = await readEntitlement();
+        if (!entitlement || (entitlement.readOnly && request.body.requestedBytes > 0)) {
+            return reply.code(403).send({ error: 'vault_entitlement_required' });
+        }
+        try {
+            await inTx(tx => acceptHostedTermsOptInInTx(tx, {
+                accountId: request.userId, context: 'backup_vault', env: deps.env,
+            }));
+        } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return reply.code(403).send({ error: 'terms_acceptance_required' });
+            }
+            throw error;
+        }
+        const prefix = backupVaultPrefix(request.userId);
+        try {
+            await markBackupVaultAttached(request.userId);
+            const b2 = await openBackupVaultB2(b2Config, deps.fetchImpl);
+            const usageBytes = await b2.usageBytes(prefix);
+            if (entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
+                return reply.code(409).send({ error: 'vault_quota_exceeded', usageBytes, storageBytes: entitlement.storageBytes });
+            }
+            const key = await b2.createScopedKey(prefix, request.body.requestedBytes === 0 ? 'read' : 'write');
+            // Cancellation can finish while B2 is minting the key. Close that
+            // boundary before handing the credential to the requester.
+            const stillEntitled = await readEntitlement();
+            if (!stillEntitled || (stillEntitled.readOnly && request.body.requestedBytes > 0)) {
+                await b2.revokeKey(key.accessKeyId);
+                return reply.code(403).send({ error: 'vault_entitlement_required' });
+            }
+            return reply.send({ endpoint: b2Config.endpoint, region: b2Config.region, bucket: b2Config.bucket,
+                prefix: prefix.slice(0, -1), usageBytes, storageBytes: entitlement.storageBytes, ...key });
+        } catch (error) {
+            request.log.error({ err: error }, 'Backup Vault B2 admission failed');
+            return reply.code(503).send({ error: 'vault_unavailable' });
+        }
+    });
+}

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { findFirstWebFocusableElement, isEligibleFocusTarget, listWebFocusableElements } from './webFocusableElements';
 
 import {
     readDocumentFocusReturnTarget,
@@ -9,15 +10,21 @@ import {
     type FocusReturnTarget,
 } from './focusReturn';
 
-const WEB_OVERLAY_FOCUSABLE_SELECTOR = [
-    'a[href]',
-    'button:not([disabled])',
-    'input:not([disabled]):not([type="hidden"])',
-    'select:not([disabled])',
-    'textarea:not([disabled])',
-    '[contenteditable="true"]',
-    '[tabindex]:not([tabindex="-1"])',
-].join(',');
+const overlayTabHandlers = new WeakMap<HTMLElement, (event: KeyboardEvent) => void>();
+
+/** Retained portal inputs can be DOM descendants of an overlay without sharing its React tree. */
+export function forwardWebOverlayTab(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.key !== 'Tab' || event.isComposing) return;
+    if (!(event.target instanceof HTMLElement)) return;
+
+    for (let element: HTMLElement | null = event.target; element; element = element.parentElement) {
+        const handleKeyDown = overlayTabHandlers.get(element);
+        if (handleKeyDown) {
+            handleKeyDown(event);
+            return;
+        }
+    }
+}
 
 export type WebOverlayFocusContainmentOptions = Readonly<{
     active: boolean;
@@ -60,7 +67,10 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
     const contextFallbackRef = useFocusReturnFallbackRef<FocusReturnTarget>();
     const returnTargetRef = React.useRef<FocusReturnTarget>(null);
     const fallbackRef = options.fallbackRef ?? contextFallbackRef;
-    const activationTimeFallback = options.focusReturn.kind === 'provided'
+    // Read at release: a modal's content can publish its chrome (and with it this fallback) after the
+    // modal activated, and a policy change must not release and re-take focus from the open overlay.
+    const activationTimeFallbackRef = React.useRef(false);
+    activationTimeFallbackRef.current = options.focusReturn.kind === 'provided'
         && options.focusReturn.fallback === 'activation-time';
     const preMutationFocusReturnRef = options.focusReturn.kind === 'pre-mutation'
         ? options.focusReturn.ref
@@ -81,9 +91,10 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
         const container = options.containerRef.current;
         if (!container || isWithinInertSubtree(container)) return;
 
-        const activationTarget = activationTimeFallback
-            ? readDocumentFocusReturnTarget(document)
-            : null;
+        const activationTarget = readDocumentFocusReturnTarget(document);
+        const originFallback = options.focusReturn.kind === 'provided'
+            ? options.focusReturn.ref?.fallback
+            : undefined;
         returnTargetRef.current = options.focusReturn.kind === 'activation-time'
             ? readDocumentFocusReturnTarget(document)
             : options.focusReturn.kind === 'provided'
@@ -107,19 +118,19 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
                 // Becoming docked releases containment, not the still-open editor's focus.
                 // A real close (or an inert hidden pane) still restores its opener/fallback.
                 const focused = document.activeElement;
-                if (discardPendingCaptureRef.current && focused instanceof HTMLElement
-                    && container.contains(focused) && isEligibleFocusTarget(focused)) return;
+                if (discardPendingCaptureRef.current && isEligibleFocusTarget(focused)
+                    && container.contains(focused)) return;
                 const eligibleReturnTarget = isEligibleFocusTarget(returnTarget)
                     ? returnTarget
                     : null;
                 const fallbackTarget = isEligibleFocusTarget(fallbackRef?.current)
                     ? fallbackRef.current
                     : null;
-                const eligibleActivationTarget = isEligibleFocusTarget(activationTarget)
+                const eligibleActivationTarget = activationTimeFallbackRef.current && isEligibleFocusTarget(activationTarget)
                     ? activationTarget
                     : null;
                 if (restoreFocusToBestTarget(
-                    { current: eligibleReturnTarget },
+                    { current: eligibleReturnTarget, fallback: originFallback },
                     { current: eligibleActivationTarget },
                 )) return;
                 restoreFocusToBestTarget({ current: fallbackTarget });
@@ -138,7 +149,6 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
         };
     }, [
         fallbackRef,
-        activationTimeFallback,
         options.active,
         options.containerRef,
         options.focusReturn.kind,
@@ -154,7 +164,7 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
             const container = options.containerRef.current;
             if (!container || isWithinInertSubtree(container)) return;
 
-            const focusableElements = listFocusableElements(container);
+            const focusableElements = listWebFocusableElements(container);
             if (focusableElements.length === 0) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -177,10 +187,14 @@ export function useWebOverlayFocusContainment(options: WebOverlayFocusContainmen
             focusElement(shouldWrapBackward ? lastFocusableElement : firstFocusableElement);
         };
 
+        const container = options.containerRef.current;
+        if (container) overlayTabHandlers.set(container, handleKeyDown);
+
         // Bubble phase: a control that uses Tab itself (a code editor indenting) handles it on its own element
         // first and prevents it; only a Tab nothing claimed moves focus, and only that one is contained.
         document.addEventListener('keydown', handleKeyDown);
         return () => {
+            if (container) overlayTabHandlers.delete(container);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [options.active, options.containerRef]);
@@ -199,20 +213,14 @@ function takePreMutationFocusReturnTarget(ref: FocusReturnMutableRef | null): Fo
  * around it, since that is what the person came to fill in.
  */
 export function focusFirstEntryWithin(container: HTMLElement): boolean {
-    const focusable = listFocusableElements(container);
+    const focusable = listWebFocusableElements(container);
     const entry = focusable.find((element) => element.matches('textarea, input, [contenteditable="true"]'));
     return focusElement(entry ?? focusable[0] ?? null);
 }
 
 function focusFirstElement(container: HTMLElement): boolean {
-    const firstFocusableElement = listFocusableElements(container)[0] ?? null;
+    const firstFocusableElement = findFirstWebFocusableElement(container);
     return firstFocusableElement ? focusElement(firstFocusableElement) : false;
-}
-
-function listFocusableElements(container: HTMLElement): HTMLElement[] {
-    return Array.from(container.querySelectorAll<HTMLElement>(WEB_OVERLAY_FOCUSABLE_SELECTOR)).filter(
-        isEligibleFocusTarget,
-    );
 }
 
 function isWithinInertSubtree(element: HTMLElement): boolean {
@@ -226,21 +234,6 @@ function isReleasedFocusSuppressed(container: HTMLElement): boolean {
     const focused = document.activeElement;
     return focused != null && focused !== document.body && focused !== document.documentElement
         && !container.contains(focused);
-}
-
-function isEligibleFocusTarget(target: FocusReturnTarget): target is HTMLElement {
-    if (!canFocus(target)) return false;
-    if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
-    if (target.hidden || target.getAttribute('aria-hidden') === 'true') return false;
-    if (target.getAttribute('aria-disabled') === 'true' || target.hasAttribute('disabled')) return false;
-    if (target.closest('[hidden], [aria-hidden="true"], [inert]') != null) return false;
-
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-        const style = window.getComputedStyle(target);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-    }
-
-    return true;
 }
 
 function canFocus(target: FocusReturnTarget): target is HTMLElement {

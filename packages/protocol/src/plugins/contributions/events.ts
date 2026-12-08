@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { PluginEventAutomationDeclarationV1Schema } from '../../automations/automationEventDeclarationV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
@@ -36,6 +36,7 @@ export const EventSubscriptionTargetV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     kind: z.literal('plugin'),
     event: PluginContributionReferenceV2ZodSchema,
+    optional: z.optional(z.literal(true)),
   }),
   HostEventSubscriptionTargetV1Schema,
 ]));
@@ -74,3 +75,23 @@ export const PluginEventContributionV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type PluginEventContributionV1 = z.input<typeof PluginEventContributionV1Schema>;
 export type ParsedPluginEventContributionV1 = z.output<typeof PluginEventContributionV1Schema>;
+
+type DeclaredEventV1 = Extract<ParsedPluginEventContributionV1, { kind: 'event' }>;
+export type AutomationEligibleEventContributionV1 = Readonly<Omit<DeclaredEventV1, 'automation'> & {
+  automation: NonNullable<DeclaredEventV1['automation']>;
+}>;
+
+/** The admitted declaration owns Event identity, Automation eligibility and source-contract version. */
+export function readAutomationEligibleEventContributionV1(params: Readonly<{
+  events: readonly ParsedPluginEventContributionV1[];
+  eventLocalId: string;
+  sourceContractVersion?: number;
+}>): AutomationEligibleEventContributionV1 | null {
+  const event = params.events.find((candidate): candidate is DeclaredEventV1 =>
+    candidate.kind === 'event' && candidate.id === params.eventLocalId);
+  const automation = event?.automation;
+  if (!event || !automation || automation.eligible !== true
+    || (params.sourceContractVersion !== undefined
+      && automation.source.sourceContractVersion !== params.sourceContractVersion)) return null;
+  return { ...event, automation };
+}

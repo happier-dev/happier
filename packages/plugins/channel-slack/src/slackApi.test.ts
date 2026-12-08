@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { ConversationDeliveryResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { createSlackApi } from './slackApi.js';
@@ -12,6 +12,71 @@ const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', labe
 const payload = () => createSlackMessagePayload({ channelId: 'C1', text: 'hello', linkPreviewPolicy: 'suppress' });
 
 describe('Slack Web API boundary', () => {
+  it('uploads a notification image through Slack upload v2 and shares it only to the selected channel', async () => {
+    const calls: string[] = [];
+    const bytes = Uint8Array.from([1, 2, 3]);
+    const api = createSlackApi({ credentials, http: { async request(input) {
+      const url = new URL(input.url);
+      calls.push(url.pathname);
+      if (url.pathname === '/api/files.getUploadURLExternal') {
+        expect(input.headers?.Authorization).toBe(`Bearer ${credentials.botToken}`);
+        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ filename: 'chart.png', length: 3 });
+        return response({ ok: true, upload_url: 'https://files.slack.com/upload/v1/chart', file_id: 'F1' });
+      }
+      if (url.pathname === '/upload/v1/chart') {
+        expect(input.body).toEqual(bytes);
+        return response({}, 200);
+      }
+      expect(url.pathname).toBe('/api/files.completeUploadExternal');
+      expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({
+        files: [{ id: 'F1', title: 'chart.png' }], channel_id: 'C1', initial_comment: 'Report',
+      });
+      return response({ ok: true });
+    } } });
+    expect(await api.uploadFilesV2({ channelId: 'C1', text: 'Report', files: [{ filename: 'chart.png', mime: 'image/png', bytes }] }))
+      .toEqual({ kind: 'delivered', providerMessageIds: [] });
+    expect(calls).toEqual(['/api/files.getUploadURLExternal', '/upload/v1/chart', '/api/files.completeUploadExternal']);
+  });
+  it('retains a safe send failure cause without replaying an uncertain effect', async () => {
+    const privateDetails = 'private-token-and-message';
+    const warn = vi.fn();
+    const request = vi.fn(async () => { throw Object.assign(new Error(privateDetails), { code: 'ECONNRESET' }); });
+    const api = createSlackApi({ credentials, http: { request }, logger: { warn } });
+    await expect(api.postMessage(payload())).resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(privateDetails);
+  });
+
+  it('updates with the bot credential and treats an uncorrelated update as uncertain without posting a replacement', async () => {
+    const requests: string[] = [];
+    const api = createSlackApi({ credentials, http: { async request(input) {
+      requests.push(new URL(input.url).pathname);
+      expect(input.method).toBe('POST');
+      expect(input.headers?.Authorization).toBe(`Bearer ${credentials.botToken}`);
+      expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ channel: 'C1', ts: '123.456', text: 'Working…' });
+      return response({ ok: true, channel: 'C1', ts: '999.999' });
+    } } });
+    expect(await api.updateMessage({ channel: 'C1', ts: '123.456', text: 'Working…' })).toEqual({ kind: 'outcomeUnknown' });
+    expect(requests).toEqual(['/api/chat.update']);
+  });
+
+  it.each([
+    [{ ok: false, error: 'ratelimited' }, 429, { 'Retry-After': '17' }, { kind: 'notDelivered', retry: 'after', retryAfterMs: 17_000 }],
+    [{ ok: false, error: 'cant_update_message' }, 200, {}, { kind: 'notReady', reason: 'permissionMissing' }],
+    [{ ok: false, error: 'is_archived' }, 200, {}, { kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind' }],
+    [null, 200, {}, { kind: 'outcomeUnknown' }],
+  ] as const)('retains the update effect outcome without retry or replacement (%j)', async (body, status, headers, expected) => {
+    let attempts = 0;
+    const api = createSlackApi({ credentials, http: { async request() {
+      attempts += 1;
+      if (body === null) throw new Error('provider response lost');
+      return response(body, status, headers);
+    } } });
+    expect(await api.updateMessage({ channel: 'C1', ts: '123.456', text: 'Working…' })).toEqual(expected);
+    expect(attempts).toBe(1);
+  });
+
   it('proves correlated bot identity with bot credentials and opens Socket Mode only with the app token', async () => {
     const signal = new AbortController().signal;
     const http: Pick<HttpService, 'request'> = { async request(input, options) {
@@ -176,5 +241,38 @@ describe('Slack Web API boundary', () => {
     } } });
     await expect(api.postMessage(payload(), { signal: controller.signal }))
       .resolves.toEqual({ kind: 'delivered', providerMessageIds: ['123.456'] });
+  });
+});
+
+// Private downloads must preserve binary bytes and never expose bearer credentials via redirects.
+describe('Slack private files', () => {
+  it.each([200, 403, 429, 503])('downloads bytes or preserves the HTTP failure at %s', async status => {
+    const bytes = new Uint8Array([0, 255, 128, 10]);
+    const signal = new AbortController().signal;
+    const urls: string[] = [];
+    const api = createSlackApi({ credentials, http: { async request(input, options) {
+      urls.push(input.url);
+      expect(options?.signal).toBe(signal);
+      expect(input.redirect).toBe('error');
+      expect(input.headers?.Authorization).toBe('Bearer xoxb-test');
+      if (new URL(input.url).pathname === '/api/files.info') {
+        expect(new URL(input.url).searchParams.get('file')).toBe('F1');
+        return response({ ok: true, file: { id: 'F1', url_private: 'https://files.slack.com/private' } });
+      }
+      return { status, headers: { 'retry-after': '2' }, finalUrl: input.url, body: bytes };
+    } } });
+    expect(await api.downloadFile('F1', { signal })).toEqual(status === 200 ? { kind: 'downloaded', bytes }
+      : status === 429 ? { kind: 'notReady', reason: 'rateLimited', retryAfterMs: 2000 }
+      : { kind: 'notReady', reason: status === 403 ? 'permissionMissing' : 'network' });
+    expect(urls).toHaveLength(2);
+  });
+  it('does not send credentials to a foreign private URL', async () => {
+    let requests = 0;
+    const api = createSlackApi({ credentials, http: { async request() {
+      requests += 1;
+      return response({ ok: true, file: { id: 'F1', url_private: 'https://outside.example/file' } });
+    } } });
+    expect(await api.downloadFile('F1')).toMatchObject({ kind: 'notReady', reason: 'unsupported' });
+    expect(requests).toBe(1);
   });
 });

@@ -1,24 +1,49 @@
+import { projectRequestOriginForLog } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { cancelRpcTarget } from './cancelRpcTarget';
+import { SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
+import { projectRpcFailureDiagnostic } from './rpcFailureDiagnostic';
+import { createProtectedRawSessionTargetGuard } from './protectedRawSessionTargetGuard';
+import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
+import { createLiveApprovalOriginTargetGuard, isOrdinaryLiveApprovalOriginSocket, isPresentUserLiveApprovalOriginCaller } from './liveApprovalOrigin';
+import { isLiveCliApprovalOriginMethod } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import type { Server, Socket } from "socket.io";
 
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { ScmWorkEvidenceAuthorizationSelectorSchema, type ScmWorkEvidenceAdmission } from '@happier-dev/protocol/scm';
+import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
+import { StructuredMessageActionRoutingV1Schema, type StructuredMessageActionRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
+import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
+import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
-import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { ExternalActionMachineRpcExecutionV1Schema, isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
+import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { SessionFollowSourceKeyPrepareAuthorizationV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { resolveEphemeralRunnerMachineRpcAuthority, type EphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { isUiBrowserAutomationDispatchMethod, UI_BROWSER_AUTOMATION_DISPATCH_KEY_MAX_LENGTH } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
-import { isCurrentUiContextClientRpcMethod, isSessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isUiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
+import { isCurrentUiContextClientRpcMethod, isSessionUiActionClientRpcMethod, isVoiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { type MachineAccessRefusalCode, type MachineAvailabilityDiagnosticV1, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
+import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
+    ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { resolveManagedGuestActivityAdmissionInTx, publishManagedGuestActivityAvailable } from '@/app/machines/managed/managedGuestActivity';
+import { inReadSnapshot } from '@/storage/inTx';
+import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -29,12 +54,13 @@ import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/m
 import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
 import { auth } from "@/app/auth/auth";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { admitApiTokenSessionOperation } from "@/app/api/utils/apiTokenRouteAdmission";
-import { hasCurrentSocketCredential } from "../socketCredentialCurrentness";
+import { hasCurrentSocketCredential, readCurrentSocketCredential } from "../socketCredentialCurrentness";
 import { transferRelayLifecycle } from "../transferRelayLifecycle";
 import {
     SOCKET_RPC_EVENTS,
     SocketRpcCancellationPayloadSchema,
+    SocketRpcRegistrationBatchOfferV1Schema,
+    type SocketRpcRegistrationBatchReceiptV1,
     SocketRpcRequestIdSchema,
     SocketRpcTimeoutMsSchema,
     SocketRpcAnsweringClientV1Schema,
@@ -46,7 +72,12 @@ import {
     WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSourceExecutionV1Schema,
     WorkspaceSyncSeedRoutingV1Schema,
+    isSignedWorkspaceSyncHandoffReleaseV1,
+    isWorkspaceSyncSourceWriterCleanupPhaseV1,
+    readWorkspaceSyncTargetMethodV1,
+    isWorkspaceSyncSourceWriterTargetMethodV1,
     isSessionActionRpcMethodV1,
+    readOriginalActionEnvelopeMachineRpcKindV1,
     type SessionActionRpcOriginV1,
     type WorkspaceSyncSourceRoutingV1,
     type WorkspaceSyncTargetRoutingV1,
@@ -54,53 +85,73 @@ import {
 
 import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcUnregistration } from "@/app/monitoring/metrics/index";
 import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
+import {
+    isCurrentSessionInputMachineTargetInTx,
+    readCurrentCommittedSessionInputMachineTargetForSessionInTx,
+    readCurrentCommittedSessionInputMachineTargetInTx,
+} from '@/app/session/messages/sessionInputAdmission';
 import { db } from "@/storage/db";
-import { resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
+import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { readMachineDevcontainerWorkspaceSyncRouteInTx } from "@/app/machines/managed/managedRows";
 import { recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
-import { log } from "@/utils/logging/log";
+import { log, warn } from "@/utils/logging/log";
 import type {
     CaptureExplicitMachineStopResult,
     createSessionPublisherPresence,
 } from "@/app/presence/sessionPublisherPresence";
 import { readSessionPublisherAuthorityProjection } from "@/app/presence/sessionPublisherPresence";
+import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { publishSessionPublisherClose } from "@/app/presence/publishSessionPublisherClose";
 import {
     authorizeSessionFollowSourceKeyPreparation,
     authorizeSessionFollowSourceKeyPreparer,
 } from "@/app/session/follow/sessionFollowEdgeService";
 import { verifyExternalActionMachineRpcExecution, hasCurrentExternalActionSessionSource,
-    readCurrentExternalActionHandoffBindingInTx,
-    readCurrentWorkspaceSyncHandoffWriterTarget, verifyWorkspaceSyncProjectSourceAuthorization,
-    readCurrentWorkspaceSyncSeedAuthorization } from "@/app/auth/externalActionExecutionAuthorization";
+    readCurrentWorkspaceSyncHandoffWriterTarget, resolveWorkspaceSyncSourceWriterCleanupDestination, verifyWorkspaceSyncProjectSourceAuthorization,
+    resolveReceivingMachineRpcAdmission, prefetchWorkspaceSyncMachines } from "@/app/auth/externalActionExecutionAuthorization";
 import {
     readMaterializedRunnerMachineRoutingBinding,
     verifyCurrentMaterializedRunnerPrincipal,
 } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 
-import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding } from "../sessionScopedBinding";
+import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding,
+    hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx,
+    readSessionScopedSocketBinding } from "../sessionScopedBinding";
 import {
     canEphemeralRunnerMachineRegisterRpcMethod,
     type RestrictedSocketAdmission,
 } from "../restrictedSocketAdmission";
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from "../machineSocketInstallationProof";
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, resolveCurrentSessionMachineFromServer } from "../externalActionDispatcher";
+import type { ExternalActionDaemonDispatcher } from "../externalActionDispatcher";
+import { forwardHostResourceWatch } from "../forwardHostResourceWatch";
 import { forwardRpcCall } from "./forwardRpcCall";
+import { verifySocketRpcContinuationReturn } from "./continuationReturnProof";
 import type { RpcForwardTargetGuard } from "./_types";
 import { buildMachineRpcAvailabilityRoom, buildRpcMethodRoom } from "./rpcMethodRoom";
 import { RPC_REGISTERED_METHODS_SOCKET_DATA_KEY, readSocketRegisteredRpcMethods } from './rpcRegisteredMethods';
 import { getMachineSocketRoom } from "../../socketRooms";
 import { isWorkflowDraftClientRpcMethod } from '@happier-dev/protocol/actions/workflowAuthoringAction';
-import { isMountedWorkReadClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, isMountedWorkReadClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isMountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { readSocketRoomSnapshot } from '../socketRoomDiscovery';
+import { readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
+import { resolveSessionBrowserRpcCapabilityV1, type SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import { resolveSessionBrowserAdmission } from './sessionBrowserAdmission';
+import { admitSessionRpc, type SessionRpcAdmissionDecision } from './admitSessionRpc';
+
+type SessionRpcCredentialRefusal = Extract<SessionRpcAdmissionDecision, { refusal: unknown }>['refusal'];
 
 const MAX_RPC_METHOD_NAME_LENGTH = 512;
 const MACHINE_VISIBLE_CLIENT_RPC_METHODS = new Set<string>([
     RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME,
     RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE,
     RPC_METHODS.UI_ACTION_EXECUTE,
+    DESKTOP_UI_ACTION_CLIENT_RPC_METHOD,
 ]);
 
 function isMachineVisibleClientRpcMethod(method: string): boolean {
@@ -108,7 +159,9 @@ function isMachineVisibleClientRpcMethod(method: string): boolean {
         || isUiBrowserAutomationDispatchMethod(method)
         || isWorkflowDraftClientRpcMethod(method)
         || isMountedWorkReadClientRpcMethod(method)
+        || isMountedRenderMethodV1(method)
         || isSessionUiActionClientRpcMethod(method)
+        || isVoiceRunActionClientRpcMethod(method)
         || isCurrentUiContextClientRpcMethod(method);
 }
 
@@ -166,25 +219,22 @@ function normalizeRpcMethodName(value: unknown): string | null {
     const separatorIndex = trimmed.indexOf(':');
     if (separatorIndex > 0 && (isWorkflowDraftClientRpcMethod(trimmed.slice(separatorIndex + 1))
         || isMountedWorkReadClientRpcMethod(trimmed.slice(separatorIndex + 1))
-        || isSessionUiActionClientRpcMethod(trimmed.slice(separatorIndex + 1)))) {
+        || isVoiceRunActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
+        || isUiBrowserAutomationDispatchMethod(trimmed.slice(separatorIndex + 1)))) {
         // Mounted addresses have no schema length ceiling. Their
         // encoded suffix is content carried by this known method family and
         // remains under the existing Socket.IO packet boundary. Retain the
         // ordinary method-name budget for the Machine and fixed method prefix.
         const familyPrefix = isWorkflowDraftClientRpcMethod(trimmed.slice(separatorIndex + 1))
             ? `${RPC_METHODS.UI_ACTION_EXECUTE}.workflow.`
-            : isSessionUiActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
-                ? `${RPC_METHODS.UI_ACTION_EXECUTE}.session.` : `${RPC_METHODS.UI_ACTION_EXECUTE}.work.`;
+            : isVoiceRunActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
+                ? `${RPC_METHODS.UI_ACTION_EXECUTE}.voice.`
+            : isUiBrowserAutomationDispatchMethod(trimmed.slice(separatorIndex + 1))
+                ? `${RPC_METHODS.UI_BROWSER_AUTOMATION_DISPATCH}.` : `${RPC_METHODS.UI_ACTION_EXECUTE}.work.`;
         return separatorIndex + 1 + familyPrefix.length <= MAX_RPC_METHOD_NAME_LENGTH
             ? trimmed : null;
     }
-    const automationMethod = separatorIndex > 0
-        && isUiBrowserAutomationDispatchMethod(trimmed.slice(separatorIndex + 1));
-    // The pre-existing method budget covers the Machine prefix and method family. The
-    // exact browser view suffix is bounded by its Protocol identity schemas and encoding.
-    const maxLength = MAX_RPC_METHOD_NAME_LENGTH
-        + (automationMethod ? UI_BROWSER_AUTOMATION_DISPATCH_KEY_MAX_LENGTH + 1 : 0);
-    if (trimmed.length > maxLength) return null;
+    if (trimmed.length > MAX_RPC_METHOD_NAME_LENGTH) return null;
     return trimmed;
 }
 
@@ -246,7 +296,7 @@ function createCurrentSessionPublisherTargetGuard(params: Readonly<{
             }
             return currentTargets.length === 1 ? currentTargets : [];
         },
-        runOperation: async ({ target, operation, readLatestTarget }) => {
+        runOperation: async ({ target, operation }) => {
             if (!params.presence) return { status: "unavailable" };
             const initialProjection = readSessionPublisherAuthorityProjection(target.data);
             if (!initialProjection || params.machineId && initialProjection.machineId !== params.machineId) return { status: "unavailable" };
@@ -254,50 +304,8 @@ function createCurrentSessionPublisherTargetGuard(params: Readonly<{
                 expectedAccountId: params.targetUserId,
                 expectedSessionId: sessionId,
                 initialProjection,
-                readLatestProjection: async () => {
-                    const latestTarget = await readLatestTarget();
-                    const projection = latestTarget ? readSessionPublisherAuthorityProjection(latestTarget.data) : null;
-                    return projection && (!params.machineId || projection.machineId === params.machineId) ? projection : null;
-                },
                 operation: async () => await operation(),
             });
-        },
-    };
-}
-
-function createSessionAccessTargetGuard(params: Readonly<{
-    accountId: string;
-    sessionId: string;
-    authentication: ReturnType<typeof readSessionAccessAuthenticationFromSocket>;
-    authority: NonNullable<ReturnType<typeof resolveSocketRpcSessionAuthorization>>["authority"];
-    apiTokenAction?: Parameters<typeof resolveSessionAccessForOperation>[1]["apiTokenAction"];
-}>): RpcForwardTargetGuard {
-    return {
-        filterTargets: async (targets) => targets,
-        runOperation: async ({ operation }) => {
-            const decision = await resolveSessionAccessForOperation(db, {
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-                authentication: params.authentication,
-                ...(params.apiTokenAction ? { apiTokenAction: params.apiTokenAction } : {}),
-                ...(params.authority === "sessionOwner"
-                    ? {}
-                    : { capability: params.authority }),
-            });
-            const admitted = decision.status === "allowed"
-                && (params.authority === "sessionOwner"
-                    ? decision.access.level === "owner"
-                    : true);
-            if (admitted) return { status: "current", value: await operation() };
-            // Qualification lost between admission and dispatch is still the
-            // same recoverable answer; reporting it as "no target" would send
-            // the caller into availability retry instead of authentication.
-            // Access revoked outright keeps the established "no target" answer:
-            // only the recoverable authentication states change shape here.
-            return decision.status === "authentication_required"
-                || decision.status === "authentication_unavailable"
-                ? { status: "refused", response: buildSessionAccessRpcRefusal(decision.status) }
-                : { status: "unavailable" };
         },
     };
 }
@@ -385,7 +393,6 @@ function readMachineScopedSocketMachineId(socket: SocketDataCarrier): string | n
 /** The credentialed daemon attests original Session facts only while it hosts that Session. */
 async function hasCurrentSessionActionRpcSource(params: Readonly<{
     accountId: string;
-    credentialAccountId?: string;
     socket: Socket;
     io: Server;
     presence?: SessionPublisherPresenceForRpc;
@@ -397,13 +404,21 @@ async function hasCurrentSessionActionRpcSource(params: Readonly<{
     const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(data);
     if (!machineId || !installationId || params.socket.connected !== true
         || (data.authTokenKind !== "account" && data.authTokenKind !== "terminal") || data.ephemeralRunnerAdmission != null
-        || data.apiTokenPrincipal != null
-        || !await hasCurrentSocketCredential(params.credentialAccountId ?? params.accountId, params.socket)) return false;
+        || data.apiTokenPrincipal != null) return false;
     const currentSource = await hasCurrentSessionActionRpcSourceBinding({ accountId: params.accountId, machineId, installationId,
         sourceSessionId: params.sourceSessionId, targetSessionId: params.targetSessionId,
         resolveCurrentSessionMachine: input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.presence, ...input }),
     });
-    return currentSource && await hasCurrentSocketCredential(params.credentialAccountId ?? params.accountId, params.socket);
+    return currentSource;
+}
+
+/**
+ * The Account of a Session Action's source Session when it differs from the
+ * Machine socket's Account. Only the source binding admits it as the actor.
+ */
+async function readHostedMemberSessionActionAccountId(userId: string, sourceSessionId: string): Promise<string | null> {
+    const source = await db.session.findUnique({ where: { id: sourceSessionId }, select: { accountId: true } });
+    return source && source.accountId !== userId ? source.accountId : null;
 }
 
 function readMachineIdPrefix(method: string): string | null {
@@ -421,12 +436,16 @@ function readSessionFollowSourceKeyPreparationMachineId(method: string): string 
 }
 
 const RESERVED_SERVER_ORIGIN_DAEMON_RPC_METHODS = new Set<string>([
+    MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1,
+    SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
     RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS,
     RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION,
     AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+    RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
     MANAGED_FINITE_WAKE_RPC_METHOD,
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
+    MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
 ]);
 
 function readReservedServerOriginTargetMachineId(method: string): string | null {
@@ -452,6 +471,7 @@ function isSessionServerStartReservedRpcMethod(method: string): boolean {
 function isExternalActionReservedRpcMethod(method: string): boolean {
     return method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1
         || method.endsWith(`:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`)
+        || method === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW || method.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`)
         || method === MANAGED_FINITE_WAKE_RPC_METHOD || method.endsWith(`:${MANAGED_FINITE_WAKE_RPC_METHOD}`);
 }
 
@@ -485,6 +505,7 @@ async function canRegisterReservedServerOriginRpcMethod(params: Readonly<{
         isSessionServerStartReservedRpcMethod(params.method)
         || isExternalActionReservedRpcMethod(params.method)
         || params.method.endsWith(`:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`)
+        || params.method.endsWith(`:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`)
     )
         || readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) !== null;
 }
@@ -517,11 +538,7 @@ function createExactMachineRpcTargetGuard(
 }
 
 function createCurrentMachineAdmissionTargetGuard(
-    admission: SocketRpcMachineAdmissionContextV1,
-    rpcMethod: string,
-    requireOnline: boolean,
-    requiredRole?: 'use',
-    isHandoffCurrent?: () => Promise<boolean>,
+    admission: Pick<SocketRpcMachineAdmissionContextV1, 'machineId' | 'installationId'>,
     sourceSocket?: Pick<Socket, 'data' | 'connected'>,
 ): RpcForwardTargetGuard {
     // Reverse client RPCs continue the admitted daemon's authority. Their
@@ -537,15 +554,6 @@ function createCurrentMachineAdmissionTargetGuard(
         runOperation: async ({ target, readLatestTarget, operation }) => {
             const latest = await readLatestTarget();
             if (!matches(target) || !latest || !matches(latest)) return { status: 'unavailable' };
-            if (isHandoffCurrent && !await isHandoffCurrent()) return { status: 'refused', response: buildForbiddenRpcResponse() };
-            const current = await resolveMachineAdmission({ actorAccountId: admission.actorAccountId,
-                machineId: admission.machineId, ...(requiredRole ? { requiredRole } : { rpcMethod }), requireOnline });
-            if (current.kind !== 'admitted'
-                || current.custodianAccountId !== admission.custodianAccountId
-                || current.installationId !== admission.installationId
-                || current.encryptionMode !== admission.encryptionMode) {
-                return { status: 'refused', response: buildForbiddenRpcResponse() };
-            }
             return { status: 'current', value: await operation() };
         },
     };
@@ -555,6 +563,8 @@ function createCurrentMachineAdmissionTargetGuard(
 async function resolveWorkspaceSyncChildAdmission(params: Readonly<{
     accountId: string; socket: Socket; io: Server; presence?: SessionPublisherPresenceForRpc;
     routing: WorkspaceSyncSourceRoutingV1 | WorkspaceSyncTargetRoutingV1; parentMachineId: string;
+    operationRpcMethod: string;
+    admittedHandoff?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationBindingV1;
 }>) {
     const routing = params.routing;
     const isSource = 'sourceMachineId' in routing;
@@ -571,28 +581,36 @@ async function resolveWorkspaceSyncChildAdmission(params: Readonly<{
     if (claimed && (claimed.machineId !== childMachineId || claimed.installationId !== installationId
         || claimed.custodianAccountId !== params.accountId)) return null;
     const releaseOnly = routing.phase === 'commit' || routing.phase === 'abort' || routing.phase === 'release';
-    const admission = await resolveMachineAdmission({ actorAccountId: releaseOnly ? params.accountId : claimed?.actorAccountId ?? params.accountId,
-        machineId: childMachineId, requiredRole: 'use', requireOnline: true });
-    if (admission.kind !== 'admitted' || admission.installationId !== installationId) return null;
+    const requester: MachineOperationRequesterContext = { callerAuthority: sourceContext?.callerAuthority
+        ?? readSessionAccessAuthenticationFromSocket(params.socket).authority,
+        ...(sourceContext?.sessionActionOrigin ? { sessionActionOrigin: sourceContext.sessionActionOrigin } : {}) };
+    const admission = params.admittedHandoff
+        ? await readAdmittedExternalActionHandoffMachineInTx(db, params.admittedHandoff, childMachineId, claimed)
+        : await resolveMachineAdmission({ actorAccountId: releaseOnly ? params.accountId : claimed?.actorAccountId ?? params.accountId,
+        machineId: childMachineId, requiredRole: 'use', operationRpcMethod: params.operationRpcMethod, requireOnline: true, ...requester });
+    if (!admission || admission.kind !== 'admitted' || admission.installationId !== installationId) return null;
     if (claimed && (claimed.custodianAccountId !== admission.custodianAccountId
         || claimed.encryptionMode !== admission.encryptionMode
         || !releaseOnly && claimed.role === 'manage' && admission.role !== 'manage')) return null;
     // Session ownership proves hosting correlation only. The original admitted actor
     // remains the source context's actor, including shared Sessions and child Machines.
-    const sourceSessions = new Set(isSource && !releaseOnly ? [routing.sourceSessionId,
+    const sourceSessions = new Set(isSource && !releaseOnly && !params.admittedHandoff ? [routing.sourceSessionId,
         sourceContext?.sessionActionOrigin?.caller.sessionId].filter((id): id is string => Boolean(id)) : []);
     for (const sessionId of sourceSessions) {
         const session = await db.session.findUnique({ where: { id: sessionId }, select: { accountId: true } });
         if (!session || !await hasCurrentSessionActionRpcSource({ accountId: session.accountId,
-            credentialAccountId: params.accountId, socket: params.socket, io: params.io, presence: params.presence,
+            socket: params.socket, io: params.io, presence: params.presence,
             sourceSessionId: sessionId, targetSessionId: sessionId,
         })) return null;
     }
     const route = await readMachineDevcontainerWorkspaceSyncRouteInTx(db, {
         accountServerId: routing.accountServerId, childMachineId, childRootPath,
+        operation: { actorAccountId: admission.actorAccountId, rpcMethod: params.operationRpcMethod, ...requester },
         parentMachineId: params.parentMachineId, releaseOnly,
     });
-    if (!route || route.custodianAccountId !== admission.custodianAccountId) return null;
+    // Enrollment owns child admission; the retained bind independently owns
+    // physical controller custody, which may belong to a different Account.
+    if (!route) return null;
     const { kind: _kind, ...context } = admission;
     return { context: claimed ?? context, route };
 }
@@ -642,11 +660,23 @@ function createEphemeralRunnerMachineRpcTargetGuard(params: Readonly<{
     machineId: string;
     authority: ClientReachableEphemeralRunnerMachineRpcAuthority;
     authentication: ReturnType<typeof readSessionAccessAuthenticationFromSocket>;
+    /** The composed raw Session guard owns this receiver's binding and Machine role. */
+    protectedSessionTarget: boolean;
 }>): RpcForwardTargetGuard {
-    const authorizeTarget = async (target: SocketDataCarrier): Promise<boolean> => {
-        const socketData = readSocketData(target);
+    // Candidate selection is a local match. The receiver's authority (a persistent Machine of the
+    // target Account, or a Runner principal with a current Session capability) is checked fresh
+    // once, on the latest target immediately before the operation.
+    const matchesTarget = (target: SocketDataCarrier): boolean => {
+        if (params.protectedSessionTarget && readSocketClientType(target) === 'session-scoped') return true;
         if (readMachineScopedSocketMachineId(target) !== params.machineId) return false;
-        if (socketData.ephemeralRunnerAdmission === undefined) {
+        if (readSocketData(target).ephemeralRunnerAdmission === undefined) return true;
+        const principal = readMachineRuntimeRunnerPrincipal(target);
+        return principal !== null && principal.accountId === params.targetAccountId && principal.machineId === params.machineId;
+    };
+    const authorizeTarget = async (target: SocketDataCarrier): Promise<boolean> => {
+        if (!matchesTarget(target)) return false;
+        if (params.protectedSessionTarget && readSocketClientType(target) === 'session-scoped') return true;
+        if (readSocketData(target).ephemeralRunnerAdmission === undefined) {
             const machine = await db.machine.findFirst({
                 where: { accountId: params.targetAccountId, id: params.machineId },
                 select: { kind: true },
@@ -654,14 +684,7 @@ function createEphemeralRunnerMachineRpcTargetGuard(params: Readonly<{
             return machine !== null && machine.kind !== "ephemeral_session_runner";
         }
         const principal = readMachineRuntimeRunnerPrincipal(target);
-        if (
-            !principal
-            || principal.accountId !== params.targetAccountId
-            || principal.machineId !== params.machineId
-            || !await verifyCurrentMaterializedRunnerPrincipal(principal)
-        ) {
-            return false;
-        }
+        if (!principal || !await verifyCurrentMaterializedRunnerPrincipal(principal)) return false;
         const decision = await resolveSessionAccessForOperation(db, {
             accountId: params.accountId,
             sessionId: principal.sessionId,
@@ -671,12 +694,8 @@ function createEphemeralRunnerMachineRpcTargetGuard(params: Readonly<{
         return decision.status === "allowed" && decision.access.capabilities[params.authority];
     };
     return {
-        filterTargets: async (targets) => {
-            const decisions = await Promise.all(targets.map(async (target) => await authorizeTarget(target)));
-            return targets.filter((_target, index) => decisions[index] === true);
-        },
-        runOperation: async ({ target, operation, readLatestTarget }) => {
-            if (!await authorizeTarget(target)) return { status: "unavailable" };
+        filterTargets: async (targets) => targets.filter(matchesTarget),
+        runOperation: async ({ operation, readLatestTarget }) => {
             const latest = await readLatestTarget();
             if (!latest || !await authorizeTarget(latest)) return { status: "unavailable" };
             return { status: "current", value: await operation() };
@@ -723,11 +742,25 @@ function writeSocketRegisteredRpcMethods(socket: Socket, methods: ReadonlySet<st
     ensureMutableSocketData(socket)[RPC_REGISTERED_METHODS_SOCKET_DATA_KEY] = [...methods];
 }
 
-function buildForbiddenRpcResponse(): Readonly<{ ok: false; error: string; errorCode: string }> {
+type RpcExecutionRefusalReason = ExternalActionAuthorizationRefusalPhase | 'deployment_archive_sender' | 'execution_sender';
+
+function buildForbiddenRpcResponse(
+    reason?: MachineAccessRefusalCode | SessionRpcCredentialRefusal, phase?: string, nativeErrorReason?: RpcExecutionRefusalReason,
+    machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1,
+): Readonly<{
+    ok: false; error: string; errorCode: string; failureCause?: ActionFailureCauseV1; effectAttempted?: false;
+    machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1;
+}> {
     return {
         ok: false,
         error: RPC_ERROR_MESSAGES.FORBIDDEN,
         errorCode: RPC_ERROR_CODES.FORBIDDEN,
+        ...(reason || phase ? { failureCause: { phase: phase ?? 'rpc.admission.machine', errorClass: 'Error' as const,
+            errorCode: reason ?? RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403,
+            ...(nativeErrorReason ? { nativeErrorReason } : {}) } } : {}),
+        ...(machineAvailabilityDiagnostic ? { machineAvailabilityDiagnostic } : {}),
+        // A typed admission refusal is never forwarded, so the receiver did nothing.
+        ...(reason || phase ? { effectAttempted: false as const } : {}),
     };
 }
 
@@ -743,7 +776,8 @@ function buildForbiddenRpcResponse(): Readonly<{ ok: false; error: string; error
  */
 function buildSessionAccessRpcRefusal(
     status: Exclude<SessionAccessOperationDecision["status"], "allowed">,
-): Readonly<{ ok: false; error: string; errorCode: string }> {
+    forbiddenPhase?: string,
+): Readonly<{ ok: false; error: string; errorCode: string; failureCause?: ActionFailureCauseV1; effectAttempted?: false }> {
     if (status === "authentication_required") {
         return {
             ok: false,
@@ -758,7 +792,10 @@ function buildSessionAccessRpcRefusal(
             errorCode: RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE,
         };
     }
-    return buildForbiddenRpcResponse();
+    if (status === "team_seat_required") {
+        return { ...buildForbiddenRpcResponse(status, forbiddenPhase), errorCode: status };
+    }
+    return buildForbiddenRpcResponse(undefined, forbiddenPhase);
 }
 
 async function isMachineScopedRpcMethodAvailable(params: Readonly<{
@@ -781,35 +818,7 @@ function emitMachineScopedRpcAvailability(params: Readonly<{
 }>): void {
     const parsed = parseMachineScopedRpcMethod(params.method);
     if (!parsed) return;
-    if (isCurrentUiContextClientRpcMethod(parsed.rpcMethod)) {
-        log({
-            module: "websocket-rpc",
-            level: "warn",
-            event: "current-ui-rpc-availability-emitted",
-            userId: params.userId,
-            machineId: parsed.machineId,
-            method: parsed.rpcMethod,
-            availabilityEvent: params.event,
-        }, "Current UI RPC availability emitted to the Machine room");
-    }
     params.io.to(getMachineSocketRoom(params.userId, parsed.machineId)).emit(params.event, { method: params.method });
-}
-
-/** `unknown` when the census failed: like `rpcTargetDiscovery`, an unsuccessful census proves neither presence nor absence. */
-async function readRegisteredRpcTargetPresence(params: Readonly<{
-    userId: string;
-    io: Server;
-    method: string;
-}>): Promise<"present" | "absent" | "unknown"> {
-    try {
-        const targets = await params.io
-            .in(buildRpcMethodRoom({ userId: params.userId, method: params.method }))
-            .fetchSockets();
-        return targets.length > 0 ? "present" : "absent";
-    } catch (error) {
-        log({ module: "websocket-rpc", level: "error" }, `Error checking rpc handler availability: ${error}`);
-        return "unknown";
-    }
 }
 
 async function emitMachineScopedRpcUnregisteredWhenUnavailable(params: Readonly<{
@@ -860,9 +869,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
     socket: Socket;
     io: Server;
     sessionPublisherPresence?: SessionPublisherPresenceForRpc;
+    forwardExternalActionToMachine?: ExternalActionDaemonDispatcher;
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
 }>): void {
     const ownedMethods = new Set<string>();
+    const pendingRegistrations = new Map<string | null, symbol>();
     // Caller request ids are meaningful only within this authenticated socket.
     // The relay maps them to server-minted target ids, so a caller cannot name
     // or cancel another caller's in-flight work at a shared target.
@@ -921,18 +932,53 @@ export function registerSocketRpcHandlers(params: Readonly<{
         cancelActiveSocketRpcCall({ io: params.io, active });
     });
 
-    params.socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: unknown) => {
-        const method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
-        const reject = (error: string, retryable: boolean) => params.socket.emit(SOCKET_RPC_EVENTS.ERROR, {
+    params.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, (value: unknown) => {
+        if (params.ephemeralRunnerAdmission?.kind === 'api-token-session-viewer') return;
+        const parsed = SocketRpcContinuationFrameV1Schema.safeParse(value);
+        if (!parsed.success) return;
+        const frame = parsed.data;
+        if (frame.returnTo && !verifySocketRpcContinuationReturn({
+            returnTo: frame.returnTo,
+            targetSocketId: params.socket.id,
+            targetRequestId: frame.requestId,
+        })) {
+            return;
+        }
+        const active = frame.returnTo ? undefined : activeCancellations.get(frame.requestId);
+        const destination = frame.returnTo ?? (active?.targetSocketId
+            ? { socketId: active.targetSocketId, requestId: active.targetRequestId } : null);
+        if (!destination) return;
+        // Socket rooms route across cluster nodes. Return addresses carry no authority:
+        // the endpoint admits only its live call, relay-selected peer and captured codec.
+        params.io.to(destination.socketId).emit(SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: destination.requestId, senderSocketId: params.socket.id, params: frame.params,
+            callId: frame.callId, ...(frame.reply ? { reply: true } : {}),
+            ...(frame.notification ? { notification: true } : {}),
+        });
+    });
+
+    type RegistrationRejection = SocketRpcRegistrationBatchReceiptV1['rejected'][number];
+    const logRegistrationFailure = (error: unknown) => {
+        log({ module: "websocket-rpc", level: "error" }, `Error in rpc-register: ${error}`);
+    };
+    const admitRegistration = async (method: string | null, reportError: (error: RegistrationRejection) => void) => {
+        const reject = (error: string, retryable: boolean) => reportError({
             type: "register", error, ...(method ? { method } : {}), retryable,
         });
         try {
+            if (!params.socket.connected) return;
             if (params.ephemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 reject("Forbidden", false);
                 return;
             }
             if (!method) {
                 reject("Invalid method name", false);
+                return;
+            }
+            if (isLiveCliApprovalOriginMethod(method) && (params.ephemeralRunnerAdmission != null
+                || !isOrdinaryLiveApprovalOriginSocket(params.socket)
+                || !await hasCurrentSocketCredential(params.userId, params.socket))) {
+                reject("Forbidden", false);
                 return;
             }
 
@@ -999,17 +1045,33 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     reject("Forbidden", false);
                     return;
                 }
-                const state = await readMachineAvailabilityState({ accountId: params.userId, machineId });
-                if (state !== "available") {
-                    reject(state === "replaced" ? "Machine replaced" : "Machine unavailable", true);
-                    return;
-                }
             }
 
-            await params.socket.join(buildRpcMethodRoom({ userId: params.userId, method }));
-            ownedMethods.add(method);
-            writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
             const availability = parseMachineScopedRpcMethod(method);
+            const managedGuestActivity = machineScopedSocketMachineId !== null
+                && (method === `${machineScopedSocketMachineId}:${MANAGED_ACTIVITY_READ_RPC_METHOD}`
+                    || method === `${machineScopedSocketMachineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`);
+            // The method room is the registration authority across Home nodes.
+            // An unchanged owner needs no census; a new owner publishes only
+            // when the previous room was proven empty, never on an unknown census.
+            const previousPresence = (availability && machineScopedSocketMachineId === null || managedGuestActivity) && !ownedMethods.has(method)
+                ? await readRegisteredRpcTargetPresence({ userId: params.userId, io: params.io, method })
+                : "present";
+            return { method, availability, machineScopedSocketMachineId, managedGuestActivity, previousPresence };
+        } catch (error) {
+            logRegistrationFailure(error);
+            reject("Internal error", true);
+        }
+    };
+
+    const finishRegistration = async (
+        admitted: NonNullable<Awaited<ReturnType<typeof admitRegistration>>>,
+        becameAvailable: boolean,
+        reportRegistered: (method: string) => void,
+        reportError: (error: RegistrationRejection) => void,
+    ) => {
+        const { method, availability, machineScopedSocketMachineId, managedGuestActivity } = admitted;
+        try {
             if (availability && machineScopedSocketMachineId === null && !params.ephemeralRunnerAdmission) {
                 await params.socket.join(buildMachineRpcAvailabilityRoom({ userId: params.userId, machineId: availability.machineId }));
                 if (!ownedMethods.has(method)) {
@@ -1018,7 +1080,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
             }
             recordRpcRegistration(method);
-            params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method });
+            reportRegistered(method);
+            if (managedGuestActivity && becameAvailable && machineScopedSocketMachineId) {
+                const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
+                if (installationId) await publishManagedGuestActivityAvailable({ accountId: params.userId,
+                    machineId: machineScopedSocketMachineId, installationId });
+            }
             if (method === `${machineScopedSocketMachineId}:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`) {
                 const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
                 if (machineScopedSocketMachineId && installationId) {
@@ -1029,7 +1096,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     });
                 }
             }
-            if (machineScopedSocketMachineId === null) {
+            if (machineScopedSocketMachineId === null && becameAvailable) {
                 // Registration advertises an Account/Machine-scoped address, not
                 // execution authority. Reverse calls recheck the exact Machine's
                 // availability at admission; no DB read is needed per UI method.
@@ -1041,9 +1108,91 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 });
             }
         } catch (error) {
-            log({ module: "websocket-rpc", level: "error" }, `Error in rpc-register: ${error}`);
-            reject("Internal error", true);
+            logRegistrationFailure(error);
+            reportError({ type: "register", method, error: "Internal error", retryable: true });
         }
+    };
+
+    params.socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: unknown) => {
+        const payload = data as { method?: unknown; batch?: unknown } | undefined;
+        const method = normalizeRpcMethodName(payload?.method);
+        const sessionScopedBatch = readSocketClientType(params.socket) === "session-scoped"
+            && readSessionScopedSocketBinding(params.socket)?.proof === "machine-access-key";
+        const offer = payload?.batch !== undefined && !params.ephemeralRunnerAdmission
+            && (sessionScopedBatch || readMachineScopedSocketMachineId(params.socket))
+            ? SocketRpcRegistrationBatchOfferV1Schema.safeParse(payload.batch) : null;
+        const receipt: SocketRpcRegistrationBatchReceiptV1 | null = offer?.success ? { v: 1, registered: [], rejected: [] } : null;
+        const methods = new Set([method, ...(offer?.success ? offer.data.remainingMethods.map(normalizeRpcMethodName) : [])]);
+        const registration = Symbol();
+        // Record the entire offer before its first admission read. An unregister
+        // can withdraw any method in the packet while an earlier method waits.
+        for (const candidateMethod of methods) pendingRegistrations.set(candidateMethod, registration);
+        const isPending = (method: string | null) => pendingRegistrations.get(method) === registration;
+        const reportError = (error: RegistrationRejection) => {
+            if (receipt) receipt.rejected.push(error);
+            else params.socket.emit(SOCKET_RPC_EVENTS.ERROR, error);
+        };
+        const reportRegistered = (method: string) => {
+            if (receipt) receipt.registered.push(method);
+            else params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        };
+        const admitted: NonNullable<Awaited<ReturnType<typeof admitRegistration>>>[] = [];
+        // Process untrusted methods through the same admission, without issuing all
+        // of their authorization reads concurrently from a single packet.
+        for (const candidateMethod of methods) {
+            if (!isPending(candidateMethod)) continue;
+            const candidate = await admitRegistration(candidateMethod, error => {
+                if (isPending(candidateMethod)) reportError(error);
+            });
+            if (candidate) admitted.push(candidate);
+        }
+        if (receipt && sessionScopedBatch) {
+            // Every admitted method uses the same Session binding. Recheck it
+            // before joining, while unregister can still withdraw pending methods.
+            const first = admitted.find(candidate => isPending(candidate.method));
+            if (first && !await canRegisterSessionScopedRpcMethod({
+                socket: params.socket, accountId: params.userId, method: first.method,
+            })) {
+                for (const candidate of admitted) {
+                    if (isPending(candidate.method)) {
+                        reportError({ type: "register", method: candidate.method, error: "Forbidden", retryable: true });
+                    }
+                }
+                admitted.length = 0;
+            }
+        }
+        const current = admitted.filter(candidate => isPending(candidate.method));
+        for (const candidateMethod of methods) {
+            if (isPending(candidateMethod)) pendingRegistrations.delete(candidateMethod);
+        }
+        if (!params.socket.connected) return;
+        try {
+            if (current.length > 0) {
+                const rooms = current.map(({ method }) => buildRpcMethodRoom({ userId: params.userId, method }));
+                const joining = params.socket.join(receipt ? rooms : rooms[0]);
+                if (joining) await joining;
+            }
+        } catch (error) {
+            logRegistrationFailure(error);
+            for (const { method } of current) reportError({ type: "register", method, error: "Internal error", retryable: true });
+            if (receipt) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
+            return;
+        }
+        if (!params.socket.connected) return;
+        // On Machine sockets the acknowledgement is projected synchronously
+        // before post-registration side effects, just like a singleton receipt.
+        const outcomes = current.map(candidate => {
+            const becameAvailable = candidate.previousPresence === "absent" && !ownedMethods.has(candidate.method);
+            ownedMethods.add(candidate.method);
+            return { candidate, becameAvailable };
+        });
+        if (current.length > 0) writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
+        const effects = Promise.all(outcomes.map(({ candidate, becameAvailable }) =>
+            finishRegistration(candidate, becameAvailable, reportRegistered, reportError)));
+        // A Session registration can still be joining its availability room.
+        if (receipt && sessionScopedBatch) await effects;
+        if (receipt && params.socket.connected) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
+        await effects;
     });
 
     params.socket.on(SOCKET_RPC_EVENTS.UNREGISTER, async (data: unknown) => {
@@ -1057,6 +1206,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 params.socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: "unregister", error: "Invalid method name" });
                 return;
             }
+            pendingRegistrations.delete(method);
             if (ownedMethods.has(method)) {
                 ownedMethods.delete(method);
                 writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
@@ -1087,8 +1237,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
         }
     });
 
-    params.socket.on(SOCKET_RPC_EVENTS.CALL, async (data: unknown, callback?: (response: unknown) => void) => {
+    params.socket.on(SOCKET_RPC_EVENTS.CALL, async (data: unknown, acknowledge?: (response: unknown) => void) => {
         const startedAt = Date.now();
+        const requestOrigin = data && typeof data === 'object'
+            ? projectRequestOriginForLog(Reflect.get(data, 'requestOrigin')) : undefined;
         const parsedRequestId = readOptionalSocketRpcRequestId(data);
         // Diagnostics cannot opt a caller into cancellation. Keep requestId's
         // existing admission/cleanup path, and ignore malformed trace metadata.
@@ -1107,11 +1259,31 @@ export function registerSocketRpcHandlers(params: Readonly<{
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
         let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+        let disconnectedMachineDiagnostic: MachineAvailabilityDiagnosticV1 | undefined;
+        let receivingMachineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+        let admittedMachineTarget: Parameters<typeof forwardRpcCall>[0]['admittedMachineTarget'];
+        let sessionBrowserAuthorization: SocketRpcSessionBrowserAuthorizationContext | undefined;
         let forwardStartedAt: number | undefined;
         let forwardCompletedAt: number | undefined;
+        const completionDiagnostic: { failure: ReturnType<typeof projectRpcFailureDiagnostic> } = { failure: null };
+        const callback = (response: unknown) => {
+            const receivedMethod: unknown = method ?? (data && typeof data === 'object' ? Reflect.get(data, 'method') : null);
+            completionDiagnostic.failure = projectRpcFailureDiagnostic(typeof receivedMethod === 'string' ? receivedMethod : null, response,
+                forwardStartedAt === undefined ? 'rpc.admission' : 'rpc.relay',
+                forwardStartedAt === undefined ? false : null);
+            acknowledge?.(response);
+        };
+        const logDeploymentChildRefusal = (phase: 'execution_shape' | 'original_action_shape'
+            | 'external_action_execution' | 'original_action_envelope' | 'machine_admission') => {
+            if (method?.slice(method.indexOf(':') + 1) === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD) {
+                warn({ module: 'websocket-rpc', phase, rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD,
+                    ...(callerTraceId ? { requestId: callerTraceId } : {}) });
+            }
+        };
         try {
             if (callerTraceId) log({ module: 'websocket-rpc', event: 'rpc-call-received',
                 requestId: callerTraceId, callerSocketId: params.socket.id,
+                ...(requestOrigin ? { requestOrigin } : {}),
             }, 'RPC call received');
             // Runner socket compositions are restricted RPC receivers. A future
             // Runner-originated call needs its own explicit source authority;
@@ -1188,9 +1360,47 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const timeoutMs = parsedTimeout.data;
+            if (method?.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`)
+                && (data as { continuation?: unknown })?.continuation === true) {
+                const forward = params.forwardExternalActionToMachine;
+                if (!callerRequestId || !cancellation || !forward || params.ephemeralRunnerAdmission != null || timeoutMs !== null) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
+                const active = cancellation;
+                const requestId = callerRequestId;
+                const response = await forwardHostResourceWatch({
+                    actorAccountId: params.userId, socket: params.socket, forward,
+                    machineId: method.slice(0, -RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW.length - 1), request: callParams,
+                    continuation: { returnTo: { socketId: params.socket.id, requestId },
+                        cancellation: { targetRequestId: active.targetRequestId, signal: active.controller.signal,
+                            onTargetSelected(target) {
+                                active.targetSocketId = target.id;
+                                params.socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId, selectedSocketId: target.id });
+                            } } },
+                });
+                callback?.(response);
+                return;
+            }
+            if (method?.endsWith(`:${RPC_METHODS.CAPABILITIES_INVOKE}`)) {
+                const installationResponse = await forwardManagedInstallationResponse({ io: params.io, socket: params.socket,
+                    actorAccountId: params.userId, method, params: callParams, timeoutMs,
+                    inboundAuthorization: (data as { authorization?: unknown } | undefined)?.authorization,
+                    ...(cancellation ? { cancellation: { targetRequestId: cancellation.targetRequestId,
+                        signal: cancellation.controller.signal,
+                        ...(cancellation.ackController ? { ackSignal: cancellation.ackController.signal } : {}),
+                        onTargetSelected: target => { cancellation!.targetSocketId = target.id; } } } : {}),
+                });
+                if (installationResponse) { callback?.(installationResponse); return; }
+            }
             let authorization: SocketRpcAuthorizationContext | undefined;
             let sessionWriteTargetUserId: string | null = null;
-            let requesterApprovalMachine: Readonly<{ machineId: string; sessionId: string; accountId: string }> | null = null;
+            let requesterApprovalMachine: Readonly<{
+                machineId: string;
+                sessionId: string;
+                accountId: string;
+                routingProof: Readonly<{ kind: 'committed'; target: SessionInputMachineTargetV1 }> | Readonly<{ kind: 'publisher' }>;
+            }> | null = null;
             let sessionActionOrigin: SessionActionRpcOriginV1 | undefined;
             let sessionActionSourceGuard: RpcForwardTargetGuard | null = null;
 
@@ -1202,17 +1412,33 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const rawTransferRouting = (data as { transferRouting?: unknown } | undefined)?.transferRouting;
+            const liveApprovalOrigin = isLiveCliApprovalOriginMethod(method);
+            if (liveApprovalOrigin && (params.ephemeralRunnerAdmission != null
+                || !isPresentUserLiveApprovalOriginCaller(params.socket)
+                || (data as { authorization?: unknown }).authorization !== undefined
+                || (data as { externalActionExecution?: unknown }).externalActionExecution !== undefined
+                || (data as { sessionActionOrigin?: unknown }).sessionActionOrigin !== undefined)) {
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
             const reverseAutomationSeparator = method.indexOf(':');
+            const reverseMethod = method.slice(reverseAutomationSeparator + 1);
             const reverseClientContinuation = reverseAutomationSeparator > 0
-                && isMachineVisibleClientRpcMethod(method.slice(reverseAutomationSeparator + 1));
+                && isMachineVisibleClientRpcMethod(reverseMethod);
+            const appClientContinuation = answeringClient !== undefined
+                && (reverseMethod === RPC_METHODS.UI_ACTION_EXECUTE || reverseMethod === DESKTOP_UI_ACTION_CLIENT_RPC_METHOD)
+                && params.ephemeralRunnerAdmission == null
+                && isPresentUserLiveApprovalOriginCaller(params.socket)
+                && await hasCurrentSocketCredential(params.userId, params.socket);
             if (answeringClient && !reverseClientContinuation) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
-            if (reverseClientContinuation && (readMachineScopedSocketMachineId(params.socket) !== method.slice(0, reverseAutomationSeparator)
-                    || !await isMachineScopedRpcMethodAvailable({ userId: params.userId, method }))) {
-                // Continue only an Action admitted by the exact daemon. An Account
-                // caller cannot use this lower transport to skip Action approval.
+            if (reverseClientContinuation && (!appClientContinuation
+                    && readMachineScopedSocketMachineId(params.socket) !== method.slice(0, reverseAutomationSeparator)
+                    || appClientContinuation && !await isMachineScopedRpcMethodAvailable({ userId: params.userId, method }))) {
+                // Daemons and present-user Apps continue their admitted Action
+                // through a registered App in the same Account.
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
@@ -1243,13 +1469,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             const rawTargetRouting = (data as { workspaceSyncTargetRouting?: unknown } | undefined)?.workspaceSyncTargetRouting;
             const parsedTargetRouting = rawTargetRouting === undefined ? null : WorkspaceSyncTargetRoutingV1Schema.safeParse(rawTargetRouting);
-            const targetPhaseMethods = {
-                preflight: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
-                prepare: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
-                release: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
-            };
-            if (rawTargetRouting !== undefined && (!parsedTargetRouting?.success || workspaceSyncSourceRouting
-                || !readMachineIdPrefix(method) || method.slice(method.indexOf(':') + 1) !== targetPhaseMethods[parsedTargetRouting.data.phase]
+            if (rawTargetRouting !== undefined && (!parsedTargetRouting?.success || isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedTargetRouting.data.phase) && parsedTargetRouting.data.phase !== 'release' || workspaceSyncSourceRouting
+                || !readMachineIdPrefix(method) || method.slice(method.indexOf(':') + 1) !== readWorkspaceSyncTargetMethodV1(parsedTargetRouting.data.phase)
                 || transferRouting || viewer)) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
@@ -1270,16 +1491,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
             // seed preparation may carry it onward; Home rechecks D's signature.
             const rawSourceExecution = (data as { workspaceSyncSourceExecution?: unknown } | undefined)?.workspaceSyncSourceExecution;
             const parsedSourceExecution = rawSourceExecution === undefined ? null : WorkspaceSyncSourceExecutionV1Schema.safeParse(rawSourceExecution);
-            if (workspaceSyncSeedRouting && !parsedSourceExecution?.success
-                || rawSourceExecution !== undefined && (!parsedSourceExecution?.success || !workspaceSyncSeedRouting && (!parsedWriterRouting?.success
-                    || !parsedWriterRouting.data.source.originalActionEnvelope || parsedWriterRouting.data.target.phase === 'release'))) {
+            if (rawSourceExecution !== undefined && (!parsedSourceExecution?.success || !workspaceSyncSeedRouting && (!parsedWriterRouting?.success
+                    || !parsedWriterRouting.data.source.originalActionEnvelope || isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedWriterRouting.data.target.phase)))) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
             if (rawWriterRouting !== undefined && (!parsedWriterRouting?.success || workspaceSyncSourceRouting
-                || workspaceSyncTargetRouting && parsedWriterRouting.data.target.phase === 'release'
+                || workspaceSyncTargetRouting && isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedWriterRouting.data.target.phase)
                 || transferRouting || viewer || !readMachineIdPrefix(method)
-                || method.slice(method.indexOf(':') + 1) !== targetPhaseMethods[parsedWriterRouting.data.target.phase])) {
+                || !isWorkspaceSyncSourceWriterTargetMethodV1(parsedWriterRouting.data.target.phase, method.slice(method.indexOf(':') + 1)))) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
@@ -1287,21 +1507,47 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const retainedProjectSourceExecution = parsedSourceExecution?.success ? parsedSourceExecution.data : undefined;
             const workspaceSyncRouting = workspaceSyncSourceRouting ?? workspaceSyncTargetRouting;
             const workspaceSyncContext = workspaceSyncSourceRouting?.sourceContext ?? workspaceSyncTargetRouting?.targetContext
-                ?? (workspaceSyncSourceWriterTargetRouting?.target.phase !== 'release' ? workspaceSyncSourceWriterTargetRouting?.source.sourceContext : undefined)
+                ?? (workspaceSyncSourceWriterTargetRouting && !isWorkspaceSyncSourceWriterCleanupPhaseV1(workspaceSyncSourceWriterTargetRouting.target.phase)
+                    ? workspaceSyncSourceWriterTargetRouting.source.sourceContext : undefined)
                 ?? workspaceSyncSeedRouting?.sourceWriterTarget.source.sourceContext;
 
             const rawExternalActionExecution = (data as { externalActionExecution?: unknown } | undefined)
                 ?.externalActionExecution;
+            const externalActionExecution = rawExternalActionExecution === undefined
+                ? null
+                : ExternalActionMachineRpcExecutionV1Schema.safeParse(rawExternalActionExecution);
+            if (externalActionExecution && !externalActionExecution.success) {
+                logDeploymentChildRefusal('execution_shape');
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
             const rawOriginalActionEnvelope = (data as { originalActionEnvelope?: unknown } | undefined)?.originalActionEnvelope;
             const parsedOriginalActionEnvelope = rawOriginalActionEnvelope === undefined ? null : ExternalActionRequestEnvelopeSchema.safeParse(rawOriginalActionEnvelope);
             const originalActionMethod = method.slice(method.indexOf(':') + 1);
+            const operationCancellation = originalActionMethod === ACTION_OPERATION_RPC_METHODS_V1.cancel
+                && externalActionExecution?.success
+                && externalActionExecution.data.authorization.binding.actionId === 'action.operations.cancel'
+                && externalActionExecution.data.effectActionId === 'action.operations.cancel'
+                && externalActionExecution.data.target.kind === 'machine'
+                && externalActionExecution.data.target.machineId === externalActionExecution.data.authorization.binding.machineId
+                && method === `${externalActionExecution.data.authorization.binding.machineId}:${ACTION_OPERATION_RPC_METHODS_V1.cancel}`;
+            const deploymentChild = originalActionMethod === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
+                && externalActionExecution?.success
+                && (externalActionExecution.data.authorization.binding.deploymentChildRoot === true)
+                && externalActionExecution.data.deploymentChildRouting !== undefined;
+            const deploymentArchiveChild = externalActionExecution?.success
+                && externalActionExecution.data.deploymentChildExecution !== undefined
+                && readDeploymentArchiveRpcEffectV1(originalActionMethod) !== null;
+            const originalActionEnvelopeKind = parsedOriginalActionEnvelope?.success
+                ? readOriginalActionEnvelopeMachineRpcKindV1({ method: originalActionMethod,
+                    machineId: method.slice(0, method.indexOf(':')),
+                    execution: externalActionExecution?.success ? externalActionExecution.data : undefined,
+                    envelope: parsedOriginalActionEnvelope.data, params: callParams }) : null;
             if (rawOriginalActionEnvelope !== undefined && (!parsedOriginalActionEnvelope?.success
-                || originalActionMethod !== RPC_METHODS.PROJECTS_OPEN
-                    && originalActionMethod !== PROJECT_FINITE_ACTION_RPC_METHODS_V1['projects.script.run']
-                    && originalActionMethod !== PROJECT_FINITE_ACTION_RPC_METHODS_V1['projects.compute.exec']
-                    && !readProjectServiceMoveChildEffectV1(originalActionMethod)
+                || originalActionEnvelopeKind === null
                 || transferRouting || workspaceSyncRouting || workspaceSyncSourceWriterTargetRouting || workspaceSyncSeedRouting || viewer)) {
-                callback?.(buildForbiddenRpcResponse());
+                logDeploymentChildRefusal('original_action_shape');
+                callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.original_action'));
                 return;
             }
             const originalActionEnvelope = parsedOriginalActionEnvelope?.success ? parsedOriginalActionEnvelope.data : undefined;
@@ -1309,16 +1555,27 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
-            const externalActionExecution = rawExternalActionExecution === undefined
-                ? null
-                : ExternalActionMachineRpcExecutionV1Schema.safeParse(rawExternalActionExecution);
-            if (externalActionExecution && !externalActionExecution.success) {
-                callback?.(buildForbiddenRpcResponse());
-                return;
-            }
+            const prefetchedWorkspaceSyncMachines = (workspaceSyncSeedRouting
+                || (isProjectSource && workspaceSyncSourceRouting)
+                || workspaceSyncSourceWriterTargetRouting)
+                ? await prefetchWorkspaceSyncMachines([
+                    externalActionExecution?.success ? externalActionExecution.data.authorization.binding.machineId : null,
+                    workspaceSyncSeedRouting?.sourceWriterTarget.source.sourceMachineId,
+                    workspaceSyncSeedRouting?.sourceWriterTarget.sourceWriter.machineId,
+                    workspaceSyncSeedRouting?.target.targetMachineId,
+                    workspaceSyncSourceRouting?.sourceMachineId,
+                    workspaceSyncSourceWriterTargetRouting?.source.sourceMachineId,
+                    workspaceSyncSourceWriterTargetRouting?.sourceWriter.machineId,
+                    workspaceSyncSourceWriterTargetRouting?.target.targetMachineId,
+                    workspaceSyncTargetRouting?.targetMachineId,
+                    method.indexOf(':') > 0 ? method.slice(0, method.indexOf(':')) : null,
+                ])
+                : undefined;
+            let executionRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
             const verifiedExternalAction = externalActionExecution?.success
                 ? await verifyExternalActionMachineRpcExecution(externalActionExecution.data, {
                     method,
+                    onRefusal: phase => { executionRefusal = phase; },
                     resolveCurrentSessionMachine: input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
                     ...(callerRequestId === undefined ? {} : { requestId: callerRequestId }),
                     ...(callParams === undefined ? {} : { params: callParams }),
@@ -1328,6 +1585,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ...(retainedProjectSourceExecution ? { workspaceSyncSourceExecution: retainedProjectSourceExecution } : {}),
                     ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting } : {}),
                     ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
+                    ...(prefetchedWorkspaceSyncMachines ? { prefetchedMachines: prefetchedWorkspaceSyncMachines } : {}),
                 })
                 : null;
             const verifiedPairedTargetSender = Boolean(verifiedExternalAction && workspaceSyncSourceWriterTargetRouting && workspaceSyncTargetRouting
@@ -1340,12 +1598,31 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 && params.userId === workspaceSyncSourceWriterTargetRouting.source.sourceContext.machineAdmission.custodianAccountId
                 && readMachineScopedSocketMachineId(params.socket) === workspaceSyncSourceWriterTargetRouting.sourceWriter.machineId
                 && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) === workspaceSyncSourceWriterTargetRouting.sourceWriter.installationId);
-            const verifiedSeedSender = Boolean(verifiedExternalAction && workspaceSyncSeedRouting
-                && params.userId === workspaceSyncSeedRouting.target.targetContext.machineAdmission.custodianAccountId);
+            const seedAdmission = verifiedExternalAction?.workspaceSyncSeedAdmission;
+            const seedTarget = seedAdmission?.physicalTarget;
+            const seedSocketData = seedTarget ? readSocketData(params.socket) : null;
+            const verifiedSeedSender = Boolean(seedTarget && seedSocketData && params.userId === seedTarget.custodianAccountId
+                && readMachineScopedSocketMachineId(params.socket) === seedTarget.machineId
+                && readVerifiedMachineSocketInstallationIdFromSocketData(seedSocketData) === seedTarget.installationId
+                && params.socket.connected === true && (seedSocketData.authTokenKind === 'account' || seedSocketData.authTokenKind === 'terminal')
+                && seedSocketData.ephemeralRunnerAdmission == null && seedSocketData.apiTokenPrincipal == null
+                && await hasCurrentSocketCredential(params.userId, params.socket));
+            const archiveSigner = verifiedExternalAction?.deploymentChildSigner;
+            const archiveSocketData = archiveSigner ? readSocketData(params.socket) : null;
+            // The installed receiver dials over its custodian's user-scoped RPC socket (callExactMachineRpc).
+            // Its installation signature on the child packet, verified above, proves the signer, as for a
+            // requester-transported deployment child; a different Machine's own socket is still refused.
+            const verifiedArchiveSender = Boolean(archiveSigner && params.userId === archiveSigner.custodianAccountId
+                && (readSocketClientType(params.socket) === 'user-scoped'
+                    || readMachineScopedSocketMachineId(params.socket) === archiveSigner.machineId
+                        && readVerifiedMachineSocketInstallationIdFromSocketData(archiveSocketData) === archiveSigner.installationId)
+                && params.socket.connected === true && (archiveSocketData?.authTokenKind === 'account' || archiveSocketData?.authTokenKind === 'terminal')
+                && archiveSocketData.ephemeralRunnerAdmission == null && archiveSocketData.apiTokenPrincipal == null
+                && await hasCurrentSocketCredential(params.userId, params.socket));
             if (
                 externalActionExecution?.success
-                && (!verifiedExternalAction || (verifiedExternalAction.principal.accountId !== params.userId
-                    && !verifiedPairedTargetSender && !verifiedProjectSourceWriterSender && !verifiedSeedSender && !(verifiedExternalAction.binding.custodianAccountId === params.userId
+                && (!verifiedExternalAction || deploymentArchiveChild && !verifiedArchiveSender || (verifiedExternalAction.principal.accountId !== params.userId
+                    && !verifiedPairedTargetSender && !verifiedProjectSourceWriterSender && !verifiedSeedSender && !verifiedArchiveSender && !(verifiedExternalAction.binding.custodianAccountId === params.userId
                         && (verifiedExternalAction.managedGuestActivity
                             || readMachineScopedSocketMachineId(params.socket) === verifiedExternalAction.binding.machineId
                                 && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) === verifiedExternalAction.binding.installationId
@@ -1353,36 +1630,49 @@ export function registerSocketRpcHandlers(params: Readonly<{
                                 && readMachineScopedSocketMachineId(params.socket) === workspaceSyncSourceWriterTargetRouting.sourceWriter.machineId
                                 && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) === workspaceSyncSourceWriterTargetRouting.sourceWriter.installationId))))
             ) {
-                callback?.(buildForbiddenRpcResponse());
+                logDeploymentChildRefusal('external_action_execution');
+                const refusal = !verifiedExternalAction ? executionRefusal
+                    : deploymentArchiveChild && !verifiedArchiveSender ? 'deployment_archive_sender' : 'execution_sender';
+                callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.execution', refusal));
                 return;
             }
             if (originalActionEnvelope) {
                 const binding = verifiedExternalAction?.binding;
-                const moveChild = binding?.actionId === 'projects.service.relocate'
-                    && verifiedExternalAction?.effectActionId === readProjectServiceMoveChildEffectV1(originalActionMethod)
-                    || binding?.actionId === 'discussion.second_opinion.start'
-                        && verifiedExternalAction?.effectActionId === 'session.spawn_new'
-                        && (originalActionMethod === RPC_METHODS.SESSION_SPAWN_NEW
-                          || originalActionMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT);
+                const moveChild = originalActionEnvelopeKind === 'child';
                 const socketData = readSocketData(params.socket);
                 const plainParams = originalActionEnvelope.v === 1 && typeof callParams !== 'string'
                     ? StrictJsonValueSchema.safeParse(callParams) : null;
                 const rootMethod = binding?.actionId === 'projects.open' ? RPC_METHODS.PROJECTS_OPEN
-                    : binding?.actionId === 'projects.script.run' || binding?.actionId === 'projects.compute.exec'
-                        ? PROJECT_FINITE_ACTION_RPC_METHODS_V1[binding.actionId] : null;
+                    : operationCancellation ? ACTION_OPERATION_RPC_METHODS_V1.cancel
+                    : binding && Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, binding.actionId)
+                        ? PROJECT_FINITE_ACTION_RPC_METHODS_V1[binding.actionId as keyof typeof PROJECT_FINITE_ACTION_RPC_METHODS_V1] : null;
+                // Exact-Machine CLI calls use the requester's Account transport;
+                // the verified child packet above carries the controller's signature.
+                const deploymentAccountSender = deploymentChild
+                    && readSocketClientType(params.socket) === 'user-scoped'
+                    && params.userId === binding?.accountId;
+                const cancellationAccountSender = operationCancellation
+                    && readSocketClientType(params.socket) === 'user-scoped'
+                    && params.userId === binding?.accountId;
                 if (!binding || !moveChild && (!rootMethod || verifiedExternalAction?.effectActionId !== binding.actionId
                     || method !== `${binding.machineId}:${rootMethod}`)
                     || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope: originalActionEnvelope })
-                    || !moveChild && originalActionEnvelope.v === 1 && plainParams
+                    || !moveChild && !operationCancellation && originalActionEnvelope.v === 1 && plainParams
                         && (!plainParams.success || !sameStrictJsonValue(originalActionEnvelope.input, plainParams.data))
                     || params.socket.connected !== true || (socketData.authTokenKind !== 'account'
                         && !(moveChild && socketData.authTokenKind === 'terminal'))
                     || socketData.ephemeralRunnerAdmission != null || socketData.apiTokenPrincipal != null
                     || !await hasCurrentSocketCredential(params.userId, params.socket)
-                    || (moveChild ? params.userId !== binding.accountId
+                    || (operationCancellation ? !cancellationAccountSender
+                        : deploymentChild ? !deploymentAccountSender && (params.userId !== binding.custodianAccountId
+                            || readMachineScopedSocketMachineId(params.socket) !== binding.machineId
+                            || readVerifiedMachineSocketInstallationIdFromSocketData(socketData) !== binding.installationId)
+                        : deploymentArchiveChild ? !verifiedArchiveSender
+                        : moveChild ? params.userId !== binding.accountId
                         : params.userId !== binding.custodianAccountId || readMachineScopedSocketMachineId(params.socket) !== binding.machineId
                             || readVerifiedMachineSocketInstallationIdFromSocketData(socketData) !== binding.installationId)) {
-                    callback?.(buildForbiddenRpcResponse());
+                    logDeploymentChildRefusal('original_action_envelope');
+                    callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.original_action'));
                     return;
                 }
             }
@@ -1393,25 +1683,38 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
-            const moveChildExecution = originalActionEnvelope && (verifiedExternalAction?.binding.actionId === 'projects.service.relocate'
-                || verifiedExternalAction?.binding.actionId === 'discussion.second_opinion.start'
-                    && verifiedExternalAction.effectActionId === 'session.spawn_new'
-                    && (originalActionMethod === RPC_METHODS.SESSION_SPAWN_NEW
-                      || originalActionMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT))
+            const deploymentReferenceServices = verifiedExternalAction?.deploymentReferenceServiceList;
+            const moveChildExecution = (deploymentArchiveChild || deploymentReferenceServices || originalActionEnvelope && originalActionEnvelopeKind === 'child')
                 && externalActionExecution?.success ? WorkspaceSyncSourceExecutionV1Schema.parse({ method,
                     requestId: callerRequestId, ...(callParams === undefined ? {} : { params: callParams }),
-                    externalActionExecution: externalActionExecution.data, originalActionEnvelope }) : null;
+                    externalActionExecution: externalActionExecution.data, ...(originalActionEnvelope ? { originalActionEnvelope } : {}) }) : null;
             if (verifiedExternalAction?.binding.sessionActionOrigin) {
                 // Original Session facts come only from the verified Home carrier,
                 // never from caller-authored socket fields.
                 sessionActionOrigin = verifiedExternalAction.binding.sessionActionOrigin;
             }
-            const actorAccountId = verifiedExternalAction?.principal.accountId ?? params.userId;
-            const requestAuthentication = verifiedExternalAction
+            // A Machine socket also hosts Can-use members' Sessions. Its Session
+            // Action RPC acts as the source Session's Account, admitted once by
+            // the source binding below; the host's own evidence never travels.
+            const rawInboundAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
+            const parsedInboundAuthorization = rawInboundAuthorization === undefined
+                ? null : parseSocketRpcAuthorizationContext(rawInboundAuthorization);
+            const sessionActionAuthorization = !archiveSigner && !verifiedExternalAction && !workspaceSyncSourceRouting
+                ? parsedInboundAuthorization : null;
+            const hostedMemberAccountId = sessionActionAuthorization?.kind === 'session.action'
+                ? await readHostedMemberSessionActionAccountId(params.userId, sessionActionAuthorization.origin.caller.sessionId) : null;
+            const actorAccountId = archiveSigner?.custodianAccountId ?? verifiedExternalAction?.principal.accountId
+                ?? hostedMemberAccountId ?? params.userId;
+            const archiveAuthentication = archiveSigner ? readSessionAccessAuthenticationFromSocket(params.socket) : undefined;
+            const requestAuthentication = hostedMemberAccountId
+                ? { ...readSessionAccessAuthenticationFromSocket(params.socket), authenticationEvidence: undefined }
+                : verifiedExternalAction
                 ? {
+                    ...archiveAuthentication,
                     env: process.env,
-                    authority: verifiedExternalAction.effectiveAuthority,
-                    authenticationEvidence: verifiedExternalAction.principal.authenticationEvidence,
+                    authority: archiveAuthentication ? narrowCredentialAuthority(archiveAuthentication.authority, verifiedExternalAction.effectiveAuthority)
+                        : verifiedExternalAction.effectiveAuthority,
+                    authenticationEvidence: archiveAuthentication ? archiveAuthentication.authenticationEvidence : verifiedExternalAction.principal.authenticationEvidence,
                     ...('grant' in verifiedExternalAction.binding ? { callerInputConstraints: {
                         models: verifiedExternalAction.binding.grant.models,
                         permissionModes: verifiedExternalAction.binding.grant.permissionModes,
@@ -1419,6 +1722,33 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
                 : readSessionAccessAuthenticationFromSocket(params.socket);
 
+            const inboundAuthorization = rawInboundAuthorization;
+            if (inboundAuthorization && typeof inboundAuthorization === 'object'
+                && 'kind' in inboundAuthorization && inboundAuthorization.kind === 'session.browser') {
+                callback?.(buildForbiddenRpcResponse()); return;
+            }
+            const browserCapability = resolveSessionBrowserRpcCapabilityV1(method.slice(method.indexOf(':') + 1));
+            const browserSelector = browserCapability ? parsedInboundAuthorization : null;
+            if (browserCapability && browserSelector
+                && (browserSelector.kind === 'session.read' || browserSelector.kind === 'session.write')) {
+                if (requestAuthentication.authority !== 'present_user' || viewer || verifiedExternalAction) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
+                const admission = await resolveSessionBrowserAdmission({ actorAccountId,
+                    sessionId: browserSelector.sessionId, capability: browserCapability,
+                    authentication: requestAuthentication, io: params.io, presence: params.sessionPublisherPresence });
+                if (admission.status !== 'allowed') {
+                    callback?.(buildSessionAccessRpcRefusal(admission.status)); return;
+                }
+                const prefix = method.slice(0, method.indexOf(':'));
+                if (prefix !== admission.authorization.sessionId) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
+                sessionBrowserAuthorization = admission.authorization;
+                authorization = admission.authorization;
+                sessionWriteTargetUserId = admission.authorization.custodianAccountId;
+                method = `${admission.authorization.machineId}:${method.slice(method.indexOf(':') + 1)}`;
+            }
             const isTransferMethod = SessionTransferRpcMethodV1Schema.safeParse(method.slice(method.indexOf(':') + 1)).success;
             // The same transfer methods also serve the incumbent Machine carrier.
             // Only the routing header selects the Session-owned encrypted carrier.
@@ -1429,28 +1759,36 @@ export function registerSocketRpcHandlers(params: Readonly<{
             // A declared dual-scope method selects Machine scope only from an exact
             // persisted identity. Session scope never falls back after refusal.
             const detachedMachine = scopedMachineId
-                ? await db.machine.findUnique({ where: { id: scopedMachineId },
-                    select: { id: true, kind: true, accountId: true, installationId: true } }) : null;
+                ? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: scopedMachineId }) : null;
+            // Checkout deletion remains Session-owned on the Machine carrier.
+            // A selector admits that Session before the daemon can run teardown;
+            // an opaque detached Run request retains its Run-store authority.
+            const machineSessionDelete = detachedMachine
+                && methodSessionAuthorization?.method === SESSION_RPC_METHODS.SESSION_DELETE
+                && rawSessionAuthorization !== undefined;
             if (detachedMachine) {
-                if (detachedMachine.kind === 'ephemeral_session_runner' || rawSessionAuthorization !== undefined) {
+                if (detachedMachine.kind === 'ephemeral_session_runner'
+                    || rawSessionAuthorization !== undefined && !machineSessionDelete) {
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
             }
             if (rawSessionAuthorization && typeof rawSessionAuthorization === "object"
                 && "kind" in rawSessionAuthorization && rawSessionAuthorization.kind === "session.action") {
-                const parsed = parseSocketRpcAuthorizationContext(rawSessionAuthorization);
+                const parsed = parsedInboundAuthorization;
                 if (parsed?.kind !== "session.action"
                     || (workspaceSyncSourceRouting
                         ? parsed.sessionId !== workspaceSyncSourceRouting.sourceSessionId
                         : !methodSessionAuthorization?.routeToSessionOwnerDaemon || !isSessionActionRpcMethodV1(method)
                             || parsed.sessionId !== method.slice(0, method.lastIndexOf(":")))
-                    || viewer || rawExternalActionExecution !== undefined || transferRouting) {
+                    || viewer || rawExternalActionExecution !== undefined || transferRouting
+                    // A hosted member's Session acts only on itself.
+                    || hostedMemberAccountId && parsed.sessionId !== parsed.origin.caller.sessionId) {
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
                 const source = {
-                    accountId: params.userId, socket: params.socket, io: params.io, presence: params.sessionPublisherPresence,
+                    accountId: hostedMemberAccountId ?? params.userId, socket: params.socket, io: params.io, presence: params.sessionPublisherPresence,
                     sourceSessionId: parsed.origin.caller.sessionId, targetSessionId: parsed.sessionId,
                 };
                 const releasingSource = workspaceSyncSourceRouting?.phase === 'commit' || workspaceSyncSourceRouting?.phase === 'abort';
@@ -1474,8 +1812,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const isRequesterApprovalDecision = methodSessionAuthorization?.method === RPC_METHODS.APPROVAL_REQUEST_DECIDE;
             let requesterDecisionAuthentication: SessionPermissionDecisionAuthenticationV1 | undefined;
             if (isRequesterApprovalDecision && !detachedMachine) {
-                const token = (params.socket.handshake?.auth as { token?: unknown } | undefined)?.token;
-                const verified = typeof token === 'string' ? await auth.verifyTokenForRoute(token) : null;
+                const verified = await readCurrentSocketCredential(actorAccountId, params.socket);
                 if (!verified || verified.userId !== actorAccountId || verified.authority !== 'present_user'
                     || verified.tokenEpoch === undefined) { callback?.(buildForbiddenRpcResponse()); return; }
                 requesterDecisionAuthentication = { tokenEpoch: verified.tokenEpoch,
@@ -1497,8 +1834,14 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
+            // A signed root admitted for this exact decision was decided once by
+            // resolveCredentialActionAdmissionV1 at verification; only unsigned
+            // credentials and viewers are decided here.
+            const admittedDecisionEffect = verifiedExternalAction !== null
+                && verifiedExternalAction.effectActionId === methodSessionAuthorization?.actionId;
             if ((isRequesterApprovalDecision && requestAuthentication.authority !== 'present_user')
-                || ((isPermissionDecisionMethod && !delegatesQuestionAnswer || method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND}`))
+                || ((isPermissionDecisionMethod && !delegatesQuestionAnswer && !admittedDecisionEffect
+                    || method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND}`))
                 && !canCredentialDecideV1({
                     authority: requestAuthentication.authority,
                     grant: verifiedExternalAction && 'grant' in verifiedExternalAction.principal
@@ -1551,7 +1894,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
 
             const sourceKeyPreparationMachineId = readSessionFollowSourceKeyPreparationMachineId(method);
             let sourceKeyPreparationTargetGuard: RpcForwardTargetGuard | null = null;
-            let sessionAccessTargetGuard: RpcForwardTargetGuard | null = null;
             if (sourceKeyPreparationMachineId) {
                 const parsedAuthorization = SessionFollowSourceKeyPrepareAuthorizationV1Schema.safeParse(
                     (data as { authorization?: unknown } | undefined)?.authorization,
@@ -1589,19 +1931,47 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
 
-            const sessionAuthorization = detachedMachine ? null : methodSessionAuthorization;
-            if (sessionAuthorization
+            const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
+                ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
+                : detachedMachine ? null : methodSessionAuthorization;
+            let attachedRunAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
+            let attachedRunSessionId: string | undefined;
+            const isScmWorkEvidenceBatch = method === RPC_METHODS.SCM_WORK_EVIDENCE_READ
+                || method.slice(method.indexOf(':') + 1) === RPC_METHODS.SCM_WORK_EVIDENCE_READ;
+            if (isScmWorkEvidenceBatch) {
+                const selector = ScmWorkEvidenceAuthorizationSelectorSchema.safeParse(rawSessionAuthorization);
+                if (!readMachineIdPrefix(method) || !selector.success || !sessionAuthorization) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
+                const admissions: ScmWorkEvidenceAdmission['admissions'] = await Promise.all(
+                    [...new Set(selector.data.sessionIds)].map(async sessionId => {
+                        const decision = await admitSessionRpc({ actorAccountId, credentialAccountId: params.userId,
+                            sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
+                            tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
+                            io: params.io, presence: params.sessionPublisherPresence });
+                        return decision.status === 'allowed'
+                            ? { kind: 'session.write' as const, sessionId }
+                            : { kind: 'refused' as const, sessionId, errorCode: buildSessionAccessRpcRefusal(decision.status).errorCode };
+                    }),
+                );
+                authorization = { kind: 'scm.workEvidence.admitted', admissions };
+            } else if (sessionAuthorization
                 && (sessionAuthorization.optionalSessionScope !== true || rawSessionAuthorization !== undefined)) {
                 const separatorIndex = method.lastIndexOf(":");
-                const rawAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
-                const suppliedAuthorization = parseSocketRpcAuthorizationContext(
-                    rawAuthorization,
-                );
+                const rawAuthorization = rawInboundAuthorization;
+                const suppliedAuthorization = parsedInboundAuthorization;
+                const isMcpAppRequest = sessionAuthorization.serverMintedContext === "session.mcpApp";
+                if (isMcpAppRequest && (requestAuthentication.authority !== 'present_user' || viewer
+                    || verifiedExternalAction || rawExternalActionExecution !== undefined || sessionActionOrigin)) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
                 const sessionId = sessionAuthorization.routeToSessionOwnerDaemon
                     ? (separatorIndex > 0 ? method.slice(0, separatorIndex) : null)
-                    : suppliedAuthorization?.kind === "session.write"
-                        ? suppliedAuthorization.sessionId
-                        : null;
+                    : sessionAuthorization.serverMintedContext === "session.read"
+                        ? suppliedAuthorization?.kind === "session.read" ? suppliedAuthorization.sessionId : null
+                        : suppliedAuthorization?.kind === "session.write" ? suppliedAuthorization.sessionId : null;
                 if (
                     !sessionId
                     || (
@@ -1610,6 +1980,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         && rawAuthorization !== undefined
                         && (
                             (suppliedAuthorization?.kind !== "session.write"
+                                && !(isMcpAppRequest && sessionAuthorization.authority === 'readTranscript'
+                                    && suppliedAuthorization?.kind === 'session.read')
                                 && !(suppliedAuthorization?.kind === "session.action" && sessionActionOrigin))
                             || suppliedAuthorization.sessionId !== sessionId
                         )
@@ -1621,68 +1993,93 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
-                    callback?.(buildForbiddenRpcResponse());
+                    callback?.(buildForbiddenRpcResponse(undefined, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
+                        ? "rpc.admission.session_authorization" : undefined));
                     return;
                 }
-                const apiTokenAction = viewer && sessionAuthorization.actionId ? {
-                    actionId: sessionAuthorization.actionId,
-                    targetMachineId: await resolveCurrentSessionMachineFromServer({
-                        io: params.io, presence: params.sessionPublisherPresence, accountId: params.userId, sessionId,
-                    }),
-                } : undefined;
-                const tokenAdmission = viewer && apiTokenAction
-                    ? await admitApiTokenSessionOperation({
-                        principal: viewer.principal, sessionId,
-                        ...apiTokenAction,
-                        ...(sessionAuthorization.authority === 'sessionOwner' ? {} : { capability: sessionAuthorization.authority }),
-                        authentication: requestAuthentication,
-                    }) : null;
-                if (viewer && !tokenAdmission?.ok) {
-                    callback?.(buildForbiddenRpcResponse());
-                    return;
-                }
-                const decision: SessionAccessOperationDecision = tokenAdmission?.ok
-                    ? { status: 'allowed', access: tokenAdmission.access }
-                    : await resolveSessionAccessForOperation(db, {
-                    accountId: actorAccountId,
-                    sessionId,
-                    authentication: sessionRequestAuthentication,
-                    ...(sessionAuthorization.authority === "sessionOwner"
-                        ? {}
-                        : { capability: sessionAuthorization.authority }),
+                const decision = await admitSessionRpc({
+                    verifiedExternalAction,
+                    actorAccountId, credentialAccountId: params.userId,
+                    sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
+                    tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
+                    io: params.io, presence: params.sessionPublisherPresence,
                 });
-                const admitted = decision.status === "allowed"
-                    && (sessionAuthorization.authority !== "sessionOwner" || decision.access.level === "owner");
-                if (!admitted) {
+                if (decision.status !== 'allowed') {
                     recordRpcCallFailure(method, "forbidden");
                     observeRpcCall({
                         method,
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
-                    callback?.(decision.status === "allowed"
-                        ? buildForbiddenRpcResponse()
-                        : buildSessionAccessRpcRefusal(decision.status));
+                    callback?.('refusal' in decision
+                        ? buildForbiddenRpcResponse(decision.refusal, "rpc.admission.session_credential")
+                        : buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
+                            ? "rpc.admission.session_access" : undefined));
                     return;
                 }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
+                    const startsAgentWork = sessionAuthorization.startsAgentWork === true;
                     const session = await db.session.findUnique({
                         where: { id: sessionId },
-                        select: { accountId: true },
+                        select: { accountId: true, archivedAt: startsAgentWork, runtimeMachineTarget: startsAgentWork },
                     });
                     if (!session) {
                         callback?.(buildForbiddenRpcResponse());
                         return;
                     }
+                    // A fresh attached Run resolves provider custody as the Session Account.
+                    // Session input grants allow collaboration, but do not delegate that custody.
+                    if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                        && actorAccountId !== session.accountId) {
+                        callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.session'));
+                        return;
+                    }
                     sessionWriteTargetUserId = session.accountId;
+                    if (startsAgentWork) {
+                        // Retaining a publisher lets its admitted turn finish; a new provider
+                        // operation is a new admission under the Session owner's Machine grant.
+                        const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(
+                            db, { ...session, id: sessionId }, { admittedWork: true });
+                        if (!target) {
+                            callback?.(buildForbiddenRpcResponse());
+                            return;
+                        }
+                        const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId };
+                        if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+                            const admission = await readCurrentAttachedRunMachineAdmissionInTx(binding);
+                            if (!admission || admission.installationId !== target.installationId) {
+                                callback?.(buildForbiddenRpcResponse());
+                                return;
+                            }
+                            attachedRunAdmission = admission;
+                            attachedRunSessionId = sessionId;
+                        } else if (!await hasCurrentSessionScopedMachineAccessInTx(binding)) {
+                            callback?.(buildForbiddenRpcResponse());
+                            return;
+                        }
+                    }
                     if (isRequesterApprovalDecision) {
-                        const machineId = await resolveCurrentSessionMachineFromServer({ io: params.io,
-                            presence: params.sessionPublisherPresence, accountId: session.accountId, sessionId });
+                        // Requester confirmation spends already-created approval custody. Its exact
+                        // Session placement survives a stopped runner, just like queued Session input;
+                        // a live publisher remains the compatibility fallback for predecessor rows.
+                        const committed = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId);
+                        const publisherMachineId = committed?.accountId === session.accountId ? null
+                            : await resolveCurrentSessionMachineFromServer({ io: params.io,
+                                presence: params.sessionPublisherPresence, accountId: session.accountId, sessionId });
+                        const machineId = committed?.accountId === session.accountId
+                            ? committed.machineId : publisherMachineId;
                         if (!machineId) { callback?.(buildForbiddenRpcResponse()); return; }
-                        requesterApprovalMachine = { machineId, sessionId, accountId: session.accountId };
+                        requesterApprovalMachine = { machineId, sessionId, accountId: session.accountId,
+                            routingProof: committed?.accountId === session.accountId
+                                ? { kind: 'committed', target: committed }
+                                : { kind: 'publisher' } };
                     }
                 }
-                authorization = sessionAuthorization.serverMintedContext === "session.presentation.origin"
+                authorization = sessionAuthorization.serverMintedContext === "session.read"
+                    ? { kind: "session.read", sessionId }
+                    : isMcpAppRequest
+                    ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP, sessionId, accountId: actorAccountId }
+                    : sessionAuthorization.serverMintedContext === "session.presentation.origin"
                     ? {
                         kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.CURRENT_SESSION_PRESENTATION_ORIGIN,
                         sessionId,
@@ -1703,19 +2100,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ...(requesterDecisionAuthentication ? { authentication: requesterDecisionAuthentication } : {}),
                     }
                     : { kind: "session.write", sessionId,
-                        // Native input admission needs an owner proof. Only the
-                        // canonical owner-classified operation can mint it here.
-                        ...(sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START
-                            && sessionAuthorization.authority === "sessionOwner"
+                        // Owner-classified operations, and a fresh Run start (admitted
+                        // above only for the Session's own Account), carry that proof.
+                        ...(sessionAuthorization.authority === "sessionOwner"
+                            || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                                && sessionWriteTargetUserId === actorAccountId
                             ? { authority: "sessionOwner" as const } : {}),
                     };
-                sessionAccessTargetGuard = createSessionAccessTargetGuard({
-                    accountId: actorAccountId,
-                    sessionId,
-                    authentication: sessionRequestAuthentication,
-                    authority: sessionAuthorization.authority,
-                    ...(apiTokenAction ? { apiTokenAction } : {}),
-                });
             }
             const ephemeralRunnerMachineRequest = transferRouting ? null : readEphemeralRunnerMachineRpcRequest(method);
             if (ephemeralRunnerMachineRequest && sessionWriteTargetUserId === null) {
@@ -1731,22 +2122,60 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
             }
             let machineAdmissionGuard: RpcForwardTargetGuard | null = null;
-            const machinePrefix = readMachineIdPrefix(method);
+            if (sessionBrowserAuthorization) machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(sessionBrowserAuthorization);
+            // This prefix carries the existing registration and encryption key;
+            // an App-to-App call does not execute work on that Machine.
+            const machinePrefix = appClientContinuation ? null : readMachineIdPrefix(method);
+            let structuredMessageRouting: StructuredMessageActionRoutingV1 | undefined;
+            const machineRpcMethod = machinePrefix ? method.slice(method.indexOf(':') + 1) : null;
+            if (machinePrefix && (machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
+                || machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)) {
+                const supplied = (data as { structuredMessageRouting?: unknown }).structuredMessageRouting;
+                const parsed = supplied === undefined ? null : StructuredMessageActionRoutingV1Schema.safeParse(supplied);
+                if (parsed && !parsed.success) { callback?.(buildForbiddenRpcResponse()); return; }
+                const projected = typeof callParams === 'string' ? null
+                    : readStructuredMessageActionRoutingV1(machineRpcMethod, callParams);
+                // The encrypted body remains opaque. Its receiver binds these admitted
+                // selectors to the opened invocation before any handler can run.
+                structuredMessageRouting = (typeof callParams === 'string'
+                    ? parsed?.success ? parsed.data : null : projected) ?? undefined;
+                // Raw Machine Actions enter through action.invoke's Manage policy.
+                // Ordinary Resource watches have no structured Action selectors.
+                if (machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE && !structuredMessageRouting
+                    || structuredMessageRouting && structuredMessageRouting.machineId !== machinePrefix) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
+                for (const sessionId of structuredMessageRouting?.sessionIds ?? []) {
+                    if ((await resolveSessionAccessForOperation(db, {
+                        accountId: actorAccountId, sessionId,
+                        authentication: requestAuthentication, capability: 'submitAgentInput',
+                    })).status !== 'allowed') {
+                        callback?.(buildForbiddenRpcResponse()); return;
+                    }
+                }
+            }
             const signedHandoff = verifiedExternalAction?.binding.handoffAdmission;
+            const handoffTarget = signedHandoff && machinePrefix === signedHandoff.targetMachineId
+                ? { machineId: signedHandoff.targetMachineId, installationId: signedHandoff.targetInstallationId } : undefined;
+            const isHandoffTargetRoot = Boolean(handoffTarget && verifiedExternalAction
+                && verifiedExternalAction.binding.actionId === 'session.handoff'
+                && !verifiedExternalAction.binding.handoffContinuation
+                && !verifiedExternalAction.binding.handoffPreflight
+                && verifiedExternalAction.binding.machineId === signedHandoff.sourceMachineId
+                && verifiedExternalAction.binding.installationId === signedHandoff.sourceInstallationId);
             const isHandoffCurrent = machinePrefix && signedHandoff && verifiedExternalAction
-                && verifiedExternalAction.binding.machineId === machinePrefix
-                && resolveMachineRpcExternalActionEffectV1(method.slice(machinePrefix.length + 1), verifiedExternalAction.binding)
+                && (verifiedExternalAction.binding.machineId === machinePrefix || isHandoffTargetRoot)
+                && resolveMachineRpcExternalActionEffectV1(method.slice(machinePrefix.length + 1), verifiedExternalAction.binding,
+                    isHandoffTargetRoot ? handoffTarget : undefined)
                     === verifiedExternalAction.effectActionId
-                ? async () => Boolean(await readCurrentExternalActionHandoffBindingInTx(db, {
-                    accountId: actorAccountId, handoffAdmission: signedHandoff, requireSourceOnline: true,
-                })) : undefined;
+                ? async () => Boolean(await readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)) : undefined;
             if (isHandoffCurrent && !await isHandoffCurrent()) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
             let finiteWake: Awaited<ReturnType<typeof prepareManagedFiniteActionWake>> | undefined;
             if (machinePrefix && verifiedExternalAction && externalActionExecution?.success
-                && Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, verifiedExternalAction.binding.actionId)) {
+                && isExternalActionManagedWakeRootV1(verifiedExternalAction.binding)) {
                 // Only the already verified original Action can prepare its stopped guest.
                 // Account CALL credentials alone never mint finite wake authority.
                 if (!cancellation) { callback?.(buildForbiddenRpcResponse()); return; }
@@ -1759,36 +2188,34 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.({ ok: false, error: 'outcome_uncertain', errorCode: 'outcome_uncertain' });
                     return;
                 }
-                if (finiteWake.kind === 'unavailable') { callback?.(buildForbiddenRpcResponse()); return; }
+                if (finiteWake.kind === 'unavailable') {
+                    callback?.({ ...buildForbiddenRpcResponse(), ...(finiteWake.reason === undefined ? {} : {
+                        failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
+                            nativeErrorReason: finiteWake.reason, httpStatus: null },
+                    }) });
+                    return;
+                }
             }
-            if (workspaceSyncSeedRouting && retainedProjectSourceExecution && machinePrefix) {
-                const routing = workspaceSyncSeedRouting;
-                const readCurrent = async () => {
-                    const socketData = readSocketData(params.socket);
-                    if (!externalActionExecution?.success || !verifiedExternalAction || params.socket.connected !== true
-                        || socketData.authTokenKind !== 'account' || socketData.ephemeralRunnerAdmission != null || socketData.apiTokenPrincipal != null
-                        || !await hasCurrentSocketCredential(params.userId, params.socket)) return null;
-                    const current = await readCurrentWorkspaceSyncSeedAuthorization(externalActionExecution.data.authorization, routing,
-                        retainedProjectSourceExecution,
-                        input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }));
-                    const targetRoute = current?.physicalTarget;
-                    if (!current || !targetRoute || machinePrefix !== current.writer.machineId
-                        || params.userId !== targetRoute.custodianAccountId
-                        || readMachineScopedSocketMachineId(params.socket) !== targetRoute.machineId
-                        || readVerifiedMachineSocketInstallationIdFromSocketData(socketData) !== targetRoute.installationId) return null;
-                    return current;
+            let mintSeedCarrier: (() => ReturnType<typeof mintWorkspaceSyncSeedCarrier>) | undefined;
+            if (workspaceSyncSeedRouting) {
+                if (!seedAdmission || !verifiedSeedSender) { callback?.(buildForbiddenRpcResponse()); return; }
+                const admitted = seedAdmission;
+                machineAdmission = admitted.sourceMachineAdmission;
+                receivingMachineAdmission = admitted.receivingMachineAdmission;
+                admittedMachineTarget = {
+                    machineId: admitted.writer.machineId,
+                    custodianAccountId: admitted.writer.custodianAccountId,
+                    installationId: admitted.writer.installationId,
+                    encryptionMode: admitted.writer.encryptionMode,
                 };
-                const admitted = await readCurrent();
-                if (!admitted) { callback?.(buildForbiddenRpcResponse()); return; }
-                machineAdmission = routing.sourceWriterTarget.source.sourceContext.machineAdmission;
+                if (admitted.carrierPublicKey) mintSeedCarrier = () => mintWorkspaceSyncSeedCarrier(admitted);
                 sessionWriteTargetUserId = admitted.writer.custodianAccountId;
                 const matches = (target: SocketDataCarrier) => readMachineScopedSocketMachineId(target) === admitted.writer.machineId
                     && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(target)) === admitted.writer.installationId;
                 machineAdmissionGuard = { filterTargets: async targets => targets.filter(matches),
                     runOperation: async ({ target, readLatestTarget, operation }) => {
-                        const [latest, current] = await Promise.all([readLatestTarget(), readCurrent()]);
-                        if (!latest || !current || !matches(target) || !matches(latest)
-                            || current.writer.installationId !== admitted.writer.installationId) {
+                        const latest = await readLatestTarget();
+                        if (!latest || !matches(target) || !matches(latest)) {
                             return { status: 'refused', response: buildForbiddenRpcResponse() };
                         }
                         return { status: 'current', value: await operation() };
@@ -1807,78 +2234,127 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         || params.userId !== root.custodianAccountId || !await hasCurrentSocketCredential(params.userId, params.socket)
                         || readMachineScopedSocketMachineId(params.socket) !== root.machineId
                         || readVerifiedMachineSocketInstallationIdFromSocketData(socketData) !== root.installationId) return null;
-                    return verifyWorkspaceSyncProjectSourceAuthorization(packet.externalActionExecution.authorization, routing, packet,
-                        input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }));
+                    return verifiedExternalAction?.workspaceSyncProjectSourceAdmission
+                        ?? verifyWorkspaceSyncProjectSourceAuthorization(packet.externalActionExecution.authorization, routing, packet,
+                            input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
+                            prefetchedWorkspaceSyncMachines);
                 };
                 const admitted = await readCurrent();
                 if (!admitted || !routing.sourceContext) { callback?.(buildForbiddenRpcResponse()); return; }
                 machineAdmission = routing.sourceContext.machineAdmission;
+                receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
+                    actorAccountId: admitted.verified.binding.accountId, rpcMethod: method.slice(method.indexOf(':') + 1),
+                    receiver: { machineId: admitted.route.parentMachineId, installationId: admitted.route.parentInstallationId },
+                    admitted: admitted.receivingMachineAdmission,
+                    ...(prefetchedWorkspaceSyncMachines ? { prefetchedMachines: prefetchedWorkspaceSyncMachines } : {}),
+                });
+                const parentAdmission = receivingMachineAdmission?.machineId === admitted.route.parentMachineId
+                    && receivingMachineAdmission.custodianAccountId === admitted.route.custodianAccountId
+                    ? receivingMachineAdmission
+                    : routing.sourceContext.machineAdmission.machineId === admitted.route.parentMachineId
+                        && routing.sourceContext.machineAdmission.custodianAccountId === admitted.route.custodianAccountId
+                        ? routing.sourceContext.machineAdmission
+                        : undefined;
+                admittedMachineTarget = {
+                    machineId: admitted.route.parentMachineId,
+                    custodianAccountId: admitted.route.custodianAccountId,
+                    installationId: admitted.route.parentInstallationId,
+                    ...(parentAdmission ? { encryptionMode: parentAdmission.encryptionMode } : {}),
+                };
                 sessionWriteTargetUserId = admitted.route.custodianAccountId;
                 const matches = (target: SocketDataCarrier) => readMachineScopedSocketMachineId(target) === admitted.route.parentMachineId
                     && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(target)) === admitted.route.parentInstallationId;
                 machineAdmissionGuard = { filterTargets: async targets => targets.filter(matches),
                     runOperation: async ({ target, readLatestTarget, operation }) => {
-                        const [latest, current] = await Promise.all([readLatestTarget(), readCurrent()]);
-                        if (!latest || !current || !matches(target) || !matches(latest)
-                            || current.route.parentInstallationId !== admitted.route.parentInstallationId) {
+                        const latest = await readLatestTarget();
+                        if (!latest || !matches(target) || !matches(latest)) {
                             return { status: 'refused', response: buildForbiddenRpcResponse() };
                         }
                         return { status: 'current', value: await operation() };
                     } };
             } else if (workspaceSyncSourceWriterTargetRouting && machinePrefix) {
                 const routing = workspaceSyncSourceWriterTargetRouting;
-                const release = routing.target.phase === 'release';
+                const signedHandoffRelease = isSignedWorkspaceSyncHandoffReleaseV1(
+                    routing,
+                    externalActionExecution?.success === true ? externalActionExecution.data.authorization : undefined,
+                );
+                const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && !signedHandoffRelease;
                 const readCurrent = async () => {
                     const socketData = readSocketData(params.socket);
                     const sender = workspaceSyncTargetRouting?.targetContext.machineAdmission ?? routing.sourceWriter;
                     if (routing.source.accountServerId !== await getOrCreateServerIdentityId()
-                        || params.socket.connected !== true || socketData.authTokenKind !== 'account'
+                        || params.socket.connected !== true
+                        || (socketData.authTokenKind !== 'account' && socketData.authTokenKind !== 'terminal')
                         || socketData.ephemeralRunnerAdmission != null || socketData.apiTokenPrincipal != null
                         || !await hasCurrentSocketCredential(params.userId, params.socket)
                         || readMachineScopedSocketMachineId(params.socket) !== sender.machineId
                         || readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket)) !== sender.installationId) return null;
-                    const writer = await resolveMachineAdmission({ actorAccountId: params.userId,
-                        machineId: sender.machineId, requiredRole: 'manage' });
+                    const writer = prefetchedWorkspaceSyncMachines?.has(sender.machineId)
+                        ? await resolveMachineAdmissionFromFactsInTx(db, prefetchedWorkspaceSyncMachines.get(sender.machineId) ?? null, {
+                            actorAccountId: params.userId, machineId: sender.machineId, requiredRole: 'manage',
+                        })
+                        : await resolveMachineAdmission({ actorAccountId: params.userId,
+                            machineId: sender.machineId, requiredRole: 'manage' });
                     if (writer.kind !== 'admitted' || writer.custodianAccountId !== params.userId
                         || writer.actorAccountId !== params.userId || writer.installationId !== sender.installationId) return null;
-                    if (release) {
-                        if (externalActionExecution || sessionActionOrigin) return null;
-                        const receiver = await db.machine.findUnique({ where: { id: machinePrefix } });
-                        if (!receiver?.installationId || classifyMachineAvailabilityState(receiver) !== 'available') return null;
-                        const { kind: _kind, ...context } = writer;
-                        return { context, receiverId: receiver.id, receiverInstallationId: receiver.installationId, accountId: receiver.accountId };
+                    if (cleanup) {
+                        if (sessionActionOrigin || workspaceSyncTargetRouting || (externalActionExecution
+                            ? !externalActionExecution.success || !verifiedExternalAction
+                            : routing.target.phase === 'remove')) return null;
+                        const cleanupAdmitted = await resolveWorkspaceSyncSourceWriterCleanupDestination({
+                            routing,
+                            method,
+                            authenticatedAccountId: params.userId,
+                            retirementActorAccountId: verifiedExternalAction?.binding.accountId ?? null,
+                            ...(prefetchedWorkspaceSyncMachines ? { prefetchedMachines: prefetchedWorkspaceSyncMachines } : {}),
+                        });
+                        if (!cleanupAdmitted) return null;
+                        const { kind: _kind, ...context } = cleanupAdmitted.writer;
+                        return {
+                            context,
+                            receiverId: cleanupAdmitted.destination.id,
+                            receiverInstallationId: cleanupAdmitted.destination.installationId,
+                            accountId: cleanupAdmitted.destination.accountId,
+                            receiverEncryptionMode: cleanupAdmitted.destination.encryptionMode,
+                        };
                     }
                     if (!externalActionExecution?.success || !verifiedExternalAction) return null;
-                    const current = await readCurrentWorkspaceSyncHandoffWriterTarget(externalActionExecution.data.authorization, routing,
-                        input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
-                        workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: machinePrefix } : undefined,
-                        retainedProjectSourceExecution);
+                    const current = verifiedExternalAction.workspaceSyncWriterTargetAdmission
+                        ?? await readCurrentWorkspaceSyncHandoffWriterTarget(externalActionExecution.data.authorization, routing,
+                            input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
+                            workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: machinePrefix } : undefined,
+                            retainedProjectSourceExecution, prefetchedWorkspaceSyncMachines);
                     if (!current) return null;
                     if (workspaceSyncTargetRouting) {
                         if (current.target.machineId !== writer.machineId || current.target.installationId !== writer.installationId
                             || !current.targetRoute || machinePrefix !== current.targetRoute.parentMachineId) return null;
                         const { kind: _kind, ...context } = current.target;
                         return { context, receiverId: current.targetRoute.parentMachineId,
-                            receiverInstallationId: current.targetRoute.parentInstallationId, accountId: current.targetRoute.custodianAccountId };
+                            receiverInstallationId: current.targetRoute.parentInstallationId, accountId: current.targetRoute.custodianAccountId,
+                            receiverEncryptionMode: undefined };
                     }
                     if (current.writer.machineId !== writer.machineId || current.writer.installationId !== writer.installationId
                         || machinePrefix !== current.target.machineId) return null;
                     const { kind: _kind, ...context } = current.target;
                     return { context, receiverId: context.machineId, receiverInstallationId: context.installationId,
-                        accountId: context.custodianAccountId };
+                        accountId: context.custodianAccountId, receiverEncryptionMode: context.encryptionMode };
                 };
                 const admitted = await readCurrent();
                 if (!admitted) { callback?.(buildForbiddenRpcResponse()); return; }
                 machineAdmission = admitted.context;
+                admittedMachineTarget = {
+                    machineId: admitted.receiverId,
+                    custodianAccountId: admitted.accountId,
+                    installationId: admitted.receiverInstallationId,
+                    ...(admitted.receiverEncryptionMode !== undefined ? { encryptionMode: admitted.receiverEncryptionMode } : {}),
+                };
                 sessionWriteTargetUserId = admitted.accountId;
                 const matches = (target: SocketDataCarrier) => readMachineScopedSocketMachineId(target) === admitted.receiverId
                     && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(target)) === admitted.receiverInstallationId;
                 machineAdmissionGuard = { filterTargets: async targets => targets.filter(matches),
                     runOperation: async ({ target, readLatestTarget, operation }) => {
-                        const [latest, current] = await Promise.all([readLatestTarget(), readCurrent()]);
-                        if (!latest || !current || !matches(target) || !matches(latest)
-                            || current.receiverInstallationId !== admitted.receiverInstallationId
-                            || !isDeepStrictEqual(current.context, admitted.context)) {
+                        const latest = await readLatestTarget();
+                        if (!latest || !matches(target) || !matches(latest)) {
                             return { status: 'refused', response: buildForbiddenRpcResponse() };
                         }
                         return { status: 'current', value: await operation() };
@@ -1909,13 +2385,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     }
                 }
                 const source = { accountId: params.userId, socket: params.socket, io: params.io,
-                    presence: params.sessionPublisherPresence, routing: workspaceSyncRouting, parentMachineId: machinePrefix };
+                    presence: params.sessionPublisherPresence, routing: workspaceSyncRouting, parentMachineId: machinePrefix,
+                    ...(verifiedExternalAction?.binding.handoffAdmission ? { admittedHandoff: verifiedExternalAction.binding } : {}),
+                    operationRpcMethod: method.slice(method.indexOf(':') + 1) };
                 const admitted = await resolveWorkspaceSyncChildAdmission(source);
                 if (!admitted) {
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
                 machineAdmission = admitted.context;
+                sessionWriteTargetUserId = admitted.route.custodianAccountId;
                 const claimedOrigin = workspaceSyncContext?.sessionActionOrigin;
                 if (claimedOrigin) {
                     if (sessionActionOrigin && !isDeepStrictEqual(sessionActionOrigin, claimedOrigin)) {
@@ -1930,47 +2409,93 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     filterTargets: async targets => targets.filter(matches),
                     runOperation: async ({ target, readLatestTarget, operation }) => {
                         const latest = await readLatestTarget();
-                        const current = await resolveWorkspaceSyncChildAdmission(source);
-                        if (!matches(target) || !latest || !matches(latest) || !current
-                            || current.context.installationId !== admitted.context.installationId
-                            || current.route.parentInstallationId !== admitted.route.parentInstallationId
-                            || current.context.role !== admitted.context.role
-                            || current.context.encryptionMode !== admitted.context.encryptionMode) {
+                        if (!matches(target) || !latest || !matches(latest)) {
                             return { status: 'refused', response: buildForbiddenRpcResponse() };
                         }
                         return { status: 'current', value: await operation() };
                     },
                 };
+            } else if ((deploymentChild || deploymentArchiveChild && verifiedArchiveSender)
+                && verifiedExternalAction?.deploymentChildCodecAdmission && machinePrefix) {
+                const codecAdmission = verifiedExternalAction.deploymentChildCodecAdmission;
+                if (codecAdmission.machineId !== machinePrefix) { callback?.(buildForbiddenRpcResponse()); return; }
+                machineAdmission = { ...codecAdmission, actorAccountId, role: 'use' };
+                machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(codecAdmission);
+            } else if (verifiedExternalAction?.sessionAgentReadinessAdmission && machinePrefix) {
+                const { kind: _kind, ...admitted } = verifiedExternalAction.sessionAgentReadinessAdmission;
+                if (admitted.machineId !== machinePrefix) { callback?.(buildForbiddenRpcResponse()); return; }
+                machineAdmission = admitted;
+                machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(admitted);
             } else if (machinePrefix && sessionWriteTargetUserId === null && !sourceKeyPreparationTargetGuard) {
-                const machine = detachedMachine ?? await db.machine.findUnique({ where: { id: machinePrefix },
-                    select: { kind: true, accountId: true, installationId: true } });
+                const machine = detachedMachine ?? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: machinePrefix });
+                if (reverseClientContinuation && (!machine || machine.accountId !== params.userId || classifyMachineAvailabilityState(machine) !== 'available')) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
+                const rpcMethod = method.slice(method.indexOf(':') + 1);
+                const requester: MachineOperationRequesterContext = { callerAuthority: requestAuthentication.authority,
+                    sessionActionOrigin, ...(verifiedExternalAction ? { executionBinding: verifiedExternalAction.binding } : {}) };
+                if (machine && !machine.installationId && machine.accountId === actorAccountId
+                    && !isMachineOperationSupportedForRequester({ actorAccountId, rpcMethod, ...requester,
+                        machine: { ...machine,
+                            operationProtocolCapabilities: 'operationProtocolCapabilities' in machine ? machine.operationProtocolCapabilities : undefined,
+                            operationProtocolCapabilitiesRevision: 'operationProtocolCapabilitiesRevision' in machine ? machine.operationProtocolCapabilitiesRevision : undefined } })) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
                 if (detachedMachine || (machine && machine.kind !== 'ephemeral_session_runner'
                     // Retained owned rows without an installation keep the predecessor carrier.
                     // Foreign routing never uses this legacy seam.
                     && (machine.installationId || machine.accountId !== actorAccountId))) {
-                    const rpcMethod = method.slice(method.indexOf(':') + 1);
                     // Reviewed composite effects use their already verified root;
                     // raw method policy must not reinterpret that proof as a new grant.
-                    const requiredRole = isHandoffCurrent || moveChildExecution ? 'use' as const : undefined;
-                    // Passive worker status does not wake a Machine. Admit authority
-                    // independently of presence so the existing forwarder classifies
-                    // a disconnected target for every client using this transport.
-                    const requireOnline = rpcMethod !== 'projects.worker.status';
-                    const admitted = await resolveMachineAdmission({ actorAccountId,
+                    const requiredRole = isHandoffCurrent || moveChildExecution && !deploymentArchiveChild ? 'use' as const : undefined;
+                    // Client-supplied plugin bindings are raw Machine Action claims.
+                    // Reuse the Action ingress policy in this same admission decision.
+                    // The original Session host delivers its own Home-admitted root as that Action's
+                    // RPC binding. Admit it under the same Action policy Home used at mint.
+                    const deliveredSessionRoot = verifiedExternalAction?.binding.sessionActionSource
+                        && verifiedExternalAction.effectActionId === verifiedExternalAction.binding.actionId
+                        && verifiedExternalAction.binding.machineId === machinePrefix ? verifiedExternalAction.binding.actionId : undefined;
+                    const mountedPluginAction = structuredMessageRouting?.invocationKind === 'mountedPluginSurface'
+                        || structuredMessageRouting?.invocationKind === 'clientPluginAction';
+                    const actionPolicy = mountedPluginAction ? 'action.invoke' : deliveredSessionRoot;
+                    // Mounted Actions, passive status and retained operation controls use
+                    // registered RPC discovery for reachability after authority admission.
+                    const requireOnline = !mountedPluginAction && rpcMethod !== 'projects.worker.status'
+                        && !isRetainedMachineOperationRequest({ rpcMethod });
+                    const managedTarget = rpcMethod === MANAGED_ACTIVITY_READ_RPC_METHOD ? ManagedActivityReadRequestV1Schema.safeParse(callParams)
+                        : rpcMethod === MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD ? ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(callParams) : null;
+                    const readScopedAdmission = isHandoffCurrent && verifiedExternalAction
+                        ? () => readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)
+                        : managedTarget?.success ? () => inReadSnapshot(tx => resolveManagedGuestActivityAdmissionInTx(tx, {
+                        actorAccountId, machineId: machinePrefix, rpcMethod, target: managedTarget.data, requireOnline,
+                    })) : undefined;
+                    const scopedAdmission = await readScopedAdmission?.();
+                    const admitted = isHandoffCurrent ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
                         machineId: machinePrefix,
-                        ...(requiredRole ? { requiredRole } : { rpcMethod }),
-                        requireOnline: finiteWake?.kind === 'ready' ? false : requireOnline });
-                    if (admitted.kind !== 'admitted') {
-                        callback?.(buildForbiddenRpcResponse());
+                        operationRpcMethod: rpcMethod, ...requester,
+                        ...(requiredRole ? { requiredRole } : actionPolicy ? { actionId: actionPolicy } : { rpcMethod }),
+                        requireOnline: finiteWake?.kind === 'ready' ? false : requireOnline,
+                        retainDisconnectedDiagnostic: true });
+                    if (!admitted || admitted.kind !== 'admitted') {
+                        logDeploymentChildRefusal('machine_admission');
+                        callback?.(admitted?.kind === 'denied'
+                            ? buildForbiddenRpcResponse(admitted.code, undefined, undefined, admitted.diagnostic)
+                            : buildForbiddenRpcResponse());
                         return;
                     }
-                    const { kind: _kind, ...context } = admitted;
+                    const { kind: _kind, disconnectedDiagnostic, ...context } = admitted;
                     machineAdmission = context;
-                    machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(context, rpcMethod, requireOnline,
-                        requiredRole, isHandoffCurrent,
+                    disconnectedMachineDiagnostic = disconnectedDiagnostic;
+                    machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(context,
                         reverseClientContinuation ? params.socket : undefined);
                 }
             }
+            if (deploymentReferenceServices && (machineAdmission?.machineId !== deploymentReferenceServices.machineId
+                || machineAdmission.installationId !== deploymentReferenceServices.installationId)) {
+                callback?.(buildForbiddenRpcResponse());
+                return;
+            }
+            if (machineAdmission && structuredMessageRouting) machineAdmission = { ...machineAdmission, structuredMessageRouting };
             const targetUserId = sessionWriteTargetUserId ?? machineAdmission?.custodianAccountId ?? actorAccountId;
             const admittedMethod = method;
             const callerInputActionId = methodSessionAuthorization?.method === SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND
@@ -2021,9 +2546,20 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
             }
 
+            const protectedRawSession = createProtectedRawSessionTargetGuard({ method, actorAccountId, targetUserId,
+                callerSocket: params.socket, callerAuthority: requestAuthentication.authority,
+                knownSessionSource: sessionActionOrigin !== undefined,
+                ...(transferRouting ? { transferRouting } : {}),
+                ...(viewer && transferRouting ? { sessionTransferViewer: viewer } : {}) });
             const isTransitionRoot = verifiedExternalAction?.binding.actionId === 'session.agent.transition';
             const transitionSessionTarget = isTransitionRoot && methodSessionAuthorization?.routeToSessionOwnerDaemon
                 && verifiedExternalAction.target.kind === 'session' ? verifiedExternalAction.target : null;
+            const signedSessionTarget = verifiedExternalAction?.sessionRpcTarget
+                ?? (transitionSessionTarget ? { sessionId: transitionSessionTarget.sessionId,
+                    machineId: verifiedExternalAction!.binding.machineId } : null);
+            const exactSessionTarget = signedSessionTarget ?? (attachedRunAdmission && attachedRunSessionId
+                ? { sessionId: attachedRunSessionId, machineId: attachedRunAdmission.machineId } : null);
+            const homeAdmittedAbort = verifiedExternalAction?.sessionRpcTarget?.homeAdmittedAbort === true;
             const decisionMachine = requesterApprovalMachine;
             const targetSpecificGuard = explicitMachineStopRequest
                 ? createExactMachineRpcTargetGuard(explicitMachineStopRequest)
@@ -2038,27 +2574,29 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             machineId: ephemeralRunnerMachineRequest.machineId,
                             authority: ephemeralRunnerMachineRequest.authority,
                             authentication: requestAuthentication,
+                            protectedSessionTarget: protectedRawSession !== null,
                         })
                         : createCurrentSessionPublisherTargetGuard({
                             method,
                             targetUserId,
                             presence: params.sessionPublisherPresence,
                             ...(callerInputViewer ? { sessionId: callerInputViewer.sessionId } : {}),
-                            ...(transitionSessionTarget ? { sessionId: transitionSessionTarget.sessionId,
-                                machineId: verifiedExternalAction!.binding.machineId } : {}),
+                            ...(exactSessionTarget ?? {}),
                         });
             const finiteWakeCurrent = finiteWake && (finiteWake.kind === 'ready' || finiteWake.kind === 'not-needed')
                 ? finiteWake.isCurrent : undefined;
             const targetGuard = composeRpcForwardTargetGuards([
                 targetSpecificGuard,
-                sessionAccessTargetGuard,
+                protectedRawSession?.targetGuard ?? null,
                 sessionActionSourceGuard,
                 machineAdmissionGuard,
                 ...(decisionMachine ? [{
                     filterTargets: async targets => targets,
-                    runOperation: async ({ operation }) => await resolveCurrentSessionMachineFromServer({ io: params.io,
-                        presence: params.sessionPublisherPresence, accountId: decisionMachine.accountId,
-                        sessionId: decisionMachine.sessionId }) === decisionMachine.machineId
+                    runOperation: async ({ operation }) => (decisionMachine.routingProof.kind === 'committed'
+                        ? await isCurrentSessionInputMachineTargetInTx(db, decisionMachine.routingProof.target)
+                        : await resolveCurrentSessionMachineFromServer({ io: params.io,
+                            presence: params.sessionPublisherPresence, accountId: decisionMachine.accountId,
+                            sessionId: decisionMachine.sessionId }) === decisionMachine.machineId)
                         ? { status: 'current' as const, value: await operation() }
                         : { status: 'refused' as const, response: buildForbiddenRpcResponse() },
                 } satisfies RpcForwardTargetGuard] : []),
@@ -2077,21 +2615,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ? { status: 'current' as const, value: await operation() }
                         : { status: 'refused' as const, response: buildForbiddenRpcResponse() },
                 } satisfies RpcForwardTargetGuard] : []),
-                ...(externalActionExecution?.success ? [{
-                    filterTargets: async (targets) => targets,
-                    runOperation: async ({ operation }) => await verifyExternalActionMachineRpcExecution(externalActionExecution.data, {
-                        method: admittedMethod, ...(callerRequestId === undefined ? {} : { requestId: callerRequestId }),
-                        resolveCurrentSessionMachine: input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
-                        ...(callParams === undefined ? {} : { params: callParams }),
-                        ...(isProjectSource && workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
-                        ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting } : {}),
-                        ...(workspaceSyncSourceWriterTargetRouting && workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),
-                        ...(retainedProjectSourceExecution ? { workspaceSyncSourceExecution: retainedProjectSourceExecution } : {}),
-                        ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting } : {}),
-                        ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
-                    }) ? { status: 'current' as const, value: await operation() }
-                        : { status: 'refused' as const, response: buildForbiddenRpcResponse() },
-                } satisfies RpcForwardTargetGuard] : []),
+                liveApprovalOrigin ? createLiveApprovalOriginTargetGuard({ userId: params.userId, socket: params.socket }) : null,
             ]);
             const verifiedCallerGrant = verifiedExternalAction && 'grant' in verifiedExternalAction.binding
                 ? verifiedExternalAction.binding.grant : viewer?.principal.grant;
@@ -2108,6 +2632,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 method,
                 ...(diagnosticOnly && targetTraceId ? { traceId: targetTraceId } : {}),
                 callParams,
+                ...(callerRequestId && machineAdmission && machineAdmission.actorAccountId === machineAdmission.custodianAccountId
+                    && admittedMethod === `${machineAdmission.machineId}:${RPC_METHODS.PROJECTS_OPEN}`
+                    ? { projectOpenRequestId: callerRequestId } : {}),
+                ...((data as { continuation?: unknown })?.continuation === true && callerRequestId
+                    ? { continuationReturn: { socketId: params.socket.id, requestId: callerRequestId } } : {}),
                 ...(sessionAuthorization?.routeToSessionOwnerDaemon && !requesterApprovalMachine ? {
                     isTargetUnavailable: async () => !await resolveCurrentSessionMachineFromServer({
                         io: params.io, presence: params.sessionPublisherPresence, accountId: targetUserId,
@@ -2122,6 +2651,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     ? { callerLifetime: { signal: cancellation.controller.signal, isCurrent: finiteWake.isCurrent } } : {}),
                 authorization,
                 ...(machineAdmission ? { machineAdmission } : {}),
+                ...(disconnectedMachineDiagnostic ? { disconnectedMachineDiagnostic } : {}),
+                ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}),
+                ...(admittedMachineTarget ? { admittedMachineTarget } : {}),
+                ...(attachedRunAdmission ? { createMachineAdmission: async () => attachedRunAdmission ?? null }
+                    : protectedRawSession ? { createMachineAdmission: protectedRawSession.createMachineAdmission } : {}),
                 ...(transferRouting ? { transferRouting } : {}),
                 ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
                 ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),
@@ -2129,23 +2663,33 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(projectSourceExecution?.success ? { workspaceSyncSourceExecution: projectSourceExecution.data } : {}),
                 ...(retainedProjectSourceExecution ? { workspaceSyncSourceExecution: retainedProjectSourceExecution } : {}),
                 ...(moveChildExecution ? { workspaceSyncSourceExecution: moveChildExecution } : {}),
-                ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting } : {}),
+                ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting: {
+                    v: workspaceSyncSeedRouting.v, sourceWriterTarget: workspaceSyncSeedRouting.sourceWriterTarget,
+                    target: workspaceSyncSeedRouting.target,
+                } } : {}),
                 ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
                 ...(workspaceSyncContext ? {
                     callerAuthority: sessionActionOrigin ? 'account_automation' as const : workspaceSyncContext.callerAuthority,
-                } : (moveChildExecution || isHandoffCurrent || isTransitionRoot || verifiedExternalAction?.binding.workflowActionOrigin) && verifiedExternalAction
-                    ? { callerAuthority: verifiedExternalAction.effectiveAuthority } : {}),
+                } : verifiedExternalAction
+                    ? { callerAuthority: requestAuthentication.authority } : {}),
+                ...(liveApprovalOrigin ? { callerAuthority: 'present_user' as const } : {}),
+                ...(appClientContinuation ? { callerAuthority: requestAuthentication.authority, allowCallerTarget: true } : {}),
+                ...(sessionBrowserAuthorization || authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP
+                    ? { callerAuthority: requestAuthentication.authority } : {}),
                 ...(explicitMachineStopRequest
                     ? { transportResponseEnvelopeVersion: 1 as const }
                     : {}),
+                ...((data as { responseContentVersion?: unknown }).responseContentVersion === 1
+                    ? { responseContentVersion: 1 as const } : {}),
                 callerSocketId: params.socket.id,
-                ...(answeringClient ? { answeringClient } : {}),
+                ...(liveApprovalOrigin ? { answeringClient: { requireSingle: true } } : answeringClient ? { answeringClient } : {}),
                 callerSocket: params.socket,
-                ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
-                ...((isTransitionRoot || verifiedExternalAction?.binding.sessionActionOrigin || verifiedExternalAction?.binding.workflowActionOrigin
-                    || verifiedExternalAction?.binding.handoffAdmission || isProjectSource
-                    || retainedProjectSourceExecution || originalActionEnvelope)
-                    && externalActionExecution?.success
+                // Home has verified the controller's signed guest probe. The guest
+                // consumes its own Machine admission and needs no requester custody.
+                // The native abort consumes the standard Session write context. Home spent its signed proof at admission.
+                ...(sessionActionOrigin && !homeAdmittedAbort && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
+                ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedAbort
+                    && !verifiedExternalAction.managedGuestActivity && !deploymentReferenceServices
                     ? { createCallerInputAuthorization: async () => externalActionExecution.data.authorization }
                     : {}),
                 ...(callerInputViewer && callerInputActionId ? { createCallerInputAuthorization: async ({ target, requestId }) => {
@@ -2183,6 +2727,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             ...(cancellation.ackController ? { ackSignal: cancellation.ackController.signal } : {}),
                             onTargetSelected: (target) => {
                                 cancellation!.targetSocketId = target.id;
+                                if ((data as { continuation?: unknown })?.continuation === true) params.socket.emit(SOCKET_RPC_EVENTS.CONTINUATION,
+                                    { requestId: callerRequestId, selectedSocketId: target.id });
                             },
                         },
                     }
@@ -2258,8 +2804,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     }
                 }
             }
-            callback?.(forwarded.ok && "transportAcknowledgement" in forwarded
-                ? { ok: true, result: forwarded.result }
+            const workspaceSyncSeedCarrier = forwarded.ok ? await mintSeedCarrier?.() : undefined;
+            callback?.(forwarded.ok && ("transportAcknowledgement" in forwarded || workspaceSyncSeedCarrier)
+                ? { ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) }
                 : forwarded);
         } catch (error) {
             if (method) {
@@ -2270,15 +2817,29 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     result: "error",
                 });
             }
+            const forwardedCause = ActionFailureCauseV1Schema.safeParse(
+                error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+            );
+            // The relay can certify that a failed admission never dispatched.
+            const databaseErrorCode = forwardStartedAt === undefined && !forwardedCause.success
+                ? readDatabaseErrorCode(error) : null;
+            if (databaseErrorCode) {
+                callback?.({
+                    ok: false, error: databaseErrorCode, errorCode: databaseErrorCode, effectAttempted: false,
+                    failureCause: { ...projectActionFailureCauseV1(error, 'rpc.admission'), errorCode: databaseErrorCode, httpStatus: 503 },
+                });
+                return;
+            }
             callback?.({
                 ok: false,
-                error: error instanceof Error ? error.message : "Internal error",
+                error: redactBugReportSensitiveText(error instanceof Error ? error.message : "Internal error"),
+                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(error, 'rpc.relay'),
             });
         } finally {
-            if (callerTraceId) {
+            if (callerTraceId || completionDiagnostic.failure) {
                 const machineCall = method && (machineAdmission || parseMachineScopedRpcMethod(method));
                 log({ module: "websocket-rpc", event: machineCall ? "machine-rpc-relay-completed" : "rpc-call-completed",
-                    method, requestId: callerTraceId, targetRequestId: targetTraceId ?? cancellation?.targetRequestId,
+                    method, ...completionDiagnostic.failure, requestId: callerTraceId ?? randomUUID(), targetRequestId: targetTraceId ?? cancellation?.targetRequestId,
                     callerSocketId: params.socket.id, callerConnected: params.socket.connected === true,
                     targetSocketId: cancellation?.targetSocketId,
                     durationMs: Date.now() - startedAt,
@@ -2298,6 +2859,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
 
     params.socket.on("disconnect", async () => {
         disconnected = true;
+        pendingRegistrations.clear();
         transferRelayLifecycle.disconnectSocket(params.socket.id);
         for (const active of activeCancellations.values()) {
             cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
@@ -2311,25 +2873,29 @@ export function registerSocketRpcHandlers(params: Readonly<{
         const methods = [...ownedMethods];
         ownedMethods.clear();
         writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
+        const availabilityRooms = new Set<string>();
         for (const method of methods) {
             recordRpcUnregistration(method);
-            await Promise.resolve(params.socket.leave(buildRpcMethodRoom({ userId: params.userId, method }))).catch((error: unknown) => {
-                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc room on disconnect: ${error}`);
-            });
             const availability = parseMachineScopedRpcMethod(method);
             if (availability) {
-                await Promise.resolve(params.socket.leave(buildMachineRpcAvailabilityRoom({
+                availabilityRooms.add(buildMachineRpcAvailabilityRoom({
                     userId: params.userId, machineId: availability.machineId,
-                }))).catch((error: unknown) => {
-                    log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc availability room on disconnect: ${error}`);
-                });
+                }));
             }
-            await emitMachineScopedRpcUnregisteredWhenUnavailable({
-                userId: params.userId,
-                io: params.io,
-                method,
-            });
         }
+        await Promise.all([
+            ...methods.map(method => Promise.resolve(params.socket.leave(buildRpcMethodRoom({ userId: params.userId, method }))).catch((error: unknown) => {
+                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc room on disconnect: ${error}`);
+            })),
+            ...[...availabilityRooms].map(room => Promise.resolve(params.socket.leave(room)).catch((error: unknown) => {
+                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc availability room on disconnect: ${error}`);
+            })),
+        ]);
+        await Promise.all(methods.map(method => emitMachineScopedRpcUnregisteredWhenUnavailable({
+            userId: params.userId,
+            io: params.io,
+            method,
+        })));
     });
 
     void hydrateMachineScopedRpcAvailabilityForSocket(params).catch((error) => {

@@ -1,0 +1,14 @@
+{
+  "basis": "Offer API census on a warmed, authenticated disposable SQLite Account with 32 credential profiles and injected Home configuration. The NL web response contains two visible offers and is 342 decoded bytes. Zero margin for this fixture. A mounted page with a different offer catalog or live Home settings needs its own measured asset, Account Plan, and Home configuration inputs.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "eligible-provider-offers",
+      "consumer": "Plan Funding / Account-scoped provider offer reader",
+      "reason": "correctness",
+      "why": "Read the current public list for the requested region and platform. If a surviving offer is intended for people without a Connected Account, the credential repository must check presence for those exact service identities. It returns one digest per matched service without reading credential profile fields. A catalog with no such candidates requires no credential SQL.",
+      "http": [{ "endpoint": "GET /v1/provider-offers", "count": 1, "bytes": 342 }],
+      "sql": [{ "endpoint": "GET /v1/provider-offers", "verb": "SELECT", "table": "ServiceAccountToken", "count": 1 }]
+    }
+  ]
+}

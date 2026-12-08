@@ -1,11 +1,14 @@
 import { vi } from 'vitest';
-import type { RuntimeCheckpointToolProtocolV1 } from '@happier-dev/agents';
+import type { RuntimeCheckpointToolSourceV1 } from '@happier-dev/agents';
 import type { Metadata } from '@/api/types';
 import type { RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTurnOperations';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { computeRunnerTerminationOutcome } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type { SessionLoopLifecycleParams } from './lifecycle';
 type RunPermissionModePromptLoopFn = NonNullable<NonNullable<SessionLoopLifecycleParams['deps']>['runPermissionModePromptLoopFn']>;
 
@@ -29,9 +32,20 @@ export const machineMetadata = {
   happyLibDir: '/tmp/.happier/lib',
 };
 
+export function createLifecycleQueueControls(
+  messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
+  isAvailable: () => boolean = () => false,
+): Pick<SessionLoopLifecycleParams['permissionModeState'], 'manualCompaction' | 'replaySeedRetirement' | 'releaseRejectedBeforeProviderPromptIdentity'> {
+  return {
+    manualCompaction: createManualCompactionQueue({ queue: messageQueue, readText: message => message.text, isAvailable }),
+    replaySeedRetirement: createUnsettledReplaySeedRetirement(),
+    releaseRejectedBeforeProviderPromptIdentity: vi.fn(),
+  };
+}
+
 export function createLifecycleParams(overrides?: Readonly<{
   policyAgentId?: string;
-  checkpointToolProtocol?: RuntimeCheckpointToolProtocolV1;
+  checkpointToolSource?: RuntimeCheckpointToolSourceV1;
   runPermissionModePromptLoopFn?: RunPermissionModePromptLoopFn;
   hookRuntime?: SessionLoopLifecycleParams['hookRuntime'];
 }>): SessionLoopLifecycleParams {
@@ -73,6 +87,8 @@ export function createLifecycleParams(overrides?: Readonly<{
     close: vi.fn(async () => undefined),
   };
 
+  const messageQueue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+    mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
   return {
     opts: {
       credentials: {
@@ -91,14 +107,14 @@ export function createLifecycleParams(overrides?: Readonly<{
       providerName: 'Test Agent',
       waitingForCommandLabel: 'Test Agent',
       agentMessageType: overrides?.policyAgentId ?? 'codex',
+      checkpointToolSource: overrides?.checkpointToolSource ?? {
+        protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      },
       runtimeActivityApplicability: 'not_applicable',
       machineMetadata,
       loadTerminalDisplay: async () => () => null,
       formatPromptErrorMessage: (error: unknown) => String(error),
       shouldRenderTerminalDisplay: () => false,
-      ...(overrides?.checkpointToolProtocol
-        ? { checkpointToolProtocol: overrides.checkpointToolProtocol }
-        : {}),
     } as SessionLoopLifecycleParams['config'],
     api: {
       push: () => ({
@@ -117,16 +133,12 @@ export function createLifecycleParams(overrides?: Readonly<{
     },
     permissionModeState: {
       rebindSession: vi.fn(),
-      releaseRejectedBeforeProviderPromptIdentity: vi.fn(),
       getCurrentPermissionMode: vi.fn(() => 'default' as const),
       getCurrentPermissionModeUpdatedAt: vi.fn(() => 0),
       setCurrentPermissionMode: vi.fn(),
       setCurrentPermissionModeUpdatedAt: vi.fn(),
-      messageQueue: {
-        reset: vi.fn(),
-        size: vi.fn(() => 0),
-      } as unknown as SessionLoopLifecycleParams['permissionModeState']['messageQueue'],
-      replaySeedRetirement: createUnsettledReplaySeedRetirement(),
+      messageQueue,
+      ...createLifecycleQueueControls(messageQueue),
     },
     sessionSwapStrategy: {
       requestSessionSwap: vi.fn(async () => undefined),

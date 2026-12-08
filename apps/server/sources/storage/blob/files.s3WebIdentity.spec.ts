@@ -79,6 +79,12 @@ describe('storage/files (S3 credentials)', () => {
             req.on('data', (chunk: Buffer) => chunks.push(chunk));
             req.on('end', () => {
                 const url = new URL(req.url ?? '/', 'http://s3.invalid');
+                // Like S3, refuse unsigned requests (the private-bucket privacy probe).
+                if (!req.headers.authorization) {
+                    res.writeHead(403);
+                    res.end();
+                    return;
+                }
                 res.writeHead(200, { ETag: '"etag"' });
                 if (req.method === 'GET' && url.searchParams.has('policy')) {
                     res.end(JSON.stringify({ Version: '2012-10-17', Statement: [] }));
@@ -264,7 +270,10 @@ describe('storage/files (S3 credentials)', () => {
         await files.deletePrivateFile('artifacts/a/b');
         expect(s3Objects.has('/private-bucket/artifacts/a/b')).toBe(false);
         expect(stsCalls).toHaveLength(1);
-        for (const request of s3Requests) {
+        // The only unsigned request is the private bucket's anonymous-read probe.
+        const unsigned = s3Requests.filter(request => !request.headers.authorization);
+        expect(unsigned.map(request => [request.method, request.url.split('/')[2]])).toEqual([['GET', '.happier-privacy-probe']]);
+        for (const request of s3Requests.filter(request => request.headers.authorization)) {
             expect(request.headers.authorization).toContain('Credential=ASIASHARED/');
             expect(request.headers['x-amz-security-token']).toBe('shared-session');
         }

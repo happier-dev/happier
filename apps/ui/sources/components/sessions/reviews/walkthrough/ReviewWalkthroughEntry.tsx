@@ -5,9 +5,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { requestFinishedReviewWalkthrough } from '@/sync/ops/reviews/reviewWalkthrough';
 import { t } from '@/text';
 import { StructuredFindText, useStructuredFindState } from '@/components/sessions/transcript/structured/structuredFindText';
@@ -27,6 +31,11 @@ export function ReviewWalkMeThroughButton(props: Readonly<{
     runId: string;
     reviewRunIds: readonly string[];
     comparisonId: string | null;
+    /**
+     * `button` (default) among a finished review's bordered actions; `link` on a text-link tier beside Open review
+     * (the summary card's footer), so the card's two ways on share one weight and one baseline.
+     */
+    presentation?: 'button' | 'link';
 }>) {
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
@@ -40,10 +49,14 @@ export function ReviewWalkMeThroughButton(props: Readonly<{
         setBusy(true);
         const requested = await requestFinishedReviewWalkthrough({
             sessionId, serverId, cwd, runId, reviewRunIds, comparisonId, fallbackComparison: PENDING_CHANGES,
-        }).catch((cause: unknown) => ({ ok: false as const, error: cause instanceof Error ? cause.message : t('common.requestFailed') }));
+        }).catch((cause: unknown) => ({ ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.walkthrough') }));
         setBusy(false);
         if (!requested.ok) {
-            Modal.alert(t('reviewWalkthrough.finished.walkMeThrough'), requested.error);
+            const failure = readActionFailureEnvelope(requested);
+            alertActionFailure({ title: t('reviewWalkthrough.finished.walkMeThrough'),
+                reason: failure ? presentActionExecutionFailure(failure).reason : requested.error,
+                code: failure?.errorCode ?? null, requestId: failure?.requestId, failureCause: failure?.failureCause,
+                context: readSafeFailureDetails(failure?.details) });
             return;
         }
         navigate(buildSessionDetailsHref({
@@ -52,6 +65,10 @@ export function ReviewWalkMeThroughButton(props: Readonly<{
         }));
     }, [busy, comparisonId, cwd, navigate, reviewRunIds, runId, serverId, sessionId]);
     if (!cwd || !navigate) return null;
+    if (props.presentation === 'link') return (
+        <TextLinkButton testID="review-findings-walk-me-through" size="row" label={t('reviewWalkthrough.finished.walkMeThrough')}
+            disabled={busy} onPress={() => { void walk(); }} />
+    );
     return (
         <RoundButton
             testID="review-findings-walk-me-through"

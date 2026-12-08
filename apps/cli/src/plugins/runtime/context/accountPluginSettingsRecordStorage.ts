@@ -1,14 +1,14 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol';
 import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import {
     getActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshotLifetimeToken,
@@ -19,6 +19,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 
 import {
     subscribePluginAccountSettingsWatchInvalidation,
+    isPluginAccountSettingsChangeFeedRunning,
     type PluginAccountSettingsWatchInvalidation,
 } from './pluginAccountSettingsChangeBroker';
 
@@ -43,12 +44,6 @@ type AccountPluginSettingsHttpClient = Readonly<{
 
 export type PluginAccountSettingsChangeHint = PluginAccountSettingsWatchInvalidation;
 
-function resolveMaterial(credentials: Credentials): AccountScopedCryptoMaterial {
-    return credentials.encryption.type === 'legacy'
-        ? { type: 'legacy', secret: credentials.encryption.secret }
-        : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
-
 function requestConfig(credentials: StoredCredentials, signal?: AbortSignal): Readonly<Record<string, unknown>> {
     return {
         headers: {
@@ -61,12 +56,25 @@ function requestConfig(credentials: StoredCredentials, signal?: AbortSignal): Re
     };
 }
 
-function unavailableRead(): PluginAccountSettingsRecordRead {
-    return Object.freeze({ status: 'unavailable' as const });
+function persistenceFailure(code: string, phase: string, httpStatus?: number): PluginError {
+    return new PluginError({ code,
+        message: `Account plugin settings ${phase} failed: ${code}${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}` });
 }
 
-function unavailableWrite(): PluginAccountSettingsRecordWriteResult {
-    return Object.freeze({ status: 'unavailable' as const });
+function unavailableRead(error: PluginError): PluginAccountSettingsRecordRead {
+    return Object.freeze({ status: 'unavailable' as const, error });
+}
+
+function unavailableWrite(error: PluginError): PluginAccountSettingsRecordWriteResult {
+    return Object.freeze({ status: 'unavailable' as const, error });
+}
+
+/** Boundary exception codes are non-content; never copy messages, request config or bodies. */
+function boundaryFailure(error: unknown, phase: string): PluginError {
+    if (isPluginError(error)) return error;
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'plugin_settings_transport_error';
+    return persistenceFailure(code, phase);
 }
 
 function outcomeUnknownWrite(): PluginAccountSettingsRecordWriteResult {
@@ -89,32 +97,33 @@ function parseAccountRecordResponse(
     value: unknown,
     credentials: StoredCredentials,
     mode: 'plain' | 'e2ee',
+    httpStatus: number,
 ): PluginAccountSettingsRecordRead {
     const parsed = PluginAccountSettingsReadResponseV1Schema.safeParse(value);
-    if (!parsed.success) return unavailableRead();
+    if (!parsed.success) return unavailableRead(persistenceFailure('plugin_settings_record_invalid', 'record read', httpStatus));
     if (parsed.data.status === 'absent' || parsed.data.status === 'deleted') return parsed.data;
     const content = parsed.data.content;
     if (mode === 'plain') {
-        if (content.t !== 'plain') return unavailableRead();
+        if (content.t !== 'plain') return unavailableRead(persistenceFailure('plugin_settings_mode_envelope_mismatch', 'record read', httpStatus));
         const values = parseValues(content.v);
         return values === null
-            ? unavailableRead()
+            ? unavailableRead(persistenceFailure('plugin_settings_values_invalid', 'record read', httpStatus))
             : Object.freeze({
                 status: 'present' as const,
                 revision: parsed.data.revision,
                 values,
             });
     }
-    if (content.t !== 'encrypted') return unavailableRead();
-    if (!credentials.encryption) return unavailableRead();
+    if (content.t !== 'encrypted') return unavailableRead(persistenceFailure('plugin_settings_mode_envelope_mismatch', 'record read', httpStatus));
     const opened = openAccountScopedBlobCiphertext({
         kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
-        material: resolveMaterial(credentials),
+        material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
         ciphertext: content.c,
     });
-    const values = opened ? parseValues(opened.value) : null;
+    if (!opened) return unavailableRead(persistenceFailure('plugin_settings_record_decryption_failed', 'record read', httpStatus));
+    const values = parseValues(opened.value);
     return values === null
-        ? unavailableRead()
+        ? unavailableRead(persistenceFailure('plugin_settings_values_invalid', 'record read', httpStatus))
         : Object.freeze({
             status: 'present' as const,
             revision: parsed.data.revision,
@@ -124,6 +133,34 @@ function parseAccountRecordResponse(
 
 function encodePluginId(pluginId: string): string {
     return encodeURIComponent(pluginId);
+}
+
+type HeldRecordReads = {
+    generation: number;
+    entries: Map<string, Readonly<{ pluginId: string; lifetime: unknown; read: PluginAccountSettingsRecordRead }>>;
+};
+/**
+ * Last-known Account plugin Settings records per change-notice source. A record changes only
+ * through the Account change feed, which publishes a notice for it (`record`) or for all
+ * (`full`, on reconnect/cursor loss); a notice drops the held copy and the next read goes to the
+ * server. Account switches retire it through the settings lifetime token and scope key.
+ */
+const heldRecordReadsBySource = new WeakMap<object, HeldRecordReads>();
+function forgetHeldRecord(held: HeldRecordReads, pluginId: string): void {
+    for (const [key, entry] of held.entries) if (entry.pluginId === pluginId) held.entries.delete(key);
+}
+function heldRecordReadsFor(subscribe: (listener: (hint: PluginAccountSettingsChangeHint) => void) => () => void): HeldRecordReads {
+    let held = heldRecordReadsBySource.get(subscribe);
+    if (held) return held;
+    const created: HeldRecordReads = { generation: 0, entries: new Map() };
+    subscribe((hint) => {
+        created.generation += 1;
+        if (hint.kind === 'full') created.entries.clear();
+        else forgetHeldRecord(created, hint.pluginId);
+    });
+    heldRecordReadsBySource.set(subscribe, created);
+    held = created;
+    return held;
 }
 
 /**
@@ -138,6 +175,8 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
     resolveBaseUrl?: () => string;
     randomBytes?: (length: number) => Uint8Array;
     subscribeChanges?: (listener: (hint: PluginAccountSettingsChangeHint) => void) => () => void;
+    /** Reuse last-known records between change notices; defaults on for the daemon's own credentials only. */
+    holdReads?: boolean;
 }> = {}): PluginAccountSettingsRecordAdapter {
     const readCredentials = params.readCredentials ?? readStoredCredentials;
     const http: AccountPluginSettingsHttpClient = params.http ?? axios;
@@ -149,6 +188,10 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
     });
     const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
     const subscribeChanges = params.subscribeChanges ?? subscribePluginAccountSettingsWatchInvalidation;
+    // Requester custody (injected credentials) proves access with its own bearer on every read, and
+    // a process without the Account change consumer never hears a notice, so neither holds.
+    const holdsReads = () => params.holdReads
+        ?? (params.readCredentials === undefined && params.subscribeChanges === undefined && isPluginAccountSettingsChangeFeedRunning());
 
     async function bindOperation(options?: Readonly<{ signal?: AbortSignal }>): Promise<PluginAccountSettingsRecordAccess> {
         options?.signal?.throwIfAborted();
@@ -169,29 +212,54 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
 
         async function readRecord(
             model: StablePluginSettingsModel,
+            options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
+        ): Promise<PluginAccountSettingsRecordRead> {
+            const held = holdsReads() ? heldRecordReadsFor(subscribeChanges) : null;
+            const heldKey = held && credentials
+                ? JSON.stringify([baseUrl, resolveAccountSettingsScopeKey(credentials), model.identity.pluginId]) : null;
+            const heldEntry = heldKey && options?.reuseHeld ? held!.entries.get(heldKey) : undefined;
+            if (heldEntry && heldEntry.lifetime === lifetime && await isStillCurrent(options?.signal)) return heldEntry.read;
+            const generation = held?.generation ?? 0;
+            const read = await readRecordFromServer(model, options);
+            // A notice that arrived during this read may describe a newer record: do not hold it.
+            if (heldKey && read.status !== 'unavailable' && held!.generation === generation) {
+                held!.entries.set(heldKey, { pluginId: model.identity.pluginId, lifetime, read });
+            }
+            return read;
+        }
+
+        async function readRecordFromServer(
+            model: StablePluginSettingsModel,
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<PluginAccountSettingsRecordRead> {
-            if (!credentials || !await isStillCurrent(options?.signal)) return unavailableRead();
+            if (!credentials) return unavailableRead(persistenceFailure('plugin_settings_credentials_unavailable', 'record read'));
+            if (!await isStillCurrent(options?.signal)) return unavailableRead(persistenceFailure('plugin_settings_account_context_changed', 'record read'));
+            let phase = 'record read';
             try {
                 const response = await http.get(
                     `${baseUrl}/v1/account/plugin-settings/${encodePluginId(model.identity.pluginId)}`,
                     requestConfig(credentials, options?.signal),
                 );
-                if (!await isStillCurrent(options?.signal)) return unavailableRead();
-                if (response.status < 200 || response.status >= 300) return unavailableRead();
+                if (!await isStillCurrent(options?.signal)) return unavailableRead(persistenceFailure('plugin_settings_account_context_changed', phase));
+                if (response.status < 200 || response.status >= 300) {
+                    const unavailable = PluginAccountSettingsStorageUnavailableV1Schema.safeParse(response.data);
+                    return unavailableRead(persistenceFailure(unavailable.success ? unavailable.data.error : 'plugin_settings_record_http_error', phase, response.status));
+                }
+                phase = 'encryption mode read';
                 const mode = await readAccountEncryptionModeOnce({
+                    credentials,
                     request: async () => await http.get(
                         `${baseUrl}/v1/account/encryption`,
                         requestConfig(credentials, options?.signal),
                     ),
                 });
-                if (!await isStillCurrent(options?.signal)) return unavailableRead();
-                if (mode.kind !== 'resolved') return unavailableRead();
-                return parseAccountRecordResponse(response.data, credentials, mode.mode);
+                if (!await isStillCurrent(options?.signal)) return unavailableRead(persistenceFailure('plugin_settings_account_context_changed', phase));
+                if (mode.kind !== 'resolved') return unavailableRead(persistenceFailure(`plugin_settings_mode_${mode.kind}`, phase, mode.status));
+                phase = 'record decode';
+                return parseAccountRecordResponse(response.data, credentials, mode.mode, response.status);
             } catch (error) {
                 options?.signal?.throwIfAborted();
-                void error;
-                return unavailableRead();
+                return unavailableRead(boundaryFailure(error, phase));
             }
         }
 
@@ -203,7 +271,32 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
             }>,
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<PluginAccountSettingsRecordWriteResult> {
-            if (!credentials || !await isStillCurrent(options?.signal)) return unavailableWrite();
+            // This process's own write supersedes its held copy whatever the outcome; a read that
+            // races the write sees a newer generation and holds nothing.
+            const forgetHeld = () => {
+                const held = heldRecordReadsBySource.get(subscribeChanges);
+                if (!held) return;
+                held.generation += 1;
+                forgetHeldRecord(held, model.identity.pluginId);
+            };
+            forgetHeld();
+            try {
+                return await writeRecordToServer(model, request, options);
+            } finally {
+                forgetHeld();
+            }
+        }
+
+        async function writeRecordToServer(
+            model: StablePluginSettingsModel,
+            request: Readonly<{
+                expectedRevision: number | 'absent';
+                values: Readonly<Record<string, JsonValue>>;
+            }>,
+            options?: Readonly<{ signal?: AbortSignal }>,
+        ): Promise<PluginAccountSettingsRecordWriteResult> {
+            if (!credentials) return unavailableWrite(persistenceFailure('plugin_settings_credentials_unavailable', 'record write'));
+            if (!await isStillCurrent(options?.signal)) return unavailableWrite(persistenceFailure('plugin_settings_account_context_changed', 'record write'));
             let values: ReturnType<typeof PluginAccountSettingsValuesV1Schema.parse>;
             try {
                 values = PluginAccountSettingsValuesV1Schema.parse({ v: 1, values: request.values });
@@ -213,20 +306,22 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
             let issued = false;
             try {
                 const mode = await readAccountEncryptionModeOnce({
+                    credentials,
                     request: async () => await http.get(
                         `${baseUrl}/v1/account/encryption`,
                         requestConfig(credentials, options?.signal),
                     ),
                 });
-                if (!await isStillCurrent(options?.signal)) return unavailableWrite();
-                if (mode.kind !== 'resolved') return unavailableWrite();
+                if (!await isStillCurrent(options?.signal)) return unavailableWrite(persistenceFailure('plugin_settings_account_context_changed', 'encryption mode read'));
+                if (mode.kind !== 'resolved') return unavailableWrite(persistenceFailure(`plugin_settings_mode_${mode.kind}`, 'encryption mode read', mode.status));
                 const content = mode.mode === 'plain'
                     ? { t: 'plain' as const, v: values }
                     : {
                         t: 'encrypted' as const,
                         c: sealAccountScopedBlobCiphertext({
+                            writeRule: 'predecessor',
                             kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
-                            material: resolveMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
+                            material: resolveCliAccountScopedCryptoMaterial(requireAccountSettingsEncryptionCredentials(credentials)),
                             payload: values,
                             randomBytes,
                         }),
@@ -241,7 +336,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                     response.status === 503
                     && PluginAccountSettingsStorageUnavailableV1Schema.safeParse(response.data).success
                 ) {
-                    return unavailableWrite();
+                    return unavailableWrite(persistenceFailure('plugin_account_settings_storage_unavailable', 'record write', response.status));
                 }
                 if (response.status < 200 || response.status >= 300) return outcomeUnknownWrite();
                 const parsed = PluginAccountSettingsMutationResponseV1Schema.safeParse(response.data);
@@ -251,7 +346,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
                 if (isPluginError(error)) throw error;
                 if (issued) return outcomeUnknownWrite();
                 options?.signal?.throwIfAborted();
-                return unavailableWrite();
+                return unavailableWrite(boundaryFailure(error, 'record write preparation'));
             }
         }
 
@@ -260,7 +355,9 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
 
     return Object.freeze({
         isAvailable() {
-            return getActiveAccountSettingsSnapshot() !== null;
+            // A captured Account has its own readiness and does not need the process's Settings publication.
+            return (params.readCredentials !== undefined && params.isCurrentAccount !== undefined)
+                || getActiveAccountSettingsSnapshot() !== null;
         },
         bindOperation,
         watchRecord(model: StablePluginSettingsModel, listener: (hint: Readonly<{ revision?: number }>) => void) {

@@ -77,6 +77,9 @@ const FEATURE_PROTOCOL_TEST_ONLY_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, R
         'compilePluginJsonSchema',
         'isValidPluginJsonSchemaValue',
     ]),
+    [`${SDK_PACKAGE_NAME}/testing`]: new Set([
+        'createPluginTestkit',
+    ]),
 });
 
 /**
@@ -104,6 +107,25 @@ type FeatureProtocolProtocolAuthoringImportAudience =
  * documents its two public-but-not-feature-protocol symbols.
  */
 const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
+    // Current Channels/Triage wire facts use these canonical portable owners;
+    // no service, host admission, or operational validator is admitted here.
+    ScmHostingRepositoryIdentityV1ProtocolSchema: 'feature-protocol',
+    ReviewRoundBindingV1ProtocolSchema: 'feature-protocol',
+    ScmHostingProjectReadinessSourceFactV1ProtocolSchema: 'feature-protocol',
+    FileDownloadDestinationV1ProtocolSchema: 'feature-protocol',
+    FileDownloadResultV1ProtocolSchema: 'feature-protocol',
+    TriageSourceInstanceIdV1Schema: 'feature-protocol',
+    TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1: 'feature-protocol',
+    TriageSourceInstanceIdV1: 'feature-protocol',
+    ProtocolWorkspaceAddressV1Schema: 'feature-protocol',
+    ProjectExecutionOperationRefV1ProtocolSchema: 'feature-protocol',
+    ProtocolServiceHealthNoticeSourceV1Schema: 'feature-protocol',
+    ProtocolServiceHealthNoticePageV1Schema: 'feature-protocol',
+    ProtocolServiceHealthNoticeMachineV1Schema: 'feature-protocol',
+    ProtocolFailureActionPlacementReasonV1Schema: 'feature-protocol',
+    createProtocolStoredReadSchema: 'feature-protocol',
+    encodeBase64: 'feature-protocol',
+    decodeBase64: 'feature-protocol',
     MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1: 'feature-protocol',
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1: 'feature-protocol',
     TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1: 'feature-protocol',
@@ -116,6 +138,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     defineTriageCompositeIdentifierStringV1: 'feature-protocol',
     defineTriageSingleLineStringV1: 'feature-protocol',
     PluginJsonSchema: 'feature-protocol',
+    PluginUiResourceIntentV1Schema: 'feature-protocol',
     ProtocolArrayOptions: 'feature-protocol',
     ProtocolCollectionOpaqueCursorV1: 'feature-protocol',
     ProtocolCollectionOpaqueCursorV1Schema: 'feature-protocol',
@@ -130,6 +153,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ProtocolObjectEvolutionPolicy: 'feature-protocol',
     ProtocolObjectOptions: 'feature-protocol',
     ProtocolSchemaInput: 'feature-protocol',
+    ProtocolSchemaOutput: 'feature-protocol',
     ProtocolSchemaSafeParseResult: 'feature-protocol',
     ProtocolStringOptions: 'feature-protocol',
     ProtocolUniqueJsonArrayOptions: 'feature-protocol',
@@ -138,6 +162,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ProtocolValidationIssue: 'feature-protocol',
     ContributionActionDangerLevel: 'feature-protocol',
     ContributionActionSurface: 'feature-protocol',
+    ContributionAdmittedEntry: 'feature-protocol',
     ContributionAuthorDefinition: 'feature-protocol',
     ContributionAuthorTargets: 'feature-protocol',
     ContributionContributeInput: 'feature-protocol',
@@ -167,6 +192,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     RequiredSurfaceRoles: 'feature-protocol',
     SchemaInput: 'feature-protocol',
     SchemaOutput: 'feature-protocol',
+    TargetedContributionPointRef: 'feature-protocol',
     SurfaceFields: 'feature-protocol',
     defineContributionPoint: 'feature-protocol',
     defineContributionProtocol: 'feature-protocol',
@@ -190,11 +216,102 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ContributionSurfaceNodeInput: 'target-authoring',
 } as const satisfies Readonly<Record<string, FeatureProtocolProtocolAuthoringImportAudience>>);
 
-const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set(
-    Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
+const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
+    // Channels V1 CI and binding facts are shared by public feature protocols.
+    'CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1',
+    'ConversationChannelRelationIdV1ProtocolSchema',
+    'ConversationCollectionRowRevisionV1ProtocolSchema',
+    'ForgeCiAnnotationV1',
+    'ForgeCiAnnotationV1JsonSchema',
+    'ForgeCiAnnotationV1Schema',
+    'ForgeCiAttemptRefV1',
+    'ForgeCiAttemptRefV1JsonSchema',
+    'ForgeCiAttemptRefV1Schema',
+    'ForgeCiFailureExcerptV1',
+    'ForgeCiFailureExcerptV1JsonSchema',
+    'ForgeCiFailureExcerptV1Schema',
+    'ForgeCiFailureSummaryV1',
+    'ForgeCiFailureSummaryV1JsonSchema',
+    'ForgeCiFailureSummaryV1Schema',
+    'ForgeCiIdV1JsonSchema',
+    'ForgeCiIdV1Schema',
+    'ForgeCiJobRefV1',
+    'ForgeCiJobRefV1JsonSchema',
+    'ForgeCiJobRefV1Schema',
+    'ForgeCiRunRefV1',
+    'ForgeCiRunRefV1JsonSchema',
+    'ForgeCiRunRefV1Schema',
+    'ForgeCiSelectionV1',
+    'ForgeCiSelectionV1JsonSchema',
+    'ForgeCiSelectionV1Schema',
+    'ForgeCiStateV1',
+    'ForgeCiStateV1JsonSchema',
+    'ForgeCiStateV1Schema',
+    'ForgeCiStepRefV1',
+    'ForgeCiStepRefV1JsonSchema',
+    'ForgeCiStepRefV1Schema',
+    'AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1',
+    'CONVERSATION_CORE_PLUGIN_ID_V1',
+    'CONVERSATION_MANAGEMENT_ACTION_IDS_V1',
+    'MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES',
+    'SessionPullRequestBindingMetadataFieldsV1',
+    'SessionPullRequestFixAttemptLimitV1Schema',
+    'SessionPullRequestFixProgressV1',
+    'SessionPullRequestFixProgressV1Schema',
+    'SessionPullRequestFixSubjectV1',
+    'SessionPullRequestFixSubjectV1Schema',
+    'SessionPullRequestLatestUpdateV1Schema',
+    'SessionPullRequestLinkV1Schema',
+    'SessionPullRequestUpdateEventKindV1Schema',
+    'SessionPullRequestWatchBindingReadV1Schema',
+    'SessionPullRequestWatchBindingV1Schema',
+    'SessionPullRequestWatchModeV1',
+    'SessionPullRequestWatchModeV1Schema',
+    'SessionPullRequestWatchPolicyV1',
+    'SessionPullRequestWatchPolicyV1Schema',
+    'SessionPullRequestWatchStateV1',
+    'SessionPullRequestWatchStateV1Schema',
+    'forgeCiRepositoryIdentityV1Schema',
+    // Canonical V1 delivery and provider failure facts shared by Channels and Email.
+    'CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1',
+    'CONVERSATION_DELIVERY_RETRY_KINDS_V1',
+    'CONVERSATION_ENDPOINT_AUDIENCES_V1',
+    'CONVERSATION_PROVIDER_FAILURE_REASONS_V1',
+    'ConversationDeliveryResultV1ProtocolSchema',
+    'ConversationEndpointAudienceV1ProtocolSchema',
+    'ConversationEndpointDisplayLabelV1ProtocolSchema',
+    'ConversationEndpointStableIdV1ProtocolSchema',
+    'ConversationProviderDiagnosticV1ProtocolSchema',
+    'ConversationProviderFailureV1ProtocolSchema',
+    'ConversationProviderMessageIdV1ProtocolSchema',
+    'ConversationPullRequestFixResolutionV1Schema',
+    'ConversationPullRequestStateV1Fields',
+    'ConversationPullRequestStateV1Schema',
+    'ConversationPullRequestV1Fields',
+    'ConversationPullRequestV1Schema',
+    'ConversationResolvedEndpointV1ProtocolSchema',
+    'MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS',
+    'MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES',
+    'MAX_CONVERSATION_PROVIDER_DIAGNOSTIC_UTF8_BYTES',
+    'MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES',
+    // Triage composes the public Review, launch preference, and entry reference facts.
+    'INTERNAL_TASK_SOURCE_V1',
+    'ProtocolLaunchProfileCheckoutPreferenceV1Schema',
+    'ProtocolLaunchProfilePlacementPreferenceV1Schema',
+    'ReviewAttentionV1ProtocolSchema',
+    'TriageEntryRefV1Fields',
+    'internalTaskLocalRefV1',
+    'internalTaskOwnerAccountIdV1',
+    'isInternalTaskReferenceV1',
+    ...Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
         .flatMap(([symbol, audience]) => (
             audience === 'feature-protocol'
             && (symbol === 'PluginJsonSchema'
+                || symbol === 'PluginUiResourceIntentV1Schema'
+                || symbol === 'createProtocolStoredReadSchema'
+                || symbol === 'encodeBase64'
+                || symbol === 'decodeBase64'
+                || symbol.endsWith('ProtocolSchema')
                 || symbol.startsWith('Protocol')
                 || symbol.startsWith('defineProtocol')
                 || symbol.startsWith('Triage')
@@ -204,7 +321,37 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set(
                 ? [symbol]
                 : []
         )),
-);
+    'DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1',
+    'deploymentRevisionShortLabelV1',
+    'readDeploymentFailureRecoveryV1',
+    'formatSharedSavedSecretRefV1',
+    'parseSavedSecretRefV1',
+    'ProtocolDeploymentDeploySemanticInputV1Schema',
+    'ProtocolDeploymentCorrelationV1Schema',
+    'ProtocolDeploymentEnvironmentHeaderV1Schema',
+    'ProtocolDeploymentReceiptHeaderV1Schema',
+    'ProtocolDeploymentVariableBindingV1Schema',
+    'ProtocolDeploymentSecretBindingSourceV1Schema',
+    // Deployment facts are admitted by name; host schemas and services stay outside this seam.
+    'DeploymentContentV1',
+    'DeploymentPreviewProvenanceV1',
+    'DeploymentSourceIntentV1',
+    'DeploymentReceiptFailureV1',
+    'DeploymentDeploySemanticInputV1',
+    'DeploymentCorrelationV1',
+    'DeploymentEnvironmentHeaderV1',
+    'DeploymentReceiptHeaderV1',
+    'EnvironmentVariableBindingV1',
+    'DeploymentSecretBindingSourceV1',
+    'DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1',
+    'DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1',
+    'readDeploymentReceiptArtifactV1',
+    'readDeploymentTargetLinkArtifactV1',
+    'ProtocolDeploymentPreviewProvenanceV1Schema',
+    'ProtocolDeploymentReceiptOperationV1Schema',
+    'ProtocolDeploymentSourceIntentV1Schema',
+    'ProtocolDeploymentControllerAvailabilityV1Schema',
+]);
 const FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST = new Set(
     Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
         .flatMap(([symbol, audience]) => (
@@ -222,6 +369,204 @@ const FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST = new Set(
 const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
     [SDK_PROTOCOL_SUBPATH]: FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST,
     [SDK_CONTRIBUTIONS_SUBPATH]: FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST,
+    [`${SDK_PACKAGE_NAME}/deployment-targets`]: new Set([
+        'DeploymentTargetOwnedVariableV1',
+        'DeploymentTargetVariableMetadataV1',
+        'DeploymentTargetVariablesSyncInputV1',
+        'DeploymentTargetVariablesSyncResultV1',
+    ]),
+    [`${SDK_PACKAGE_NAME}/database`]: new Set([
+        'DatabaseAccessSummaryV1Schema',
+        'DatabaseAgentAccessV1Schema',
+        'DatabaseCellReadInputV1Schema',
+        'DatabaseCellV1Schema',
+        'DatabaseCompletenessV1Schema',
+        'DatabaseDescribeInputV1Schema',
+        'DatabaseDescriptorV1',
+        'DatabaseDescriptorV1Schema',
+        'DatabaseEditsApplyInputV1Schema',
+        'DatabaseFailureV1Schema',
+        'DatabaseFindingObservationV1ProtocolSchema',
+        'DatabaseForeignKeyV1Schema',
+        'DatabaseManualTargetV1Schema',
+        'DatabaseOperationInputV1',
+        'DatabaseOperationInputV1Schema',
+        'DatabaseOperationResultV1Schema',
+        'DatabaseRelationStructureInputV1Schema',
+        'DatabaseRelationV1Schema',
+        'DatabaseRelationsListInputV1Schema',
+        'DatabaseRowsReadInputV1Schema',
+        'DatabaseRowsResultV1Schema',
+        'DatabaseSchemasListInputV1Schema',
+        'DatabaseStatementExplainInputV1Schema',
+        'DatabaseStatementRunInputV1Schema',
+        'DatabaseStatsOperationInputV1Schema',
+        'DatabaseTargetV1Schema',
+        'DatabaseTargetsConnectScopeV1Schema',
+        'DatabaseValueRangeV1Schema',
+        'DatabaseWorktreeTargetV1Schema',
+        'DATABASE_ACCESS_READ_ACTION_ID_V1',
+        'DATABASE_ACCESS_SET_ACTION_ID_V1',
+        'DATABASE_ACTION_IDS_V1',
+        'DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1',
+        'DATABASE_CAPTURE_CLEAR_ACTION_ID_V1',
+        'DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1',
+        'DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1',
+        'DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1',
+        'DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1',
+        'DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1',
+        'DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1',
+        'DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1',
+        'DATABASE_CAPTURE_RESOURCE_ID_V1',
+        'DATABASE_CAPTURE_RESOURCE_REF_V1',
+        'DATABASE_CAPTURE_STATUS_ACTION_ID_V1',
+        'DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1',
+        'DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1',
+        'DATABASE_CELL_READ_ACTION_ID_V1',
+        'DATABASE_CONNECTION_RESOURCE_ID_V1',
+        'DATABASE_DESCRIBE_ACTION_ID_V1',
+        'DATABASE_EDITS_APPLY_ACTION_ID_V1',
+        'DATABASE_INSIGHT_SOURCE_PROTOCOL_ID_V1',
+        'DATABASE_INSIGHT_SOURCES_POINT_REF_V1',
+        'DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1',
+        'DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1',
+        'DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1',
+        'DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1',
+        'DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1',
+        'DATABASE_PLUGIN_ID_V1',
+        'DATABASE_RELATIONS_LIST_ACTION_ID_V1',
+        'DATABASE_ROWS_EXPORT_ACTION_ID_V1',
+        'DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1',
+        'DATABASE_ROWS_READ_ACTION_ID_V1',
+        'DATABASE_SCHEMAS_LIST_ACTION_ID_V1',
+        'DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1',
+        'DATABASE_STATEMENT_RUN_ACTION_ID_V1',
+        'DATABASE_STATS_ENABLE_ACTION_ID_V1',
+        'DATABASE_STATS_READ_ACTION_ID_V1',
+        'DATABASE_STRUCTURE_READ_ACTION_ID_V1',
+        'DATABASE_TARGETS_CONNECT_ACTION_ID_V1',
+        'DATABASE_TARGETS_FORGET_ACTION_ID_V1',
+        'DATABASE_TARGETS_LIST_ACTION_ID_V1',
+        'DatabaseAccessReadResultV1',
+        'DatabaseAccessReadResultV1Schema',
+        'DatabaseActionIdV1',
+        'DatabaseCaptureClearInputV1',
+        'DatabaseCaptureClearInputV1Schema',
+        'DatabaseCaptureClearResultV1',
+        'DatabaseCaptureClearResultV1Schema',
+        'DatabaseCaptureConfigureInputV1',
+        'DatabaseCaptureConfigureInputV1Schema',
+        'DatabaseCaptureConfigureResultV1',
+        'DatabaseCaptureConfigureResultV1Schema',
+        'DatabaseCaptureCostMetadataV1',
+        'DatabaseCaptureCostOperandV1',
+        'DatabaseCaptureCostOperandV1Schema',
+        'DatabaseCaptureCostsReadInputV1',
+        'DatabaseCaptureCostsReadInputV1Schema',
+        'DatabaseCaptureCostsReadResultV1',
+        'DatabaseCaptureCostsReadResultV1Schema',
+        'DatabaseCaptureCoverageV1',
+        'DatabaseCaptureCoverageV1ProtocolSchema',
+        'DatabaseCaptureCoverageV1Schema',
+        'DatabaseCaptureCursorV1',
+        'DatabaseCaptureCursorV1Schema',
+        'DatabaseCaptureEndpointCursorV1',
+        'DatabaseCaptureEndpointCursorV1Schema',
+        'DatabaseCaptureEndpointV1',
+        'DatabaseCaptureEndpointV1Schema',
+        'DatabaseCaptureEndpointsListInputV1',
+        'DatabaseCaptureEndpointsListInputV1Schema',
+        'DatabaseCaptureEndpointsListResultV1',
+        'DatabaseCaptureEndpointsListResultV1Schema',
+        'DatabaseCaptureFindingDetailV1',
+        'DatabaseCaptureLogCorrelationV1',
+        'DatabaseCaptureLogCorrelationV1Schema',
+        'DatabaseCaptureLogsListInputV1',
+        'DatabaseCaptureLogsListInputV1Schema',
+        'DatabaseCaptureLogsListResultV1',
+        'DatabaseCaptureLogsListResultV1Schema',
+        'DatabaseCapturePageV1',
+        'DatabaseCapturePageV1Schema',
+        'DatabaseCaptureProjectV1',
+        'DatabaseCaptureProjectV1ProtocolSchema',
+        'DatabaseCaptureProjectV1Schema',
+        'DatabaseCaptureQueriesListInputV1',
+        'DatabaseCaptureQueriesListInputV1Schema',
+        'DatabaseCaptureQueriesListResultV1',
+        'DatabaseCaptureQueriesListResultV1Schema',
+        'DatabaseCaptureQueryGetInputV1',
+        'DatabaseCaptureQueryGetInputV1Schema',
+        'DatabaseCaptureQueryGetResultV1',
+        'DatabaseCaptureQueryGetResultV1Schema',
+        'DatabaseCaptureRepeatedQueryV1',
+        'DatabaseCaptureRepeatedQueryV1Schema',
+        'DatabaseCaptureResourceInputV1',
+        'DatabaseCaptureResourceInputV1Schema',
+        'DatabaseCaptureResourceSnapshotV1',
+        'DatabaseCaptureResourceSnapshotV1Schema',
+        'DatabaseCaptureSourceV1',
+        'DatabaseCaptureSourceV1ProtocolSchema',
+        'DatabaseCaptureSourceV1Schema',
+        'DatabaseCaptureStatusInputV1',
+        'DatabaseCaptureStatusInputV1Schema',
+        'DatabaseCaptureStatusResultV1',
+        'DatabaseCaptureStatusResultV1Schema',
+        'DatabaseCaptureSummaryV1',
+        'DatabaseCaptureSummaryV1Schema',
+        'DatabaseCaptureTraceGetInputV1',
+        'DatabaseCaptureTraceGetInputV1Schema',
+        'DatabaseCaptureTraceGetResultV1',
+        'DatabaseCaptureTraceGetResultV1Schema',
+        'DatabaseCaptureTracesListInputV1',
+        'DatabaseCaptureTracesListInputV1Schema',
+        'DatabaseCaptureTracesListResultV1',
+        'DatabaseCaptureTracesListResultV1Schema',
+        'DatabaseInsightSourceOperationSchemasV1',
+        'DatabaseTelemetryMetricIntervalV1',
+        'DatabaseTelemetryMetricIntervalV1Schema',
+        'TELEMETRY_COSTS_READ_ACTION_ID_V1',
+        'TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1',
+        'TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1',
+        'TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1',
+        'TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1',
+        'TELEMETRY_METRICS_READ_ACTION_ID_V1',
+        'TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1',
+        'TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1',
+        'TelemetryEnvironmentMetricsReadInputV1',
+        'TelemetryEnvironmentMetricsReadInputV1Schema',
+        'TelemetryEnvironmentMetricsReadResultV1',
+        'TelemetryEnvironmentMetricsReadResultV1Schema',
+        'TelemetryKeyFlowConfigV1',
+        'TelemetryKeyFlowConfigV1Schema',
+        'TelemetryKeyFlowMeasureV1',
+        'TelemetryKeyFlowMeasureV1Schema',
+        'TelemetryMetricsActionReadInputV1ProtocolSchema',
+        'TelemetryMetricsActionReadResultV1ProtocolSchema',
+        'TelemetryMetricsReadInputV1',
+        'TelemetryMetricsReadInputV1Schema',
+        'TelemetryMetricsReadResultV1',
+        'TelemetryMetricsReadResultV1Schema',
+        'UI_DATABASE_DRAFT_READ_ACTION_ID_V1',
+        'UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1',
+        'UI_DATABASE_NAVIGATE_ACTION_ID_V1',
+        'UI_DATABASE_OPEN_ACTION_ID_V1',
+        'readProductionCaptureFindingGroupKeyV1',
+    ]),
+    [`${SDK_PACKAGE_NAME}/reviews`]: new Set(['ReviewFindingSeverityProtocolSchema']),
+    // Canonical portable target identity only; Agent operations remain outside
+    // reusable feature protocols. Triage's Session handoff consumes this parser.
+    [`${SDK_PACKAGE_NAME}/agents`]: new Set(['AgentTargetKeyV2Schema']),
+    // Portable Action declaration, identity, and result sizing facts.
+    [`${SDK_PACKAGE_NAME}/actions`]: new Set([
+        'EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES',
+        'PluginActionDeclaration',
+        'databaseActionLocalIdV1',
+        'isDatabaseActionIdV1',
+        'measureExternalActionResultResponseEnvelopeUtf8BytesV1',
+    ]),
+    // Coordination17:13: portable feature failures use this exact public
+    // cross-copy error identity, never the root invocation/service context.
+    [`${SDK_PACKAGE_NAME}/errors`]: new Set(['PluginError', 'isPluginError']),
     [`${SDK_PACKAGE_NAME}/connected-accounts`]: new Set([
         'QualifiedConnectedAccountRef',
         'QualifiedConnectedAccountRefSchema',
@@ -232,15 +577,18 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'ScmComparisonSourceProtocolSchema',
         'ScmHostingProviderKindProtocolSchema',
         'ProtocolScmHostingProviderKind',
+        'ScmHostingRepositoryIdentityV1',
     ]),
-    // The Collection revision ceiling is a portable numeric schema fact, and
+    // Collection revision/query ceilings are portable numeric schema facts, and
     // SDK `/collections` is its public owner. A feature protocol that declares
     // a revision-bounded witness must bound it from this exact value rather
-    // than a nearby safe-integer literal; nothing else on this subpath —
+    // than a nearby safe-integer literal. Query pages use the same published
+    // row bound as the Collection owner; nothing else on this subpath —
     // `defineAccountCollection`, the query/mutation services, or the row
     // shapes — is reusable protocol vocabulary.
     [`${SDK_PACKAGE_NAME}/collections`]: new Set([
         'PLUGIN_COLLECTION_REVISION_MAX',
+        'PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1',
     ]),
     [`${SDK_PACKAGE_NAME}/manifest`]: new Set([
         // The current SDK entry intentionally exposes this V1 type under its
@@ -263,10 +611,21 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     [`${SDK_PACKAGE_NAME}/sessions`]: new Set([
         'AgentPermissionIntentV1',
         'AgentPermissionIntentV1Schema',
+        'SessionAcceptedWorkspaceV1Schema',
+        'SessionInputHandoffCompositionResultV1Schema',
+        'SessionInputHandoffDeliveryChoiceV1Schema',
+        'SessionInputHandoffSendResultV1Schema',
+        'SessionInputHandoffSessionChoiceV1Schema',
+        'SessionInputForgeEvidenceV1',
+        'SessionInputForgeEvidenceV1Schema',
         'SessionAuthoringCheckoutCreationDraftV1',
         'SessionAuthoringCheckoutCreationDraftV1Schema',
         'SessionId',
         'SessionIdSchema',
+        'SessionTargetV1Schema',
+        'ActionSessionAddressV1Schema',
+        'SessionMessageSendResultV1ProtocolSchema',
+        'PluginSessionInputAttachmentsV1ProtocolSchema',
         'SessionSpawnNewInputV2',
         'SessionSpawnNewInputV2Schema',
     ]),
@@ -277,6 +636,10 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'AutomationConversationAdmitInputV1Schema',
         'AutomationConversationAdmitResultV1',
         'AutomationConversationAdmitResultV1Schema',
+        // Canonical portable target-selection schemas, projected without
+        // exposing Automation execution or service access.
+        'AutomationConversationTargetsListInputV1Schema',
+        'AutomationConversationTargetsListResultV1Schema',
         'AutomationConversationResultDeliveryV1',
         'AutomationConversationResultDeliveryV1Schema',
         'AutomationResultDeliveryInputV1',
@@ -456,7 +819,7 @@ const featureProtocolFixture = {
             "import { parsePluginManifest, PluginContributionIdentityV1JsonSchema, PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';",
             "import { PluginWebhookEndpointIdV1JsonSchema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointSetupV1Schema } from '@happier-dev/plugin-sdk/webhooks';",
             "import { AgentPermissionIntentV1Schema, SessionAuthoringCheckoutCreationDraftV1Schema, SessionIdSchema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';",
-            "import { AutomationResultDeliveryInputV1JsonSchema, AutomationResultDeliveryInputV1Schema, AutomationResultDeliveryResultV1Schema, AutomationResultDeliverySourceV1Schema } from '@happier-dev/plugin-sdk/automations';",
+            "import { AutomationConversationTargetsListInputV1Schema, AutomationConversationTargetsListResultV1Schema, AutomationResultDeliveryInputV1JsonSchema, AutomationResultDeliveryInputV1Schema, AutomationResultDeliveryResultV1Schema, AutomationResultDeliverySourceV1Schema } from '@happier-dev/plugin-sdk/automations';",
             "import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';",
             "import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';",
             "import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';",
@@ -1179,6 +1542,30 @@ afterAll(async () => {
 });
 
 describe('feature-protocol package policy', () => {
+    it('admits declared versioned feature domains and preserves their exact public specifiers', () => {
+        const packageJson = {
+            ...featureProtocolFixture.packageJson,
+            exports: {
+                ...featureProtocolFixture.packageJson.exports,
+                './ci/v1': { types: './dist/ci/v1.d.ts', default: './dist/ci/v1.js' },
+                './ci/testing/v1': { types: './dist/ci/testing/v1.d.ts', default: './dist/ci/testing/v1.js' },
+                './releases/v1': { types: './dist/releases/v1.d.ts', default: './dist/releases/v1.js' },
+                './releases/testing/v1': { types: './dist/releases/testing/v1.d.ts', default: './dist/releases/testing/v1.js' },
+            },
+        };
+        expect(isPublicFeatureProtocolPackageManifest(packageJson)).toBe(true);
+        expect(publicFeatureProtocolPackageSpecifiers(packageJson)).toEqual(
+            Object.keys(packageJson.exports).sort((left, right) => left.localeCompare(right))
+                .map((key) => key === '.' ? packageJson.name : packageJson.name + '/' + key.slice(2)),
+        );
+        for (const forbidden of ['./ci', './host/v1', './runtime/v1', './private/v1', './ci/private/v1']) {
+            expect(isPublicFeatureProtocolPackageManifest({
+                ...packageJson,
+                exports: { ...packageJson.exports, [forbidden]: {} },
+            }), forbidden).toBe(false);
+        }
+    });
+
     it('resolves the policy fixtures\' SDK peer and dev ranges through the shared prepublication rule', () => {
         for (const fixture of [featureProtocolFixture, featureProtocolWireFixture]) {
             expect(collectBundledPrepublicationAuthorPackageNames(fixture.packageJson))
@@ -1380,6 +1767,73 @@ describe('feature-protocol package policy', () => {
         })).toThrow('host-private @happier-dev/protocol');
     });
 
+    it('admits the public portable SCM repository identity type without admitting SCM runtime services', () => {
+        const source = (name: string) => ({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/repository.ts': `import type { ${name}, ProtocolScmHostingProviderKind } from '@happier-dev/plugin-sdk/scm';\nexport type Repository = ${name}<ProtocolScmHostingProviderKind>;\n`,
+            },
+        });
+        expect(() => assertFeatureProtocolPackageBoundary(source('ScmHostingRepositoryIdentityV1'))).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary(source('PluginScmRegistrationApi'))).toThrow('PluginScmRegistrationApi');
+    });
+
+    it('admits portable Saved Secret reference parsing through the public SDK', () => {
+        expect(() => assertFeatureProtocolPackageBoundary({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/savedSecret.ts': "import { parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';\nvoid parseSavedSecretRefV1;\n",
+            },
+        })).not.toThrow();
+    });
+
+    it('admits the canonical Agent target key schema without admitting Agent runtime services', () => {
+        const source = (name: string) => ({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/agent.ts': `import { ${name} } from '@happier-dev/plugin-sdk/agents';\nvoid ${name};\n`,
+            },
+        });
+        expect(() => assertFeatureProtocolPackageBoundary(source('AgentTargetKeyV2Schema'))).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary(source('buildAgentTargetKeyV2'))).toThrow('buildAgentTargetKeyV2');
+    });
+
+    it('admits the canonical Review round binding without admitting Review runtime services', () => {
+        const source = (name: string, specifier = '@happier-dev/plugin-sdk/protocol') => ({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/review.ts': `import { ${name} } from '${specifier}';\nvoid ${name};\n`,
+            },
+        });
+        expect(() => assertFeatureProtocolPackageBoundary(source('ReviewRoundBindingV1ProtocolSchema'))).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary(source('readReviewStartActionResultV1', '@happier-dev/plugin-sdk/reviews'))).toThrow('@happier-dev/plugin-sdk/reviews');
+    });
+
+    it('admits deployment variable types while keeping deployment runtime helpers out of feature protocols', () => {
+        const portableTypes = 'DeploymentTargetOwnedVariableV1, DeploymentTargetVariableMetadataV1, '
+            + 'DeploymentTargetVariablesSyncInputV1, DeploymentTargetVariablesSyncResultV1';
+        const fixture = (statement: string) => ({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/variables.ts': statement,
+            },
+        });
+        expect(() => assertFeatureProtocolPackageBoundary(fixture(
+            `import type { ${portableTypes} } from '@happier-dev/plugin-sdk/deployment-targets';\n`,
+        ))).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary(fixture(
+            `import type { ${portableTypes} } from '@happier-dev/plugin-sdk';\n`,
+        ))).toThrow('imports the SDK root from src/v1/variables.ts');
+        expect(() => assertFeatureProtocolPackageBoundary(fixture(
+            "import { settleDeploymentTargetResourceRemovalV1 } from '@happier-dev/plugin-sdk/deployment-targets';\n",
+        ))).toThrow('imports unapproved SDK symbol settleDeploymentTargetResourceRemovalV1');
+    });
+
     it('allows only named, allowlisted public SDK schema facts in feature protocol source', () => {
         expect(() => assertFeatureProtocolPackageBoundary({
             ...featureProtocolFixture,
@@ -1443,9 +1897,23 @@ describe('feature-protocol package policy', () => {
             ...featureProtocolFixture,
             sources: {
                 ...featureProtocolFixture.sources,
+                'src/v1/provider/failure.ts': "import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';\nvoid PluginError;\nvoid isPluginError;\n",
+            },
+        })).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/provider/errorEscape.ts': "import { definePlugin } from '@happier-dev/plugin-sdk/errors';\nvoid definePlugin;\n",
+            },
+        })).toThrow('unapproved SDK symbol');
+        expect(() => assertFeatureProtocolPackageBoundary({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
                 'src/v1/provider/otherSubpath.ts': "import { getActionSpec } from '@happier-dev/plugin-sdk/actions';\nvoid getActionSpec;\n",
             },
-        })).toThrow('unapproved SDK subpath');
+        })).toThrow('unapproved SDK symbol');
         expect(() => assertFeatureProtocolPackageBoundary({
             ...featureProtocolFixture,
             sources: {
@@ -1479,7 +1947,7 @@ describe('feature-protocol package policy', () => {
             'sdkRuntimeEscape.ts': "import { value } from '@happier-dev/plugin-sdk/runtime';\nvoid value;\n",
             'sdkHostEscape.ts': "import { value } from '@happier-dev/plugin-sdk/host';\nvoid value;\n",
             'sdkUiEscape.ts': "import { value } from '@happier-dev/plugin-sdk/ui';\nvoid value;\n",
-            'sdkTestingEscape.ts': "import { value } from '@happier-dev/plugin-sdk/testing';\nvoid value;\n",
+            'sdkTestingEscape.ts': "import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';\nvoid createPluginTestkit;\n",
         })) {
             expect(() => assertFeatureProtocolPackageBoundary({
                 ...featureProtocolFixture,
@@ -1501,6 +1969,13 @@ describe('feature-protocol package policy', () => {
             sources: {
                 ...featureProtocolFixture.sources,
                 'src/v1/provider/collectionRevisionCeiling.ts': "import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/plugin-sdk/collections';\nvoid PLUGIN_COLLECTION_REVISION_MAX;\n",
+            },
+        })).not.toThrow();
+        expect(() => assertFeatureProtocolPackageBoundary({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/provider/actionEnvelopeCeiling.ts': "import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions';\nvoid EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES;\n",
             },
         })).not.toThrow();
         // `/collections` is the one approved subpath that also publishes an

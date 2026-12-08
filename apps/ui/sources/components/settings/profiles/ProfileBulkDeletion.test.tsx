@@ -1,0 +1,128 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { renderScreen } from '@/dev/testkit';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ProfileRecordV1Schema, ProfileRowMutationV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1,
+    PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
+}));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/settings/profiles' }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+installDisconnectedServerSocketBoundary();
+
+const { Modal } = await import('@/modal');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { refreshProfileCatalog, resetProfileCatalogEngineForTests } = await import('@/sync/engine/settings/profileCatalogEngine');
+const { resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { ProfileCollectionRail } = await import('./ProfileCollectionList');
+const { ProfileSettingsIndex } = await import('./ProfileSettingsIndex');
+const { Item } = await import('@/components/ui/lists/Item');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+
+async function setup() {
+    await loadSyncSingletonForTests();
+    const initial = storage.getState();
+    const rows = ['bulk-a', 'bulk-b', 'bulk-c'].map((id, index) => ({ id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
+        v: 1, id, enabled: true, definition: { kind: 'inline', profile: { v: 2, id, name: `Bulk ${index + 1}`,
+            extraEnvironmentVariables: [], envVarRequirements: [], defaultPermissionModeByTargetKey: {},
+            defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 } },
+        promptStack: [], secretBindings: {},
+    }) } }));
+    const removed: string[] = [];
+    let settingsVersion = 1;
+    let favoriteProfiles = ['bulk-a'];
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://profile-bulk.example.test', accountId: 'alice', request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        if (path === '/v2/account/settings') return Response.json({ version: settingsVersion, content: { t: 'plain', v: { useProfiles: true,
+            favoriteProfiles } } });
+        if (path === '/v1/artifacts') return createArtifactListHttpResponse(new URL(String(url)), []);
+        if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
+        if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+        if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
+        if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows, nextCursor: null, complete: true,
+            diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } });
+        if (path === PROFILE_RECORDS_ROUTE_V1) {
+            const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+            expect(mutation.operation).toBe('remove');
+            expect(mutation.expectedRevision).toBe(1);
+            if (mutation.id === 'bulk-b') return Response.json({ status: 'conflict', revision: 2 });
+            if (mutation.settingsCleanup) {
+                expect(mutation.settingsCleanup.expectedSettingsVersion).toBe(settingsVersion);
+                favoriteProfiles = favoriteProfiles.filter(id => id !== mutation.id);
+                settingsVersion += 1;
+            }
+            removed.push(mutation.id);
+            rows.splice(rows.findIndex(row => row.id === mutation.id), 1);
+            return Response.json({ status: 'updated', revision: 2, cursor: 2, referenceGuardRevision: 3 });
+        }
+        return new Response(null, { status: 404 });
+    } });
+    onTestFinished(async () => {
+        await connection.dispose();
+        resetProfileCatalogEngineForTests();
+        resetProfileCatalogSnapshotsForTests();
+        storage.setState(initial, true);
+        vi.restoreAllMocks();
+    });
+    const scope = { serverId: connection.home.id, accountId: 'alice' };
+    storage.getState().activateProfileScope(scope);
+    await refreshProfileCatalog(scope);
+    return { removed };
+}
+
+describe('Settings profile bulk deletion', () => {
+    it.each(['rail', 'page'] as const)('selects across groups in the %s, confirms the count and retains only failed profiles', async presentation => {
+        const boundary = await setup();
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const screen = await renderScreen(presentation === 'rail' ? <ProfileCollectionRail /> : <ProfileSettingsIndex />);
+        const row = (id: string) => screen.findAllByType(Item).find(item => item.props.testID === (
+            presentation === 'rail' ? `settings.profiles.row.${id}` : `profiles-list-row:${id}`))!;
+        expect(row('bulk-a')).toBeDefined();
+        const key = async (id: string, key: string, modifiers = {}) => {
+            await act(async () => { row(id).props.onFocus?.(); row(id).props.onKeyDown?.({ key, ...modifiers, preventDefault: vi.fn() }); });
+        };
+        await key('bulk-a', 'x');
+        expect(row('bulk-a').props.accessibilityChecked).toBe(true);
+        await key('bulk-a', 'ArrowDown', { shiftKey: true });
+        expect(row('bulk-b').props.accessibilityChecked).toBe(true);
+        expect(row('bulk-c').props.accessibilityChecked).toBe(false);
+        const bars = () => screen.findAllByType(SelectionActionBar).filter(bar => bar.props.visible);
+        expect(bars()).toHaveLength(1);
+        if (presentation === 'page') expect(screen.findByType(ItemList).findAllByType(SelectionActionBar)).toHaveLength(0);
+        await act(async () => { await bars()[0]!.props.actions[0].onPress(); });
+        expect(confirm.mock.calls[0]?.join(' ')).toContain('2');
+        expect(boundary.removed).toEqual([]);
+        expect(row('bulk-a').props.accessibilityChecked).toBe(true);
+        confirm.mockResolvedValue(true);
+        await act(async () => { await bars()[0]!.props.actions[0].onPress(); });
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(boundary.removed).toEqual(['bulk-a']);
+        expect(row('bulk-a')).toBeUndefined();
+        expect(row('bulk-b').props.accessibilityChecked).toBe(true);
+        expect(row('bulk-c').props.accessibilityChecked).toBe(false);
+        expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('profile_revision_conflict'));
+        await key('bulk-b', 'a', { ctrlKey: true });
+        expect(row('bulk-c').props.accessibilityChecked).toBe(true);
+        const builtinRows = screen.findAllByType(Item).filter(item => typeof item.props.testID === 'string'
+            && item.props.testID.includes('row') && !item.props.testID.includes('bulk-'));
+        expect(builtinRows.every(item => item.props.accessibilityChecked !== true)).toBe(true);
+        await key('bulk-b', 'Escape');
+        expect(bars()).toHaveLength(0);
+    });
+});

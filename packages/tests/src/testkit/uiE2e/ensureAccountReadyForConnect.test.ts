@@ -64,7 +64,13 @@ function createFakePage(params: Readonly<{
     clickCalls,
     waitCalls: 0,
     getByTestId: ((testId) => makeLocator(String(testId), testIdCounts, testIdCalls, testIdVisible, testIdVisibleCalls)) as Page['getByTestId'],
-    getByRole: ((_role, options) => makeLocator(String(options?.name ?? ''), roleCounts, roleCalls, roleVisible, roleVisibleCalls)) as Page['getByRole'],
+    getByRole: ((_role, options) => {
+      const name = String(options?.name ?? '');
+      const matchingName = typeof options?.name === 'string' && !options.exact
+        ? Object.keys(roleCounts).find((label) => label.toLowerCase().includes(name.toLowerCase())) ?? name
+        : name;
+      return makeLocator(matchingName, roleCounts, roleCalls, roleVisible, roleVisibleCalls);
+    }) as Page['getByRole'],
     waitForTimeout: async () => {
       page.waitCalls += 1;
     },
@@ -143,6 +149,20 @@ describe('ensureAccountReadyForConnect', () => {
     await expect(ensureAccountReadyForConnect({ page, timeoutMs: 50 })).resolves.toBeUndefined();
   });
 
+  it('waits to create the account when the signed-out Home button appears first', async () => {
+    const page = createFakePage({
+      roleCounts: { 'Run your own Home': [1] },
+      testIdCounts: {
+        'welcome-primary-start': [0, 1, 0],
+        'session-getting-started-kind-connect_machine': [0, 0, 1],
+      },
+    });
+
+    await ensureAccountReadyForConnect({ page, timeoutMs: 250 });
+
+    expect(page.clickCalls['welcome-primary-start']).toBe(1);
+  });
+
   it('passes when the authenticated setup surface is visible', async () => {
     const page = createFakePage({
       testIdCounts: {
@@ -151,6 +171,24 @@ describe('ensureAccountReadyForConnect', () => {
     });
 
     await expect(ensureAccountReadyForConnect({ page, timeoutMs: 50 })).resolves.toBeUndefined();
+  });
+
+  it.each([true, false])('recognizes the authenticated Home only when visible (%s)', async visible => {
+    const page = createFakePage({
+      testIdCounts: { 'home-hub': [1] },
+      testIdVisible: { 'home-hub': [visible] },
+    });
+    const readiness = ensureAccountReadyForConnect({ page, timeoutMs: 50 });
+    if (visible) await expect(readiness).resolves.toBeUndefined();
+    else await expect(readiness).rejects.toThrow(Error);
+  });
+
+  it('recognizes Home after the create-account action replaces Welcome', async () => {
+    const page = createFakePage({
+      testIdCounts: { 'welcome-primary-start': [1, 0], 'home-hub': [1] },
+    });
+    await expect(ensureAccountReadyForConnect({ page, timeoutMs: 50 })).resolves.toBeUndefined();
+    expect(page.clickCalls['welcome-primary-start']).toBe(1);
   });
 
   it('treats hidden getting-started kind markers as a ready authenticated state', async () => {

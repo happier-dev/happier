@@ -2,7 +2,7 @@ import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
-import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol';
+import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -24,7 +24,7 @@ import { getVoiceAdapterRegistry, registerVoiceAdapters } from '@/voice/session/
 import { resetVoiceSessionRuntimeStateForTests } from '@/voice/session/voiceSessionStore';
 import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
 import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
-import { createBuiltinVoiceAdapterAssembly } from '@/voice/adapters/registerBuiltinVoiceAdapters';
+import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -69,7 +69,7 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
     const readSession = createSessionReadBatchFetchBoundary(async (input, init) => sessionHttp.handle(input, init));
     // Seed the existing server-owned history with its canonical current tuple
     // before Sync lists it; a legacy projection cannot answer current create/load.
-    const { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol');
+    const { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1} = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
     const historyOwner = createSessionOwnerMetadataV1({ metadata: history.metadata });
     if (!historyOwner.ok) throw new Error('History owner metadata could not be authored');
     sessionHttp.createSessionFromPost(history.id, {
@@ -125,9 +125,9 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
       voice: { ...voice, providerId: entry.providerId, privacy: { ...voice.privacy, currentUiContextMode: 'automatic', shareSessionSummary: true } },
     }, storage.getState().settings));
-    storage.setState({ sessions: {
-      ...previousState.sessions, [history.id]: { ...history, serverId: home.id }, [target.id]: { ...target, serverId: home.id },
-    } });
+    storage.getState().applySessions([
+      { ...history, serverId: home.id }, { ...target, serverId: home.id },
+    ]);
     setFocusedSessionId(target.id, home.id);
     let reader: CurrentUiContextReader | null = null;
     const enrichment = { commands: [] };
@@ -155,7 +155,7 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
       return remove;
     });
     const currentUiContext = { ...actualPort, subscribe };
-    const assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry], currentUiContext });
+    const assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry], currentUiContext }));
     registerVoiceAdapters(assembly.adapters);
     voiceSessionBindingStore.getState().bind({ adapterId: entry.providerId, controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'ui-voice-history', conversationSessionAddress: { serverId: home.id, sessionId: 'ui-voice-history' }, targetSessionAddress: null, lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1 });
     const lifecycle = createVoiceSessionLifecycleController();

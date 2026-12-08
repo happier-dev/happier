@@ -1,5 +1,8 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SpawnSessionTerminalSchema } from '@happier-dev/protocol/spawnSession';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -7,22 +10,25 @@ import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/r
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionInitialTriggerAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
 import { SessionAttachMetadataIdentityPolicySchema } from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { SessionInputRequestSchema, SessionMessageProvenanceSchema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionUserMessageSendRequestSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { SessionManagedTargetPlacementV1Schema, SessionSpawnNewInputV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -30,7 +36,7 @@ import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1, BackendTargetRefV2 } from '@happier-dev/protocol';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { PluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui/newSessionSeedOrigin';
 
 import { PERMISSION_MODES } from '@/api/types';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -45,6 +51,12 @@ import {
 import { readCanonicalSpawnRuntimeSelectionFromCompatIngress } from './spawnRuntimeSelection';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 
+/** Actual private lifecycle registrations; not the public fresh-spawn Action. */
+export const PRIVATE_SPAWN_SESSION_RPC_METHODS = Object.freeze({
+  primary: RPC_METHODS.SPAWN_HAPPY_SESSION,
+  providerSafe: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
+});
+
 function asNonEmptyStringTuple<T extends string>(values: readonly T[]): [T, ...T[]] {
   if (values.length === 0) {
     throw new Error('Expected non-empty string tuple');
@@ -52,7 +64,7 @@ function asNonEmptyStringTuple<T extends string>(values: readonly T[]): [T, ...T
   return values as [T, ...T[]];
 }
 
-export const SpawnSessionPermissionModeSchema = z.enum(asNonEmptyStringTuple(PERMISSION_MODES));
+export const SpawnSessionPermissionModeSchema = lazyZodSchema(() => z.enum(asNonEmptyStringTuple(PERMISSION_MODES)));
 function parseSpawnBackendTargetCandidate(value: unknown): CanonicalSpawnBackendTarget | null {
   const backendTarget = normalizeDaemonBackendTargetV2Input(value);
   if (!backendTarget) {
@@ -186,11 +198,12 @@ function canonicalizeSpawnDaemonSessionRequestIngress(value: unknown): unknown {
     : { ...rest, ...(capabilitySelection ? { capabilitySelection } : {}) };
 }
 
-const SpawnDaemonSessionRequestCompatSchema = (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(canonicalizeSpawnDaemonSessionRequestIngress), z.strictObject({
+const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(canonicalizeSpawnDaemonSessionRequestIngress), z.strictObject({
   type: z.optional(z.enum(['spawn-in-directory', 'resume-session'])),
   directory: z.string(),
   directoryKind: z.optional(z.enum(['path', 'managed'])),
   freshSessionCreation: z.optional(z.boolean()),
+  checkoutCreationDraft: z.optional(asHostProtocolZod(SessionAuthoringCheckoutCreationDraftV1Schema)),
   managedDirectorySeed: z.optional(z.strictObject({
     sourceSessionId: z.string().check(z.trim(), z.minLength(1)),
     sourceSessionCreationTag: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -203,13 +216,17 @@ const SpawnDaemonSessionRequestCompatSchema = (<I extends z.core.$ZodType, O ext
   sessionCreationTag: z.optional(SessionCreationTagV1Schema),
   sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
+  managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
   authoringOrigin: z.optional(asHostProtocolZod(PluginUiNewSessionSeedOriginV1Schema)),
   identity: z.optional(asHostProtocolZod(SessionIdentityAdditionsV1Schema)),
   memoryEnabled: z.optional(z.boolean()),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   promptStack: z.optional(asHostProtocolZod(SessionPromptStackV1Schema)),
   initialAccess: z.optional(SessionInitialAccessDraftV1Schema),
   initialTriggers: z.optional(z.array(asHostProtocolZod(SessionInitialTriggerAdmissionV1Schema))),
+  preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   manager: z.optional(SessionManagerV1Schema),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
@@ -251,16 +268,18 @@ const SpawnDaemonSessionRequestCompatSchema = (<I extends z.core.$ZodType, O ext
   permissionMode: z.optional(SpawnSessionPermissionModeSchema),
   ...AgentSessionToolPolicyShapeV1,
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  nativeSandbox: z.optional(z.enum(['on', 'off'])),
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
   agentModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   agentModeUpdatedAt: z.optional(z.number().check(z.int())),
   modelId: z.optional(z.string()),
   modelUpdatedAt: z.optional(z.number().check(z.int())),
-  modelSelection: z.optional(SessionModelSelectionV1Schema),
+  modelSelection: z.optional(SessionModelSelectionSchema),
   providerBindingSecurityChangeConfirmationV1: z.optional(SessionProviderBindingSecurityChangeConfirmationV1Schema),
   sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
   backendTarget: z.optional(z.any()),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
+  agentArgs: SessionSpawnNewInputV2BaseSchema.shape.agentArgs,
   agent: z.optional(z.string().check(z.trim(), z.minLength(1))),
   terminal: z.optional(SpawnSessionTerminalSchema),
   windowsRemoteSessionLaunchMode: z.optional(z.enum(['hidden', 'windows_terminal', 'console'])),
@@ -274,9 +293,9 @@ const SpawnDaemonSessionRequestCompatSchema = (<I extends z.core.$ZodType, O ext
   connectedServiceMaterializationIdentityV1: z.optional(ConnectedServiceMaterializationIdentityV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
   transcriptStorage: z.optional(z.enum(['persisted', 'direct'])),
-}));
+})));
 
-export const SpawnDaemonSessionRequestSchema = z.pipe(SpawnDaemonSessionRequestCompatSchema, z.transform((request, ctx) => {
+export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnDaemonSessionRequestCompatSchema, z.transform((request, ctx) => {
   refineSessionCreateOriginFieldsV1(request, ctx);
   const freshCreation = !request.existingSessionId && request.type !== 'resume-session';
   const discussionRecipe = request.sessionCreationCorrespondence?.recipe.discussionParticipant;
@@ -293,7 +312,7 @@ export const SpawnDaemonSessionRequestSchema = z.pipe(SpawnDaemonSessionRequestC
       message: 'Discussion participant creation cannot submit initial work', input: ctx.value });
     return z.NEVER;
   }
-  if ((request.identity !== undefined || request.memoryEnabled !== undefined || request.promptStack !== undefined)
+  if ((request.identity !== undefined || request.memoryEnabled !== undefined || request.promptStack !== undefined || request.approvalProfileId !== undefined || request.approvalProfileTeamOrGroupDerived !== undefined)
     && (request.existingSessionId || request.type === 'resume-session')) {
     ctx.issues.push({ code: "custom", path: ['identity'], message: 'Initial identity, memory choice and context require fresh Session creation', input: ctx.value });
     return z.NEVER;
@@ -421,13 +440,14 @@ export const SpawnDaemonSessionRequestSchema = z.pipe(SpawnDaemonSessionRequestC
     ...(modelSelection ? { modelSelection } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
   };
-})) as z.ZodMiniType<SpawnDaemonSessionRequest>;
+})) as z.ZodMiniType<SpawnDaemonSessionRequest>);
 
 const SPAWN_SESSION_OPTION_KEYS = [
   'machineId',
   'directory',
   'directoryKind',
   'freshSessionCreation',
+  'checkoutCreationDraft',
   'managedDirectorySeed',
   'originKind',
   'originSessionId',
@@ -439,13 +459,17 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'sessionCreationTag',
   'sessionCreationCorrespondence',
   'placementOrigin',
+  'managedTargetPlacement',
   'initialTitle',
   'authoringOrigin',
   'identity',
   'memoryEnabled',
+  'approvalProfileId',
+  'approvalProfileTeamOrGroupDerived',
   'promptStack',
   'initialAccess',
   'initialTriggers',
+  'preparedFinalSessionId',
   'manager',
   'initialSessionRolesV1',
   'primaryTeamId',
@@ -467,6 +491,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'allowedTools',
   'unlistedTools',
   'workspaceWrites',
+  'nativeSandbox',
   'permissionModeUpdatedAt',
   'agentModeId',
   'agentModeUpdatedAt',
@@ -475,6 +500,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'approvedNewDirectoryCreation',
   'backendTarget',
   'agentTarget',
+  'agentArgs',
   'terminal',
   'windowsRemoteSessionLaunchMode',
   'windowsRemoteSessionConsole',

@@ -1,11 +1,16 @@
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import type {
   UsageRecapComposeResult,
   UsageRecapField,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/usage/usageRecap';
+import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
+import { qualifyUsageRecapTotal, readUsageRecapTotalQualifier } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 
 export type UsageRecapComposed = Extract<
   UsageRecapComposeResult,
@@ -53,6 +58,8 @@ export type UsageStatCardMixGroup = Readonly<{
   kind: 'agentMix' | 'modelMix';
   rows: readonly UsageStatCardMixRow[];
   totalTokens: number | null;
+  tokensFromParts?: boolean;
+  totalQualifier?: string;
 }>;
 
 /**
@@ -65,7 +72,8 @@ export type UsageStatCardModel = Readonly<{
   /** The exact selected-field manifest the result was composed with. */
   manifest: readonly UsageRecapField[];
   unavailable: readonly UsageRecapField[];
-  headline: Readonly<{ value: string; unit: string }> | null;
+  /** `qualifier`: a lower bound's word ("at least"), set small with the figure as the Period summary sets it. */
+  headline: Readonly<{ value: string; unit: string; qualifier?: string }> | null;
   /** Distinct selected populations; render each group, never blend their shares. */
   mixGroups: readonly UsageStatCardMixGroup[];
   stats: readonly UsageStatCardStat[];
@@ -79,7 +87,6 @@ export type UsageStatCardModel = Readonly<{
 }>;
 
 const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
 const MONEY_ORDER: readonly MoneyKind[] = [
   'invoice',
   'estimated',
@@ -94,7 +101,7 @@ function moneyLabel(kind: MoneyKind | 'mixed'): string {
 }
 
 function formatCount(value: number): string {
-  return new Intl.NumberFormat().format(Math.round(value));
+  return formatWithCachedNumberFormatter(Math.round(value));
 }
 
 /** "Jul 1 – Sep 30, 2026" in the composed calendar (its fixed offset), never the viewer's clock. */
@@ -109,14 +116,15 @@ function mixGroup(
   rows: NonNullable<UsageRecapComposed['facts']['agentMix']>,
   named: boolean,
 ): UsageStatCardMixGroup {
-  const totalTokens = rows.reduce((sum, row) => sum + row.tokens, 0);
+  const totalTokens = rows.reduce<number | null>((sum, row) => addUsageMeasurements(sum, row.tokens), rows.length === 0 ? 0 : null);
   return {
     kind,
     totalTokens,
-    rows: totalTokens <= 0
+    tokensFromParts: rows.some(row => row.tokensFromParts),
+    rows: totalTokens === null || totalTokens <= 0
       ? []
       : rows
-          .filter((row) => row.tokens > 0)
+          .filter((row): row is typeof row & { tokens: number } => row.tokens !== null && row.tokens > 0)
           .sort((a, b) => b.tokens - a.tokens)
           .map((row, index) => ({
             id: `${kind}-${index}`,
@@ -148,13 +156,18 @@ export function buildUsageStatCardModel(
       stats.push({ id, value: formatCount(highlight.count), label });
     }
     return { style: result.style, format: result.format, manifest: result.selectedFields, unavailable: result.unavailableFields,
-      headline: facts.tokens === undefined ? null : { value: formatTokenCount(facts.tokens), unit: t('usage.board.recap.tokensUnit') },
+      headline: facts.tokens === undefined ? null : { value: formatTokenCount(facts.tokens),
+        unit: [t('usage.board.recap.tokensUnit'), facts.tokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') },
       mixGroups: facts.agentMix ? [{ kind: 'agentMix', totalTokens: facts.tokens ?? null,
+        tokensFromParts: facts.tokens !== undefined && facts.tokensFromParts === true,
         rows: facts.agentMix.map((row, index) => ({ id: `agentMix-${index}`, agentId: row.agentId, share: row.share, label: usageAgentTitle(row.agentId) })) }] : [],
       stats, days: facts.calendar?.map(day => day.level ?? 0) ?? [],
       period: result.period, periodLabel: formatUsageRecapPeriod(result.period), asOfMs: result.asOfMs };
   }
   const { facts } = result;
+  const coverage = result.coverage.accounting ?? undefined;
+  const tokens = facts.tokens ? resolveUsageMeasuredTokens(facts.tokens) : null;
+  const headlineQualifier = tokens ? readUsageRecapTotalQualifier(coverage, 'tokens', tokens.total) : undefined;
   const selected = new Set(result.selectedFields);
   const stats: UsageStatCardStat[] = [];
   const moneyStats: UsageStatCardStat[] = [];
@@ -164,12 +177,13 @@ export function buildUsageStatCardModel(
       value: formatCount(facts.activeDays),
       label: t('usage.board.recap.statActiveDays'),
     });
-  if (facts.streak)
+  const streak = readUsageStreak(facts.streak?.longestDays, coverage);
+  if (streak)
     stats.push({
       id: 'streak',
-      value: t('usage.board.recap.daysValue', {
-        count: facts.streak.longestDays,
-      }),
+      value: streak.bound === 'at_least'
+        ? qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: streak.days }), t('usage.board.page.atLeast'))
+        : t('usage.board.recap.daysValue', { count: streak.days }),
       label: t('usage.board.recap.statStreak'),
     });
   if (facts.parallel) {
@@ -190,14 +204,18 @@ export function buildUsageStatCardModel(
       value: formatCount(facts.work.linkedOutcomes),
       label: t('usage.board.recap.statLinkedOutcomes'),
     });
-  if (facts.cache) {
-    stats.push({ id: 'cacheReadTokens', value: formatTokenCount(facts.cache.readTokens), label: t('usage.tokenMix.cacheRead') });
-    stats.push({ id: 'cacheWriteTokens', value: formatTokenCount(facts.cache.writeTokens), label: t('usage.tokenMix.cacheWrite') });
+  const cacheRead = facts.cache?.readTokens ?? 0;
+  const cacheWrite = facts.cache?.writeTokens ?? 0;
+  if (cacheRead > 0) {
+    stats.push({ id: 'cacheReadTokens', value: formatTokenCount(cacheRead), label: t('usage.tokenMix.cacheRead') });
   }
-  if (facts.cache && facts.tokens && facts.tokens.total > 0) {
+  if (cacheWrite > 0) {
+    stats.push({ id: 'cacheWriteTokens', value: formatTokenCount(cacheWrite), label: t('usage.tokenMix.cacheWrite') });
+  }
+  if (cacheRead > 0 && tokens && !tokens.fromParts && tokens.total !== null && tokens.total > 0) {
     stats.push({
       id: 'cacheShare',
-      value: `${Math.round((facts.cache.readTokens / facts.tokens.total) * 100)}%`,
+      value: `${Math.round((cacheRead / tokens.total) * 100)}%`,
       label: t('usage.board.recap.statCacheRead'),
     });
   }
@@ -216,13 +234,15 @@ export function buildUsageStatCardModel(
     });
   for (const highlight of facts.highlights ?? []) {
     if (highlight.kind === 'observed_peak') stats.push({ id: 'observedPeak', value: formatTokenCount(highlight.tokens),
-      label: t('usage.banner.peakTokens') });
+      label: [t('usage.banner.peakTokens'), highlight.tokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') });
     else if (!facts.work) stats.push({ id: 'highlightOutcomes', value: formatCount(highlight.count), label: t('usage.board.recap.statLinkedOutcomes') });
   }
   if (facts.dollars) {
     const money = facts.dollars.selected;
     // An unknown selected total is absent, never a bare dash: the comparisons below then lead on their own.
-    if (money) moneyStats.push({ id: 'dollars', tier: 'lead', value: formatUsageCost(money.amountUsd, money.currency),
+    if (money) moneyStats.push({ id: 'dollars', tier: 'lead',
+      value: qualifyUsageRecapTotal(formatUsageCost(money.amountUsd, money.currency),
+        readUsageRecapTotalQualifier(coverage, 'cost', money.amountUsd)),
       label: `${moneyLabel(money.kind)} · ${money.currency}` });
     // Raw whole reports cannot establish scoped spend. Only the selected owner
     // supplies reported money; other kinds are separate comparison populations.
@@ -230,14 +250,15 @@ export function buildUsageStatCardModel(
       for (const fact of facts.dollars.facts.filter(
         (row) => row.kind === kind && !(money?.kind === kind && money.currency === row.currency),
       )) {
+        const tokens = resolveUsageMeasuredTokens(fact.tokens);
         moneyStats.push({
           id: 'dollars',
           tier: 'comparison',
-          label: `${moneyLabel(kind)} · ${fact.currency}`,
+          label: [moneyLabel(kind), fact.currency, fact.amountUsd === null && tokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · '),
           value:
             fact.amountUsd === null
               ? t('usage.board.recap.tokensValue', {
-                  value: formatTokenCount(fact.tokens.total),
+                  value: formatTokenCount(tokens.total),
                 })
               : formatUsageCost(fact.amountUsd, fact.currency),
         });
@@ -246,7 +267,9 @@ export function buildUsageStatCardModel(
   }
   const mixGroups = (['agentMix', 'modelMix'] as const).flatMap((kind) => {
     const rows = facts[kind];
-    return rows ? [mixGroup(kind, rows, selected.has('names'))] : [];
+    if (!rows) return [];
+    const group = mixGroup(kind, rows, selected.has('names'));
+    return [{ ...group, totalQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', group.totalTokens) }];
   });
   const days = facts.rhythm?.calendarDays.map((day) => day.eventCount) ?? [];
   return {
@@ -254,10 +277,15 @@ export function buildUsageStatCardModel(
     format: result.format,
     manifest: result.selectedFields,
     unavailable: result.unavailableFields,
-    headline: facts.tokens
+    headline: tokens
       ? {
-          value: formatTokenCount(facts.tokens.total),
-          unit: t('usage.board.recap.tokensUnit'),
+          // The bound's word travels beside the figure, set small with it (82 R2, #13).
+          value: formatTokenCount(tokens.total),
+          ...(headlineQualifier ? { qualifier: headlineQualifier } : {}),
+          // Older compositions without coverage still carry their measured-parts disclosure.
+          unit: !coverage && tokens.fromParts
+            ? `${t('usage.board.recap.tokensUnit')} · ${t('usage.board.page.tokensFromParts')}`
+            : t('usage.board.recap.tokensUnit'),
         }
       : null,
     mixGroups,
@@ -270,11 +298,4 @@ export function buildUsageStatCardModel(
     sourceSelection: result.sourceSelection,
     executionCoverage: result.coverage.execution,
   };
-}
-
-/** Whole days the composed period covers (used by art that lays out a calendar). */
-export function usageRecapPeriodDays(
-  period: UsageRecapComposed['period'],
-): number {
-  return Math.max(1, Math.round((period.endMs - period.startMs) / DAY_MS));
 }

@@ -1,13 +1,45 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+
+const PageUsageAsOf = React.createContext<number | null>(null);
+const PageUsageStale = React.createContext(false);
+
+export function ConnectedServicesUsageFreshness({ asOf, staleAt, now, children }: React.PropsWithChildren<Readonly<{
+    asOf: number | null;
+    staleAt?: number | null;
+    now: number;
+}>>) {
+    // The title reads the timestamp. Rows only need to know whether the page already explains staleness.
+    return <PageUsageStale.Provider value={staleAt != null && now > staleAt}>
+        <PageUsageAsOf.Provider value={asOf}>{children}</PageUsageAsOf.Provider>
+    </PageUsageStale.Provider>;
+}
+
+export function useConnectedAccountIndexUsage<T extends Readonly<{ staleSince: number | null }>>(facts: T): T {
+    if (facts.staleSince === null || !React.use(PageUsageStale)) return facts;
+    return { ...facts, staleSince: null };
+}
+
+export function ConnectedServicesIndexSummary({ compact, ...summary }: Omit<
+    React.ComponentProps<typeof ConnectedServicesSummaryLine>, 'asOf' | 'stale'
+> & Readonly<{ compact: boolean }>) {
+    const asOf = React.useContext(PageUsageAsOf);
+    const stale = React.useContext(PageUsageStale);
+    if (compact && !stale) return null;
+    return <ConnectedServicesSummaryLine {...summary} asOf={asOf} stale={stale}
+        onRefreshAll={compact ? undefined : summary.onRefreshAll} />;
+}
 
 /**
  * The page's present in one quiet line: how many accounts and pools, how many need you, when usage was
@@ -19,6 +51,8 @@ export const ConnectedServicesSummaryLine = React.memo(function ConnectedService
     poolCount?: number;
     needsYouCount: number;
     asOf: number | null;
+    /** Some shown usage is older than its producer's window: said here once for every row it covers. */
+    stale?: boolean;
     /** Reads every account's usage again (each account's own refresh). */
     onRefreshAll?: () => void;
 }>) {
@@ -36,18 +70,21 @@ export const ConnectedServicesSummaryLine = React.memo(function ConnectedService
                 </View>
             ) : null}
             <View style={stylesheet.asOf}>
-                {props.asOf !== null ? <SurfaceAsOfLabel at={props.asOf} testID="connected-services-summary-as-of" /> : null}
+                {props.asOf !== null && props.stale ? (
+                    <SurfaceFreshnessLine testID="connected-services-summary-stale" presentation="inline" asOf={props.asOf}
+                        reason={t('connectedServicesCollection.railUsageStale')} />
+                ) : props.asOf !== null ? <SurfaceAsOfLabel at={props.asOf} testID="connected-services-summary-as-of" /> : null}
                 {props.onRefreshAll ? (
-                    <Pressable
+                    <HappierPressable
                         testID="connected-services-summary-refresh-all"
                         accessibilityRole="button"
-                        hitSlop={8}
+                        hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
                         onPress={props.onRefreshAll}
                         style={stylesheet.refresh}
                     >
                         <Icon name="arrows-clockwise" size={13} color={theme.colors.text.primary} />
                         <Text style={stylesheet.refreshLabel}>{t('connectedServicesCollection.refreshAll')}</Text>
-                    </Pressable>
+                    </HappierPressable>
                 ) : null}
             </View>
         </View>

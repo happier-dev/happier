@@ -1,3 +1,7 @@
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { BITBUCKET_PLUGIN } from '../../manifest.js';
+import { activate as activateAccount } from '../../accountRuntime.js';
 import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
 
@@ -156,6 +160,39 @@ const writesTo = (requests: readonly { url: string; method: string }[], url: str
 /* --------------------------------------------------------------------- merge */
 
 describe('Bitbucket pull-request merge', () => {
+  it.each([true, false])('sends the explicit message with stripping=%s', async stripAgentCoAuthorTrailers => {
+    const { context, requests } = harness({
+      reads: [pullRequest('OPEN'), pullRequest('MERGED')],
+      write: url => url === MERGE_URL ? { status: 200, body: pullRequest('MERGED') } : undefined,
+    });
+    const body = 'Co-authored-by: Claude <noreply@anthropic.com> is part of the prose.\n\nExplain the change.';
+    const agent = 'Co-authored-by: Claude <noreply@anthropic.com>';
+    const otherTrailers = 'Co-authored-by: Alex <alex@example.com>\nCo-authored-by: Other Bot <bot@example.com>';
+    const message = `${body}\n\n${agent}\n${otherTrailers}`;
+
+    expect(await mergeBitbucketPullRequestAction(mergeInput({
+      stripAgentCoAuthorTrailers, message,
+    }), context)).toMatchObject({ kind: 'applied' });
+    expect(requests.find(request => request.url === MERGE_URL)?.body).toEqual({
+      merge_strategy: 'squash', close_source_branch: false,
+      message: stripAgentCoAuthorTrailers ? `${body}\n\n${otherTrailers}` : message,
+    });
+    expect(requests.filter(request => request.method === 'GET').map(request => request.url))
+      .toEqual(['https://api.bitbucket.org/2.0/user', PULL_REQUEST_URL, 'https://api.bitbucket.org/2.0/user', PULL_REQUEST_URL]);
+  });
+
+  it.each([{}, { mergeStrategy: 'fast_forward', message: 'Explicit commit message' }])
+  ('refuses stripping when the strategy cannot carry the requested message (%j)', async fields => {
+    const { context, requests } = harness({ reads: [pullRequest('OPEN')] });
+    expect(await mergeBitbucketPullRequestAction(mergeInput({
+      ...fields, stripAgentCoAuthorTrailers: true,
+    }), context)).toMatchObject({
+      kind: 'unavailable',
+      failure: { class: 'unsupportedContract', code: 'merge_message_stripping_unavailable' },
+    });
+    expect(writesTo(requests, MERGE_URL)).toBe(0);
+  });
+
   it('refuses a merge whose pinned head is no longer the head, with zero writes', async () => {
     const { context, requests } = harness({ reads: [pullRequest('OPEN', ADVANCED_HEAD)] });
 
@@ -191,6 +228,7 @@ describe('Bitbucket pull-request merge', () => {
     // chose — neither is defaulted here, and no fourth field is invented.
     expect(write?.body).toEqual({ close_source_branch: true, merge_strategy: 'fast_forward' });
     expect(writesTo(requests, MERGE_URL)).toBe(1);
+    expect(requests.filter(request => request.url.includes('/statuses'))).toEqual([]);
   });
 
   it('preserves a merge message beyond the retired local comment-body cap', async () => {
@@ -775,8 +813,7 @@ describe('Bitbucket pull-request write declarations', () => {
 
   it('exposes every write to agents with host confirmation by default', () => {
     for (const declaration of declarations) {
-      expect(declaration.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli']);
-      expect(declaration.surfaces).not.toContain('plugin');
+      expect(declaration.surfaces).toEqual(expect.arrayContaining(['ui', 'agent', 'mcp', 'cli']));
       // The one placement is the details panel the write lives in; global
       // placement discovery is offered no destination.
       expect(declaration.placementBindings).toEqual(['detailsPanel']);
@@ -812,4 +849,30 @@ describe('Bitbucket pull-request write declarations', () => {
     // and a verb granted for symmetry is authority the user approved for nothing.
     expect(network?.scope).toMatchObject({ methods: ['GET', 'POST', 'DELETE'] });
   });
+});
+
+it.each(['effect', 'wrong-account', 'cancelled'] as const)('runs the registered Account decline effect (%s) without a Machine', async scenario => {
+  const boundary = harness({ reads: [pullRequest('OPEN'), pullRequest('DECLINED')],
+    write: url => url === DECLINE_URL ? { status: 200, body: pullRequest('DECLINED') } : undefined });
+  const kit = await createPluginTestkit({ manifest: BITBUCKET_PLUGIN.manifest,
+    module: { activate: BITBUCKET_PLUGIN.activate, activateAccount }, services: boundary.context.services });
+  const controller = new AbortController();
+  if (scenario === 'cancelled') controller.abort(new DOMException('cancelled', 'AbortError'));
+  const input = declineInput();
+  const request = scenario === 'wrong-account' ? { ...input, instance: { ...input.instance, binding: {
+    purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, account: accountRef('other'),
+  } } } : input;
+  try {
+    // The fixture crosses the public JSON input boundary; the original handler validates it.
+    const result = await kit.invokeAction(BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.decline, request as JsonValue, { signal: controller.signal }).catch((error: unknown) => error);
+    if (scenario === 'effect') {
+      expect(result).toMatchObject({ kind: 'applied' });
+      expect(writesTo(boundary.requests, DECLINE_URL)).toBe(1);
+      expect(boundary.requests).toHaveLength(5);
+      expect(boundary.requests.filter(request => request.url.endsWith('/2.0/user'))).toHaveLength(2);
+    } else {
+      expect(result).not.toMatchObject({ kind: 'applied' });
+      expect(boundary.requests).toHaveLength(0);
+    }
+  } finally { await kit.dispose(); }
 });

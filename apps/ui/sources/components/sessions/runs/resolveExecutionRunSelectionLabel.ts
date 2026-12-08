@@ -1,3 +1,4 @@
+import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -31,7 +32,7 @@ export function resolveExecutionRunSelectionLabel(
   nativeModelLabel?: (modelId: string) => string | null,
 ): string | null {
   if (!selection) return null;
-  const connectionId = selection.modelSelection?.providerConnectionId ?? null;
+  const connectionId = selection.modelSelection ? readSessionModelRefProviderConnectionId(selection.modelSelection) : null;
   const nativeModelId = connectionId || selection.teamCredentialModel
     ? null
     : selection.modelSelection?.modelId ?? selection.modelId ?? null;
@@ -53,14 +54,16 @@ export function resolveExecutionRunSelectionLabel(
 /**
  * The native-model title resolver for a Run's recorded Agent. Callers pass the catalog already
  * admitted for that Run's Home and Machine; only its exact Agent target may name the model.
- * Without an observed title, keep the shared Session static-catalog fallback.
+ * A recorded Session/static title wins; catalog discovery fills only a missing name.
  */
 /** The model a Run records, from its resolved launch selection, else what was requested. */
 export function readExecutionRunModelId(run: Readonly<{
+  sideQuestionEffectiveModelId?: string;
   resolvedSelection?: ExecutionRunResolvedSelection | null;
   requestedConfiguration?: Readonly<{ modelId?: string | null }> | null;
 }>): string | null {
-  return (run.resolvedSelection?.modelSelection?.modelId
+  return (run.sideQuestionEffectiveModelId
+    ?? run.resolvedSelection?.modelSelection?.modelId
     ?? run.resolvedSelection?.teamCredentialModel?.modelId
     ?? run.resolvedSelection?.modelId
     ?? run.requestedConfiguration?.modelId)?.trim() || null;
@@ -110,12 +113,13 @@ export function resolveRunNativeModelLabel(
     agentId = null;
   }
   return (modelId: string): string | null => {
-    if (selection?.modelSelection?.providerConnectionId || selection?.teamCredentialModel) return null;
+    if ((selection?.modelSelection && isSessionModelRefSourceBound(selection.modelSelection)) || selection?.teamCredentialModel) return null;
     const observed = targetKey ? catalogProfiles?.find(profile => profile.modelSelector?.backendTargetKey === targetKey
       && profile.modelSelector.modelId === modelId) : null;
-    return observed?.title.trim()
-      || (agentId && isBundledAgentId(agentId)
-        ? resolveSessionModelLabel(agentId, sessionModels?.agentId === agentId ? sessionModels.metadata : null, modelId)
-        : null);
+    const recorded = agentId && isBundledAgentId(agentId)
+      ? resolveSessionModelLabel(agentId, sessionModels?.agentId === agentId ? sessionModels.metadata : null, modelId)
+      : null;
+    // A recorded title is already available to every surface; catalog arrival must not rename it.
+    return (recorded && recorded !== modelId ? recorded : null) || observed?.title.trim() || recorded;
   };
 }

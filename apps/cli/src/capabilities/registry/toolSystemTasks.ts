@@ -1,13 +1,15 @@
 import { SSH_TUNNEL_SYSTEM_TASK_KIND_IDS, SSH_TUNNEL_SYSTEM_TASK_KINDS } from '@happier-dev/protocol/ssh/tunnels';
 import { SystemTaskSpecSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskJsonValue } from '@happier-dev/protocol';
-import { PERSONAL_HOME_SYSTEM_TASK_KIND_IDS } from '@happier-dev/cli-common/systemTasks';
+import { PERSONAL_HOME_SYSTEM_TASK_KIND_IDS, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 
-import { type Capability } from '../service';
+import { type Capability, type CapabilityEffects } from '../service';
+import type { CapabilitiesInvokeRequest } from '../types';
 import { DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND } from '../systemTasks/ssh/discoverConfiguredSshHosts/task';
-import { getLiveSystemTasksRunnerAdapter } from '../systemTasks/liveSystemTasksRunner';
 import { CLI_UPDATE_SYSTEM_TASK_KIND } from '../systemTasks/kinds/cliUpdateRemote';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
+import { ManagedInstallationResponseV1Schema, readManagedInstallationPurposeV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export const SYSTEM_TASK_KIND_IDS = [
   DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
@@ -36,7 +38,7 @@ type SystemTasksRunnerAdapter = Readonly<{
   start: (params: Record<string, unknown>) => Promise<unknown>;
   poll: (params: Record<string, unknown>) => Promise<unknown>;
   wait: (params: Readonly<{ taskId: string }>) => Promise<unknown>;
-  respond: (params: Record<string, unknown>) => Promise<void>;
+  respond: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue | undefined>;
 }>;
 
 function createUnsupportedRunner(): SystemTasksRunnerAdapter {
@@ -61,7 +63,7 @@ export function createProtocolSystemTasksRunnerAdapter(
     start: (params: Readonly<{ taskId: string; kind: string; params: SystemTaskJsonValue }>) => Promise<unknown>;
     poll: (params: Readonly<{ taskId: string; cursor: number }>) => Promise<unknown>;
     wait: (params: Readonly<{ taskId: string }>) => Promise<unknown>;
-    respond: (params: Readonly<{ taskId: string; answer: unknown }>) => Promise<void>;
+    respond: (params: Readonly<{ taskId: string; answer: unknown; delivery?: unknown; responseAuthorization?: unknown; expectedPromptKind?: unknown; expectedPromptId?: unknown }>) => Promise<SystemTaskJsonValue | undefined>;
   }>,
   params: Readonly<{
     createTaskId?: () => string;
@@ -87,19 +89,71 @@ export function createProtocolSystemTasksRunnerAdapter(
       });
     },
     respond: async (input) => {
-      await runner.respond({
+      return await runner.respond({
         taskId: String((input as { taskId?: unknown }).taskId ?? '').trim(),
         answer: (input as { answer?: unknown }).answer,
+        ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+        ...(input.responseAuthorization !== undefined ? { responseAuthorization: input.responseAuthorization } : {}),
+        ...(input.expectedPromptKind !== undefined ? { expectedPromptKind: input.expectedPromptKind } : {}),
+        ...(input.expectedPromptId !== undefined ? { expectedPromptId: input.expectedPromptId } : {}),
       });
     },
   };
 }
 
+/**
+ * Explicit allowlist of `tool.systemTasks` kinds that perform no Machine administration
+ * (no host commands, installs, setup, daemon/relay/SSH control, or Personal Home operations)
+ * and may therefore run under requester scope for `use`-role callers.
+ *
+ * Every other kind — including unknown or future kinds — defaults to `machine_install`
+ * (Manage-only) so new administrative kinds fail closed automatically.
+ */
+const REQUESTER_SCOPED_SYSTEM_TASK_KINDS: ReadonlySet<string> = new Set([
+  'system.ping.v1',
+  'system.noop.v1',
+]);
+const MACHINE_ADMIN_START_EFFECTS: CapabilityEffects = ['machine_install', 'private_read', 'file_write', 'process'];
+const REQUESTER_SCOPED_START_EFFECTS: CapabilityEffects = ['private_read', 'file_write', 'process'];
+const MACHINE_ADMIN_READ_EFFECTS: CapabilityEffects = ['machine_install', 'private_read'];
+const REQUESTER_SCOPED_READ_EFFECTS: CapabilityEffects = ['private_read'];
+
+function isRequesterScopedSystemTaskKind(kind: unknown): boolean {
+  return typeof kind === 'string' && REQUESTER_SCOPED_SYSTEM_TASK_KINDS.has(kind);
+}
+
 export function createSystemTasksCapability(
   runner: SystemTasksRunnerAdapter = createUnsupportedRunner(),
-  canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli().canUpdateRemotely,
+  canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli()?.canUpdateRemotely === true,
 ): Capability {
+  const machineAdminTaskIds = new Set<string>();
+  const readTaskId = (request: CapabilitiesInvokeRequest): string =>
+    typeof request.params?.taskId === 'string' ? request.params.taskId.trim() : '';
+  const readTaskEffects = (request: CapabilitiesInvokeRequest): CapabilityEffects => {
+    const taskId = readTaskId(request);
+    return taskId && machineAdminTaskIds.has(taskId)
+      ? MACHINE_ADMIN_READ_EFFECTS
+      : REQUESTER_SCOPED_READ_EFFECTS;
+  };
+  const respondTaskEffects = (request: CapabilitiesInvokeRequest): CapabilityEffects => {
+    const taskId = readTaskId(request);
+    return taskId && machineAdminTaskIds.has(taskId)
+      ? MACHINE_ADMIN_START_EFFECTS
+      : REQUESTER_SCOPED_START_EFFECTS;
+  };
   return {
+    effects: { detect: ['private_read'], invoke: {
+      start: (request) => {
+        const spec = request.params?.spec;
+        const kind = spec && typeof spec === 'object' ? (spec as { kind?: unknown }).kind : undefined;
+        return isRequesterScopedSystemTaskKind(kind)
+          ? REQUESTER_SCOPED_START_EFFECTS
+          : MACHINE_ADMIN_START_EFFECTS;
+      },
+      poll: readTaskEffects,
+      wait: readTaskEffects,
+      respond: respondTaskEffects,
+    } },
     descriptor: {
       id: 'tool.systemTasks',
       kind: 'tool',
@@ -130,7 +184,7 @@ export function createSystemTasksCapability(
         },
       ],
     }),
-    invoke: async ({ method, params }) => {
+    invoke: async ({ method, params, managedInstallationAuthorization, machineSystemTaskResponse }) => {
       if (method === 'start') {
         const parsed = SystemTaskSpecSchema.safeParse((params ?? {}).spec);
         if (!parsed.success) {
@@ -142,9 +196,14 @@ export function createSystemTasksCapability(
             },
           };
         }
+        const result = await runner.start(params ?? {});
+        if (!isRequesterScopedSystemTaskKind(parsed.data.kind)) {
+          const taskId = result && typeof result === 'object' ? (result as { taskId?: unknown }).taskId : undefined;
+          if (typeof taskId === 'string' && taskId.trim()) machineAdminTaskIds.add(taskId.trim());
+        }
         return {
           ok: true,
-          result: await runner.start(params ?? {}),
+          result,
         };
       }
 
@@ -162,10 +221,32 @@ export function createSystemTasksCapability(
       }
 
       if (method === 'respond') {
-        await runner.respond(params ?? {});
+        let response: SystemTaskJsonValue | undefined;
+        try {
+          let input = params ?? {};
+          if (managedInstallationAuthorization) {
+            const parsed = ManagedInstallationResponseV1Schema.safeParse(input);
+            if (!parsed.success || !sameStrictJsonValue(readManagedInstallationPurposeV1(parsed.data), managedInstallationAuthorization.purpose)) {
+              return { ok: false, error: { code: 'permission_denied', message: 'Managed installation purpose is unavailable' } };
+            }
+            input = { taskId: parsed.data.taskId, expectedPromptKind: parsed.data.expectedPromptKind,
+              ...(parsed.data.expectedPromptId ? { expectedPromptId: parsed.data.expectedPromptId } : {}),
+              ...(parsed.data.delivery ? { delivery: { request: parsed.data.delivery, authorization: managedInstallationAuthorization } }
+                : { answer: parsed.data.answer, responseAuthorization: managedInstallationAuthorization }) };
+          } else {
+            if (input.delivery !== undefined) return { ok: false, error: { code: 'permission_denied', message: 'Managed installation purpose is unavailable' } };
+            const { responseAuthorization: _untrustedAuthorization, ...ordinary } = input;
+            input = { ...ordinary, ...(machineSystemTaskResponse ? { responseAuthorization: machineSystemTaskResponse } : {}) };
+          }
+          response = await runner.respond(input);
+        }
+        catch (error) {
+          if (error instanceof SystemTaskExecutionError) return { ok: false, error: { code: error.code, message: error.message } };
+          throw error;
+        }
         return {
           ok: true,
-          result: { ok: true },
+          result: response ?? { ok: true },
         };
       }
 
@@ -180,4 +261,14 @@ export function createSystemTasksCapability(
   };
 }
 
-export const systemTasksCapability: Capability = createSystemTasksCapability(getLiveSystemTasksRunnerAdapter());
+async function loadLiveSystemTasksRunner(): Promise<SystemTasksRunnerAdapter> {
+  const { getLiveSystemTasksRunnerAdapter } = await import('../systemTasks/liveSystemTasksRunner');
+  return getLiveSystemTasksRunnerAdapter();
+}
+
+export const systemTasksCapability: Capability = createSystemTasksCapability({
+  start: async input => (await loadLiveSystemTasksRunner()).start(input),
+  poll: async input => (await loadLiveSystemTasksRunner()).poll(input),
+  wait: async input => (await loadLiveSystemTasksRunner()).wait(input),
+  respond: async input => (await loadLiveSystemTasksRunner()).respond(input),
+});

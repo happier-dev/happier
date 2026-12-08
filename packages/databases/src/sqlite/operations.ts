@@ -1,0 +1,422 @@
+import type {
+    DatabaseCellReadInputV1,
+    DatabaseEditV1,
+    DatabaseFailureV1,
+    DatabaseFilterV1,
+    DatabaseNamedCellV1,
+    DatabaseIncomingForeignKeyV1,
+    DatabaseOperationInputV1,
+    DatabaseOperationResultV1,
+    DatabaseOrderV1,
+    DatabaseRelationStructureV1,
+    DatabaseRelationV1,
+    DatabaseRowsReadInputV1,
+    DatabaseSemanticTypeV1,
+    DatabaseStatementResultV1,
+    DatabaseStatementV1,
+    DatabaseValueV1,
+} from '@happier-dev/plugin-sdk/database';
+import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
+import { quoteSqliteIdentifier } from './identifiers.js';
+import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
+import { projectDatabaseCellRange } from '../cellRange.js';
+import { databaseRowsBindingV1 } from '../rows.js';
+import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
+import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
+export { quoteSqliteIdentifier } from './identifiers.js';
+
+export type SqliteNativeValue = string | number | bigint | Uint8Array | null;
+export interface SqliteNativeResult {
+    columns: Array<{ name: string; type: string | null }>;
+    rows: SqliteNativeValue[][];
+    changes: bigint | null;
+}
+export interface SqliteCompiledStatement { text: string; values: SqliteNativeValue[]; namedParameters?: ReadonlyMap<number, string> }
+export type SqliteQuery = (statement: SqliteCompiledStatement) => SqliteNativeResult;
+export type SqliteExecutionOptions = Readonly<{
+    transcodeCellText?: boolean;
+    stats?: DatabaseStatsExecutionContextV1 & SqliteStatsCompilationV1;
+}>;
+
+export class SqliteOperationError extends Error {
+    constructor(readonly failure: DatabaseFailureV1) { super(failure.code); this.name = 'SqliteOperationError'; }
+}
+function unavailable(reason: string): never {
+    throw new SqliteOperationError({ ok: false, status: 'unavailable', code: 'database_operation_unavailable', reason });
+}
+function invalid(reason: string): never {
+    throw new SqliteOperationError({ ok: false, status: 'failed', code: 'invalid_action_input', reason });
+}
+function qualified(relation: DatabaseRelationV1): string {
+    return `${quoteSqliteIdentifier(relation.schema)}.${quoteSqliteIdentifier(relation.name)}`;
+}
+export function sqliteParameter(value: DatabaseValueV1): SqliteNativeValue {
+    switch (value.type) {
+        case 'null': return null;
+        case 'binary': return Buffer.from(value.value, 'base64');
+        case 'integer': return BigInt(value.value);
+        case 'boolean': return value.value ? 1n : 0n;
+        case 'float': return typeof value.value === 'number' ? value.value : Number(value.value);
+        default: return value.value;
+    }
+}
+function compileStatement(statement: DatabaseStatementV1): SqliteCompiledStatement {
+    const binding = statement.parameters.length ? sqliteStatementBindings(statement.sql)
+        : { text: admitSqliteWorkbenchStatement(statement.sql) };
+    return { ...binding, values: statement.parameters.map(sqliteParameter) };
+}
+export function sqliteSemanticType(nativeType: string | null): DatabaseSemanticTypeV1 {
+    const type = nativeType?.toUpperCase() ?? '';
+    if (type.includes('JSON')) return 'json';
+    if (type.includes('BOOL')) return 'boolean';
+    if (type.includes('INT')) return 'integer';
+    if (type.includes('CHAR') || type.includes('CLOB') || type.includes('TEXT')) return 'text';
+    if (type.includes('BLOB')) return 'binary';
+    if (type.includes('REAL') || type.includes('FLOA') || type.includes('DOUB')) return 'float';
+    if (type.includes('DATE') || type.includes('TIME')) return 'temporal';
+    // SQLite NUMERIC affinity can store INTEGER, REAL or TEXT, with no fixed decimal precision.
+    return 'unknown';
+}
+export function decodeSqliteValue(value: SqliteNativeValue, nativeType: string | null): DatabaseValueV1 {
+    if (value === null) return { type: 'null' };
+    if (value instanceof Uint8Array) return { type: 'binary', encoding: 'base64', value: Buffer.from(value).toString('base64') };
+    const semantic = sqliteSemanticType(nativeType);
+    if (semantic === 'boolean' && (value === 0n || value === 1n)) return { type: 'boolean', value: value === 1n };
+    if (typeof value === 'bigint') return { type: 'integer', value: String(value) };
+    if (typeof value === 'number') return { type: 'float', value: Number.isFinite(value) ? value : value === Infinity ? 'Infinity' : value === -Infinity ? '-Infinity' : 'NaN' };
+    if (semantic === 'json') return { type: 'json', value };
+    if (semantic === 'temporal') return { type: 'temporal', nativeType: nativeType!, value };
+    return { type: 'text', value };
+}
+export function decodeSqliteResult(result: SqliteNativeResult): DatabaseStatementResultV1 {
+    return { columns: result.columns.map(column => ({ name: column.name, nativeType: column.type || 'unknown', semanticType: sqliteSemanticType(column.type) })),
+        rows: result.rows.map(row => ({ cells: row.map((value, index) => decodeSqliteValue(value, result.columns[index]!.type)) })),
+        ...(result.changes === null ? {} : { affectedRows: String(result.changes) }), completeness: { complete: true } };
+}
+function bind(statement: SqliteCompiledStatement, value: DatabaseValueV1): string {
+    statement.values.push(sqliteParameter(value)); return `?${statement.values.length}`;
+}
+export function compileSqliteFilter(filter: DatabaseFilterV1, statement: SqliteCompiledStatement): string {
+    switch (filter.kind) {
+        case 'null': return `${quoteSqliteIdentifier(filter.column)} IS ${filter.isNull ? '' : 'NOT '}NULL`;
+        case 'not': return `(NOT ${compileSqliteFilter(filter.filter, statement)})`;
+        case 'and': case 'or': return filter.filters.length ? `(${filter.filters.map(child => compileSqliteFilter(child, statement)).join(filter.kind === 'and' ? ' AND ' : ' OR ')})` : filter.kind === 'and' ? '1' : '0';
+        case 'comparison': {
+            const column = quoteSqliteIdentifier(filter.column); const value = bind(statement, filter.value);
+            if (filter.operator === 'contains') return `(instr(CAST(${column} AS TEXT),CAST(${value} AS TEXT))>0)`;
+            const operators = { eq: '=', ne: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' } as const;
+            return `${column} ${operators[filter.operator]} ${value}`;
+        }
+    }
+}
+function text(row: readonly SqliteNativeValue[], index: number): string { return String(row[index] ?? ''); }
+function catalog(query: SqliteQuery, sql: string, values: SqliteNativeValue[]): SqliteNativeValue[][] { return query({ text: sql, values }).rows; }
+function indexDefinition(sql: string): { expressions: string[]; predicate?: string } {
+    const { tokens } = scanSqliteStatements(sql);
+    const expressions: string[] = []; let depth = 0; let start: number | undefined; let ended = false;
+    for (const token of tokens) {
+        const raw = sql.slice(token.start, token.end);
+        if (ended) {
+            if (token.kind === 'word' && raw.toUpperCase() === 'WHERE') return { expressions, predicate: sql.slice(token.end).trim().replace(/;\s*$/u, '') };
+            continue;
+        }
+        if (token.kind !== 'symbol') continue;
+        if (raw === '(') { if (depth++ === 0) start = token.end; }
+        else if (raw === ')') { if (--depth === 0 && start !== undefined) { expressions.push(sql.slice(start, token.start).trim()); ended = true; } }
+        else if (raw === ',' && depth === 1 && start !== undefined) { expressions.push(sql.slice(start, token.start).trim()); start = token.end; }
+    }
+    return { expressions };
+}
+function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, primaryOnly = false) {
+    const master = `${quoteSqliteIdentifier(relation.schema)}.sqlite_schema`;
+    const identity = catalog(query, `SELECT type,sql FROM ${master} WHERE name=? AND type IN ('table','view')`, [relation.name])[0];
+    if (!identity) unavailable('relation_missing');
+    const kind: DatabaseRelationStructureV1['kind'] = identity[0] === 'view' ? 'view' : 'table';
+    const columns = catalog(query, 'SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?) ORDER BY cid', [relation.name, relation.schema]);
+    const primaryKey = columns.filter(row => Number(row[5]) > 0).sort((a, b) => Number(a[5]) - Number(b[5])).map(row => text(row, 1));
+    const indexes = primaryOnly
+        ? catalog(query, "SELECT name FROM pragma_index_list(?,?) WHERE origin='pk'", [relation.name, relation.schema])
+        : catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
+            definition.sql,parts.cid,parts.name,parts."desc"
+            FROM pragma_index_list(?,?) indexes
+            LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name
+            LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
+            ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
+    // A single INTEGER PK without a separate PK index aliases the nonnullable
+    // rowid. INTEGER PRIMARY KEY DESC is the SQLite exception and has an index.
+    const hasPrimaryIndex = primaryOnly ? indexes.length > 0 : indexes.some(row => row[2] === 'pk');
+    const rowidAlias = primaryKey.length === 1 && !hasPrimaryIndex
+        && columns.find(row => text(row, 1) === primaryKey[0])?.[2]?.toString().toUpperCase() === 'INTEGER' ? primaryKey[0] : undefined;
+    return {
+        master, identity, kind, columnRows: columns, primaryKey, indexes,
+        columns: columns.filter(row => Number(row[6]) !== 1).map(row => ({ name: text(row, 1), nativeType: text(row, 2) || 'unknown', semanticType: sqliteSemanticType(text(row, 2)),
+            nullable: Number(row[3]) === 0 && text(row, 1) !== rowidAlias, defaultExpression: row[4] === null ? null : text(row, 4), generated: Number(row[6]) === 2 || Number(row[6]) === 3 })),
+    };
+}
+function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeIncoming = false): DatabaseRelationStructureV1 {
+    const { master, identity, kind, columnRows, columns, primaryKey, indexes } = readRelationMetadata(query, relation);
+    // SQLite exposes foreign keys per source table, so the reverse lookup walks this schema's tables in one statement.
+    const incoming = includeIncoming && kind === 'table' ? `
+        UNION ALL
+        SELECT 1,source.name,fk.id,fk.seq,fk."table",fk."from",fk."to"
+        FROM selected CROSS JOIN ${master} source
+        CROSS JOIN pragma_foreign_key_list(source.name,selected.schema_name) fk
+        WHERE source.type='table' AND fk."table"=selected.name COLLATE NOCASE` : '';
+    const foreign = catalog(query, `WITH selected(name,schema_name) AS (VALUES (?,?))
+        SELECT 0,selected.name,fk.id,fk.seq,fk."table",fk."from",
+            coalesce(fk."to",(SELECT name FROM pragma_table_xinfo(fk."table",selected.schema_name) WHERE pk=fk.seq+1))
+        FROM selected CROSS JOIN pragma_foreign_key_list(selected.name,selected.schema_name) fk
+        ${incoming}
+        ORDER BY 1,2,3,4`, [relation.name, relation.schema]);
+    const outgoing = new Map<string, { name: string; target: DatabaseRelationV1; columns: string[]; targetColumns: string[] }>();
+    const incomingByName = new Map<string, { name: string; source: DatabaseRelationV1; sourceColumns: string[]; targetColumns: Array<string | null> }>();
+    for (const row of foreign) {
+        const source = { schema: relation.schema, name: text(row, 1) };
+        const name = `${source.name}_fk_${text(row, 2)}`;
+        const destination = row[6];
+        if (Number(row[0]) === 0) {
+            if (typeof destination !== 'string') unavailable('foreign_key_destination_unavailable');
+            let key = outgoing.get(name);
+            if (!key) {
+                key = { name, target: { schema: relation.schema, name: text(row, 4) }, columns: [], targetColumns: [] };
+                outgoing.set(name, key);
+            }
+            key.columns.push(text(row, 5));
+            key.targetColumns.push(destination);
+        } else {
+            let key = incomingByName.get(name);
+            if (!key) {
+                key = { name, source, sourceColumns: [], targetColumns: [] };
+                incomingByName.set(name, key);
+            }
+            key.sourceColumns.push(text(row, 5));
+            key.targetColumns.push(typeof destination === 'string' ? destination : null);
+        }
+    }
+    const incomingForeignKeys: DatabaseIncomingForeignKeyV1[] = [];
+    if (incomingByName.size > 0) {
+        // The pragma preserves destination spelling. SQLite matches identifiers case-insensitively for ASCII.
+        const foldIdentifier = (name: string) => name.replace(/[A-Z]/g, letter => letter.toLowerCase());
+        const columnNames = new Map(columnRows.map(row => {
+            const name = text(row, 1);
+            return [foldIdentifier(name), name] as const;
+        }));
+        for (const key of incomingByName.values()) {
+            // An omitted destination uses the entire ordered parent PK.
+            const targetColumns = key.targetColumns[0] === null ? primaryKey
+                : key.targetColumns.map(name => name === null ? undefined : columnNames.get(foldIdentifier(name)));
+            if (targetColumns.length === key.sourceColumns.length && targetColumns.every(name => name !== undefined)) {
+                incomingForeignKeys.push({ ...key, targetColumns });
+            }
+        }
+    }
+    const indexRows = new Map<string, SqliteNativeValue[][]>();
+    for (const row of indexes) {
+        const name = text(row, 0);
+        let parts = indexRows.get(name);
+        if (!parts) indexRows.set(name, parts = []);
+        parts.push(row);
+    }
+    return { relation, kind, columns, primaryKey,
+        indexes: Array.from(indexRows, ([name, rows]) => {
+            const first = rows[0]!;
+            const definition = first[4];
+            const parsed = typeof definition === 'string' && (Number(first[3]) === 1 || rows.some(row => Number(row[5]) === -2))
+                ? indexDefinition(definition) : { expressions: [] };
+            return { name, unique: Number(first[1]) === 1, primary: first[2] === 'pk',
+                columns: rows.filter(row => row[5] != null).map((row, position) => ({
+                    ...(Number(row[5]) === -2 ? { kind: 'expression' as const, expression: parsed.expressions[position] ?? '' } : { kind: 'column' as const, column: text(row, 6) }),
+                    direction: Number(row[7]) ? 'desc' as const : 'asc' as const })),
+                ...(parsed.predicate ? { predicate: parsed.predicate } : {}) };
+        }),
+        foreignKeys: [...outgoing.values()], ...(includeIncoming ? { incomingForeignKeys } : {}),
+        ...(kind === 'view' ? { viewDefinition: text(identity, 1) } : {}),
+        capabilities: [{ operation: 'rows.read', available: true }, kind === 'table' ? { operation: 'edits.apply', available: true } : { operation: 'edits.apply', available: false, code: 'database_relation_read_only', reason: 'Views are read-only in the workbench' }] };
+}
+function keyset(order: readonly DatabaseOrderV1[], values: readonly DatabaseNamedCellV1[], statement: SqliteCompiledStatement, backward: boolean): string {
+    const prior: string[] = []; const alternatives: string[] = [];
+    for (const item of order) {
+        const cell = values.find(value => value.column === item.column)?.value;
+        if (!cell) invalid('invalid_page_continuation');
+        const column = quoteSqliteIdentifier(item.column); const value = bind(statement, cell);
+        const ascending = (item.direction === 'asc') !== backward;
+        const nullsFirst = (item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward;
+        const after = cell.type === 'null' ? nullsFirst ? `${column} IS NOT NULL` : '0'
+            : `(${column} ${ascending ? '>' : '<'} ${value}${nullsFirst ? '' : ` OR ${column} IS NULL`})`;
+        alternatives.push(`(${[...prior, after].join(' AND ')})`); prior.push(`${column} IS ${value}`);
+    }
+    return `(${alternatives.join(' OR ')})`;
+}
+function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseOperationResultV1 {
+    const metadata = readRelationMetadata(query, input.relation, true);
+    // Ordinary SQLite composite PRIMARY KEYs permit duplicate NULLs. Catalog
+    // nullability, including rowid aliases, comes from the relation metadata.
+    const primaryKey = metadata.primaryKey.every(name => metadata.columns.find(column => column.name === name)?.nullable === false) ? metadata.primaryKey : [];
+    const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
+    const order = [...input.order];
+    for (const column of primaryKey) if (!order.some(item => item.column === column)) order.push({ column, direction: 'asc' });
+    const output = [...selected];
+    for (const column of [...primaryKey, ...order.map(item => item.column)]) if (!output.includes(column)) output.push(column);
+    if (output.some(column => !metadata.columns.some(item => item.name === column))) invalid('unknown_column');
+    const statement: SqliteCompiledStatement = { text: '', values: [] };
+    const where = input.filter ? [compileSqliteFilter(input.filter, statement)] : [];
+    const continuation = input.page.continuation;
+    if (continuation && JSON.stringify(databaseRowsBindingV1(continuation.binding)) !== JSON.stringify(databaseRowsBindingV1(input))) invalid('invalid_page_continuation');
+    if (continuation?.kind === 'keyset' && !primaryKey.length) invalid('invalid_page_continuation');
+    const backward = continuation?.kind === 'keyset' && continuation.direction === 'backward';
+    if (continuation?.kind === 'keyset') where.push(keyset(order, continuation.values, statement, backward));
+    statement.text = `SELECT ${output.map(quoteSqliteIdentifier).join(',')} FROM ${qualified(input.relation)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
+    if (order.length) statement.text += ` ORDER BY ${order.map(item => `${quoteSqliteIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
+    statement.values.push(input.page.rows + 1); statement.text += ` LIMIT ?${statement.values.length}`;
+    if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
+    const decoded = decodeSqliteResult(query(statement));
+    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey, order: order.map(item => item.column), backward,
+        columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
+    });
+}
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
+    const statement: SqliteCompiledStatement = { text: '', values: [] };
+    if (change.kind !== 'insert') {
+        if (!metadata.primaryKey.length) unavailable('primary_key_required');
+        if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
+    }
+    const expression = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {
+        const definition = metadata.columns.find(item => item.name === column);
+        if (!definition || definition.generated) invalid('column_not_writable');
+        return value.kind === 'default' ? definition.defaultExpression ?? 'NULL' : bind(statement, value.cell);
+    };
+    if (change.kind === 'insert') {
+        // SQLite supports DEFAULT VALUES but not DEFAULT as an individual VALUES expression.
+        for (const item of change.values) expression(item.column, { kind: 'default' });
+        const values = change.values.filter(item => item.value.kind !== 'default');
+        statement.text = values.length ? `INSERT INTO ${qualified(relation)} (${values.map(item => quoteSqliteIdentifier(item.column)).join(',')}) VALUES (${values.map(item => expression(item.column, item.value)).join(',')})` : `INSERT INTO ${qualified(relation)} DEFAULT VALUES`;
+    } else {
+        const predicates = change.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
+        if (change.kind === 'update') {
+            for (const item of change.values) {
+                const original = change.original.find(value => value.column === item.column);
+                if (!original) invalid('missing_original_value');
+                const column = quoteSqliteIdentifier(item.column); const value = bind(statement, original.value);
+                predicates.push(original.value.type === 'text' || original.value.type === 'json' || original.value.type === 'temporal'
+                    ? `CAST(${column} AS BLOB) IS CAST(${value} AS BLOB)` : `${column} IS ${value}`);
+            }
+            statement.text = `UPDATE ${qualified(relation)} SET ${change.values.map(item => `${quoteSqliteIdentifier(item.column)}=${expression(item.column, item.value)}`).join(',')} WHERE ${predicates.join(' AND ')}`;
+        } else statement.text = `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;
+    }
+    return statement;
+}
+function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1, transcodeCellText: boolean): DatabaseOperationResultV1 {
+    const metadata = readRelationMetadata(query, input.relation, true);
+    if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
+    const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
+    const statement: SqliteCompiledStatement = { text: '', values: [] };
+    const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
+    const column = quoteSqliteIdentifier(input.column);
+    const storage = `typeof(${column})`;
+    const nativeBytes = `CAST(${column} AS BLOB)`;
+    // CAST to BLOB uses the database encoding. Text ranges always address UTF-8 bytes.
+    const rangeBytes = transcodeCellText
+        ? `CASE WHEN ${storage}='blob' THEN ${nativeBytes} ELSE happier_utf8_blob(CAST(${column} AS TEXT)) END`
+        : nativeBytes;
+    statement.values.push(input.range.offset + 1, input.range.length);
+    statement.text = `WITH cell(bytes, storage) AS MATERIALIZED (
+        SELECT ${rangeBytes},${storage} FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
+    ) SELECT substr(bytes,?${statement.values.length - 1},?${statement.values.length}),length(bytes),storage FROM cell`;
+    const row = query(statement).rows[0]; if (!row) unavailable('row_missing');
+    if (row[0] === null) return { ok: true, operation: input.operation, value: { type: 'null' }, completeness: { complete: true } };
+    // SQLite's actual storage class can differ from the declared affinity.
+    const binary = row[2] === 'blob';
+    if (input.range.unit !== (binary ? 'bytes' : 'utf8_bytes')) invalid('invalid_cell_range_unit');
+    if (!(row[0] instanceof Uint8Array)) throw new Error('SQLite returned invalid binary data');
+    return projectDatabaseCellRange(input, Buffer.from(row[0]), Number(row[1]),
+        binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
+}
+
+export function registerSqliteOperationFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>, transcodeCellText: boolean) {
+    // Match catalog names with the same Unicode casing used for the search term.
+    database.registerTextFunction('happier_catalog_lower', name => name.toLowerCase());
+    if (transcodeCellText) database.registerTextFunction('happier_utf8_blob', value => Buffer.from(value, 'utf8'));
+}
+
+/** Pure dialect semantics; the transport owns the containing atomic transaction. */
+export function executeSqliteOperation(input: DatabaseOperationInputV1, query: SqliteQuery, options: SqliteExecutionOptions = {}): DatabaseOperationResultV1 {
+    switch (input.operation) {
+        case 'describe': return unavailable('Target descriptions belong to the selected-target resolver');
+        case 'schemas.list': {
+            const names = catalog(query, 'SELECT name FROM pragma_database_list WHERE (? IS NULL OR instr(name,?)>0) AND (? IS NULL OR name>?) ORDER BY name LIMIT ?', [input.search ?? null, input.search ?? null, input.page.after ?? null, input.page.after ?? null, input.page.rows + 1]);
+            const rows = names.slice(0, input.page.rows);
+            return { ok: true, operation: input.operation, schemas: rows.map(row => ({ name: text(row, 0) })), completeness: names.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, ...(input.search ? { search: input.search } : {}), after: text(rows.at(-1)!, 0) } } : { complete: true } };
+        }
+        case 'relations.list': {
+            const { schema = null, search = null, exactName = null, page } = input;
+            const native = catalog(query, `SELECT name,type,schema FROM pragma_table_list(?)
+                WHERE name NOT GLOB 'sqlite_*' AND (? IS NULL OR schema=?)
+                AND (? IS NULL OR instr(happier_catalog_lower(name),?)>0) AND (? IS NULL OR name=?)
+                AND (? IS NULL OR (schema,name)>(?,?)) ORDER BY schema,name LIMIT ?`,
+                [exactName, schema, schema, search, search?.toLowerCase() ?? null, exactName, exactName, page.after?.schema ?? null,
+                    page.after?.schema ?? null, page.after?.name ?? null, page.rows + 1]);
+            const relations = native.slice(0, page.rows).map(row => ({
+                relation: { schema: text(row, 2), name: text(row, 0) }, kind: row[1] === 'view' ? 'view' as const : 'table' as const,
+            }));
+            return { ok: true, operation: input.operation, relations, completeness: native.length > relations.length
+                ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
+                : { complete: true } };
+        }
+        case 'relation.structure': return { ok: true, operation: input.operation, structure: structure(query, input.relation, true) };
+        case 'rows.read': return readRows(query, input);
+        case 'cell.read': return readCell(query, input, options.transcodeCellText === true);
+        case 'statement.run': {
+            const statements = input.mode === 'read' ? [input.statement] : input.statements;
+            const results: DatabaseStatementResultV1[] = [];
+            for (const [statementIndex, statement] of statements.entries()) {
+                try { results.push(decodeSqliteResult(query(compileStatement(statement)))); }
+                catch (error) { if (error instanceof Error) Object.assign(error, { statementIndex }); throw error; }
+            }
+            return { ok: true, operation: input.operation, results };
+        }
+        case 'statement.explain': {
+            if (input.mode === 'analyze') unavailable('SQLite does not support EXPLAIN ANALYZE');
+            const statement = compileStatement(input.statement);
+            const result = query({ ...statement, text: `EXPLAIN QUERY PLAN ${statement.text}` });
+            return { ok: true, operation: input.operation, format: 'text', plan: result.rows.map(row => text(row, 3)).join('\n'), completeness: { complete: true } };
+        }
+        case 'edits.apply': {
+            let metadata: ReturnType<typeof readRelationMetadata>;
+            try { metadata = readRelationMetadata(query, input.relation, true); }
+            catch (error) { if (error instanceof SqliteOperationError && error.failure.status === 'unavailable' && error.failure.reason === 'relation_missing') throw new SqliteOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'relation_changed' }); throw error; }
+            if (metadata.kind !== 'table') unavailable('relation_read_only');
+            let inserted = 0n; let updated = 0n; let deleted = 0n;
+            for (const [changeIndex, change] of input.changes.entries()) {
+                const result = query(compileEdit(input.relation, change, metadata));
+                if (result.changes !== 1n) {
+                    if (result.changes === 0n && change.kind === 'update') {
+                        const keyStatement: SqliteCompiledStatement = { text: '', values: [] };
+                        const key = change.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(keyStatement, item.value)}`);
+                        keyStatement.text = `SELECT 1 FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} LIMIT 1`;
+                        const keyResult = query(keyStatement);
+                        throw new SqliteOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex,
+                            reason: keyResult.rows.length === 0 ? 'row_missing' : 'row_changed' });
+                    }
+                    throw new SqliteOperationError(result.changes === 0n
+                        ? { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex, reason: change.kind === 'delete' ? 'row_missing' : 'row_changed' }
+                        : { ok: false, status: 'failed', code: 'database_edit_row_count', reason: 'The edit did not affect exactly one row' });
+                }
+                if (change.kind === 'insert') inserted++; else if (change.kind === 'update') updated++; else deleted++;
+            }
+            return { ok: true, operation: input.operation, status: 'committed', inserted: String(inserted), updated: String(updated), deleted: String(deleted) };
+        }
+        case 'activity.cancel':
+        case 'stats.enable': return unavailable('unsupported_engine');
+        case 'stats.read': {
+            if (!options.stats) return unavailable('Statistics require native connection setup facts');
+            const plan = compileSqliteStatsV1(input.request, options.stats);
+            const resultSets: (readonly DatabaseStatsNativeRowV1[])[] = [];
+            if (plan.status === 'compiled') for (const statement of plan.statements) {
+                const native = query({ text: statement.sql, values: [...statement.parameters] });
+                resultSets.push(statsNativeRowsV1(native.columns, native.rows));
+            }
+            return statsOperationResultV1('sqlite', input.request, plan, resultSets, options.stats);
+        }
+    }
+}

@@ -4,20 +4,23 @@ import { expect, onTestFinished } from 'vitest';
 import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema, type AgentRuntimeDaemonServiceRequestV1, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import type { MachineRpcLifecycleRegistration } from '@/api/machine/rpcHandlers';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { createRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
 import type { TrackedSession } from '@/daemon/types';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
-import { createRequesterSessionRuntimeContextResolver, releaseUnretainedRequesterSessionRuntimeContext,
+import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeContextResolver, releaseUnretainedRequesterSessionRuntimeContext,
   resolveRequesterSessionBootstrapFromCustody, type RequesterSessionRuntimeContext, type ResolveRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { startDaemonSessionControlRuntime } from '@/daemon/startup/startDaemonSessionControlRuntime';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createOnHappySessionWebhook } from '@/daemon/sessions/onHappySessionWebhook';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { createInstalledProjectAgentLaunchFixture } from './installedProjectAgentLaunchFixture';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type InstalledProjectAgentLaunchFixture = Awaited<ReturnType<typeof createInstalledProjectAgentLaunchFixture>>;
 type InstalledProjectAgentDaemonFixtureOwners = Readonly<{
@@ -31,9 +34,11 @@ type InstalledProjectAgentDaemonFixtureOwners = Readonly<{
   runner: Readonly<{ pid: number; processStartTimeMs: number; processCommandHash: string; snapshotIdentity: string }>;
   tracked: TrackedSession;
   plugin: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
-  pidToTrackedSession: Map<number, TrackedSession>;
-  pidToAwaiter: Map<number, (tracked: TrackedSession) => void>;
+  trackedSessionsByKey: TrackedSessionMap;
+  connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
+  spawnAwaiterByKey: Map<SessionTrackingKey, (tracked: TrackedSession) => void>;
   daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>;
+  sessionsRoleFamily: MachineRpcLifecycleRegistration['sessionsRoleFamily'];
   resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
   readRequesterRecoveryStage(): string;
   replaceRequesterRuntime(): Promise<RequesterSessionRuntimeContext>;
@@ -46,29 +51,57 @@ export type InstalledProjectAgentDaemonFixture = Omit<InstalledProjectAgentLaunc
 export async function createInstalledProjectAgentDaemonFixture(readControl: () => Parameters<typeof startDaemonControlServer>[0] | null, bundledAgentId?: string, unassociated = false,
   authoredPlugin?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'][number],
   controller?: PluginReloadController,
-  requesterOptions?: Pick<Parameters<typeof createRequesterSessionRuntimeContext>[0], 'resolveQualifiedConnectedAccountV4Support'>
-    & Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'processEnv' | 'openTeamCredentialProviderBinding'>
-    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess'>
-    & { requesterCredentials?: StoredCredentials }): Promise<InstalledProjectAgentDaemonFixture> {
-  const daemonCredentials = requesterOptions?.credentials ?? { token: 'custodian-token', encryption: null };
-  const accountActionCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+  requesterOptions?: Partial<Pick<Parameters<typeof createRequesterSessionRuntimeContext>[0], 'resolveQualifiedConnectedAccountV4Support'>>
+  & { reattachedFromDiskMarker?: true }
+    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'onMachineAccessLossReceiverReady'>>
+    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'agentIsolation' | 'managedProviderOperationAuthority'
+      | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount'>>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled'>
+    & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
+      /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
+      pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
+      /** Process-census boundary authors the runner before tracked authority is constructed. */
+      runnerIdentity?: (happyHomeDir: string) => InstalledProjectAgentDaemonFixtureOwners['runner'];
+    }): Promise<InstalledProjectAgentDaemonFixture> {
+  let daemonCredentials = requesterOptions?.credentials ?? { token: 'custodian-token', encryption: null };
+  const serverId = requesterOptions?.serverId ?? 'session-home';
+  // This Home fixture owns original admission; normal fixtures retain its
+  // actual held identity rather than relying on later legacy recovery to invent birth.
+  const fixtureHome = requesterOptions?.homeServerIdentityId
+    ?? (await requesterOptions?.resolveCurrentMachineExecutionOriginContext?.())?.serverIdentityId
+    ?? 'srv_installed_project_fixture';
+  const birth = requesterOptions?.retainIncompleteRequesterCustody ? {} : {
+    homeServerIdentityId: fixtureHome, boundSessionId: 'project-session',
+  };
+  const accountActionCredentials = requesterOptions?.accountActionCredentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
   const fixture = await createInstalledProjectAgentLaunchFixture(unassociated
-    ? { prepareProject: false, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess }
-    : { accountActionCredentials, machineAccess: requesterOptions?.machineAccess });
+    ? { prepareProject: false, serverId, ...birth, requesterCredentials: requesterOptions?.requesterCredentials, machineAccess: requesterOptions?.machineAccess,
+      accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
+      machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
+      resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
+      ...(requesterOptions?.ordinaryAccountSession ? { accountActionCredentials } : {}) }
+    : { serverId, ...birth, accountActionCredentials, machineAccess: requesterOptions?.machineAccess,
+      accountSettings: requesterOptions?.accountSettings, agentIsolationEnabled: requesterOptions?.agentIsolationEnabled,
+      machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
+      resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext });
   const { f, machine } = fixture;
   const signal: AbortSignal = fixture.signal;
-  const runtimeController = controller ?? createPluginReloadController({ happyHomeDir: f.directory });
+  const runtimeController = controller ?? pluginReloadController;
   const cwd = unassociated ? join(f.directory, 'fresh-unassociated') : fixture.cwd;
   if (unassociated) await mkdir(cwd);
   await writeCredentialsTokenOnly(accountActionCredentials);
-  await writeStoredCredentialsForServerId('session-home', accountActionCredentials);
-  expect((await readStoredCredentialsForServerId('session-home'))?.token === accountActionCredentials.token,
+  await writeStoredCredentialsForServerId(serverId, accountActionCredentials);
+  expect((await readStoredCredentialsForServerId(serverId))?.token === accountActionCredentials.token,
     'The Account Action fixture must retain its canonical Home credentials').toBe(true);
+  if (requesterOptions?.ordinaryAccountSession) {
+    daemonCredentials = (await readStoredCredentialsForServerId(serverId))!;
+  }
   const plugin = bundledAgentId ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory,
-    controller: runtimeController, runtimeOptions: { pluginIds: [`happier.agent.${bundledAgentId}`] } })
+    controller: runtimeController, runtimeOptions: { pluginIds: [`happier.agent.${bundledAgentId}`, ...(requesterOptions?.additionalPluginIds ?? [])] } })
     : await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory, controller: runtimeController,
+    ...(requesterOptions?.additionalPluginIds || requesterOptions?.pluginRuntimeOptions ? { runtimeOptions: { ...requesterOptions.pluginRuntimeOptions,
+      ...(requesterOptions.additionalPluginIds ? { pluginIds: ['acme.project-launch', ...requesterOptions.additionalPluginIds] } : {}) } } : {}),
     plugins: [authoredPlugin ?? { manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: { agents: [{ id: 'agent', title: 'Project launch Agent',
       runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }] } }),
       files: { 'agent.mjs': `export function factory() { return { sessions: { open() { throw new Error('No Agent open at authorization'); } } }; }`,
@@ -76,29 +109,36 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
         export function activate(api) { api.agents.register('agent', factory, {
           sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } }); }` } }] });
   onTestFinished(() => plugin.dispose());
-  const retainedAgent = plugin.registry.agentRuntimesByAgentId.get(bundledAgentId ?? 'acme.project-launch/agent')?.sessionRunnerFactoryBinding;
-  if (!retainedAgent) throw new Error(`Missing genuine retained Agent binding: ${JSON.stringify(plugin.registry.pluginDiagnosticsByPluginId[bundledAgentId ? `happier.agent.${bundledAgentId}` : 'acme.project-launch'])}`);
-  const runner = { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' };
-  const sessionId = 'project-session';
-  const tracked: TrackedSession = { pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
-    requesterWorkAttributionV1: f.bootstrap.attribution,
+  const pluginId = bundledAgentId ? `happier.agent.${bundledAgentId}` : 'acme.project-launch';
+  const agent = [...plugin.registry.contributes.agentDefinitionsById.values()]
+    .find(definition => definition.identity?.pluginId === pluginId);
+  if (!agent?.identity) throw new Error(`Missing installed Agent declaration: ${pluginId}`);
+  await plugin.registry.activateContributionsOnDemand([{ ...agent.identity, family: 'agents' }]);
+  const retainedAgent = plugin.registry.agentRuntimesByAgentId.get(agent.id)?.sessionRunnerFactoryBinding;
+  if (!retainedAgent) throw new Error(`Missing genuine retained Agent binding (${bundledAgentId ?? 'acme.project-launch/agent'}); registered: ${[...plugin.registry.agentRuntimesByAgentId.keys()].join(', ')}; diagnostics: ${JSON.stringify(plugin.registry.pluginDiagnosticsByPluginId[bundledAgentId ? `happier.agent.${bundledAgentId}` : 'acme.project-launch'])}`);
+  const runner = requesterOptions?.runnerIdentity?.(f.directory)
+    ?? { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' };
+  const sessionId = requesterOptions?.ordinaryAccountSession ? 'ordinary-native-owner' : 'project-session';
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
+    ...(requesterOptions?.reattachedFromDiskMarker ? { reattachedFromDiskMarker: true } : {}),
+    ...(requesterOptions?.ordinaryAccountSession ? {} : { requesterWorkAttributionV1: f.bootstrap.attribution }),
     processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
     runnerAgentBootstrapIdentity: { agentId: retainedAgent.agentId, backendId: retainedAgent.agentId },
     runnerAgentInvocationContext: { cwd, environment: {}, providerBindingActive: false },
     spawnOptions: { directory: cwd, backendTarget: { kind: 'backend', backendId: retainedAgent.agentId } } };
-  const pidToTrackedSession = new Map([[tracked.pid, tracked]]);
+  const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
   const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
   let createRequesterRuntime: ((bootstrap: typeof f.bootstrap) => ReturnType<typeof createRequesterSessionRuntimeContext>) | null = null;
   let requesterRecoveryStage = 'not_requested';
   const resolveRequesterRuntime = createRequesterSessionRuntimeContextResolver({
-    trackedSessions: pidToTrackedSession,
+    trackedSessions: trackedSessionsByKey,
     // Startup precedes construction of the real requester runtime factory.
     getCreateRuntime: () => createRequesterRuntime,
     recoverBootstrap: async ({ sessionId: id, attribution }) => {
       if (id !== sessionId) return null;
       requesterRecoveryStage = 'bootstrap';
-      const bootstrap = await resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: f.directory, serverId: 'session-home',
+      const bootstrap = await resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: f.directory, serverId,
         serverHttpBaseUrl: 'https://session-home.test', sessionId: id, legacyOwnerCredentials: f.bootstrap.credentials,
         ...(attribution ? { expectedAttribution: attribution } : {}), machineAdmissionBoundary: {
           machineId: 'machine', daemonToken: daemonCredentials.token, isHomeCurrent: f.isHomeCurrent, readInstallation: () => f.installation } });
@@ -107,49 +147,84 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     },
   });
   const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(f.directory, 'fixture-device-secret') });
-  const pidToAwaiter = new Map<number, (tracked: TrackedSession) => void>();
+  const spawnAwaiterByKey = new Map<SessionTrackingKey, (tracked: TrackedSession) => void>();
   const skillStore = createSkillStore({ happyHomeDir: f.directory });
   onTestFinished(async () => {
     await skillStore.releaseSkillSessionDirs(sessionId);
     await skillStore.collectSkillCache({ libraryDigests: [] });
   });
-  const daemon = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId: 'session-home', serverBaseUrl: 'https://session-home.test',
+  const daemon = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId, serverBaseUrl: 'https://session-home.test',
+    resolveSessionSpawnDirectTargetTransport: requesterOptions?.resolveSessionSpawnDirectTargetTransport,
+    externalSessionHostOperationOwner: requesterOptions?.externalSessionHostOperationOwner,
+    agentIsolation: requesterOptions?.agentIsolation,
+    admissionDrain: requesterOptions?.admissionDrain,
+    isShuttingDown: requesterOptions?.isShuttingDown,
+    managedProviderOperationAuthority: requesterOptions?.managedProviderOperationAuthority,
     skillStore,
     resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
     openTeamCredentialProviderBinding: requesterOptions?.openTeamCredentialProviderBinding,
-    externalActionAccountId: 'custodian', credentials: daemonCredentials, api: {} as never,
+    liveStreamCaptureRegistry: requesterOptions?.liveStreamCaptureRegistry,
+    onComputerRoutesReady: requesterOptions?.onComputerRoutesReady,
+    onMachineAccessLossReceiverReady: requesterOptions?.onMachineAccessLossReceiverReady,
+    releaseSessionOwnedNativeBindings: requesterOptions?.releaseSessionOwnedNativeBindings,
+    onLocalServicesRoutesReady: requesterOptions?.onLocalServicesRoutesReady,
+    resolveServerFeaturesSnapshot: requesterOptions?.resolveServerFeaturesSnapshot,
+    currentMachineHost: requesterOptions?.currentMachineHost,
+    runtimeActionExecute: requesterOptions?.runtimeActionExecute,
+    projectProviderModelsForAccount: requesterOptions?.projectProviderModelsForAccount,
+    resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
+    externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials, api: {} as never,
     deviceLocalSecretStorage,
     pluginRuntimeController: plugin.controller, connectedServiceRuntimeRegistry,
     daemonSessionMutationCustody: { stageTranscriptMessage: async () => { throw new Error('No transcript mutation'); },
       stageTranscriptEvent: async () => ({ persisted: true, delivered: true }) },
     connectedServicesMaterializationBaseDir: join(f.directory, 'connected-services'),
     getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-    pidToTrackedSession, pidToAwaiter, pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-    getApiMachineForSessions: () => machine, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
+    trackedSessionsByKey, spawnAwaiterByKey, spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+    getApiMachineForSessions: requesterOptions?.getApiMachineForSessions ?? (() => machine), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
     resolveRequesterSessionRuntimeContext: resolveRequesterRuntime,
     releaseRequesterSessionRuntimeContext: async context => {
       await releaseUnretainedRequesterSessionRuntimeContext(context,
-        [...pidToTrackedSession.values()].map(session => session.requesterSessionRuntimeContext));
+        [...trackedSessionsByKey.values()].map(session => session.requesterSessionRuntimeContext));
     },
-    connectedServicesRestartRequestedPids: new Set(), beforeShutdown: async () => {},
-    onHappySessionWebhook: createOnHappySessionWebhook({ pidToTrackedSession, pidToAwaiter, deviceLocalSecretStorage }),
+    connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+    onHappySessionWebhook: createOnHappySessionWebhook({ trackedSessionsByKey, spawnAwaiterByKey, deviceLocalSecretStorage }),
     requestShutdown() {}, processEnv: { NODE_ENV: 'test', ...requesterOptions?.processEnv } });
   onTestFinished(() => daemon.stopControlServer());
+  // Full daemon startup binds its produced Account ingress to the Machine.
+  // The launch-only fixture predates that owner and cannot publish its routes.
+  const machineRpcLifecycle = machine.setRPCHandlers({ spawnSession: daemon.spawnSession, stopSession: daemon.stopSession, requestShutdown() {} }, {
+    ...(daemon.externalActionIngressOwner ? { externalActionIngressOwner: daemon.externalActionIngressOwner } : {}),
+    // Rebinding produced daemon routes must retain the same admitted Account
+    // policy; invocation-owned settings are not ambient focused-Account state.
+    ...(fixture.actionsSettingsProvider ? { actionsSettingsProvider: fixture.actionsSettingsProvider } : {}),
+  });
   createRequesterRuntime = async bootstrap => {
     requesterRecoveryStage = 'runtime';
     const context = await createRequesterSessionRuntimeContext({ bootstrap,
+      providerAccountUsageStore: daemon.resolveProviderAccountUsageStore(bootstrap.attribution),
       activeServerDir: f.directory, connectedServicesMaterializationBaseDir: join(f.directory, 'requester-connected-services'),
       resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support ?? (() => 'indeterminate'),
       coordinatorInput: { machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'project-runtime', happyHomeDir: f.directory,
         logger: { debug() {}, info() {}, warn() {} }, processEnv: { NODE_ENV: 'test',
           HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
-        pidToTrackedSession, connectedServiceRuntimeRegistry,
+        trackedSessionsByKey, connectedServiceRuntimeRegistry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: daemon.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
     if (context) onTestFinished(() => context.dispose());
     requesterRecoveryStage = context ? 'ready' : 'runtime_refused';
     return context;
   };
-  const requester = await resolveRequesterRuntime(sessionId, f.bootstrap.attribution);
+  if (requesterOptions?.retainIncompleteRequesterCustody) {
+    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: f.directory,
+      sessionId, attribution: f.bootstrap.attribution, credentials: f.bootstrap.credentials });
+    onTestFinished(custody.cleanup);
+  }
+  // Ordinary or deliberately incomplete targets cannot recover a private birth.
+  // Keep the separately admitted Account runtime for fixture callers, but do
+  // not attach it to the tracked Session: real dispatch must still recover and
+  // reject incomplete custody through the production resolver.
+  const requester = requesterOptions?.ordinaryAccountSession || requesterOptions?.retainIncompleteRequesterCustody
+    ? await createRequesterRuntime(f.bootstrap) : await resolveRequesterRuntime(sessionId, f.bootstrap.attribution);
   if (!requester) throw new Error(`Missing requester runtime (${requesterRecoveryStage})`);
   const services = readControl()?.agentRuntimeDaemonServices;
   if (!services) throw new Error('Missing production private dispatcher');
@@ -160,7 +235,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     { sessionId, runner, retainedAgent, trackedSession: tracked, invocationContext: tracked.runnerAgentInvocationContext!,
       isCurrent: async () => true, signal }));
   const operationBase = (invocationId = 'cold-invocation') => ({ invocationId, requestId: `request-${++sequence}` });
-  return { ...fixture, signal, cwd, dispatch, operationBase, sessionId, retainedAgent, requester, runner, tracked, plugin, pidToTrackedSession, pidToAwaiter, daemon,
+  return { ...fixture, signal, cwd, dispatch, operationBase, sessionId, retainedAgent, requester, runner, tracked, plugin, trackedSessionsByKey, connectedServiceRuntimeRegistry, spawnAwaiterByKey, daemon,
+    sessionsRoleFamily: machineRpcLifecycle.sessionsRoleFamily,
     resolveRequesterRuntime,
     readRequesterRecoveryStage: () => requesterRecoveryStage,
     async replaceRequesterRuntime() {

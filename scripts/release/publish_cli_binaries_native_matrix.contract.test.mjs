@@ -6,6 +6,8 @@ import { join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { bundledPluginManifestAssetRelativePath } from '../../apps/cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
+import { readIndexedBundledDeclarationManifest } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
 
 const repoRootPath = fileURLToPath(new URL('../../', import.meta.url));
@@ -207,7 +209,7 @@ test('privileged CLI binary publishing pins every external action to its reviewe
   );
 });
 
-test('managed wrapper source, diagnostics, notices, and workflows agree on exact Go 1.26.6', async () => {
+test('managed wrapper source, diagnostics, notices, and workflows agree on exact Go 1.26.10', async () => {
   const [
     goMod,
     buildSource,
@@ -222,7 +224,7 @@ test('managed wrapper source, diagnostics, notices, and workflows agree on exact
     readFile(testsWorkflowPath, 'utf8'),
   ]);
 
-  assert.match(goMod, /^go 1\.26\.6$/m);
+  assert.match(goMod, /^go 1\.26\.10$/m);
   assert.match(
     goMod,
     /^tool golang\.org\/x\/vuln\/cmd\/govulncheck$/m,
@@ -233,11 +235,11 @@ test('managed wrapper source, diagnostics, notices, and workflows agree on exact
     /^\s*golang\.org\/x\/vuln v1\.6\.0 \/\/ indirect$/m,
     'the managed module must pin the reviewed govulncheck tool dependency in tidy form',
   );
-  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v7 v7\.2\.95$/m);
-  assert.match(buildSource, /Go 1\.26\.6 toolchain is required/);
-  assert.match(notices, /^Go toolchain go1\.26\.6$/m);
-  assert.match(notices, /^source identity: go1\.26\.6$/m);
-  assert.match(notices, /^source: https:\/\/go\.dev\/dl\/go1\.26\.6\.src\.tar\.gz$/m);
+  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.0\.80$/m);
+  assert.match(buildSource, /Go 1\.26\.10 toolchain is required/);
+  assert.match(notices, /^Go toolchain go1\.26\.10$/m);
+  assert.match(notices, /^source identity: go1\.26\.10$/m);
+  assert.match(notices, /^source: https:\/\/go\.dev\/dl\/go1\.26\.10\.src\.tar\.gz$/m);
 
   for (const [name, workflowRaw, jobName] of [
     ['publishing', publishWorkflowRaw, 'build_native'],
@@ -273,7 +275,7 @@ test('CLI binary publishing builds and validates each released target on its nat
       { platform_key: 'linux-arm64', runner: 'ubuntu-24.04-arm', cli_target: 'linux-arm64', go_target: 'linux-arm64' },
       { platform_key: 'darwin-x64', runner: 'macos-15-intel', cli_target: 'darwin-x64', go_target: 'darwin-amd64' },
       { platform_key: 'darwin-arm64', runner: 'macos-15', cli_target: 'darwin-arm64', go_target: 'darwin-arm64' },
-      { platform_key: 'windows-x64', runner: 'windows-2025', cli_target: 'windows-x64', go_target: 'windows-amd64' },
+      { platform_key: 'windows-x64', runner: 'windows-2022', cli_target: 'windows-x64', go_target: 'windows-amd64' },
     ],
   );
 
@@ -442,12 +444,12 @@ test('CLI binary publishing builds and validates each released target on its nat
   assert.match(buildRuns, /\bgo version -m "\$\{WRAPPER_PATH\}"/);
   assert.match(
     buildRuns,
-    /grep -F \$'\\tdep\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v7\\tv7\.2\.95'/,
+    /grep -F \$'\\tdep\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v8\\tv8\.0\.61'/,
     'the pinned CLIProxyAPI module is a dependency record in go version -m output',
   );
   assert.doesNotMatch(
     buildRuns,
-    /grep -F \$'\\tmod\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v7/,
+    /grep -F \$'\\tmod\\tgithub\.com\/router-for-me\/CLIProxyAPI\/v8/,
     'the wrapper module is the sole mod record; CLIProxyAPI must be verified as a dep record',
   );
   assert.match(buildRuns, /\bgo version -m "\$\{PACKAGED_WRAPPER_PATH\}"/);
@@ -608,7 +610,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
   assert.deepEqual(candidate.needs, ['prepare', 'build_native', 'finalize_darwin']);
   assert.equal(
     candidate.if,
-    "${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}",
   );
   assert.equal(
     jobs.publish.if,
@@ -616,7 +618,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
   );
   assert.equal(
     jobs.promote_existing.if,
-    "${{ inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}",
   );
   assert.equal(candidate.permissions?.contents, 'read');
   assert.equal(candidate.permissions?.['id-token'], undefined);
@@ -683,7 +685,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     'candidate-only mode must not contain a GitHub Release writer',
   );
 
-  const guardSource = JSON.stringify(jobs.trusted_ref_guard);
+  const guardSource = JSON.stringify(jobs.prepare);
   assert.match(guardSource, /CANDIDATE_ONLY/);
   assert.match(guardSource, /RETRY_VERSION/);
   assert.match(
@@ -692,8 +694,8 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     'candidate-only plus retry must fail closed before any recovery publisher can run',
   );
   assert.match(guardSource, /Candidate-only mode requires a direct workflow dispatch/);
-  const trustedRefStep = jobs.trusted_ref_guard.steps.find(
-    (step) => step.name === 'Reject cross-repository or untrusted workflow control',
+  const trustedRefStep = jobs.prepare.steps.find(
+    (step) => step.name === 'Validate publisher inputs',
   );
   assert.equal(trustedRefStep?.env?.TOP_LEVEL_WORKFLOW_REF, '${{ github.workflow_ref }}');
   assert.match(guardSource, /Candidate-only mode cannot run through a reusable workflow caller/);
@@ -705,7 +707,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     (step) => step.name === 'Enforce candidate source equals workflow head',
   );
   assert.ok(candidateHeadGuard);
-  assert.equal(candidateHeadGuard?.if, 'inputs.candidate_only == true');
+  assert.equal(candidateHeadGuard?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_only == true) }}");
   assert.equal(candidateHeadGuard?.env?.GITHUB_WORKFLOW_HEAD_SHA, '${{ github.sha }}');
   assert.match(candidateHeadGuard?.run ?? '', /git -C \.candidate-source rev-parse HEAD/);
 });
@@ -726,7 +728,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
       `reusable CLI publishing must accept exact ${inputName}`,
     );
   }
-  const guardRuns = workflow.jobs.trusted_ref_guard.steps
+  const guardRuns = workflow.jobs.prepare.steps
     .map((step) => String(step.run ?? ''))
     .join('\n');
   assert.match(
@@ -768,7 +770,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   const build = workflow.jobs.build_native;
   assert.equal(
     build.if,
-    "${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}",
+    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}",
     'selecting a prior candidate must make every native builder job unreachable',
   );
 
@@ -787,7 +789,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   const provenanceStep = prepare.steps.find(
     (step) => step.name === 'Verify exact candidate run provenance',
   );
-  assert.equal(provenanceStep?.if, "inputs.candidate_run_id != ''");
+  assert.equal(provenanceStep?.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_run_id != '') }}");
   assert.match(
     String(provenanceStep?.run ?? ''),
     /verify-github-candidate-run\.mjs[\s\S]*?--expected-workflow-path "\.github\/workflows\/publish-cli-binaries\.yml"[\s\S]*?--channel "\$RELEASE_CHANNEL"[\s\S]*?--expected-head-sha "\$CANDIDATE_SOURCE_SHA"[\s\S]*?--artifact-name "\$CANDIDATE_ARTIFACT_NAME"/,
@@ -920,39 +922,34 @@ test('the plugin package ships its managed runtime while the CLI payload remains
   const manifest = JSON.parse(await readFile(resolve(packageRoot, 'package.json'), 'utf8'));
   assert.equal(manifest.scripts?.['managed-runtime:build'], 'go -C ./managed-runtime run ./tools/build');
 
-  // `.happier-plugin/` is the projected plugin package: the manifest the daemon reads to
-  // build catalogs without executing plugin code, plus the bundled daemon runtime that the
-  // manifest itself points at. The daemon bundle lives here rather than in `dist/` so the
-  // TypeScript compiler and the plugin bundler do not both own one output directory.
-  assert.deepEqual(manifest.files, ['assets', 'dist', '.happier-plugin', 'package.json']);
+  // The manifest and generated runtime have separate directories in the package.
+  assert.deepEqual(manifest.files, ['assets', 'dist', '.happier-plugin', '.happier-plugin-build', 'package.json']);
 
-  const projected = JSON.parse(await readFile(resolve(packageRoot, '.happier-plugin/plugin.json'), 'utf8'));
-  const daemonEntrypoint = String(projected.entrypoints?.daemon ?? '');
-  assert.equal(daemonEntrypoint, './.happier-plugin/daemon.js');
+  // The release contract runs on a clean checkout. Use the tracked CLI declaration;
+  // the package manifest and daemon bundle are materialized during publication.
+  const projected = readIndexedBundledDeclarationManifest(resolve(
+    repoRootPath, 'apps/cli', bundledPluginManifestAssetRelativePath('cliproxyapi'),
+  ));
+  assert.equal(projected.entrypoints?.daemon, './.happier-plugin-build/daemon.js');
 
-  const materialized = (await readdir(resolve(packageRoot, '.happier-plugin'), { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(
-      resolve(packageRoot, '.happier-plugin'),
-      resolve(entry.parentPath ?? entry.path, entry.name),
-    ).split(sep).join('/'))
-    .sort();
-  // Only `plugin.json` is tracked here: `.gitignore` keeps the bundled runtime and its
-  // chunks out of Git because the bundled-plugin publisher writes them at build time. This
-  // job runs on a bare checkout, so requiring `daemon.js` on disk would assert the build
-  // ran rather than the package shape. What the shape actually forbids is a Go binary,
-  // archive, or build input becoming a second binary distribution surface, so every file
-  // present must be a declared member: the projected manifest, the exact daemon entry that
-  // manifest points at, one of that bundle's code-split chunks, or the canonical
-  // daemon publisher's output-transition metadata retained after a local build.
-  const declaredDaemonEntry = daemonEntrypoint.replace('./.happier-plugin/', '');
-  assert.ok(materialized.includes('plugin.json'), 'the projected plugin manifest must be published');
+  const materialized = [];
+  for (const directory of ['.happier-plugin', '.happier-plugin-build']) {
+    const entries = await readdir(resolve(packageRoot, directory), { recursive: true, withFileTypes: true })
+      .catch((error) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+    for (const entry of entries) {
+      if (entry.isDirectory()) continue;
+      materialized.push(relative(packageRoot, resolve(entry.parentPath ?? entry.path, entry.name)).split(sep).join('/'));
+    }
+  }
   assert.deepEqual(
-    materialized.filter((entry) => (
-      entry !== 'plugin.json'
-      && entry !== declaredDaemonEntry
-      && entry !== '.happier-daemon-outputs.json'
-      && !entry.startsWith('.happier-chunks/')
+    materialized.sort().filter((entry) => (
+      entry !== '.happier-plugin/plugin.json'
+      && `./${entry}` !== projected.entrypoints.daemon
+      && entry !== '.happier-plugin-build/.happier-daemon-outputs.json'
+      && !/^\.happier-plugin-build\/\.happier-chunks\/[^/]+\.js$/.test(entry)
     )),
     [],
     'only the projected manifest, declared daemon outputs, and publisher metadata may be materialized here',
@@ -963,4 +960,26 @@ test('the plugin package ships its managed runtime while the CLI payload remains
     false,
     'Go source/build inputs must not become a second npm binary distribution surface',
   );
+});
+
+
+test('CLI candidate input admission accepts a matching direct workflow and refuses a different channel', async () => {
+  const workflow = YAML.parse(await readFile(workflowPath, 'utf8'));
+  const admission = workflow.jobs.prepare.steps.find((step) => step.name === 'Validate publisher inputs');
+  const workflowRef = 'happier-dev/happier/.github/workflows/publish-cli-binaries.yml@refs/heads/dev';
+  const context = {
+    inputs: { channel: 'dev', candidate_only: 'true', retry_version: '', resume_version: '', candidate_run_id: '', candidate_version: '', candidate_source_sha: '' },
+    github: { event_name: 'workflow_dispatch', workflow_ref: workflowRef },
+    job: { workflow_repository: 'happier-dev/happier', workflow_ref: workflowRef },
+  };
+  const environment = Object.fromEntries(Object.entries(admission.env).map(([key, value]) => {
+    const [, scope, field] = /^\$\{\{ (inputs|github|job)\.([a-z_]+) \}\}$/.exec(value);
+    return [key, context[scope][field]];
+  }));
+  for (const [channel, expected] of [['dev', 0], ['stable', 1]]) {
+    const result = spawnSync('bash', ['-c', admission.run], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, ...environment, CHANNEL: channel },
+    });
+    assert.equal(result.status, expected, `${channel}: ${result.stderr}`);
+  }
 });

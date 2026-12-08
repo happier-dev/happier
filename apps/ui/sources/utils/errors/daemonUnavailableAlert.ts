@@ -7,6 +7,7 @@ import { t, type TranslationKey } from '@/text';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { readMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
 import {
     INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
     SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR,
@@ -18,6 +19,9 @@ export type MachineStatusLineInput =
     | Readonly<{
           active?: boolean | null;
           activeAt?: number | null;
+          activity?: Machine['activity'];
+          presenceProtocolVersion?: Machine['presenceProtocolVersion'];
+          revokedAt?: Machine['revokedAt'];
           metadata?: Readonly<{ displayName?: string | null; host?: string | null }> | null;
       }>
     | null
@@ -30,28 +34,21 @@ function resolveMachineName(machine: MachineStatusLineInput): string | null {
     return host || null;
 }
 
+function hasActivity(machine: MachineStatusLineInput): machine is NonNullable<MachineStatusLineInput> & MachineActivityFacts {
+    return typeof machine?.active === 'boolean';
+}
+
 export function buildMachineStatusLine(machine: MachineStatusLineInput): string {
+    const activity = hasActivity(machine) ? readMachineActivity(machine) : machine;
     const machineStatus = (() => {
-        const activeAt = typeof machine?.activeAt === 'number' && Number.isFinite(machine.activeAt) && machine.activeAt > 0 ? machine.activeAt : null;
-        if (activeAt !== null) {
-            const statusMachine: Machine = {
-                id: 'status-line-machine',
-                seq: 0,
-                createdAt: 0,
-                updatedAt: 0,
-                active: machine?.active === true,
-                activeAt,
-                revokedAt: null,
-                metadata: null,
-                metadataVersion: 0,
-                daemonState: null,
-                daemonStateVersion: 0,
-            };
-            if (isMachineOnline(statusMachine)) return t('status.online');
-            return t('status.lastSeen', { time: formatLastSeen(activeAt, false) });
-        }
-        if (machine?.active === true) return t('status.online');
-        return t('status.unknown');
+        if (!hasActivity(machine)) return t('status.unknown');
+        const online = isMachineOnline(machine);
+        if (online === null) return t('status.unknown');
+        if (online) return t('status.online');
+        const activeAt = activity?.activeAt;
+        return typeof activeAt === 'number' && Number.isFinite(activeAt) && activeAt > 0
+            ? t('status.lastSeen', { time: formatLastSeen(activeAt, false) })
+            : t('status.unknown');
     })();
 
     const machineName = resolveMachineName(machine);
@@ -64,6 +61,7 @@ export function showDaemonUnavailableAlert(params: Readonly<{
     machine?: MachineStatusLineInput;
     onRetry?: (() => void) | null;
     shouldContinue?: (() => boolean) | null;
+    onShowDetails?: () => void;
 }>): void {
     const statusLine = buildMachineStatusLine(params.machine);
     const message = `${t(params.bodyKey)}\n\n${statusLine}`;
@@ -84,6 +82,7 @@ export function showDaemonUnavailableAlert(params: Readonly<{
                   },
               ]
             : []),
+        ...(params.onShowDetails ? [{ text: t('approvals.technicalDetails'), quiet: true, onPress: params.onShowDetails }] : []),
         {
             text: t('common.cancel'),
             style: 'cancel' as const,
@@ -253,7 +252,7 @@ function buildRetryableLaunchFailureClassification(
     return {
         kind: 'retryable',
         reason,
-        titleKey: phase === 'spawn' ? 'newSession.daemonRpcUnavailableTitle' : 'errors.daemonUnavailableTitle',
+        titleKey: 'errors.daemonUnavailableTitle',
         bodyKey: phase === 'spawn' ? 'newSession.daemonRpcUnavailableBody' : 'errors.daemonUnavailableBody',
         retryButtonKey: 'common.retry',
         cancelButtonKey: 'common.cancel',

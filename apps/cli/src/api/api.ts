@@ -1,16 +1,34 @@
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from './client/requestOrigin';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
+import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { join } from 'node:path';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import axios from 'axios'
-import { ManagedEnrollmentCorrelationV1Schema, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import axios from '@/api/client/credentialAxios';
+import { MachineEnrollmentCorrelationV1Schema, isDeploymentAppEnrollmentCorrelationV1, type MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { readSessionCreationInitialTriggerError } from './session/sessionCreationInitialTriggerError';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
+import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1, ProviderBrokerModelCatalogAuthorizationV1, ProviderBrokerModelCatalogAuthorizationResponseV1, ProviderBrokerRequestAdmissionV1, ProviderBrokerRequestAdmissionResponseV1 } from '@happier-dev/protocol';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -36,25 +54,27 @@ import type {
   SessionCreateOrLoadResult,
 } from '@/api/types'
 import { MachineRegistrationIdentitySchema } from '@/api/types'
-import { ApiSessionClient, type ApiSessionClientOptions } from './session/sessionClient';
+import type { ApiSessionClient, ApiSessionClientOptions } from './session/sessionClient';
 import { createAccountSessionClientTransport } from './client/createAccountSessionClientTransport';
 import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMachineAccessKeyBinding';
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
 import {
+  ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema,
+  ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema,
+  type ProviderBrokerQuotaAdmissionV4, type ProviderBrokerQuotaAdmissionResponseV4,
+  type ProviderBrokerActionAdmissionResponseV3, type SignedProviderBrokerActionRouteGrantV3,
+  type ProviderBrokerActionOpenRequestV3, type ProviderBrokerActionOpenResponseV3,
   PROVIDER_BROKER_ACCOUNT_OPEN_HTTP_PATH_V2, PROVIDER_BROKER_ACCOUNT_ADMIT_HTTP_PATH_V2,
   ProviderBrokerAccountOpenRequestV2Schema, ProviderBrokerAccountOpenResponseV2Schema,
   ProviderBrokerAccountAdmissionV2Schema, ProviderBrokerAccountAdmissionResponseV2Schema,
   type ProviderBrokerAccountOpenRequestV2, type ProviderBrokerAccountOpenResponseV2,
   type ProviderBrokerAccountAdmissionV2, type ProviderBrokerAccountAdmissionResponseV2,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import {
-  ApiMachineClient,
-  type ApiMachineClientLifecycleDependencies,
-} from './apiMachine';
+import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from './apiMachine';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import type { BrowserContextRoutes } from '@/daemon/browser/context/routes';
 import type { ComputerRoutes } from '@/daemon/computer/routes';
-import { createConfidentialSecretFillExecutor } from '@/daemon/surfaces/confidentialSecretFill';
+import { createConfidentialActionInputsExecutor, createConfidentialSecretFillExecutor } from '@/daemon/surfaces/confidentialSecretFill';
 import type { CurrentMachineExecutionOriginContext } from './machine/resolveCurrentMachineExecutionOriginContext';
 import { fetchAccountEncryptionCurrentness } from './client/connectedServiceCredentialApi';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -62,15 +82,17 @@ import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes
 import type { ProvisionBrowserAutomationRuntime } from '@/daemon/browser/actions/runtimeActionExecutor';
 import type { BrowserDiagnosticsActionRoutes } from '@/daemon/browser/diagnostics/actionRoutes';
 import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
-import { createDaemonRuntimeActionExecutor, type BrowserUiAutomationRouteOwner, type CreateDaemonRuntimeActionExecutorInput } from '@/daemon/runtimeActionExecutor';
+import { createDaemonRuntimeActionExecutor, type BrowserUiAutomationRouteOwner, type CreateDaemonRuntimeActionExecutorInput, type DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
+import type { DaemonDesignRenderRoute } from '@/daemon/browser/sidecar/designRenderRoute';
 import type {
   BrowserRecordingComposerAttachInput,
   BrowserRecordingComposerAttachResult,
-} from '@/daemon/browser/recording/attachToComposer';
+} from '../daemon/recording/attachToComposer';
 import type { LocalServicesRuntimeActionRoutes } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import type { DaemonPeerMediationObservabilityRuntimeActionContext } from '@/daemon/peer/mediation/observability/runtimeActionExecutor';
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import {
+  readServerIdentityIdFromFeaturesSnapshot,
   refreshServerFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
@@ -78,7 +100,7 @@ import { decodeBase64, encodeBase64, encrypt, decrypt, getRandomBytes } from './
 import { PushNotificationClient } from './pushNotifications';
 import { configuration } from '@/configuration';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
-import { readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, readCurrentMachineContentRootCredential, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import {
   readSessionMetadataLayoutVersion,
   tryReadApiSessionMetadataForLayout,
@@ -88,6 +110,7 @@ import {
   AccountEncryptionMaterialUnavailableError,
   requireAccountEncryptionCredentials,
   resolveMachineEncryptionContext,
+  resolveMachineRegistrationContentPublicKey,
   resolveSessionEncryptionContext,
 } from './client/encryptionKey';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
@@ -97,9 +120,11 @@ import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readAccountEncryptionModeOnce } from './client/accountEncryptionMode';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { resolveConnectedServicesServerApiTimeoutMs } from './client/connectedServicesServerApiTimeout';
 import { SessionCreationPlacementError } from './session/sessionCreationPlacementError';
 import {
+  addSessionInitialAccessTeamShareStatement,
   buildSessionInitialAccessCreateFields,
   materializeSessionInitialAccessCreateFields,
   prepareSessionInitialAccessDataKeyEnvelopes,
@@ -108,6 +133,8 @@ import {
 import {
   SessionCreationCorrespondenceConflictError,
 } from './session/sessionCreationCorrespondenceConflictError';
+import { readSessionCreationTerminalSpawnErrorDetail } from './session/sessionCreationTerminalSpawnErrorDetail';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { transformSessionInputThroughPluginHooks } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import {
@@ -119,7 +146,7 @@ import {
   type ConnectedServiceProfileListResult,
 } from './client/connectedServiceCredentialApi';
 export { ConnectedServiceCredentialUnsupportedFormatError } from './client/connectedServiceCredentialApi';
-import { createHttpStatusError, HttpStatusError, readHttpStatus } from './client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHttpStatus } from './client/httpStatusError';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
   createConnectedServiceQuotaApiError,
@@ -135,6 +162,8 @@ import {
   MachineIdConflictError,
   MachineReplacedError,
   MachineRevokedError,
+  MachineSignInRePairRequiredError,
+  MachineSignInRePairUnavailableError,
 } from './machine/machineRegistrationErrors';
 import {
   readMachineOperationProtocolCapabilitiesProjectionV1,
@@ -168,7 +197,6 @@ import type {
   SealedConnectedServiceCredentialV1,
   SealedConnectedServiceQuotaSnapshotV1,
   SealedProviderAccountUsageSnapshotV1,
-  RuntimeActionExecute,
   SessionMetadata,
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
@@ -177,7 +205,7 @@ import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/ma
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { resolveSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
-  buildSessionMetadataEnvelopeCreateFields,
+  buildSessionMetadataEnvelopeFields,
   SessionMetadataPrivacyUpgradeRequiredError,
 } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 export { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -263,15 +291,27 @@ function normalizeLocalMachineId(value: string | null | undefined): string | nul
 
 // Only a structured refusal code is exposed; response bodies and Axios
 // configuration can contain private material and must not enter broker errors.
-const PeerMediationRouteGrantRefusalSchema = z.object({
+const PeerMediationRouteGrantRefusalSchema = lazyZodSchema(() => z.object({
   ok: z.literal(false),
   reasonCode: z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u)),
-});
+}));
+
+const RUNNER_BROKER_ORIGIN = {
+  owner: 'runner-broker', purpose: 'authorize-readiness',
+  callSite: 'api/api.ts#authorizeRunnerBrokerReadiness',
+} satisfies RequestOriginDeclaration;
 
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
     return new ApiClient(credential);
+  }
+
+  /** Reuse the installed client only for the operation's exact credential custody. */
+  async forCredentials(credential: StoredCredentials): Promise<ApiClient> {
+    if (this.credential.requesterSessionCredentialScope === credential.requesterSessionCredentialScope
+      && sameStoredCredentials(this.credential, credential)) return this;
+    return ApiClient.create(credential);
   }
 
   private readonly credential: StoredCredentials;
@@ -285,6 +325,7 @@ export class ApiClient {
   private getProvisionBrowserAutomationRuntime: (() => ProvisionBrowserAutomationRuntime | null) | null = null;
   private getBrowserDiagnosticsActionRoutes: (() => BrowserDiagnosticsActionRoutes | null) | null = null;
   private getBrowserRecordingRoutes: (() => BrowserRecordingRoutes | null) | null = null;
+  private getDesignRenderRoute: (() => DaemonDesignRenderRoute | null) | null = null;
   private attachBrowserRecordingToComposer: ((
     input: BrowserRecordingComposerAttachInput,
   ) => Promise<BrowserRecordingComposerAttachResult>) | undefined;
@@ -347,6 +388,10 @@ export class ApiClient {
     this.getBrowserRecordingRoutes = provider;
   }
 
+  setDesignRenderRouteProvider(provider: (() => DaemonDesignRenderRoute | null) | null): void {
+    this.getDesignRenderRoute = provider;
+  }
+
   setBrowserRecordingComposerAttachHandler(handler: ((
     input: BrowserRecordingComposerAttachInput,
   ) => Promise<BrowserRecordingComposerAttachResult>) | undefined): void {
@@ -381,7 +426,7 @@ export class ApiClient {
    * invocation. Plugin registries survive route replacement and plugin reloads, so capturing a
    * route object here would make the Plugin action surface stale.
    */
-  createBrowserRuntimeActionExecutor(options: Pick<CreateDaemonRuntimeActionExecutorInput, 'observeExecution'> = {}): RuntimeActionExecute {
+  createBrowserRuntimeActionExecutor(options: Pick<CreateDaemonRuntimeActionExecutorInput, 'observeExecution'> = {}): DaemonRuntimeActionExecutor {
     return createDaemonRuntimeActionExecutor({
       ...options,
       env: process.env,
@@ -394,6 +439,7 @@ export class ApiClient {
         provisionBrowserAutomationRuntime: this.getProvisionBrowserAutomationRuntime?.() ?? null,
         browserDiagnostics: this.getBrowserDiagnosticsActionRoutes?.() ?? null,
         browserRecording: this.getBrowserRecordingRoutes?.() ?? null,
+        designRender: this.getDesignRenderRoute?.() ?? null,
         attachBrowserRecordingToComposer: this.attachBrowserRecordingToComposer,
         localServices: this.getLocalServicesRuntimeActionRoutes?.() ?? null,
         simulatorPreview: this.getSimulatorPreviewRoutes?.() ?? null,
@@ -403,11 +449,31 @@ export class ApiClient {
     });
   }
 
+  createConfidentialActionInputsExecutor(input: Readonly<{
+    machineId(): string | null;
+    secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
+    readHostIdentity(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
+  }>) {
+    return createConfidentialActionInputsExecutor({
+      ...(input.secretSources ? { secretSources: input.secretSources } : {}),
+      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(this.credential.token),
+      expectedAccountId: readAccountIdFromToken(this.credential.token),
+      serverId: configuration.activeServerId,
+      machineId: input.machineId,
+      readHostIdentity: input.readHostIdentity,
+      readAccountMode: async (signal) => (await fetchAccountEncryptionCurrentness({
+        token: this.credential.token, ...(signal ? { signal } : {}),
+      })).mode,
+    });
+  }
+
   createConfidentialSecretFillExecutor(input: Readonly<{
     machineId(): string | null;
+    secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
     readHostIdentity(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
   }>) {
     return createConfidentialSecretFillExecutor({
+      ...(input.secretSources ? { secretSources: input.secretSources } : {}),
       expectedScopeKey: resolveAccountSettingsScopeKeyForToken(this.credential.token),
       expectedAccountId: readAccountIdFromToken(this.credential.token),
       serverId: configuration.activeServerId,
@@ -417,8 +483,6 @@ export class ApiClient {
         token: this.credential.token, ...(signal ? { signal } : {}),
       })).mode,
       prepareTarget: async (args) => {
-        // The pinned native contract cannot prove keyboard focus; never route credentials to raw type.
-        if (args.actionId === 'computer.secret.fill') return { status: 'refused', code: 'field_verification_unsupported' };
         const routes = this.getBrowserDaemonAutomationRoutes?.();
         if (!routes) return { status: 'refused', code: 'target_unavailable' };
         // Browser owns its observation hold and actual-launch qualification. The consumer
@@ -431,6 +495,8 @@ export class ApiClient {
   async getServerFeaturesSnapshot(
     options?: Readonly<{ refresh?: boolean; signal?: AbortSignal }>,
   ): Promise<CliServerFeaturesSnapshot | undefined> {
+    const held = readSessionHostHomeFeatures(resolveServerHttpBaseUrl());
+    if (held) return held;
     if (options?.refresh === true) {
       const sharedRefresh = this.refreshCachedServerFeaturesSnapshot;
       if (sharedRefresh) {
@@ -475,11 +541,11 @@ export class ApiClient {
       request,
       {
         headers: {
+          ...requestOriginHeaders(RUNNER_BROKER_ORIGIN),
           Authorization: `Bearer ${this.credential.token}`,
           'Content-Type': 'application/json',
         },
         signal,
-        timeout: 30_000,
       },
     );
     return RunnerBrokerReadinessResponseV1Schema.parse(response.data);
@@ -501,14 +567,29 @@ export class ApiClient {
     organizationPlacement?: import('@happier-dev/protocol').SessionOrganizationPlacementV1,
     initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1,
     initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[],
+    preparedFinalSessionId?: string,
     manager?: import('@happier-dev/protocol').SessionManagerV1,
     primaryTeamId?: string | null,
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1,
-    creationAuthorizationToken?: string,
+    /** A daemon launch can consume the authenticated fresh-only attach projection. */
+    requestLaunchWitness?: boolean,
+    initialProjectKey?: string | null,
+    /** The admitted Action's creation token and, for Action-child births, its body-proof signer. */
+    creationAuthorization?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1,
+    /** Machine chosen by admitted requester custody for the daemon's installation proof. */
+    localBirthMachineId?: string,
     signal?: AbortSignal,
   }): Promise<SessionCreateOrLoadResult | null> {
+    const environment = sessionProcessEnvironment();
     opts.signal?.throwIfAborted();
+    const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(opts.metadata.sessionCreationCorrespondenceV1);
+    const recipe = correspondence.success ? correspondence.data.recipe : undefined;
+    const inPlace = recipe?.managedCreation ? undefined : recipe?.inPlaceWorkspace;
+    const managedCreation = recipe?.managedCreation ?? (inPlace ? {
+      homeId: inPlace.serverId, managedId: inPlace.managedId, controller: inPlace.controller, inPlace: true,
+    } : undefined);
     const sessionsUrl = `${resolveServerHttpBaseUrl()}/v1/sessions`;
+    const localBirthMachineId = inPlace?.controller.machineId ?? opts.localBirthMachineId ?? this.localMachineId;
 
     // One terminal classification for every failure this call can meet on its
     // way to a Session: the Account currentness preflight and the sessions
@@ -522,8 +603,11 @@ export class ApiClient {
       // branding is not a reliable discriminator here.
       const terminalAuthStatus = readHttpStatus(error);
       if (terminalAuthStatus === 401 || terminalAuthStatus === 403) {
-        // Preserve status for offline reconnection stop conditions without leaking request config.
-        throw new HttpStatusError(terminalAuthStatus, 'Authentication failed');
+        // The creation transport and currentness preflight already classified this refusal.
+        if (error instanceof HttpStatusError) throw error;
+        // Preserve status and the typed refusal without leaking request config.
+        throw createAuthenticationHttpStatusError(terminalAuthStatus, 'Authentication failed',
+          axios.isAxiosError(error) ? error.response?.data : undefined);
       }
 
       if (
@@ -547,6 +631,8 @@ export class ApiClient {
       }
 
       if (terminalAuthStatus !== null && terminalAuthStatus >= 500) {
+        // The creation transport has already classified and sanitized this error.
+        if (error instanceof HttpStatusError) throw error;
         const rollback = axios.isAxiosError(error)
           ? readHomeDomainConfirmedRollbackV1(terminalAuthStatus, error.response?.data)
           : null;
@@ -560,17 +646,19 @@ export class ApiClient {
     };
 
     const serverBaseUrl = resolveServerHttpBaseUrl();
+    const birthServerId = configuration.activeServerId;
     const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
       token: this.credential.token,
       serverBaseUrl,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (encryptionModeResolution.status === 'currentness_unavailable') {
-      // The read failed before any Session request; classify the transport
-      // failure it wraps exactly as the sessions request's own would be. An
-      // unavailable currentness is never reinterpreted as a Plain Account.
       const { error } = encryptionModeResolution;
-      return settleGetOrCreateSessionFailure(error.cause ?? error);
+      // Keep the stable authentication contract, but do not erase the phase of
+      // an unavailable observation or turn it into proof that the Home is offline.
+      const status = readHttpStatus(error.cause ?? error);
+      if (status === 401 || status === 403) return settleGetOrCreateSessionFailure(error.cause ?? error);
+      throw error;
     }
     const {
       desiredSessionEncryptionMode,
@@ -579,10 +667,24 @@ export class ApiClient {
       serverFeaturesSnapshot,
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
-    const creationMetadata = opts.metadata;
+    const creationMetadata = addSessionInitialAccessTeamShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee' && pqcWriterActivationEnabled
+      && accountEncryptionCurrentness.pqEnrollmentAvailable === true
+      && !hasSessionInitialAccessAudienceV1(initialAccessCreateFields)
+      && this.localMachineId != null && localBirthMachineId === this.localMachineId
+      && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization && !managedCreation;
+    const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
+    if (writesSessionSelf && !launchInstallationId) {
+      throw createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+    }
+    const resourceCredentials = writesSessionSelf
+      ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
+      : this.credential;
     const encryptionContext = desiredSessionEncryptionMode === 'e2ee'
-      ? resolveSessionEncryptionContext(this.credential)
+      ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined)
       : null;
+    const submittedDataEncryptionKey = encryptionContext?.dataEncryptionKey
+      ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
       fields: initialAccessCreateFields,
       sessionEncryptionMode: desiredSessionEncryptionMode,
@@ -602,9 +704,9 @@ export class ApiClient {
       return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
     };
 
-    const retryMaxAttempts = resolvePositiveIntEnv(process.env.HAPPIER_API_CREATE_SESSION_RETRY_MAX_ATTEMPTS, 10, { min: 1, max: 50 });
-    const retryBaseDelayMs = resolvePositiveIntEnv(process.env.HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS, 250, { min: 0, max: 30_000 });
-    const retryMaxDelayMs = resolvePositiveIntEnv(process.env.HAPPIER_API_CREATE_SESSION_RETRY_MAX_DELAY_MS, 2_000, { min: 0, max: 30_000 });
+    const retryMaxAttempts = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_ATTEMPTS, 10, { min: 1, max: 50 });
+    const retryBaseDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS, 250, { min: 0, max: 30_000 });
+    const retryMaxDelayMs = resolvePositiveIntEnv(environment.HAPPIER_API_CREATE_SESSION_RETRY_MAX_DELAY_MS, 2_000, { min: 0, max: 30_000 });
 
     const sleep = async (ms: number): Promise<void> => {
       if (ms <= 0) return;
@@ -626,7 +728,7 @@ export class ApiClient {
     };
 
     const e2eCreateSessionDelayMs = resolvePositiveIntEnv(
-      process.env.HAPPIER_E2E_DELAY_CREATE_SESSION_MS,
+      environment.HAPPIER_E2E_DELAY_CREATE_SESSION_MS,
       0,
       { min: 0, max: 30_000 },
     );
@@ -642,10 +744,11 @@ export class ApiClient {
       opts.signal?.throwIfAborted();
       let preparingMachineAccess = false;
       try {
-        const metadataEnvelopeFields = desiredSessionEncryptionMode === 'plain'
-          ? buildSessionMetadataEnvelopeCreateFields({
-              credentials: this.credential,
+        const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
+          ? buildSessionMetadataEnvelopeFields({
+              credentials: resourceCredentials,
               accountEncryptionMode: accountEncryptionCurrentness.mode,
+              accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
               metadata: creationMetadata,
               agentState: opts.state,
               storedContentMode: 'plain',
@@ -654,9 +757,10 @@ export class ApiClient {
               if (!encryptionContext) {
                 throw new Error('Session encryption context is unavailable');
               }
-              return buildSessionMetadataEnvelopeCreateFields({
-                credentials: this.credential,
+              return buildSessionMetadataEnvelopeFields({
+                credentials: resourceCredentials,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
+                accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At,
                 metadata: creationMetadata,
                 agentState: opts.state,
                 storedContentMode: 'e2ee',
@@ -668,29 +772,36 @@ export class ApiClient {
         const response = await postSessionCreationRequest<CreateSessionResponse>({
           serverUrl: serverBaseUrl,
           token: this.credential.token,
+          ...(!recipe?.managedCreation && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
+            ? { localBirthMachineId } : {}),
+          ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
+          ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
+            ? { launchProfileId: creationMetadata.profileId } : {}),
           body: {
             tag: opts.tag,
             ...pickSessionCreateOriginFields(opts),
+            ...(managedCreation ? { managedCreation } : {}),
             ...(opts.manager !== undefined ? { manager: opts.manager } : {}),
             ...materializedInitialAccessCreateFields,
             ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
+            ...(opts.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: opts.preparedFinalSessionId } : {}),
             ...metadataEnvelopeFields,
-            dataEncryptionKey:
-              desiredSessionEncryptionMode === 'plain'
-                ? null
-                : encryptionContext?.dataEncryptionKey
-                  ? encodeBase64(encryptionContext.dataEncryptionKey)
-                  : null,
+            dataEncryptionKey: submittedDataEncryptionKey,
             ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
             ...(opts.organizationPlacement ? { organizationPlacement: opts.organizationPlacement } : {}),
             ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
           },
-          ...(opts.creationAuthorizationToken ? { creationAuthorizationToken: opts.creationAuthorizationToken } : {}),
+          ...(opts.requestLaunchWitness ? { requestLaunchWitness: true } : {}),
+          ...('sharedMetadata' in metadataEnvelopeFields && opts.initialProjectKey !== undefined
+            ? { initialProjectKey: opts.initialProjectKey } : {}),
+          ...(opts.creationAuthorization ? { creationAuthorizationToken: opts.creationAuthorization.token } : {}),
+          ...(opts.creationAuthorization?.prepareRequestProof
+            ? { prepareCreationAuthorizationProof: opts.creationAuthorization.prepareRequestProof } : {}),
           ...(opts.signal ? { signal: opts.signal } : {}),
         });
 
         logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
-        let raw = response.data.session;
+        const raw = response.data.session;
         const manager = SessionManagerV1Schema.safeParse(raw.manager);
         const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
         const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
@@ -703,8 +814,21 @@ export class ApiClient {
               organizationPlacement: parsedOrganizationPlacement.data,
             }
           : undefined;
+        let launchWitness: SessionCreateOrLoadResult['launchWitness'];
+        if (opts.requestLaunchWitness && sessionCreationOutcome?.disposition === 'created'
+          && response.data.launchWitness !== undefined) {
+          const { accountEncryptionMode, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey } =
+            SessionBirthLaunchWitnessV1Schema.parse(response.data.launchWitness);
+          launchWitness = {
+            accountEncryptionMode,
+            rawSession: V2SessionRecordSchema.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
+          };
+        }
+        const machineAccessBindingCommittedFor = response.data.created === true
+          && typeof response.data.machineAccessBindingCommittedFor === 'string'
+          ? response.data.machineAccessBindingCommittedFor : undefined;
         const ensureLocalMachineAccess = async () => {
-          if (!this.localMachineId) return;
+          if (!this.localMachineId || machineAccessBindingCommittedFor === this.localMachineId) return;
           // Machine admission may begin as soon as creation settles. The
           // Session socket also ensures this binding, but can connect later.
           preparingMachineAccess = true;
@@ -713,21 +837,24 @@ export class ApiClient {
             token: this.credential.token,
             sessionId: raw.id,
             machineId: this.localMachineId,
+            sessionCreatedByCaller: response.data.created === true,
           });
           preparingMachineAccess = false;
         };
 
         const sessionEncryptionMode: 'e2ee' | 'plain' =
-          (raw as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+          raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
         assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
         const metadataLayoutVersion = readSessionMetadataLayoutVersion(raw.metadataLayoutVersion);
-        const rawOwnerMetadata =
-          (raw as Readonly<{ ownerMetadata?: unknown }>).ownerMetadata;
+        const rawOwnerMetadata = raw.ownerMetadata;
         const parsedOwnerMetadataEnvelope =
           StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
             rawOwnerMetadata,
           );
-        const resolveRuntimeMetadata = (decodedMetadata: unknown): Metadata => {
+        const resolveReturnedMetadata = (decodedMetadata: unknown): Readonly<{
+          metadata: Metadata;
+          ownerMetadata: SessionOwnerMetadataV1 | null;
+        }> => {
           const metadata = tryReadApiSessionMetadataForLayout(
             decodedMetadata,
             metadataLayoutVersion,
@@ -736,38 +863,38 @@ export class ApiClient {
             throw new Error('Session metadata does not match its declared privacy layout');
           }
           if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
-            return metadata;
+            return { metadata, ownerMetadata: null };
           }
-          const ownerMetadata = tryDecryptSessionOwnerMetadata({
-            credentials: this.credential,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            rawSession: {
-              metadataLayoutVersion,
-              ownerMetadata: rawOwnerMetadata,
-            },
-          });
+          // The authenticated Home accepted the ciphertext this operation just
+          // sealed. Rejoins and changed envelopes must open the returned owner data.
+          const submittedEnvelope = metadataEnvelopeFields.ownerMetadata;
+          const returnedEnvelope = parsedOwnerMetadataEnvelope.success ? parsedOwnerMetadataEnvelope.data : null;
+          const ownerMetadata = response.data.created === true
+            && submittedEnvelope.t === 'encrypted'
+            && returnedEnvelope?.t === 'encrypted'
+            && returnedEnvelope.c === submittedEnvelope.c
+            ? submittedOwnerMetadata
+            : tryDecryptSessionOwnerMetadata({
+                credentials: resourceCredentials,
+                accountEncryptionMode: accountEncryptionCurrentness.mode,
+                rawSession: { metadataLayoutVersion: raw.metadataLayoutVersion, ownerMetadata: rawOwnerMetadata },
+              });
           if (!ownerMetadata) {
             throw new SessionMetadataPrivacyUpgradeRequiredError([]);
           }
-          return projectSessionOwnerCompatibilityViewV1({
-            sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
+          return {
+            metadata: projectSessionOwnerCompatibilityViewV1({
+              sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
+              ownerMetadata,
+            }) as Metadata,
             ownerMetadata,
-          }) as Metadata;
+          };
         };
 
+        const projectKey = readSessionProjectKeyProjection(raw);
         if (sessionEncryptionMode === 'plain') {
           const decodedMetadata = JSON.parse(String(raw.metadata ?? 'null'));
-          const runtimeMetadata = resolveRuntimeMetadata(decodedMetadata);
-          const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-            ? tryDecryptSessionOwnerMetadata({
-                credentials: this.credential,
-                accountEncryptionMode: accountEncryptionCurrentness.mode,
-                rawSession: {
-                  metadataLayoutVersion,
-                  ownerMetadata: rawOwnerMetadata,
-                },
-              })
-            : null;
+          const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
           assertSessionCreationCorrespondenceMatches(
             opts.metadata.sessionCreationCorrespondenceV1,
             ownerMetadata,
@@ -776,6 +903,7 @@ export class ApiClient {
           opts.signal?.throwIfAborted();
           return {
             id: raw.id,
+            ...(projectKey !== undefined ? { projectKey } : {}),
             seq: raw.seq,
             ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
             workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
@@ -797,11 +925,16 @@ export class ApiClient {
               : null,
             agentStateVersion: raw.agentStateVersion,
             ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
+            ...(launchWitness ? { launchWitness } : {}),
+            ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
           };
         }
 
-        const keyedCredential = requireAccountEncryptionCredentials(this.credential);
-        const responseEncryptionContext = resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
+        const keyedCredential = requireAccountEncryptionCredentials(resourceCredentials);
+        const responseEncryptionContext = response.data.created === true && encryptionContext
+          && submittedDataEncryptionKey !== null && raw.dataEncryptionKey === submittedDataEncryptionKey
+          ? encryptionContext
+          : resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
         if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
         const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
         const decodedMetadata = decrypt(
@@ -809,17 +942,7 @@ export class ApiClient {
           responseEncryptionContext.encryptionVariant,
           decodeBase64(raw.metadata),
         );
-        const runtimeMetadata = resolveRuntimeMetadata(decodedMetadata);
-        const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-          ? tryDecryptSessionOwnerMetadata({
-              credentials: keyedCredential,
-              accountEncryptionMode: accountEncryptionCurrentness.mode,
-              rawSession: {
-                metadataLayoutVersion,
-                ownerMetadata: rawOwnerMetadata,
-              },
-            })
-          : null;
+        const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
         assertSessionCreationCorrespondenceMatches(
           opts.metadata.sessionCreationCorrespondenceV1,
           ownerMetadata,
@@ -828,7 +951,8 @@ export class ApiClient {
           fields: initialAccessCreateFields,
           sessionId: raw.id,
           sessionEncryptionMode,
-          resolveSessionDataKey: () => responseEncryptionContext.encryptionVariant === 'dataKey' ? sessionEncryptionKey : null,
+          credentials: this.credential,
+          session: raw,
           token: this.credential.token,
           serverHttpBaseUrl: serverBaseUrl,
           ...(opts.signal ? { signal: opts.signal } : {}),
@@ -845,6 +969,7 @@ export class ApiClient {
 
         return {
           id: raw.id,
+          ...(projectKey !== undefined ? { projectKey } : {}),
           seq: raw.seq,
           ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
           workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
@@ -866,6 +991,13 @@ export class ApiClient {
           agentState,
           agentStateVersion: raw.agentStateVersion,
           ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
+          ...(launchWitness ? {
+            launchWitness: {
+              ...launchWitness,
+              openedBirth: { metadata: decodedMetadata, ownerMetadata, agentState, crypto: responseEncryptionContext },
+            },
+          } : {}),
+          ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
         };
       } catch (error) {
         const outcomeUnknown = error instanceof Error && 'code' in error && error.code === 'outcome_unknown';
@@ -873,8 +1005,16 @@ export class ApiClient {
         if (opts.signal?.aborted) {
           throw unresolvedCreationError ?? opts.signal.reason ?? error;
         }
-        if (error instanceof SessionCreationCorrespondenceConflictError) {
+        if (error instanceof HttpStatusError && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+          throw unresolvedCreationError ?? error;
+        }
+        const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
+        if (error instanceof SessionCreationCorrespondenceConflictError
+          || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
           throw error;
+        }
+        if (terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
+          throw unresolvedCreationError ?? error;
         }
         const upgradeRequired = readCliClientUpgradeRequired(error);
         if (
@@ -935,10 +1075,51 @@ export class ApiClient {
     authorization?: ExternalActionExecutionAuthorizationV1;
     effectActionId?: string }>): Promise<Machine | null> {
     if (options?.authorization) return ApiClient.getRequesterMachine(machineId, { ...options, authorization: options.authorization });
+    return this.getOwnMachine(machineId, options);
+  }
+
+  /**
+   * Reads non-secret machine operation capabilities without decrypting E2EE metadata or daemonState.
+   */
+  async getMachineOperationCapabilities(machineId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{
+    id: string;
+    operationProtocolCapabilities?: unknown;
+    operationProtocolCapabilitiesRevision?: unknown;
+  }> | null> {
+    options?.signal?.throwIfAborted();
+    const raw = await this.readPublishedMachineRow(machineId, options);
+    if (!raw || raw.id !== machineId) return null;
+    return {
+      id: raw.id,
+      operationProtocolCapabilities: raw.operationProtocolCapabilities,
+      operationProtocolCapabilitiesRevision: raw.operationProtocolCapabilitiesRevision,
+    };
+  }
+
+  private async getOwnMachine(
+    machineId: string,
+    options?: Readonly<{ signal?: AbortSignal }>,
+    daemonServerId?: string,
+  ): Promise<Machine | null> {
     options?.signal?.throwIfAborted();
     const accountMode = await this.getAccountEncryptionMode({ signal: options?.signal });
     const raw = await this.readPublishedMachineRow(machineId, options);
-    return raw ? this.decodePublishedMachine(machineId, raw, accountMode) : null;
+    if (!raw) return null;
+    try {
+      const machine = await this.decodePublishedMachine(machineId, raw, accountMode);
+      options?.signal?.throwIfAborted();
+      return machine;
+    } catch (error) {
+      if (daemonServerId === undefined || !isAccountModeDowngradeUnverifiedError(error)) throw error;
+      // A running daemon can observe the owner's local keep-keys decision without
+      // changing its authenticated Home identity or issuing another Home read.
+      const stored = await readStoredCredentialCustodyForServerId(daemonServerId).catch(() => null);
+      options?.signal?.throwIfAborted();
+      if (stored?.token !== this.credential.token || readAccountE2eeCustody(stored) !== 'historical') throw error;
+      const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, stored);
+      options?.signal?.throwIfAborted();
+      return machine;
+    }
   }
 
   /** A private projection supplies crypto; the original carrier supplies every outward request. */
@@ -950,46 +1131,28 @@ export class ApiClient {
     if (!account || !http || account.accountId !== options.authorization.binding.accountId
       || account.accountId !== http.accountId || account.serverId !== http.serverId
       || !await account.isCurrent() || !await http.isCurrent()) throw new MachineContentKeyUnavailableError(machineId);
-    const raw = await ApiClient.readPublishedMachineRowForAuthority(machineId, undefined, options);
+    const raw = await readPublishedMachineRow(machineId, undefined, options);
+    options.signal?.throwIfAborted();
+    const machine = raw
+      ? await ApiClient.decodePublishedMachineForAuthority(machineId, raw, account.accountEncryptionMode, undefined, options.authorization)
+      : null;
     if (!await account.isCurrent() || !await http.isCurrent()) throw new MachineContentKeyUnavailableError(machineId);
     options.signal?.throwIfAborted();
-    return raw ? ApiClient.decodePublishedMachineForAuthority(machineId, raw, account.accountEncryptionMode, undefined, options.authorization) : null;
+    return machine;
   }
 
   private async readPublishedMachineRow(machineId: string, options?: Readonly<{ signal?: AbortSignal;
     authorization?: ExternalActionExecutionAuthorizationV1;
     effectActionId?: string }>): Promise<PublishedMachineRow | null> {
-    return ApiClient.readPublishedMachineRowForAuthority(machineId, this.credential, options);
+    return readPublishedMachineRow(machineId, this.credential, options);
   }
 
-  private static async readPublishedMachineRowForAuthority(machineId: string, credentials: StoredCredentials | undefined,
-    options?: Readonly<{ signal?: AbortSignal; authorization?: ExternalActionExecutionAuthorizationV1; effectActionId?: string }>): Promise<PublishedMachineRow | null> {
-    try {
-      const path = `/v1/machines/${encodeURIComponent(machineId)}`;
-      const http = options?.authorization?.requesterHttpProjection;
-      const requesterHeaders = http ? await http.createRequestHeaders({ effectActionId: options?.effectActionId ?? options!.authorization!.binding.actionId,
-        method: 'GET', path, ...(options?.signal ? { signal: options.signal } : {}) }) : null;
-      if (options?.authorization && !requesterHeaders) throw new MachineContentKeyUnavailableError(machineId);
-      const response = await axios.get(
-        `${http?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}${path}`,
-        {
-          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...(requesterHeaders ?? { Authorization: `Bearer ${credentials!.token}` }) },
-          ...(options?.signal ? { signal: options.signal } : {}),
-        },
-      );
-      return MachinePublishedRowV1Schema.parse(response.data.machine);
-    } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
-      throw error;
-    }
-  }
-
-  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode): Machine & { encryptionMode: 'plain' | 'e2ee' } {
+  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       return ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, this.credential);
   }
 
-  private static decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
-    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1): Machine & { encryptionMode: 'plain' | 'e2ee' } {
+  private static async decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
+    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       if (raw.id !== machineId) throw new MachineContentKeyUnavailableError(machineId);
       const access = raw.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
       if (access && access.accessState !== 'ready') throw new MachineContentKeyUnavailableError(machineId);
@@ -1002,7 +1165,7 @@ export class ApiClient {
       }
       const expectedAccountMode = access?.resourceMode ?? raw.storageMode ?? accountMode;
       if (authorization && !account?.resolveMachineContentEncryptionContext) throw new MachineContentKeyUnavailableError(machineId);
-      const encryptionContext = account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
+      const encryptionContext = await (account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
         credentials: credentials!,
         machineId,
         expectedAccountMode,
@@ -1011,7 +1174,7 @@ export class ApiClient {
         machineKind: raw.kind,
         installationId: raw.installationId,
         runnerContentKeyBinding: raw.runnerContentKeyBinding,
-      });
+      }));
       const machineCodec = createMachineContentCodec(encryptionContext);
       const openedMetadata = raw.metadata ? machineCodec.decodeStored(raw.metadata) : null;
       const openedDaemonState = raw.daemonState ? machineCodec.decodeStored(raw.daemonState) : null;
@@ -1026,12 +1189,15 @@ export class ApiClient {
       const common = {
         id: raw.id,
         installationId: raw.installationId,
+        ...(raw.installationPublicKey ? { installationPublicKey: raw.installationPublicKey } : {}),
         active: raw.active,
+        activeAt: raw.activeAt,
         revokedAt: raw.revokedAt,
         replacedByMachineId: raw.replacedByMachineId,
         dataEncryptionKey: raw.dataEncryptionKey ?? null,
         ...(keyBasis ? { keyBasis } : {}),
         ...(access ? { access } : {}),
+        ...(raw.deploymentApp === undefined ? {} : { deploymentApp: raw.deploymentApp }),
         metadata: projectMachinePublishedMetadataFromRowV1(raw.metadata ? StoredMachinePublishedMetadataV1Schema.parse(openedMetadata) : null, raw.devcontainerChild),
         metadataVersion: raw.metadataVersion || 0,
         daemonState: raw.daemonState ? StoredMachinePublishedDaemonStateV1Schema.parse(openedDaemonState) : null,
@@ -1055,6 +1221,8 @@ export class ApiClient {
     /** A captured Home/Account transport, including private Action continuation authority. */
     request?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown; signal?: AbortSignal }>) => Promise<Readonly<{ status: number; data: unknown }>>;
     serverHttpBaseUrl?: string;
+    /** The first authenticated observation from this same preparation pass. */
+    initialMachineRow?: PublishedMachineRow;
     isCurrent?: () => boolean | Promise<boolean>;
   }>): Promise<Machine> {
     const assertCurrent = async () => {
@@ -1068,7 +1236,7 @@ export class ApiClient {
         // to be unsent, so it must not enter unknown-outcome reconciliation.
         try {
           const currentMode = options?.request
-            ? await readAccountEncryptionModeOnce({ request: () => options.request!({
+            ? await readAccountEncryptionModeOnce({ credentials: this.credential, request: () => options.request!({
                 method: 'GET', path: '/v1/account/encryption', ...(signal ? { signal } : {}),
               }) })
             : null;
@@ -1097,6 +1265,7 @@ export class ApiClient {
     };
     options?.signal?.throwIfAborted();
     const boundAccountMode = options?.request ? await readAccountEncryptionModeOnce({
+      credentials: this.credential,
       usage: 'identity',
       ...(options.serverHttpBaseUrl ? { scope: { token: this.credential.token, serverBaseUrl: options.serverHttpBaseUrl, signal: options.signal } } : {}),
       request: () => request('GET', '/v1/account/encryption', undefined, options.signal),
@@ -1105,7 +1274,11 @@ export class ApiClient {
       ? boundAccountMode.kind === 'resolved' ? boundAccountMode.mode : 'unknown'
       : await this.getAccountEncryptionMode({ signal: options?.signal });
     if (accountMode === 'unknown') throw new MachineContentKeyUnavailableError(machineId);
+    let initialMachineRow = options?.initialMachineRow;
     const observe = async (signal?: AbortSignal): Promise<PublishedMachineRow> => {
+      const firstObservation = initialMachineRow;
+      initialMachineRow = undefined;
+      if (firstObservation && accountMode === 'e2ee') return firstObservation;
       // Ordinary plain readers lock historical ciphertext. Only its custodian
       // recovery snapshot may open it with genuinely retained predecessor material.
       const path = `/v1/machines/${encodeURIComponent(machineId)}`
@@ -1119,7 +1292,7 @@ export class ApiClient {
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
     try {
       return await prepareMachineContentKeyV1({ machineId,
-        custodianAccountId, targetMode: accountMode, material: this.credential.encryption,
+        custodianAccountId, targetMode: accountMode, material: resolveCliAccountScopedCryptoMaterial(this.credential),
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
         open: raw => this.decodePublishedMachine(machineId, raw, accountMode),
@@ -1149,13 +1322,15 @@ export class ApiClient {
     }
   }
 
-  async mintPeerMediationRouteGrant(request: unknown, options?: Readonly<{ signal?: AbortSignal }>): Promise<unknown> {
+  async mintPeerMediationRouteGrantWithTargetEndpoint(request: unknown, options?: Readonly<{
+    signal?: AbortSignal; authorizationHeaders?: Readonly<Record<string, string>>;
+  }>): Promise<Readonly<{ grant: unknown; targetEndpoint?: unknown }>> {
     options?.signal?.throwIfAborted();
     const response = await axios.post(
       `${resolveServerHttpBaseUrl()}/v1/machines/peer/mediation/route-grants`,
       request,
       {
-        headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
+        headers: { ...(options?.authorizationHeaders ?? { Authorization: `Bearer ${this.credential.token}` }), 'Content-Type': 'application/json' },
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     ).catch((error: unknown) => {
@@ -1173,18 +1348,35 @@ export class ApiClient {
         ...(reasonCode ? { reasonCode } : {}),
       });
     }
-    return response.data.grant;
+    return {
+      grant: response.data.grant,
+      ...(response.data.targetEndpoint !== undefined ? { targetEndpoint: response.data.targetEndpoint } : {}),
+    };
+  }
+
+  async mintPeerMediationRouteGrant(request: unknown, options?: Readonly<{
+    signal?: AbortSignal; authorizationHeaders?: Readonly<Record<string, string>>;
+  }>): Promise<unknown> {
+    const result = await this.mintPeerMediationRouteGrantWithTargetEndpoint(request, options);
+    return result.grant;
   }
 
   async openTeamCredentialProviderBroker(
+    request: ProviderBrokerActionOpenRequestV3,
+    options: Readonly<{ signal?: AbortSignal; requestHeaders: Readonly<Record<string, string>> }>,
+  ): Promise<ProviderBrokerActionOpenResponseV3>;
+  async openTeamCredentialProviderBroker(
     request: ProviderBrokerOpenRequestV1,
     options?: Readonly<{ signal?: AbortSignal }>,
-  ): Promise<ProviderBrokerOpenResponseV1> {
-    return await openTeamCredentialProviderBroker({
-      token: this.credential.token,
-      request,
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
+  ): Promise<ProviderBrokerOpenResponseV1>;
+  async openTeamCredentialProviderBroker(
+    request: ProviderBrokerOpenRequestV1 | ProviderBrokerActionOpenRequestV3,
+    options?: Readonly<{ signal?: AbortSignal; requestHeaders?: Readonly<Record<string, string>> }>,
+  ): Promise<ProviderBrokerOpenResponseV1 | ProviderBrokerActionOpenResponseV3> {
+    const common = { token: this.credential.token, ...(options?.signal ? { signal: options.signal } : {}) };
+    return request.v === 3
+      ? await openTeamCredentialProviderBroker({ ...common, request, requestHeaders: options?.requestHeaders })
+      : await openTeamCredentialProviderBroker({ ...common, request });
   }
 
   async openAccountConnectionProviderBroker(request: ProviderBrokerAccountOpenRequestV2,
@@ -1236,13 +1428,30 @@ export class ApiClient {
   }
 
   async admitTeamCredentialProviderBrokerRequest(
+    request: ProviderBrokerQuotaAdmissionV4,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
+  async admitTeamCredentialProviderBrokerRequest(
+    request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<ProviderBrokerActionAdmissionResponseV3>;
+  async admitTeamCredentialProviderBrokerRequest(
     request: ProviderBrokerRequestAdmissionV1,
     options?: Readonly<{ signal?: AbortSignal }>,
-  ): Promise<ProviderBrokerRequestAdmissionResponseV1> {
+  ): Promise<ProviderBrokerRequestAdmissionResponseV1>;
+  async admitTeamCredentialProviderBrokerRequest(
+    request: ProviderBrokerRequestAdmissionV1 | Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }> | ProviderBrokerQuotaAdmissionV4,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<ProviderBrokerRequestAdmissionResponseV1 | ProviderBrokerActionAdmissionResponseV3 | ProviderBrokerQuotaAdmissionResponseV4> {
     options?.signal?.throwIfAborted();
+    const [requestSchema, responseSchema] = request.v === 4
+      ? [ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema] as const
+      : request.v === 3
+        ? [ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema] as const
+        : [ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema] as const;
     const response = await axios.post(
       `${resolveServerHttpBaseUrl()}${PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1}`,
-      ProviderBrokerRequestAdmissionV1Schema.parse(request),
+      requestSchema.parse(request),
       {
         headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
         // The native Provider request owns this admission's lifetime. An
@@ -1251,7 +1460,7 @@ export class ApiClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
-    return ProviderBrokerRequestAdmissionResponseV1Schema.parse(response.data);
+    return responseSchema.parse(response.data);
   }
 
   async authorizeTeamCredentialProviderModelCatalog(
@@ -1324,12 +1533,13 @@ export class ApiClient {
     daemonState?: DaemonState,
     timeoutMs?: number,
     registrationIdentity?: MachineRegistrationIdentity,
-    managedEnrollment?: ManagedEnrollmentCorrelationV1,
+    managedEnrollment?: MachineEnrollmentCorrelationV1,
+    rePairInstallation?: MachineInstallationIdentityV1,
   }): Promise<Machine> {
     const managedEnrollment = opts.managedEnrollment
-      ? ManagedEnrollmentCorrelationV1Schema.parse(opts.managedEnrollment) : undefined;
-    const devcontainerChild = managedEnrollment ? deriveManagedDevcontainerChildProjectionV1({
-      managedMachineId: managedEnrollment.managedId, controllerMachineId: managedEnrollment.controller.machineId,
+      ? MachineEnrollmentCorrelationV1Schema.parse(opts.managedEnrollment) : undefined;
+    const devcontainerChild = managedEnrollment && !isDeploymentAppEnrollmentCorrelationV1(managedEnrollment) ? deriveManagedDevcontainerChildProjectionV1({
+      managedMachineId: managedEnrollment.managedId, controllerMachineId: managedEnrollment.controller?.machineId,
       enrolledMachineId: opts.machineId, resource: managedEnrollment.resource,
     }) : undefined;
     const accountMode = await this.getAccountEncryptionMode({ throwOnTransportError: true });
@@ -1343,7 +1553,7 @@ export class ApiClient {
       if (recovered.encryptionMode !== 'plain') throw new MachineContentKeyUnavailableError(opts.machineId);
       incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     }
-    const incumbent = incumbentRow ? this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode) : null;
+    const incumbent = incumbentRow ? await this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode) : null;
     if (incumbent?.access && incumbent.access.custodian.accountId !== readAccountIdFromToken(this.credential.token)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
@@ -1363,12 +1573,14 @@ export class ApiClient {
         value,
       ));
     };
-    const registrationIdentity = opts.registrationIdentity
+    const registrationIdentity = opts.registrationIdentity && !opts.rePairInstallation
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
-      : await this.resolveMachineRegistrationIdentity(opts.machineId, machineStorageMode);
-    const metadata = devcontainerChild
-      ? parseMachinePublishedMetadataV1({ ...(incumbent?.metadata ?? opts.metadata), devcontainerChild })
-      : parseMachinePublishedMetadataV1(opts.metadata);
+      : await this.resolveMachineRegistrationIdentity(opts.machineId, machineStorageMode, opts.rePairInstallation);
+    const initialMetadata = devcontainerChild ? { ...(incumbent?.metadata ?? opts.metadata), devcontainerChild } : opts.metadata;
+    const metadata = parseMachinePublishedMetadataV1({
+      ...initialMetadata,
+      ...(registrationIdentity ? { installationPublicKey: registrationIdentity.installationPublicKey } : {}),
+    });
     const machinesUrl = `${resolveServerHttpBaseUrl()}/v1/machines`;
 
     // Create machine
@@ -1377,13 +1589,12 @@ export class ApiClient {
         typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
           ? Math.floor(opts.timeoutMs)
           : 60_000;
-      const currentMode = await this.getAccountEncryptionMode({ usage: 'fresh-authority', throwOnTransportError: true });
-      if (currentMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
       const response = await axios.post(
         machinesUrl,
         {
           id: opts.machineId,
           ...(managedEnrollment ? { managedEnrollment } : {}),
+          ...(opts.rePairInstallation ? { rePairSignIn: true } : {}),
           metadata: incumbentRow
             ? incumbentRow.metadata ?? createMachineContentCodec(incumbent!).encodeStored(metadata)
             : encodeMachineContent(metadata),
@@ -1402,10 +1613,12 @@ export class ApiClient {
             ? {
                 installationId: registrationIdentity.installationId,
                 installationPublicKey: registrationIdentity.installationPublicKey,
+                installationXWingPublicKey: registrationIdentity.installationXWingPublicKey,
                 installationProof: registrationIdentity.installationProof,
                 replacesMachineId: registrationIdentity.replacesMachineId,
                 replacementReason: registrationIdentity.replacementReason,
                 contentPublicKeyFingerprint: registrationIdentity.contentPublicKeyFingerprint,
+                installationBinding: registrationIdentity.installationBinding,
               }
             : null),
         },
@@ -1420,12 +1633,21 @@ export class ApiClient {
       );
 
 
+      if (opts.rePairInstallation && response.data.machineSignInRePair !== true) {
+        throw new MachineSignInRePairUnavailableError('The Home did not confirm re-pairing this Machine.');
+      }
       const raw = response.data.machine;
       const replacementMachineId = readReplacementMachineId(raw);
       if (replacementMachineId) {
         throw new MachineReplacedError(opts.machineId, replacementMachineId);
       }
       logger.debug(`[API] Machine ${opts.machineId} registered/updated with server`);
+      const replacement = MachineRegistrationReplacementResultSchema.safeParse(response.data.machineReplacement);
+      if (replacement.success && replacement.data.status === 'skipped') {
+        logger.warnLocalFile('[API] Machine replacement skipped', {
+          code: 'machine_replacement_skipped', phase: 'machine_registration', reason: replacement.data.reason,
+        });
+      }
       const shouldConsumeReplacementCandidate = registrationIdentity?.replacementCandidateAccountId
         && registrationIdentity.replacesMachineId
         && (
@@ -1446,8 +1668,16 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      return this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
+      return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
+        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED) {
+        throw new MachineSignInRePairRequiredError();
+      }
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
+        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
+        throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
+      }
       if (
         axios.isAxiosError(error)
         && error.response?.status === 409
@@ -1477,7 +1707,8 @@ export class ApiClient {
       if (axios.isAxiosError(error) && error.response?.status === 400) {
         const body = error.response.data as any;
         const reason = typeof body?.reason === 'string' ? body.reason : '';
-        if (body?.error === 'invalid-params' && reason === 'content_public_key_mismatch') {
+        if (body?.error === 'invalid-params'
+          && (reason === 'content_public_key_mismatch' || reason === 'content_public_key_fingerprint_mismatch')) {
           // Do not retry: this indicates a credentials/key mismatch, not a transient network failure.
           throw new MachineContentPublicKeyMismatchError(opts.machineId, reason);
         }
@@ -1515,53 +1746,73 @@ export class ApiClient {
     }
   }
 
-  private async resolveMachineRegistrationIdentity(machineId: string, storageMode: 'plain' | 'e2ee'): Promise<MachineRegistrationIdentity | undefined> {
-    if (!configuration.installationIdentityFile) return undefined;
+  private async resolveMachineRegistrationIdentity(
+    machineId: string,
+    storageMode: 'plain' | 'e2ee',
+    rePairInstallation?: MachineInstallationIdentityV1,
+  ): Promise<MachineRegistrationIdentity | undefined> {
+    if (!rePairInstallation && !configuration.installationIdentityFile) return undefined;
     const identity = await resolveMachineRegistrationIdentity({
       machineId,
       token: this.credential.token,
-      contentPublicKey: storageMode === 'e2ee' && this.credential.encryption?.type === 'dataKey'
-        ? this.credential.encryption.publicKey
-        : undefined,
+      rePairInstallation,
+      contentPublicKey: storageMode === 'e2ee' ? await resolveMachineRegistrationContentPublicKey(this.credential) : undefined,
     });
     return {
       installationId: identity.installationId,
       installationPublicKey: identity.installationPublicKey,
+      installationXWingPublicKey: identity.installationXWingPublicKey,
       installationProof: identity.installationProof,
       ...(identity.replacesMachineId ? { replacesMachineId: identity.replacesMachineId } : null),
       ...(identity.replacementReason ? { replacementReason: identity.replacementReason } : null),
       ...(identity.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint } : null),
       ...(identity.replacementCandidateAccountId ? { replacementCandidateAccountId: identity.replacementCandidateAccountId } : null),
+      ...(identity.installationBinding ? { installationBinding: identity.installationBinding } : null),
     };
   }
 
-  sessionSyncClient(
+  async sessionSyncClient(
     session: Session,
     sessionOptions: Pick<
       ApiSessionClientOptions,
+      | 'workingDirectory'
       | 'initialRegisteredSessionStateFieldMutations'
       | 'durableMutationDeliveryInitiallyActive'
       | 'transformSessionInputBeforeCommit'
       | 'afterComposerAttachmentMessageAccepted'
+      | 'pendingMessageComposerAdmissionControls'
       | 'machineAdmissionTransport'
       | 'actionsSettingsProvider'
     > & Partial<Pick<ApiSessionClientOptions, 'metadataAuthority'>> = {},
-  ): ApiSessionClient {
+  ): Promise<ApiSessionClient> {
     const serverId = configuration.activeServerId;
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
+    const transport = createAccountSessionClientTransport(this.credential.token);
+    const requesterScope = this.credential.requesterSessionCredentialScope;
+    const requester = requesterScope?.requesterSession;
+    const authenticatedAccountId = requester?.sessionId === session.id && requesterScope?.serverId === serverId
+      && requesterScope.serverHttpBaseUrl === serverHttpBaseUrl
+      && readAccountIdFromToken(this.credential.token) === requester.attribution.accountId
+      ? requester.attribution.accountId
+      : undefined;
+    const { ApiSessionClient } = await import('./session/sessionClient');
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
       serverId,
-      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-      capturedHomeIdentity: resolveServerProfileHomeIdentityId(serverId),
+      serverHttpBaseUrl,
+      capturedHomeIdentity,
       // Ordinary runners own their connection snapshot; daemon clients may inject theirs.
       resolveServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot(),
     });
     const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
-      transport: createAccountSessionClientTransport(this.credential.token),
+      transport,
+      authenticatedAccountId,
+      workingDirectory: sessionOptions.workingDirectory,
       metadataAuthority: sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),
-      getAccountEncryptionCurrentness: async () => await this.getAccountEncryptionCurrentness(),
+      getAccountEncryptionMode: async () => await this.getAccountEncryptionMode({ usage: 'identity', throwOnTransportError: true }),
       getBrowserDaemonControlRoutes: this.getBrowserDaemonControlRoutes,
       getBrowserDaemonContextRoutes: this.getBrowserDaemonContextRoutes,
       getBrowserDaemonAutomationRoutes: this.getBrowserDaemonAutomationRoutes,
@@ -1579,6 +1830,8 @@ export class ApiClient {
         ?? transformSessionInputThroughPluginHooks,
       afterComposerAttachmentMessageAccepted:
         sessionOptions.afterComposerAttachmentMessageAccepted,
+      pendingMessageComposerAdmissionControls:
+        sessionOptions.pendingMessageComposerAdmissionControls,
       machineAdmissionTransport:
         sessionOptions.machineAdmissionTransport,
       localMachineId: this.localMachineId,
@@ -1590,7 +1843,7 @@ export class ApiClient {
     return client;
   }
 
-  machineSyncClient(
+  async machineSyncClient(
     machine: Machine,
     ownershipMetadata?: Readonly<{
       runtimeId?: string;
@@ -1601,14 +1854,35 @@ export class ApiClient {
       serviceLabel?: string;
     }>,
     lifecycleDependencies?: ApiMachineClientLifecycleDependencies,
-  ): ApiMachineClient {
+  ): Promise<ApiMachineClient> {
+    const serverId = configuration.activeServerId;
+    // Only the daemon creates Machine clients; session runners must not load this tree.
+    const { ApiMachineClient } = await import('./apiMachine');
+    const { prepareProjectOpenReceiptPersistence } = await import('@/daemon/actionOperations/projectOpenReceiptPersistence');
+    const accountId = readAccountIdFromToken(this.credential.token);
+    const projectOpenReceiptPersistence = accountId ? await prepareProjectOpenReceiptPersistence({
+      directory: join(configuration.activeServerDir, 'action-operations'), keyPath: configuration.deviceLocalSecretKeyFile,
+      accountId, machineId: machine.id,
+    }).catch(() => {
+      logger.warn('Action operation receipt storage is unavailable; new Open and recovery operations will be refused before execution');
+      return null;
+    }) : null;
     return new ApiMachineClient(
       this.credential.token,
       machine,
       ownershipMetadata,
       {
         ...lifecycleDependencies,
-        loadMachine: lifecycleDependencies?.loadMachine ?? ((options) => this.getMachine(machine.id, options)),
+        projectOpenReceiptPersistence,
+        installedCredentials: this.credential,
+        getServerFeaturesSnapshot: lifecycleDependencies?.getServerFeaturesSnapshot
+          ?? (this.getCachedServerFeaturesSnapshot ? () => this.getCachedServerFeaturesSnapshot?.() : undefined),
+        resolveCurrentServerIdentityId: lifecycleDependencies?.resolveCurrentServerIdentityId ?? (() => {
+          return readServerIdentityIdFromFeaturesSnapshot(this.getCachedServerFeaturesSnapshot?.()) ?? null;
+        }),
+        loadMachine: lifecycleDependencies?.loadMachine ?? ((options) => this.getOwnMachine(machine.id, options, serverId)),
+        readWorkspaceSyncParentMachine: async (credentials, machineId, options) =>
+          (await this.forCredentials(credentials)).getMachine(machineId, options),
         createCapabilitiesApiClient:
           lifecycleDependencies?.createCapabilitiesApiClient
           ?? (async (credentials) => await ApiClient.create(credentials)),
@@ -1706,6 +1980,7 @@ export class ApiClient {
   async listConnectedServiceProfiles(params: {
     serviceId: ConnectedServiceId;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }): Promise<ConnectedServiceProfileListResult> {
     return await this.connectedServiceCredentialApi.listConnectedServiceProfiles(params);
   }

@@ -4,10 +4,13 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { View } from 'react-native';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 
 /**
@@ -17,9 +20,11 @@ import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browser
  */
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// Select Metro's browser implementation; the editor and its focus owner stay real.
+vi.mock('@/components/ui/forms/MultiTextInput', async () => import('@/components/ui/forms/MultiTextInput.web'));
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 // A phone browser: the primary pointer is a finger (no hover). This is the platform boundary the
-// touch floor reads once at module load.
+// shared pointer owner reads and subscribes to as the screen mounts.
 const pointer = vi.hoisted(() => ({ coarse: true }));
 const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia');
 const fallbackMatchMedia = typeof window.matchMedia === 'function' ? window.matchMedia.bind(window) : null;
@@ -39,16 +44,14 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
-const home = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(home);
 const restoreBrowserStorageLock = installBrowserStorageLockBoundary();
+// The catalog now reads the selected Machine through admitted Action discovery. Serve its real
+// protocol at the network boundary; the catalog, Account admission and projection loader stay real.
+const network = await installSessionOpsNetworkBoundary();
+await loadSyncSingletonForTests();
 let serverId: string;
-beforeAll(async () => {
-    serverId = await home.addHome({ name: 'Layout Home', serverUrl: 'https://blocklist-layout.test', accountId: 'account-a' });
-    MACHINE_SCOPE.serverId = serverId;
-});
 afterAll(async () => {
-    await home.reset();
+    await network.dispose();
     restoreBrowserStorageLock();
     if (originalMatchMedia) Object.defineProperty(window, 'matchMedia', originalMatchMedia);
     else Reflect.deleteProperty(window, 'matchMedia');
@@ -56,19 +59,20 @@ afterAll(async () => {
 
 // Owners that size themselves from `onLayout` read the browser's boxes (names sized to their words).
 installWebLayoutBridge();
+// Source collection owns the cold editor graph; the case clock measures the actual interaction/layout.
+await import('./WorkflowBlockListEditor');
 const settle = (replay: () => Promise<void>) => act(replay);
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
-let restoreAppliedHome: (() => void) | undefined;
 
 afterEach(async () => {
     await act(async () => root?.unmount());
     root = null;
     host?.remove();
     host = null;
-    restoreAppliedHome?.();
-    restoreAppliedHome = undefined;
+    const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+    await disconnectActiveServerConnection();
 });
 
 const AGENT_TARGET = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -79,19 +83,35 @@ function step(id: string, name: string, text: string) {
 }
 
 async function applyHomeFixture() {
-    const { storage } = await import('@/sync/domains/state/storage');
-    storage.setState({ profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' } });
-    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-    const previous = applied.getAppliedActiveServerSnapshot();
-    const wasAvailable = applied.isAppliedActiveServerRuntimeAvailable();
-    restoreAppliedHome ??= () => applied.publishAppliedActiveServerSnapshot(previous, wasAvailable);
-    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-    applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    network.resetRequests();
+    const deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1, projectionDigest: 'b'.repeat(64),
+        projection: { v: 2, generation: 1, installedPackagesById: {}, actionsById: {}, agentsById: {}, familiesById: {} },
+    }));
+    network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'
+        ? Response.json({ mode: 'plain', updatedAt: 1 }) : null);
+    network.setRpcAckResponder(async request => {
+        if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+        }
+        const read = (request.payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
+        return { ok: true, result: read ? deferred.read(read.digest, read.offset, read.includeDigests) : deferred.manifest };
+    });
+    const home = await network.addHome('https://blocklist-layout.test', 'account-a');
+    serverId = home.id;
+    MACHINE_SCOPE.serverId = serverId;
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    await upsertAndActivateServer({ serverUrl: home.serverUrl });
+    await restoreConnectionToActiveServer({ token: home.token });
+    const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    clearDaemonMergedProjectionCacheForTests();
 }
 
-async function renderDocument(blocks: readonly unknown[], width: number, selectedBlockId: string | null = null) {
+async function renderDocument(blocks: readonly unknown[], width: number, selectedBlockId: string | null = null, documentGrid: 'wide' | 'phone' | 'compact' = 'wide') {
     await applyHomeFixture();
     const editor = await import('./WorkflowBlockListEditor');
+    const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
     const drafts = await import('@/sync/domains/workflows/workflowEditorDraft');
     const edits = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
     const authoring = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -104,14 +124,14 @@ async function renderDocument(blocks: readonly unknown[], width: number, selecte
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => {
-        root!.render(React.createElement(View, { style: { width } }, React.createElement(editor.WorkflowBlockListEditor, {
+        root!.render(React.createElement(WorkflowDocumentGridContext.Provider, { value: documentGrid }, React.createElement(View, { style: { width } }, React.createElement(editor.WorkflowBlockListEditor, {
             draft, list: { kind: 'root' }, blocks: draft.blocks, depth: 0,
             composerScope: { ...MACHINE_SCOPE, serverId },
             composerCustody: custody.createWorkflowAuthoringComposerCustody(draft.draftId),
             selectedBlockId,
             validation: authoring.validateWorkflowEditorDraft(draft),
             onChange: () => {}, onSelect: () => {}, onCustomize: () => {},
-        })));
+        }))));
     });
     return host;
 }
@@ -125,14 +145,14 @@ const centre = (rect: Readonly<{ top: number; height: number }>) => rect.top + r
 /** A lane caption's line (the meta type role, web). */
 const LANE_LINE = 16;
 
-async function measureRhythm(width: number) {
+async function measureRhythm(width: number, documentGrid: 'wide' | 'compact') {
     const container = await renderDocument([
         step('gather', 'Gather changes', 'Gather the changes since the last tag.'),
         // A non-default edge names itself in its gap; the default one says nothing (lab E1).
         { ...step('write', 'Write changelog', 'Write the changelog.'), runWhen: 'always' },
         { kind: 'if', id: 'gate', when: { kind: 'exists', value: { kind: 'result', producer: { blockId: 'write', scope: { kind: 'current' } }, path: [] } },
             then: [step('fix', 'Fix it', 'Fix one thing.')], otherwise: [] },
-    ], width);
+    ], width, null, documentGrid);
     return measureWebLayout(container, { viewport: { width, height: 1600 }, texts: ['Either way', 'If it succeeds'], settle });
 }
 
@@ -140,8 +160,8 @@ function expectDocumentRhythm(layout: Awaited<ReturnType<typeof measureWebLayout
     expect(layout.textRects('If it succeeds')).toHaveLength(0);
     const [caption] = layout.textRects('Either way');
     for (const [card, next, edgeCaption] of [
-        ['workflow-editor-step-gather-prompt', 'workflow-editor-step-write-label', caption],
-        ['workflow-editor-step-write-prompt', 'workflow-editor-if-gate-label', undefined],
+        ['workflow-editor-step-gather-card', 'workflow-editor-step-write-label', caption],
+        ['workflow-editor-step-write-card', 'workflow-editor-if-gate-label', undefined],
     ] as const) {
         const cardBottom = layout.rect(card).bottom;
         const mark = headingMark(layout, next);
@@ -154,7 +174,7 @@ function expectDocumentRhythm(layout: Awaited<ReturnType<typeof measureWebLayout
         // on the name column like every other line of the block.
         expect(edgeCaption.top).toBeGreaterThanOrEqual(cardBottom + 2);
         expect(edgeCaption.bottom).toBeLessThanOrEqual(mark.top);
-        expect(Math.abs(edgeCaption.left - layout.rect(card).left)).toBeLessThanOrEqual(1);
+        expect(Math.abs(edgeCaption.left - layout.rect(next).left)).toBeLessThanOrEqual(1);
     }
 }
 
@@ -169,21 +189,19 @@ function expectHeadingsLevel(layout: Awaited<ReturnType<typeof measureWebLayout>
 
 describe('the document rhythm, as a browser lays it out', () => {
     it('keeps a phone document at the lab rhythm, with each edge caption inside its gap (DESIGN-7 M2, N28)', async () => {
-        const layout = await measureRhythm(390);
+        const layout = await measureRhythm(390, 'compact');
         expectDocumentRhythm(layout, { min: 24, max: 48 });
         expectHeadingsLevel(layout);
     });
 
     it('keeps the desktop document at the same rhythm under a precise pointer', async () => {
         pointer.coarse = false;
-        vi.resetModules();
         try {
-            const layout = await measureRhythm(900);
+            const layout = await measureRhythm(900, 'wide');
             expectDocumentRhythm(layout, { min: 20, max: 40 });
             expectHeadingsLevel(layout);
         } finally {
             pointer.coarse = true;
-            vi.resetModules();
         }
     });
 });
@@ -191,7 +209,6 @@ describe('the document rhythm, as a browser lays it out', () => {
 describe('the document grid, as a browser lays it out', () => {
     it('hangs each ordinal in the gutter so name, card and its lines share one left edge (lab E1)', async () => {
         pointer.coarse = false;
-        vi.resetModules();
         try {
             const container = await renderDocument([
                 { ...step('gather', 'Gather changes', 'Gather the changes.'), result: { kind: 'json', schema: { type: 'object', properties: { issues: { type: 'array' } } } } },
@@ -201,8 +218,8 @@ describe('the document grid, as a browser lays it out', () => {
                     repetition: { kind: 'items', items: { kind: 'input', name: 'issues' }, execution: 'sequential', failurePolicy: 'fail_stop' } },
             ], 900);
             const layout = await measureWebLayout(container, { viewport: { width: 900, height: 1400 }, settle });
-            const nameEdge = layout.rect('workflow-editor-step-gather-prompt').left;
-            for (const id of ['workflow-editor-step-gather-label', 'workflow-editor-step-gather-returns',
+            const nameEdge = layout.rect('workflow-editor-step-gather-card').left;
+            for (const id of ['workflow-editor-step-gather-label',
                 'workflow-editor-action-notify-label', 'workflow-editor-action-notify-card', 'workflow-editor-action-notify-only-when',
                 'workflow-editor-loop-each-label']) {
                 expect(Math.abs(layout.rect(id).left - nameEdge), id).toBeLessThanOrEqual(1);
@@ -214,7 +231,177 @@ describe('the document grid, as a browser lays it out', () => {
             expect(Math.abs(layout.rect('workflow-editor-step-fix-label-ordinal').left - nameEdge)).toBeLessThanOrEqual(1);
         } finally {
             pointer.coarse = true;
-            vi.resetModules();
+        }
+    });
+});
+
+describe('the phone document, as a browser lays it out', () => {
+    it('stands the marks in one column on the page edge with names and cards on the next edge, joined by the spine (WF-ACCEPT-1119 item 4)', async () => {
+        const container = await renderDocument([
+            step('find', 'Find the cause', 'Run the checks and find what broke.'),
+            { kind: 'action', id: 'notify', name: 'Tell me', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Checks fixed' } } },
+        ], 390, null, 'phone');
+        const layout = await measureWebLayout(container, { viewport: { width: 390, height: 1200 }, settle });
+        const page = container.getBoundingClientRect();
+        const findRing = layout.rect('workflow-editor-step-find-label-ordinal');
+        const notifyRing = layout.rect('workflow-editor-action-notify-label-ordinal');
+        const nameEdge = layout.rect('workflow-editor-step-find-label').left;
+        // The marks stand in one column on the page's edge (lab 1116b phone: centre ≈ 28 at a page edge of 18)...
+        for (const ring of [findRing, notifyRing]) expect(Math.abs(ring.left - page.left)).toBeLessThanOrEqual(1);
+        // ...and every name and card shares the one edge after it: a card never runs under its number.
+        for (const id of ['workflow-editor-step-find-card', 'workflow-editor-action-notify-label', 'workflow-editor-action-notify-card']) {
+            expect(Math.abs(layout.rect(id).left - nameEdge), id).toBeLessThanOrEqual(1);
+        }
+        // The name follows its mark at the header's mark-to-title gap, the phone's own gutter (not the wide one).
+        expect(nameEdge - findRing.right).toBeGreaterThan(4);
+        expect(nameEdge - findRing.right).toBeLessThanOrEqual(12);
+        // The spine leaves from under the first mark and reaches the next, beside the card rather than under it.
+        const spine = layout.rects.get('workflow-editor-find-spine')![0]!;
+        expect(Math.abs(spine.top - findRing.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(spine.bottom - notifyRing.top)).toBeLessThanOrEqual(1);
+        expect(spine.right).toBeLessThan(nameEdge);
+    });
+});
+
+describe('nesting, as a browser lays it out', () => {
+    const nested = [
+        { kind: 'loop', id: 'each', name: 'Each issue', repetition: { kind: 'items', items: { kind: 'input', name: 'issues' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+            body: [{ kind: 'if', id: 'outer', name: 'If it is open', when: { kind: 'exists', value: { kind: 'input', name: 'issues' } }, otherwise: [],
+                then: [{ kind: 'if', id: 'inner', name: 'If it has a fix', when: { kind: 'exists', value: { kind: 'input', name: 'issues' } }, otherwise: [],
+                    then: [step('deep', 'Review the fix', 'Review the proposed fix.')] }] }] },
+    ];
+    async function measureNesting(width: number, grid: 'wide' | 'phone') {
+        const container = await renderDocument(nested, width, null, grid);
+        const layout = await measureWebLayout(container, { viewport: { width, height: 1600 }, settle });
+        const marks = [
+            layout.rect('workflow-editor-loop-each-label-ordinal-mark'),
+            layout.rect('workflow-editor-if-outer-label-ordinal-mark'),
+            layout.rect('workflow-editor-if-inner-label-ordinal-mark'),
+            layout.rect('workflow-editor-step-deep-label-ordinal'),
+        ];
+        const gutter = layout.rect('workflow-editor-loop-each-label').left - marks[0]!.left;
+        const indents = marks.slice(1).map((mark, index) => mark.left - marks[index]!.left);
+        // Each lane's fork leaves its container's spine (the mark's axis) and bends in before the lane's own marks.
+        const forks = ['workflow-editor-loop-each-body-label-tick', 'workflow-editor-if-outer-then-label-tick', 'workflow-editor-if-inner-then-label-tick']
+            .map((id, index) => ({ fork: layout.rect(id), parent: marks[index]!, lane: marks[index + 1]! }));
+        return { gutter, indents, forks };
+    }
+    const axis = (rect: Readonly<{ left: number; width: number }>) => rect.left + rect.width / 2;
+
+    it('on a phone, keeps the first level at the full gutter and steps each nested level in by half of it, spine and fork attached (owner 2026-11-23)', async () => {
+        const { gutter, indents, forks } = await measureNesting(390, 'phone');
+        expect(gutter).toBeGreaterThan(0);
+        for (const indent of indents) expect(Math.abs(indent - gutter / 2)).toBeLessThanOrEqual(1);
+        for (const { fork, parent, lane } of forks) {
+            expect(Math.abs(fork.left - axis(parent))).toBeLessThanOrEqual(1);
+            expect(fork.right).toBeLessThan(axis(lane));
+        }
+    });
+
+    it('on the wide grid, steps every nested level in by the full gutter', async () => {
+        pointer.coarse = false;
+        try {
+            const { gutter, indents, forks } = await measureNesting(900, 'wide');
+            for (const indent of indents) expect(Math.abs(indent - gutter)).toBeLessThanOrEqual(1);
+            for (const { fork, parent, lane } of forks) {
+                expect(Math.abs(fork.left - axis(parent))).toBeLessThanOrEqual(1);
+                expect(fork.right).toBeLessThan(axis(lane));
+            }
+        } finally {
+            pointer.coarse = true;
+        }
+    });
+});
+
+describe('nested closings, as a browser lays it out (FIN-DESIGN-ACCEPT-9 P2, X1)', () => {
+    const issues = { kind: 'exists', value: { kind: 'input', name: 'issues' } } as const;
+    const notify = { kind: 'action', id: 'notify', name: 'Read outstanding reviews', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Reviews to read' } }, onlyWhen: issues };
+    // A loop holding `ifs` nested named Ifs, the innermost holding one conditional Action.
+    const document = (ifs: number) => {
+        let lane: unknown[] = [notify];
+        for (let level = ifs; level >= 1; level -= 1) {
+            lane = [{ kind: 'if', id: `if${level}`, name: `Check level ${level}`, when: issues, otherwise: [], then: lane }];
+        }
+        return [{ kind: 'loop', id: 'each', name: 'Each item', body: lane,
+            repetition: { kind: 'items', items: { kind: 'input', name: 'issues' }, execution: 'sequential', failurePolicy: 'fail_stop' } }];
+    };
+    async function measureClosing(ifs: number, width: number, grid: 'wide' | 'phone') {
+        const container = await renderDocument(document(ifs), width, null, grid);
+        const layout = await measureWebLayout(container, { viewport: { width, height: 2000 }, settle });
+        const card = layout.rect('workflow-editor-action-notify-card');
+        const add = layout.rect('workflow-editor-add-root');
+        const joins = ['workflow-editor-loop-each-body-label-join',
+            ...Array.from({ length: ifs }, (_, index) => `workflow-editor-if-if${index + 1}-then-label-join`)].map(id => layout.rect(id));
+        return { layout, card, closing: add.top - card.bottom, joins };
+    }
+
+    it.each([[1440, 'wide'], [390, 'phone']] as const)('takes one closing after the innermost card at any depth at %i px', async (width, grid) => {
+        pointer.coarse = grid === 'phone';
+        try {
+            const three = await measureClosing(2, width, grid);
+            await act(async () => root?.unmount());
+            host?.remove();
+            const four = await measureClosing(3, width, grid);
+            // One level deeper adds no closing space: every lane joins back in the innermost lane's band.
+            expect(Math.abs(four.closing - three.closing)).toBeLessThanOrEqual(1);
+            for (const join of four.joins) expect(Math.abs(join.top - four.joins[four.joins.length - 1]!.top)).toBeLessThanOrEqual(1);
+            // That band follows the innermost lane's end inserter row, one rhythm step under the card.
+            expect(four.joins[0]!.top - four.card.bottom).toBeLessThanOrEqual(40);
+        } finally {
+            pointer.coarse = true;
+        }
+    });
+
+    it("says a block's own condition once, under its heading and above its card (X1)", async () => {
+        const { layout } = await measureClosing(3, 390, 'phone');
+        const lines = layout.rects.get('workflow-editor-action-notify-only-when') ?? [];
+        expect(lines).toHaveLength(1);
+        expect(lines[0]!.top).toBeGreaterThanOrEqual(layout.rect('workflow-editor-action-notify-label').bottom - 1);
+        expect(lines[0]!.bottom).toBeLessThanOrEqual(layout.rect('workflow-editor-action-notify-card').top + 1);
+    });
+});
+
+describe('the flow, as a browser lays it out', () => {
+    it('joins every mark to the next with one spine, and forks a branch off it and back (lab round 1106 F1)', async () => {
+        pointer.coarse = false;
+        try {
+            const container = await renderDocument([
+                step('build', 'Check the build', 'Run the release checks.'),
+                { kind: 'if', id: 'gate', name: 'If the build fails',
+                    when: { kind: 'exists', value: { kind: 'result', producer: { blockId: 'build', scope: { kind: 'current' } }, path: [] } },
+                    then: [step('fix', 'Fix the failures', 'Fix each failure.'), step('again', 'Check again', 'Run the checks again.')], otherwise: [] },
+                step('notes', 'Write the notes', 'Write the release notes.'),
+            ], 900);
+            const layout = await measureWebLayout(container, { viewport: { width: 900, height: 1600 }, settle });
+            const ring = (id: string) => layout.rect(`workflow-editor-step-${id}-label-ordinal`);
+            const gateMark = layout.rect('workflow-editor-if-gate-label-ordinal-mark');
+            const axis = (rect: Readonly<{ left: number; width: number }>) => rect.left + rect.width / 2;
+            // Root: each mark's spine runs from under it to the next mark, on the marks' axis.
+            for (const [from, to] of [[ring('build'), gateMark], [gateMark, ring('notes')]] as const) {
+                const spine = layout.rects.get(`workflow-editor-${from === gateMark ? 'gate' : 'build'}-spine`)![0]!;
+                expect(Math.abs(spine.top - from.bottom), 'starts at its mark').toBeLessThanOrEqual(1);
+                expect(Math.abs(spine.bottom - to.top), 'reaches the next mark').toBeLessThanOrEqual(1);
+                expect(Math.abs(axis(spine) - axis(from)), 'on the marks’ axis').toBeLessThanOrEqual(1);
+            }
+            // The lane forks off at its label's first line, on the If's axis, and its own marks join up.
+            const label = layout.rect('workflow-editor-if-gate-then-label');
+            const fork = layout.rect('workflow-editor-if-gate-then-label-tick');
+            expect(Math.abs(fork.bottom - (label.top + LANE_LINE / 2))).toBeLessThanOrEqual(2);
+            expect(Math.abs(fork.left - axis(gateMark))).toBeLessThanOrEqual(1);
+            const inLane = layout.rects.get('workflow-editor-fix-spine')![0]!;
+            expect(Math.abs(inLane.top - ring('fix').bottom)).toBeLessThanOrEqual(1);
+            expect(Math.abs(inLane.bottom - ring('again').top)).toBeLessThanOrEqual(1);
+            // The lane's last mark runs past its end inserter into the bend that joins the If's spine.
+            const join = layout.rect('workflow-editor-if-gate-then-label-join');
+            expect(Math.abs(layout.rects.get('workflow-editor-again-spine')![0]!.bottom - join.top)).toBeLessThanOrEqual(1);
+            // A named If states its condition where its branch starts, once.
+            const sentence = layout.rect('workflow-editor-if-gate-sentence');
+            expect(sentence.top).toBeGreaterThanOrEqual(label.top - 1);
+            expect(sentence.bottom).toBeLessThanOrEqual(label.bottom + 1);
+            expect(layout.rects.get('workflow-editor-if-gate-sentence')).toHaveLength(1);
+        } finally {
+            pointer.coarse = true;
         }
     });
 });
@@ -222,21 +409,22 @@ describe('the document grid, as a browser lays it out', () => {
 describe('a typed card, as a browser lays it out', () => {
     it('insets its foot from the bottom border as it does from the sides (DESIGN-7 N30)', async () => {
         pointer.coarse = false;
-        vi.resetModules();
         try {
             const container = await renderDocument([
                 { kind: 'action', id: 'notify', name: 'Announce it', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Release notes are ready' } } },
             ], 900);
-            const layout = await measureWebLayout(container, { viewport: { width: 900, height: 900 }, texts: ['Action · no agent turn'], settle });
+            const { t } = await import('@/text');
+            const noteLabel = t('workflows.page.blocks.actionSub');
+            await vi.waitFor(() => expect(container.textContent).toContain(noteLabel));
+            const layout = await measureWebLayout(container, { viewport: { width: 900, height: 900 }, texts: [noteLabel], settle });
             const card = layout.rect('workflow-editor-action-notify-card');
-            const [note] = layout.textRects('Action · no agent turn');
+            const [note] = layout.textRects(noteLabel);
             expect(note).toBeDefined();
             const side = note!.left - card.left;
             const bottom = card.bottom - note!.bottom;
             expect(Math.abs(bottom - side)).toBeLessThanOrEqual(3);
         } finally {
             pointer.coarse = true;
-            vi.resetModules();
         }
     });
 });
@@ -248,7 +436,7 @@ describe('a lane, as a browser lays it out', () => {
                 { id: 'one', name: 'Changelog', blocks: [step('a', 'A', 'Draft the changelog.')] },
                 { id: 'two', name: 'Issues, edge cases and regressions found while preparing the release notes', blocks: [step('b', 'B', 'Check the issues.')] },
             ] },
-        ], 390);
+        ], 390, null, 'compact');
         const layout = await measureWebLayout(container, { viewport: { width: 390, height: 900 }, settle });
         for (const lane of ['one', 'two']) {
             const name = layout.rect(`workflow-editor-parallel-panel-branch-${lane}-label`);
@@ -256,7 +444,8 @@ describe('a lane, as a browser lays it out', () => {
             // The name's first line: its box starts at its text (no vertical padding), one caption line tall.
             const firstLine = name.top + LANE_LINE / 2;
             expect(Math.abs(centre(caret) - firstLine)).toBeLessThanOrEqual(2);
-            expect(Math.abs(layout.rect(`workflow-editor-parallel-panel-branch-${lane}-label-tick`).top - firstLine)).toBeLessThanOrEqual(2);
+            // The lane forks off the spine into its line at the name's first line (lab round 1106 F1).
+            expect(Math.abs(layout.rect(`workflow-editor-parallel-panel-branch-${lane}-label-tick`).bottom - firstLine)).toBeLessThanOrEqual(2);
             // The caret's glyph starts within a few pixels of the name's box (its button is wider than its glyph).
             expect(caret.left + (caret.width - 14) / 2 - name.right).toBeLessThanOrEqual(8);
         }
@@ -268,17 +457,25 @@ describe('a typed card on a phone, as a browser lays it out', () => {
     it('keeps each label with its value and the pairs apart (DESIGN-7 N5)', async () => {
         const container = await renderDocument([
             { kind: 'workflow', id: 'review', name: 'Review the release', workflowRef: 'builtin:review-and-converge', input: {
-                apply: { kind: 'literal', value: 'report' } } },
-        ], 360);
+                then: { kind: 'literal', value: 'report' },
+                focus: { kind: 'literal', value: 'Check the release notes' },
+            } },
+        ], 360, null, 'compact');
         const layout = await measureWebLayout(container, { viewport: { width: 360, height: 1200 }, settle,
-            texts: ['Rounds before stopping', '3', 'Apply', 'Report only'] });
-        const [roundsLabel] = layout.textRects('Rounds before stopping');
-        const [roundsValue] = layout.textRects('3');
-        const [applyLabel] = layout.textRects('Apply');
-        const withinPair = roundsValue!.top - roundsLabel!.bottom;
-        const betweenPairs = applyLabel!.top - roundsValue!.bottom;
+            texts: ['After the review', 'Report findings', 'What to focus on', 'Check the release notes'] });
+        const [thenLabel] = layout.textRects('After the review');
+        const [thenValue] = layout.textRects('Report findings');
+        const [focusLabel] = layout.textRects('What to focus on');
+        const [focusValue] = layout.textRects('Check the release notes');
+        expect(thenLabel).toBeDefined();
+        expect(thenValue).toBeDefined();
+        expect(focusLabel).toBeDefined();
+        expect(focusValue).toBeDefined();
+        const withinPair = thenValue!.top - thenLabel!.bottom;
+        const betweenPairs = focusLabel!.top - thenValue!.bottom;
         // The narrow card puts each value under its label (07 "Phones recompose")...
-        expect(roundsValue!.top).toBeGreaterThan(roundsLabel!.top);
+        expect(thenValue!.top).toBeGreaterThan(thenLabel!.top);
+        expect(focusValue!.top).toBeGreaterThan(focusLabel!.top);
         // ...and a pair reads as one thing: the value right under its label, the next pair clearly
         // further away (lab P1), never an alternating list (DESIGN-7: 30 px within, 45 between).
         expect(withinPair).toBeLessThanOrEqual(6);
@@ -291,7 +488,7 @@ describe('a container heading on a phone, as a browser lays it out', () => {
         const container = await renderDocument([
             { kind: 'loop', id: 'panel', name: 'Review with a panel', body: [step('lane', 'Lane', 'Review it.')],
                 repetition: { kind: 'items', items: { kind: 'input', name: 'reviewEngines' }, maxConcurrent: 2 } },
-        ], 390);
+        ], 390, null, 'compact');
         const layout = await measureWebLayout(container, { viewport: { width: 390, height: 900 }, settle });
         const name = layout.rect('workflow-editor-loop-panel-label');
         const meta = layout.rect('workflow-editor-loop-panel-label-meta');
@@ -306,7 +503,6 @@ describe('a container heading on a phone, as a browser lays it out', () => {
 describe('selecting a step, as a browser lays it out', () => {
     it('moves nothing: the step footer carries only facts, selected or at rest (DESIGN-7 N27)', async () => {
         pointer.coarse = false;
-        vi.resetModules();
         try {
             const blocks = [step('plain', 'Plain', 'Write the notes.'), step('next', 'Next', 'Publish them.')];
             const measureNext = async (selected: string | null) => {
@@ -324,7 +520,6 @@ describe('selecting a step, as a browser lays it out', () => {
             expect(selected).toBe(atRest);
         } finally {
             pointer.coarse = true;
-            vi.resetModules();
         }
     });
 });
@@ -332,7 +527,6 @@ describe('selecting a step, as a browser lays it out', () => {
 describe('a step with issue lines, as a browser lays it out', () => {
     it('keeps the next edge caption as clear of its issue lines as of a card edge (DESIGN-9 N48)', async () => {
         pointer.coarse = false;
-        vi.resetModules();
         try {
             const clearance = async (firstText: string, last: string) => {
                 const container = await renderDocument([step('gather', 'Gather changes', firstText),
@@ -346,7 +540,7 @@ describe('a step with issue lines, as a browser lays it out', () => {
                 host = null;
                 return caption.top - above.bottom;
             };
-            const fromCard = await clearance('Gather the changes since the last tag.', 'workflow-editor-step-gather-prompt');
+            const fromCard = await clearance('Gather the changes since the last tag.', 'workflow-editor-step-gather-card');
             // An unwritten prompt is an issue: its line is the last thing the step shows.
             const fromIssue = await clearance('', 'workflow-editor-step-gather-issue');
             // A text line has no edge: its group ends with the block's own room (margins.xs), so the
@@ -354,7 +548,6 @@ describe('a step with issue lines, as a browser lays it out', () => {
             expect(fromIssue).toBeGreaterThanOrEqual(fromCard + 4);
         } finally {
             pointer.coarse = true;
-            vi.resetModules();
         }
     });
 });
@@ -388,14 +581,14 @@ describe('setting a card value in a browser', () => {
         document.body.appendChild(host);
         root = createRoot(host);
         await act(async () => root!.render(React.createElement(Document)));
-        const set = host.querySelector<HTMLElement>('[data-testid="workflow-editor-action-notify-field-message-set"]');
-        expect(set).not.toBeNull();
-        await act(async () => { set!.focus(); set!.click(); });
+        await vi.waitFor(() => expect(host!.querySelector('[data-testid="workflow-editor-action-notify-field-message-set"]')).not.toBeNull());
+        const readySet = host.querySelector<HTMLElement>('[data-testid="workflow-editor-action-notify-field-message-set"]');
+        await act(async () => { readySet!.focus(); readySet!.click(); });
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-        const well = host.querySelector<HTMLElement>('[data-testid="workflow-editor-action-notify-field-message-literal"]');
+        const well = host.querySelector<HTMLElement>('[data-testid="workflow-editor-action-notify-field-message-text"]');
         expect(well).not.toBeNull();
         // The pressed "+ Set" is gone; focus lands in the value, never on the page body.
         expect(document.activeElement).toBe(well);
-        expect(well!.getAttribute('placeholder')).toBeTruthy();
+        expect(well!.getAttribute('data-placeholder')).toBeTruthy();
     });
 });

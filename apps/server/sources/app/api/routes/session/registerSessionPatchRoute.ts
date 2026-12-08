@@ -1,14 +1,19 @@
+import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { readSessionUsageLimitWaits } from '@/app/session/metadata/sessionUsageLimitWait';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { UsageSessionTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { z } from "zod/mini";
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentPatchV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import {
     patchSession,
-    updateSessionMetadataEnvelopeTuple,
+    updateAdmittedSessionMetadataEnvelopeTuple,
 } from "@/app/session/sessionWriteService";
 import {
     createSessionMetadataPrivacyUpgradeRequiredResponse,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
-import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
+import { publishSessionCurrentViewUpdates, publishSessionCurrentViewRecoveryWake } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { db } from "@/storage/db";
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
@@ -17,10 +22,26 @@ import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { SessionTeamCredentialBindingMetadataPatchV1Schema, SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { log } from "@/utils/logging/log";
+import {
+    SessionExternalIdentityClaimConflictV1Schema,
+    SessionExternalIdentityClaimRequestV1Schema,
+    SessionExternalIdentityClaimResponseV1Schema,
+} from "@happier-dev/protocol/sessions/control/contract";
+import { sessionExternalIdentityClaim } from "@/app/session/external/sessionExternalIdentityClaim";
 
 export function registerSessionPatchRoute(app: Fastify) {
+    app.get(SESSION_USAGE_LIMIT_WAITS_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { querystring: z.strictObject({
+            sessionId: z.optional(z.string().check(z.minLength(1))),
+            cursor: z.optional(z.string().check(z.minLength(1))),
+            limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT)), SESSION_LIST_PAGE_DEFAULT_LIMIT),
+        }), response: { 200: SessionUsageLimitWaitPageV1Schema } },
+    }, async request => readSessionUsageLimitWaits({ accountId: request.userId, ...request.query }));
     const legacyPatchBodySchema = z.strictObject({
+        usageTimingV1: z.optional(UsageSessionTimingV1Schema),
         metadata: z.optional(z.strictObject({
             ciphertext: z.string(),
             expectedVersion: z.number().check(z.int(), z.minimum(0)),
@@ -41,10 +62,12 @@ export function registerSessionPatchRoute(app: Fastify) {
                 SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
                 SessionMetadataInactiveModelIntentPatchV1Schema,
                 SessionTeamCredentialBindingMetadataPatchV1Schema,
+                SessionExternalIdentityClaimRequestV1Schema,
                 legacyPatchBodySchema,
             ]),
             response: {
                 200: z.union([
+                    SessionExternalIdentityClaimResponseV1Schema,
                     SessionMetadataTuplePatchSuccessV1Schema,
                     SessionMetadataInactiveModelIntentPatchSuccessV1Schema,
                     SessionMetadataInactiveModelIntentVersionConflictV1Schema,
@@ -63,9 +86,12 @@ export function registerSessionPatchRoute(app: Fastify) {
                 ]),
                 400: z.object({ error: z.literal("Invalid parameters") }),
                 403: z.union([
+                    SessionTeamCredentialBindingMutationRejectionV1Schema,
+                    AccountRouteAuthenticationForbiddenResponseSchema,
                     z.object({ error: z.literal("Forbidden") }),
                     z.object({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.object({ error: z.literal("session_access_authentication_required") }),
+                    z.object({ error: z.literal("team_seat_required") }),
                 ]),
                 404: z.object({ error: z.literal("Session not found") }),
                 409: z.union([
@@ -81,6 +107,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                         ),
                     }),
                     SessionTeamCredentialBindingMutationRejectionV1Schema,
+                    SessionExternalIdentityClaimConflictV1Schema,
                 ]),
                 426: z.unknown(),
                 503: z.object({ error: z.literal("session_access_authentication_unavailable") }),
@@ -95,15 +122,33 @@ export function registerSessionPatchRoute(app: Fastify) {
         // editor tuple. The owner metadata modes this endpoint also carries —
         // model intent and Team credential binding — remain present-user writes,
         // so the Runner is refused here rather than at the credential boundary,
-        // which knows only the Session this request names.
+        // which knows only the Session this request names. The Runner may also
+        // record the external identity of the conversation its Session hosts.
         if (
             request.authTokenKind === "ephemeral_session_runner"
             && !("mode" in request.body && request.body.mode === "shared_editor")
+            && !("externalIdentityTag" in request.body)
         ) {
             return reply.code(403).send({ error: "Forbidden" });
         }
         const userId = request.userId;
         const { sessionId } = request.params;
+        if ("externalIdentityTag" in request.body) {
+            const claim = await sessionExternalIdentityClaim({
+                actorUserId: userId,
+                sessionId,
+                externalIdentityTag: request.body.externalIdentityTag,
+                authentication: readSessionAccessAuthenticationFromRequest(request),
+            });
+            if (claim.ok) return reply.send({ externalIdentity: claim.externalIdentity });
+            if (claim.error === "conflict") {
+                return reply.code(409).send({ code: "session_external_identity_conflict" as const, reason: claim.reason });
+            }
+            if (claim.error === "session_access_authentication_unavailable") {
+                return reply.code(503).send({ error: "session_access_authentication_unavailable" });
+            }
+            return reply.code(403).send({ error: claim.error === "forbidden" ? "Forbidden" as const : claim.error });
+        }
         if ("mode" in request.body) {
             const tupleBody = request.body;
             if (
@@ -123,7 +168,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                     authentication: readSessionAccessAuthenticationFromRequest(request),
                 }
                 : { ...tupleBody, actorUserId: userId, sessionId };
-            const tupleResult = await updateSessionMetadataEnvelopeTuple(tupleInput);
+            const tupleResult = await updateAdmittedSessionMetadataEnvelopeTuple(tupleInput, { publishCurrentView: true });
             if (!tupleResult.ok) {
                 if (tupleResult.error === "invalid-params") return reply.code(400).send({ error: "Invalid parameters" });
                 if (tupleResult.error === "forbidden") return reply.code(403).send({ error: "Forbidden" });
@@ -133,6 +178,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                 if (tupleResult.error === "session_access_authentication_unavailable") {
                     return reply.code(503).send({ error: "session_access_authentication_unavailable" });
                 }
+                if (tupleResult.error === "team_seat_required") return reply.code(403).send({ error: tupleResult.error });
                 if (tupleResult.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
                 if (tupleResult.error === "session_active") {
                     return reply.code(409).send({
@@ -149,7 +195,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                     if (!tupleResult.reason) {
                         return reply.code(500).send({ error: "Failed to update session" });
                     }
-                    return reply.code(409).send({
+                    return reply.code(tupleResult.reason === 'team_seat_required' ? 403 : 409).send({
                         code: "session_team_credential_binding_rejected" as const,
                         reason: tupleResult.reason,
                     });
@@ -213,7 +259,11 @@ export function registerSessionPatchRoute(app: Fastify) {
                         sharedMetadata: tupleResult.sharedMetadata,
                         ownerMetadata: tupleResult.ownerMetadata,
                         agentState: tupleResult.agentState,
+                        runtimeProjection: tupleResult.runtimeProjection,
+                        ...(tupleResult.changed ? { changed: tupleResult.changed } : {}),
                         ...(tupleResult.projectKey !== undefined ? { projectKey: tupleResult.projectKey } : {}),
+                        ...(tupleResult.workspaceId !== undefined ? { workspaceId: tupleResult.workspaceId } : {}),
+                        ...(tupleResult.botPausedAt !== undefined ? { botPausedAt: tupleResult.botPausedAt } : {}),
                     },
                 });
                 log({ module: "session-metadata", sessionId, mode: tupleBody.mode,
@@ -242,12 +292,14 @@ export function registerSessionPatchRoute(app: Fastify) {
             conditionedMutation?.sessionExpectation;
 
         const result = await patchSession({
+            publishCurrentView: true,
             actorUserId: userId,
             sessionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             metadata: metadata ? { ciphertext: metadata.ciphertext, expectedVersion: metadata.expectedVersion } : undefined,
             agentState: agentState ? { ciphertext: agentState.ciphertext, expectedVersion: agentState.expectedVersion } : undefined,
             sessionExpectation,
+            usageTimingV1: request.body.usageTimingV1,
         });
 
         if (!result.ok) {
@@ -318,7 +370,7 @@ export function registerSessionPatchRoute(app: Fastify) {
         try {
             const currentSession = await db.session.findUnique({
                 where: { id: sessionId },
-                select: {
+                select: withSessionContentSelect({
                     accountId: true,
                     metadata: true,
                     metadataVersion: true,
@@ -326,18 +378,22 @@ export function registerSessionPatchRoute(app: Fastify) {
                     ownerMetadata: true,
                     agentState: true,
                     agentStateVersion: true,
-                },
-            });
+                }),
+            }).then(decodeSessionStoredContent);
             const published = currentSession ? await publishSessionCurrentViewUpdates({
                 sessionId,
                 recipientCursors: result.recipientCursors,
                 source: { kind: "legacy_v0", sessionOwnerId: userId, session: currentSession },
             }) : { ok: false };
+            if (!currentSession) publishSessionCurrentViewRecoveryWake({ sessionId, recipientCursors: result.recipientCursors,
+                source: { kind: 'legacy_v0', sessionOwnerId: userId } });
             log({ module: "session-metadata", sessionId, mode,
                 phase: published.ok ? "publication_submitted" : "publication_failed",
                 ...(published.ok ? {} : { level: "warn" }) },
             published.ok ? "Submitted committed Session metadata publication" : "Failed to publish committed Session metadata");
         } catch {
+            publishSessionCurrentViewRecoveryWake({ sessionId, recipientCursors: result.recipientCursors,
+                source: { kind: 'legacy_v0', sessionOwnerId: userId } });
             log({ module: "session-metadata", level: "warn", sessionId, mode, phase: "publication_failed" }, "Failed to publish committed Session metadata");
         }
         return reply;

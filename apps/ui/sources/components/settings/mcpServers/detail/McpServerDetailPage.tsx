@@ -6,14 +6,15 @@ import { CapabilityDetailHeader } from '@/components/capabilities/detail/Capabil
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
 import { createMcpServerRecovery } from './mcpServerRecovery';
 import { useMcpServerInstallLink } from './useMcpServerInstallLink';
@@ -21,7 +22,7 @@ import { useMcpServerInstallLink } from './useMcpServerInstallLink';
 import { McpServerConfigurationSection, type McpConfigurationSaveState } from '../McpServerConfigurationSection';
 import { mcpServerMissingKeyNames, type McpSavedSecretAvailability } from '../status/mcpServerStatus';
 import { mcpServerDisplayName } from '../collection/mcpServerCollectionModel';
-import { McpServerMark } from '../identity/McpServerMark';
+import { HappierBrandMark, type HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import { McpServerConflictReview, type McpServerConflict } from './McpServerConflictReview';
 import { McpServerMachineDifferences } from './McpServerMachineDifferences';
 import { McpServerUpdateSection } from './McpServerUpdateSection';
@@ -42,10 +43,11 @@ const INSTALL_LINK_NOTICE_KEY = 'mcp.server.installLinkCopy';
 export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   props: Readonly<{
     server: McpServerCatalogEntryV1;
+    brandMark?: HostCatalogMark;
     draftServer: McpServerCatalogEntryV1;
     configurationBaseServer?: McpServerCatalogEntryV1 | null;
     catalogRevision: number | 'absent' | null;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     secretAvailability: McpSavedSecretAvailability;
     scope: AccountSettingsScope | null | undefined;
     /** A Configuration value was committed (blur, a type or secret chosen): save it now. */
@@ -82,9 +84,22 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     secretAvailability,
     recovery,
   );
-  const installLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
+  const readInstallLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
   const { onDuplicate } = props;
-  // Rare operations behind the header's ⋯. The link is offered only when the Home produced one.
+  const writeClipboard = useClipboardWrite(props.scope);
+  const copyInstallLink = useEventCallback(async () => {
+    const installLink = await readInstallLink();
+    const copied = installLink ? await writeClipboard(installLink) : false;
+    publishPresentationNotice({
+      key: INSTALL_LINK_NOTICE_KEY,
+      severity: copied ? 'info' : 'error',
+      message: copied
+        ? t('items.copiedToClipboard', { label: t('capabilities.mcp.detail.installLinkLabel') })
+        : t('items.failedToCopyToClipboard'),
+    });
+  });
+  const canReadInstallLink = detail.execution.ready;
+  // Rare operations behind the header's ⋯. The install link is read lazily when pressed.
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => [
     {
       id: 'duplicate',
@@ -92,24 +107,15 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       title: t('capabilities.mcp.detail.duplicate'),
       onSelect: onDuplicate,
     },
-    ...(installLink
+    ...(canReadInstallLink
       ? [{
           id: 'copyInstallLink',
           testID: 'mcp.server.copyInstallLink',
           title: t('capabilities.mcp.detail.copyInstallLink'),
-          onSelect: async () => {
-            const copied = await setClipboardStringSafe(installLink);
-            publishPresentationNotice({
-              key: INSTALL_LINK_NOTICE_KEY,
-              severity: copied ? 'info' : 'error',
-              message: copied
-                ? t('items.copiedToClipboard', { label: t('capabilities.mcp.detail.installLinkLabel') })
-                : t('items.failedToCopyToClipboard'),
-            });
-          },
+          onSelect: copyInstallLink,
         }]
       : []),
-  ], [installLink, onDuplicate]);
+  ], [canReadInstallLink, copyInstallLink, onDuplicate]);
   const missingKeys = React.useMemo(
     () => mcpServerMissingKeyNames(server, secretAvailability),
     [secretAvailability, server],
@@ -119,10 +125,13 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   const toolCount =
     list?.snapshot?.tools.length ?? server.toolsSnapshot?.tools.length;
   // The registry by its name ("MCP Registry"), never its id; a built-in one is named before the list is read.
-  const { sources: registrySources } = useRegistrySources('mcpServer');
   const registrySourceId = server.origin?.kind === 'registry' ? server.origin.provenance.sourceId : null;
+  const builtInRegistrySource = registrySourceId === null
+    ? null
+    : (BUILT_IN_REGISTRY_SOURCES_V1.find((source) => source.id === registrySourceId) ?? null);
+  const { sources: registrySources } = useRegistrySources('mcpServer', registrySourceId !== null && builtInRegistrySource === null);
   const registryTitle = registrySourceId === null ? null
-    : ([...registrySources, ...BUILT_IN_REGISTRY_SOURCES_V1].find((source) => source.id === registrySourceId)?.title ?? registrySourceId);
+    : (builtInRegistrySource?.title ?? registrySources.find((source) => source.id === registrySourceId)?.title ?? registrySourceId);
   const facts = React.useMemo(
     () => ({
       source:
@@ -157,12 +166,28 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     server.origin?.kind === 'registry'
       ? server.origin.provenance.itemId
       : undefined;
+  const signInSectionProps = React.useMemo(
+    () => (detail.signIn.view ? { ...detail.signIn, view: detail.signIn.view } : null),
+    [detail.signIn],
+  );
+  const leaveActions = React.useMemo(
+    () => [
+      {
+        testID: 'mcp.server.editor.remove',
+        display: 'bordered' as const,
+        icon: 'trash' as const,
+        label: t('capabilities.mcp.detail.removeServer'),
+        onPress: props.onRemove,
+      },
+    ],
+    [props.onRemove],
+  );
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">
       <CapabilityDetailHeader
         testID="mcp.server.editor.header"
-        mark={<McpServerMark transport={server.transport} size={28} />}
+        mark={<HappierBrandMark brand={props.brandMark ?? { displayName: name }} pixelSize={28} externallyLabelled />}
         title={name}
         purpose={server.description}
         facts={facts}
@@ -178,8 +203,8 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         />
       ) : null}
       <McpServerBanner detail={detail} name={name} toolCount={toolCount} />
-      {detail.signIn.view ? (
-        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={{ ...detail.signIn, view: detail.signIn.view }} onUseApiKey={recovery.useApiKey} />
+      {signInSectionProps ? (
+        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={signInSectionProps} onUseApiKey={recovery.useApiKey} />
       ) : null}
       <McpServerWhereAndTools detail={detail} />
       <McpServerConfigurationSection
@@ -216,15 +241,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       <PageLeaveActions
         testID="mcp.server.leave"
         footnote={t('capabilities.mcp.detail.removeFootnote')}
-        actions={[
-          {
-            testID: 'mcp.server.editor.remove',
-            display: 'bordered',
-            icon: 'trash',
-            label: t('capabilities.mcp.detail.removeServer'),
-            onPress: props.onRemove,
-          },
-        ]}
+        actions={leaveActions}
       />
     </ItemList>
   );

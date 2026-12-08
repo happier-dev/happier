@@ -52,6 +52,8 @@ function clearServerEnv(): void {
     delete process.env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT;
     delete process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
     delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
+    // An unconfigured source build; the UI test env otherwise carries the official profile.
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '');
 }
 
 describe('getServerUrl', () => {
@@ -69,6 +71,7 @@ describe('getServerUrl', () => {
 
     afterEach(() => {
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
         restoreEnvVar('EXPO_PUBLIC_HAPPIER_SERVER_URL', previousCanonicalEnv);
         restoreEnvVar('EXPO_PUBLIC_HAPPY_SERVER_URL', previousEnv);
         restoreEnvVar('EXPO_PUBLIC_SERVER_URL', previousLegacyGenericEnv);
@@ -103,24 +106,33 @@ describe('getServerUrl', () => {
         expect(getServerUrl()).toBe('');
     });
 
-    it('defaults to Happier Cloud on native when no server is configured', async () => {
+    it('leaves native source builds without a default Home', async () => {
         delete process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL;
         delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
         delete process.env.EXPO_PUBLIC_SERVER_URL;
         delete process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
 
-        expect(getDefaultServerUrl()).toBe('https://api.happier.dev');
-        expect(getServerUrl()).toBe('https://api.happier.dev');
+        expect(getDefaultServerUrl()).toBe('');
+        expect(getServerUrl()).toBe('');
     });
 
     it('keeps the build default independent of the remembered active server', async () => {
         try {
             await setServerUrl('https://remembered.example.test');
             expect(getServerUrl()).toBe('https://remembered.example.test');
-            expect(getDefaultServerUrl()).toBe('https://api.happier.dev');
+            expect(getDefaultServerUrl()).toBe('');
         } finally {
             await setServerUrl(null);
         }
+    });
+
+    it('uses the custom build Home independently of its Account service', () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
+            accountService: { url: 'https://accounts.example.test' },
+            home: { url: 'https://home.example.test' },
+        }));
+        try { expect(getDefaultServerUrl()).toBe('https://home.example.test'); }
+        finally { vi.unstubAllEnvs(); }
     });
 
     it('trims EXPO_PUBLIC_HAPPY_SERVER_URL to avoid whitespace issues', async () => {
@@ -181,6 +193,21 @@ describe('getServerUrl', () => {
         expect(isUsingCustomServer()).toBe(false);
 
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'http://localhost:3013')).toBe(true);
+    });
+
+    it('keeps an empty server selection when resetting after the last profile was removed', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS = JSON.stringify([
+            { name: 'Cloud', url: 'https://cloud.example.test' },
+        ]);
+        stubWebRuntime('null');
+
+        for (const profile of profiles.listServerProfiles()) {
+            await profiles.removeServerProfile(profile.id);
+        }
+
+        await expect(setServerUrl(null)).resolves.toBeUndefined();
+        expect(getServerUrl()).toBe('');
+        expect(profiles.listServerProfiles()).toEqual([]);
     });
 
 });

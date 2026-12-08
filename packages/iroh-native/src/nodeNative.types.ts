@@ -62,6 +62,7 @@ export type IrohNodeNativeAddon = Readonly<{
   startMachineHttpTunnel: (
     request: string,
     handshakeProvider?: () => Promise<string>,
+    httpObserver?: (eventJson: string) => Promise<void>,
   ) => Promise<string>;
 }> & {
   [Name in Exclude<IrohNodeNativeExportName, 'getAvailability' | 'startMachineHttpTunnel' | 'waitMachineTunnelClosed'>]: (
@@ -111,6 +112,8 @@ export type IrohNodeMachineHttpHandshakeRefusal = Readonly<{
   kind: 'http_refusal';
   /** JSON serialized by the application admission owner and returned as HTTP 403. */
   responseBody: string;
+  /** Application metadata; native validates HTTP syntax and retains framing ownership. */
+  responseHeaders?: Readonly<Record<string, string>>;
 }>;
 
 export type IrohNodeStartMachineHttpTunnelRequest = IrohNodeStartMachineTunnelRequest & Readonly<{
@@ -119,7 +122,17 @@ export type IrohNodeStartMachineHttpTunnelRequest = IrohNodeStartMachineTunnelRe
    * stream opens. Resolves to a handshake or JSON-serialized local HTTP refusal.
    */
   handshakeProvider?: () => Promise<string>;
+  /** Metadata only. Request/response pairs include every keepalive request. */
+  httpObserver?: (event: IrohNodeMachineHttpObservation) => Promise<void>;
+  /** Only these response headers cross the native binding; bodies stay native. */
+  observedResponseHeaders?: readonly string[];
 }>;
+
+export type IrohNodeMachineHttpObservation = Readonly<{ connectionId: string }> & (
+  | Readonly<{ kind: 'request'; requestId: string }>
+  | Readonly<{ kind: 'response'; requestId: string; status: number; headers: Readonly<Record<string, string>> }>
+  | Readonly<{ kind: 'closed' }>
+);
 
 export type IrohNodeEnsureHomeTunnelRequest = Readonly<{
   endpointHandle: string;
@@ -158,7 +171,16 @@ export type IrohNodeMachineFailureCode =
   | 'machine-control-invalid'
   | 'machine-admission-rejected'
   | 'endpoint-identity-mismatch'
-  | 'transport-unavailable';
+  | 'transport-unavailable'
+  // Host-private status categories. These never change the stream decision byte.
+  | 'machine-admission-timeout'
+  | 'local-http-head-timeout'
+  | 'local-http-head-rejected'
+  | 'local-capability-timeout'
+  | 'local-capability-rejected'
+  | 'machine-stream-decision-timeout'
+  | 'machine-stream-decision-closed'
+  | 'no-application-stream';
 
 export type IrohNodeAcceptorStarted = Readonly<{
   endpointHandle: string;

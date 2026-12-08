@@ -1,15 +1,15 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1 as inputs, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 as outputs, RemoteHostCredentialSelectionV1Schema,
   type RemoteHostActionIdV1 } from '../../remoteHosts/remoteHostActionsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionInputHints } from '../actionInputHints.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { stripBrowserDiagnosticUrlValues } from '../../browser/diagnostics/egress/url.js';
+import { projectRelayAccessConfigV1 } from '../../system/tasks/relayAccessConfigV1.js';
 
 function projectRemoteHostObservation(value: unknown): unknown {
   const record = readRecord(value);
   const host = readRecord(record.host);
   const operation = readRecord(record.operation);
-  const config = readRecord(operation.config);
   const target = readRecord(record.target);
   const key = readRecord(record.key);
   const projectKey = (value: unknown) => {
@@ -27,31 +27,18 @@ function projectRemoteHostObservation(value: unknown): unknown {
     ...(typeof record.taskId === 'string' ? { taskId: record.taskId } : {}),
     ...(typeof record.revision === 'number' ? { revision: record.revision } : {}),
     ...(operation.kind === 'disable' ? { operation: { kind: 'disable' } }
-      : operation.kind === 'configure' ? { operation: { kind: 'configure', config: {
-        ...(typeof config.providerId === 'string' ? { providerId: config.providerId } : {}),
-        ...(config.providerId === 'lan' && typeof config.url === 'string' ? { url: stripBrowserDiagnosticUrlValues(config.url) } : {}),
-        ...(config.providerId === 'cloudflareNamed' && typeof config.hostname === 'string' ? { hostname: config.hostname } : {}),
-      } } } : {}),
+      : operation.kind === 'configure' ? { operation: { kind: 'configure', config: projectRelayAccessConfigV1(operation.config) } } : {}),
   };
 }
 
 // The same safe fields feed the default preview and shared approval admission.
-// Credential values belong exclusively to the existing live-only invocation.
+// URLs can contain credentials; only the existing live-only invocation keeps them.
 const relayConfigurationFields: ActionInputHints['fields'] = [
   { path: 'hostId', title: 'Remote host', widget: 'text', required: true },
   { path: 'operation.kind', title: 'Operation', widget: 'select', required: true,
     options: [{ value: 'configure', label: 'Configure relay' }, { value: 'disable', label: 'Disable relay' }] },
-  { path: 'operation.config.providerId', title: 'Relay provider', widget: 'select', required: true,
-    visibleWhen: { op: 'eq', path: 'operation.kind', value: 'configure' },
-    options: [
-      { value: 'localOnly', label: 'Local only' }, { value: 'lan', label: 'LAN' },
-      { value: 'tailscaleServe', label: 'Tailscale Serve' }, { value: 'tailscaleFunnel', label: 'Tailscale Funnel' },
-      { value: 'cloudflareNamed', label: 'Cloudflare named tunnel' },
-    ] },
-  { path: 'operation.config.url', title: 'Relay URL', widget: 'url', required: true,
-    visibleWhen: { op: 'eq', path: 'operation.config.providerId', value: 'lan' } },
-  { path: 'operation.config.hostname', title: 'Relay hostname', widget: 'text', required: true,
-    visibleWhen: { op: 'eq', path: 'operation.config.providerId', value: 'cloudflareNamed' } },
+  { path: 'operation.config', title: 'Access selection', widget: 'json', required: true,
+    visibleWhen: { op: 'eq', path: 'operation.kind', value: 'configure' } },
 ];
 
 type RemoteHostActionSpec<Id extends RemoteHostActionIdV1> = PreNormalizedActionSpec & Readonly<{
@@ -92,7 +79,7 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
     bindings: { mcpToolName: id.replaceAll('.', '_'), ...(!options.client ? { rpcMethod: id } : {}) },
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: projectRemoteHostObservation, projectObservationOutput: projectRemoteHostObservation,
-    ...(!liveOnly ? { approvalPresentation: { summary: () => null, projectInput: (input: unknown) => {
+    ...(!liveOnly ? { approvalPresentation: { summary: () => summary, projectInput: (input: unknown) => {
       const value = readRecord(input);
       return { ...readRecord(projectRemoteHostObservation(input)),
         ...(typeof value.expectedRevision === 'number' || value.expectedRevision === 'absent'
@@ -112,12 +99,14 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
     ...(!options.client ? { cli: { acceptsServerId: true, commands: [{ path: id.split('.').map(segment => segment.replaceAll('_', '-')), visibility: 'canonical' as const }] } } : {}),
   };
 }
-export const REMOTE_HOST_ACTION_SPECS_V1 = [
+function createRemoteHostActionSpecsV1() {
+  return [
   remoteHostSpec('remote_hosts.trusted_keys.list', 'List trusted SSH host keys', 'Read this device’s trusted SSH host keys.', { client: true, read: true }),
   remoteHostSpec('remote_hosts.trusted_keys.remove', 'Remove trusted SSH host key', 'Remove the exact reviewed key from this device.', { client: true, danger: true }),
   remoteHostSpec('remote_hosts.trusted_keys.clear', 'Clear trusted SSH host keys', 'Remove only the reviewed set of trusted keys from this device.', { client: true, danger: true }),
   remoteHostSpec('remote_hosts.tunnel.stop', 'Stop SSH tunnel', 'Release the exact native lease or stop the exact desktop tunnel.', { client: true, danger: true }),
   remoteHostSpec('remote_hosts.tunnel.list', 'List active SSH tunnels', 'Read the active SSH tunnels on this device.', { client: true, read: true }),
+  remoteHostSpec('remote_hosts.ssh.discover', 'Discover configured SSH hosts', 'Read SSH hosts configured on this device.', { client: true, read: true }),
   remoteHostSpec('remote_hosts.list', 'List remote hosts',
     'See the remote hosts saved in your account.', { read: true,  }),
   remoteHostSpec('remote_hosts.read', 'Read remote host',
@@ -169,3 +158,6 @@ export const REMOTE_HOST_ACTION_SPECS_V1 = [
   remoteHostSpec('remote_hosts.personal_home.erase', 'Erase personal Home on remote host',
     'Permanently delete the personal Home kept on this host, with everything in it.', { client: true, danger: true }),
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const REMOTE_HOST_ACTION_SPECS_V1: ReturnType<typeof createRemoteHostActionSpecsV1> = lazyActionSpecArray(createRemoteHostActionSpecsV1);

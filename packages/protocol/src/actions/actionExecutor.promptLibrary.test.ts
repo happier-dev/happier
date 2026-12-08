@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { deriveAccountPrivateArtifactCreateIdentityV1 } from '../artifacts/idScope.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { projectConfirmedActionHttpRefusal } from './executor/actionFailureEnvelope.js';
+import { RpcError } from '../rpc/errors.js';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from './actionExecutionResult.js';
 import { createPromptDocInLibrary, createPromptBundleInLibrary, updatePromptDocInLibrary, updatePromptBundleInLibrary, installPromptRegistryItemInLibrary, listPromptLibrary, setPromptDocFavorite, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '../prompts/library/promptLibraryActionOperations.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from './actionSettings.js';
@@ -97,7 +101,6 @@ function createStoredLibrary(initial: readonly PromptLibraryStoredArtifact[] = [
         const artifact = artifacts.get(artifactId);
         return artifact?.header ? { header: artifact.header, owned: true } : null;
       },
-      listArtifactHeaders: async () => { throw new Error('Unexpected inventory read'); },
       writeRecord: async input => {
         if (input.expectedRevision !== folderRevision) return { status: 'conflict', revision: folderRevision };
         folderRecord = input.record; folderRevision++;
@@ -124,6 +127,110 @@ function fetchedRegistrySkill() {
 }
 
 describe('createActionExecutor (prompt library actions)', () => {
+  it.each([
+    ['coded Error', Object.assign(new Error('Memory transport failed'), { code: 'memory_transport_failed', details: { secret: 'x' } })],
+    ['RpcError', Object.assign(new RpcError('Memory transport failed', 'RPC_FORBIDDEN'), { details: { secret: 'x' } })],
+  ] as const)('keeps private exception details out of memory admission (%s)', async (_kind, error) => {
+    const { store } = createStoredLibrary();
+    // Artifact persistence is the boundary; the Memory admission owner stays real.
+    const executor = createExecutor({ memoryLibrary: { serverId: 'home', randomId: () => 'unused',
+      store: { ...store, read: async () => { throw error; } },
+      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'person', access: 'owner', grants: [] },
+        publicShares: { publicShares: [] } }),
+    } });
+    const result = await executor.execute('memory.remember', {
+      ref: { kind: 'doc', artifactId: 'memory', serverId: 'home' },
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 }, text: 'Remember this',
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user' });
+    expect(result).not.toHaveProperty('details');
+    expect(result).toMatchObject({ ok: false, errorCode: error instanceof RpcError ? error.rpcErrorCode : 'action_failed' });
+  });
+
+  it('retains a public Action failure diagnostic through memory admission', async () => {
+    const failure = { ok: false as const, errorCode: 'RPC_TRANSPORT_UNAVAILABLE', error: 'Transport unavailable',
+      requestId: 'memory-request', details: { requiredFact: 'connected_account_machine_online' }, effectAttempted: false,
+      failureCause: projectActionFailureCauseV1(new RpcError('Transport unavailable', 'RPC_TRANSPORT_UNAVAILABLE'), 'memory.admission') };
+    const { store } = createStoredLibrary();
+    const executor = createExecutor({ memoryLibrary: { serverId: 'home', randomId: () => 'unused',
+      store: { ...store, read: async () => { throw createActionExecuteFailureError(failure); } },
+      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'person', access: 'owner', grants: [] },
+        publicShares: { publicShares: [] } }),
+    } });
+    expect(await executor.execute('memory.remember', {
+      ref: { kind: 'doc', artifactId: 'memory', serverId: 'home' },
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 }, text: 'Remember this',
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user' })).toMatchObject(failure);
+  });
+
+  it('keeps cancelled memory admission free of private exception details', async () => {
+    const controller = new AbortController();
+    const { store } = createStoredLibrary();
+    const executor = createExecutor({ memoryLibrary: { serverId: 'home', randomId: () => 'unused',
+      store: { ...store, read: async () => { controller.abort(); throw Object.assign(new RpcError('Failed', 'RPC_FORBIDDEN'), { details: { secret: 'x' } }); } },
+      readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'person', access: 'owner', grants: [] },
+        publicShares: { publicShares: [] } }),
+    } });
+    const result = await executor.execute('memory.remember', {
+      ref: { kind: 'doc', artifactId: 'memory', serverId: 'home' },
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 }, text: 'Remember this',
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user', signal: controller.signal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect(result).not.toHaveProperty('details');
+  });
+
+  it('keeps memory admission, writes and reads in the invoking Account Artifact store', async () => {
+    let stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' },
+      body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [], topics: [] })) };
+    const requesterStore: PromptLibraryArtifactStore = { read: async () => stored,
+      list: async () => ({ items: [{ id: stored.id, header: stored.header, updatedAtMs: 10 }], coverage: 'complete' }),
+      update: async input => { stored = { ...stored, body: input.body, revision: { headerVersion: 2, bodyVersion: 2 } }; } };
+    const daemonStore: PromptLibraryArtifactStore = { read: async () => { throw new Error('Daemon credential cannot read requester content'); },
+      update: async () => { throw new Error('Daemon credential cannot write requester content'); } };
+    const executor = createExecutor({ memoryLibrary: { serverId: 'home', store: daemonStore,
+      // Account-scoped Artifact persistence is the external transport boundary.
+      ...{ storeForContext: (context: import('./actionExecutor.js').ActionExecutorContext) =>
+        context.runtimeAccountId === 'requester' ? requesterStore : daemonStore },
+      randomId: () => 'requester-fact', nowMs: () => 10,
+      readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'requester', access: 'owner', grants: [] },
+        publicShares: { publicShares: [] } }),
+    } });
+    const ref = { kind: 'doc', serverId: 'home', artifactId: 'memory' } as const;
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home', runtimeAccountId: 'requester' } as const;
+    const saved = await executor.execute('memory.remember', { ref, expectedRevision: stored.revision, text: 'Use the requester store.' }, context);
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { factId: 'requester-fact' } });
+    expect(await executor.execute('memory.read', { ref }, context)).toMatchObject({ ok: true });
+    expect(await executor.execute('memory.list', { serverId: 'home' }, context)).toMatchObject({ ok: true,
+      result: { items: [{ artifactId: 'memory' }], coverage: 'complete' } });
+    expect(JSON.parse(stored.body!).index).toEqual([expect.objectContaining({ text: 'Use the requester store.' })]);
+  });
+  it.each(['memory.remember', 'memory.update'] as const)('admits one Allow-mode %s once and uses its one body read for the write', async actionId => {
+    const initial = { id: 'existing', text: 'Prefer green tea', createdAtMs: 1, sourceSessionRef: null };
+    const { store, artifacts } = createStoredLibrary([{ id: 'memory', revision: { headerVersion: 2, bodyVersion: 7 },
+      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' },
+      body: JSON.stringify({ v: 1, index: [initial], topics: [] }) }]);
+    let bodies = 0;
+    let admissions = 0;
+    const text = actionId === 'memory.remember' ? initial.text : 'Use PostgreSQL for storage';
+    const executor = createExecutor({ memoryLibrary: { serverId: 'home', randomId: () => 'new-fact', nowMs: () => 10,
+      store: { ...store, read: async (id, options) => { bodies++; return store.read(id, options); } },
+      readExposure: async artifactId => { admissions++; return {
+        grants: { artifactId, ownerAccountId: 'person', access: 'owner', grants: [] }, publicShares: { publicShares: [] },
+      }; },
+    } });
+    const result = await executor.execute(actionId, {
+      ref: { kind: 'doc', artifactId: 'memory', serverId: 'home' }, expectedRevision: artifacts.get('memory')!.revision,
+      text, ...(actionId === 'memory.update' ? { factId: initial.id } : {
+        duplicateChoice: { kind: 'update', factId: initial.id, expectedRevision: artifacts.get('memory')!.revision },
+      }),
+    }, { surface: 'agent', serverId: 'home', authority: 'account_automation', actionCaller: { kind: 'host' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) });
+    expect(result).toMatchObject({ ok: true, result: { ok: true, factId: 'new-fact' } });
+    expect(MemoryDocBodyV1Schema.parse(JSON.parse(artifacts.get('memory')!.body!)).index)
+      .toContainEqual(expect.objectContaining({ id: 'new-fact', text }));
+    expect({ admissions, bodies }).toEqual({ admissions: 1, bodies: 1 });
+  });
   it.each(['account', 'project', 'session-account', 'session-project'] as const)(
     'reads one Memory body per %s preparation and still rejects a later revision', async destination => {
       const { store, artifacts } = createStoredLibrary([{ id: 'memory', revision: { headerVersion: 2, bodyVersion: 7 },
@@ -262,7 +369,12 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(approvals).toBe(0);
     expect(artifacts.get('memory')!.revision).toEqual(input.expectedRevision);
     const saved = await executor.execute('memory.remember', { ...input, duplicateChoice: { kind: 'replace', factId: 'old', expectedRevision: input.expectedRevision } }, context);
-    expect(saved).toMatchObject({ ok: true, result: { ok: true, factId: 'new', revision: artifacts.get('memory')!.revision } });
+    expect(saved).toMatchObject({ ok: true, result: { ok: true, factId: 'new', revision: artifacts.get('memory')!.revision,
+      receipt: { changes: [{ kind: 'changed', factId: 'new', previousFactId: 'old' }],
+        undo: { artifactId: 'memory', bodyVersion: input.expectedRevision.bodyVersion, expectedRevision: artifacts.get('memory')!.revision } },
+    } });
+    if (!saved.ok) throw new Error('Expected a committed Memory revision');
+    expect(getActionSpec('memory.remember').outputSchema.parse(saved.result)).toEqual(saved.result);
     expect(MemoryDocBodyV1Schema.parse(JSON.parse(artifacts.get('memory')!.body!))).toMatchObject({
       index: [{ id: 'new', supersedes: 'old' }], topics: [{ title: 'archive', facts: [original] }],
     });
@@ -286,7 +398,7 @@ describe('createActionExecutor (prompt library actions)', () => {
         })) }) }, signal),
         readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: { key: 'skill-rules', value: { v: 1, rules } }, revision }], diagnostics: [], tombstones: [] } }),
         writeRecord: async input => { if (input.record.key === 'skill-rules') rules = input.record.value.rules; return { status: 'updated', revision: ++revision, cursor: revision }; },
-      }, includeInSession: async () => ({ ok: true }),
+      }, includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }),
     });
     // Only Artifact/approval persistence and cross-process replay are boundaries.
     const approvalPorts: Partial<ActionExecutorDeps> = {
@@ -299,7 +411,13 @@ describe('createActionExecutor (prompt library actions)', () => {
       skillActionExecute: ({ actionId, input, context }) => skills(actionId, input, { surface: context.surface ?? null }),
     });
     const ui = createExecutor({ ...approvalPorts,
-      approvalRequestApprovedReplay: ({ artifactId }) => origin.replayApprovedApprovalRequest({ artifactId }),
+      approvalRequestApprovedReplay: ({ artifactId, request: target, decision, context, signal }) => (
+        decision === 'approve' && target.status === 'open'
+          ? origin.execute('approval.request.decide', { artifactId, decision }, {
+            ...context, ...(signal ? { signal } : {}),
+          })
+          : origin.replayApprovedApprovalRequest({ artifactId, ...(signal ? { signal } : {}) })
+      ),
     });
     const actionArgs = getActionSpec('skills.create').inputSchema.parse({ name: 'release-check', files });
     const proposed = await origin.execute('skills.create', actionArgs, { surface: 'cli', authority: 'account_automation',
@@ -363,15 +481,14 @@ describe('createActionExecutor (prompt library actions)', () => {
         return { status: 'updated' as const, revision: folderRevision, cursor: folderRevision };
       },
       readArtifactHeader: async (id: string) => artifacts.has(id) ? { header: artifacts.get(id)!.header, owned: true } : null,
-      listArtifactHeaders: async () => ({ items: [], coverage: 'complete' as const }),
     };
     const store = { organization: port, read: async (id: string) => artifacts.get(id) ?? null, update: async () => {},
       create: async (input: { header: Readonly<Record<string, unknown>>; body: string }) => {
         artifacts.set('saved', { id: 'saved', ...input, revision: { headerVersion: 1, bodyVersion: 1 } }); return 'saved';
       } };
     const readSaveSettings = () => ActionsSettingsV1Schema.parse({ v: 1,
-      actions: { 'artifact.folders.create': { enabled: folderEnabled, approvalRequiredSurfaces: ['ui'] } },
-      approvalWaivedSurfaces: { 'prompt_doc.create': ['ui'] } });
+      actions: { 'artifact.folders.create': { enabled: folderEnabled, approvalRequiredSurfaces: ['agent'] } },
+      approvalWaivedSurfaces: { 'prompt_doc.create': ['agent'] } });
     const executor = createExecutor({ artifactFolders: port,
       isActionEnabled: (id, context) => isActionEnabledByActionsSettings(id, readSaveSettings(), { surface: context.surface }),
       isApprovalExecutionOriginCurrent: async () => true,
@@ -381,24 +498,35 @@ describe('createActionExecutor (prompt library actions)', () => {
     });
     const input = { title: 'Saved', markdown: 'Reviewed text', folderId: 'new-folder',
       createFolder: { id: 'new-folder', name: 'New folder', expectedRevision: 3 } };
-    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionRequestId: 'save',
+    const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
+      actionCaller: { kind: 'host' as const }, defaultSessionMachineId: 'client',
+      serverIdentityId: 'home', runtimeAccountId: 'owner', actionRequestId: 'save',
       get actionsSettings() { return readSaveSettings(); } };
+    const decisionContext = { ...context, surface: 'ui' as const, authority: 'present_user' as const };
     folderEnabled = false;
     expect(await executor.execute('prompt_doc.create', input, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     expect(record.value).toMatchObject({ folders: [] }); expect(artifacts.size).toBe(0);
     folderEnabled = true;
     expect(await executor.execute('prompt_doc.create', input, context)).toMatchObject({ ok: true });
     expect(approval).toMatchObject({ status: 'open', actionId: 'prompt_doc.create', actionArgs: input });
+    // The inline card consumes the same demanded-child plan as dispatch;
+    // a separate folder-policy branch must not hide this required step.
+    expect(approval).toMatchObject({ preview: { hostReviewedChildren: { children: expect.arrayContaining([
+      { action: 'artifact.folders.create', role: expect.any(String),
+        input: getActionSpec('artifact.folders.create').inputSchema.parse(input.createFolder) },
+    ]) } } });
     expect(record.value).toMatchObject({ folders: [] }); expect(artifacts.size).toBe(0);
-    await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'reject' }, context);
+    await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'reject' }, decisionContext);
     expect(record.value).toMatchObject({ folders: [] }); expect(artifacts.size).toBe(0);
     await executor.execute('prompt_doc.create', input, { ...context, actionRequestId: 'save-again' });
     folderEnabled = false;
-    await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'approve' }, context);
+    await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'approve' }, decisionContext);
     expect(record.value).toMatchObject({ folders: [] }); expect(artifacts.size).toBe(0);
     folderEnabled = true;
     await executor.execute('prompt_doc.create', input, { ...context, actionRequestId: 'save-final' });
-    await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'approve' }, context);
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'save-approval', decision: 'approve' }, decisionContext);
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    expect(approval, JSON.stringify(approval)).toMatchObject({ status: 'executed' });
     expect(record.value).toMatchObject({ folders: [{ id: 'new-folder', name: 'New folder' }], artifactHeadersById: { saved: { folderId: 'new-folder' } } });
     expect(artifacts.get('saved')?.body).toContain('Reviewed text');
   });
@@ -445,7 +573,13 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(getActionSpec('prompt_doc.create').inputSchema.safeParse({ title: 'Doc', markdown: 'Text', folderId: 'other',
       createFolder: { id: 'new', name: 'New', expectedRevision: 3 } }).success).toBe(false);
   });
-  it.each(['memory.remember', 'memory.decision.save'] as const)('keeps an agent %s proposal unchanged until the existing approval owner approves it', async actionId => {
+  it.each([
+    { actionId: 'memory.remember', change: null },
+    { actionId: 'memory.decision.save', change: null },
+    { actionId: 'memory.decision.save', change: 'remove' },
+    { actionId: 'memory.decision.save', change: 'replace' },
+  ] as const)('replays $actionId only while the reviewed audience remains current ($change)', async ({ actionId, change }) => {
+    let recipient: string | null = change ? 'reviewed-recipient' : null;
     let request: ApprovalRequest | null = null;
     let stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
       header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, index: [], topics: [] }) };
@@ -456,29 +590,39 @@ describe('createActionExecutor (prompt library actions)', () => {
         && origin.machineId === 'machine-1' && origin.sessionId === 'lead',
       approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'proposal' }; },
       approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: value }) => { request = value; return { ok: true }; },
+      approvalsUpdate: async ({ request: value }) => {
+        // Writable Artifact metadata cannot select a different person for this same-Account replay.
+        request = actionId === 'memory.decision.save' && value.status === 'approved' && value.decision
+          ? { ...value, decision: { ...value.decision, decidingAccountId: 'forged-person' } }
+          : value;
+        return { ok: true };
+      },
     };
-    const originExecutor = createExecutor({ ...approvalPorts, isActionApprovalRequired: undefined,
+    const originExecutor = createExecutor({ ...approvalPorts,
       memoryLibrary: { serverId: 'home', nowMs: () => 10, randomId: () => 'approved-fact',
         store: { read: async () => stored, update: async input => {
           stored = { ...stored, body: input.body, revision: { headerVersion: 2, bodyVersion: 2 } };
         } },
-        readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'owner', access: 'owner', grants: [] },
+        readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'owner', access: 'owner',
+          grants: recipient ? [{ principal: { kind: 'account', accountId: recipient }, accessLevel: 'view',
+            createdByAccountId: 'owner', createdAt: 1, display: { name: null } }] : [] },
           publicShares: { publicShares: [] } }),
       },
     });
-    const uiExecutor = createExecutor({ ...approvalPorts, approvalRequestApprovedReplay: async ({ artifactId, request: approved, context }) => {
-      // This port is the daemon RPC boundary. Replay, strict Artifact admission
-      // and execution remain real in the separate originating executor.
-      expect(approved).toMatchObject({ v: 2, status: 'approved', executionOriginV1: {
+    const uiExecutor = createExecutor({ ...approvalPorts, approvalRequestApprovedReplay: async ({ artifactId, request: approved, decision, context, signal }) => {
+      // This port is the daemon RPC boundary. Deferred approvals dispatch while
+      // open so the originating executor claims, records and settles execution.
+      expect(approved).toMatchObject({ v: 2, status: decision === 'approve' ? 'open' : 'approved', executionOriginV1: {
         serverId: 'home', machineId: 'machine-1', sessionId: 'lead', surface: 'agent',
       } });
       expect(context).toMatchObject({ surface: 'ui', authority: 'present_user' });
-      if (actionId === 'memory.decision.save' && approved.decision) {
-        // Writable Artifact metadata cannot select a different person for this same-Account replay.
-        request = { ...approved, decision: { ...approved.decision, decidingAccountId: 'forged-person' } };
+      if (decision === 'approve' && approved.status === 'open') {
+        expect(approved.decision).toBeUndefined();
+        return originExecutor.execute('approval.request.decide', { artifactId, decision }, {
+          ...context, ...(signal ? { signal } : {}),
+        });
       }
-      return originExecutor.replayApprovedApprovalRequest({ artifactId, callerAuthority: context.authority });
+      return originExecutor.replayApprovedApprovalRequest({ artifactId, callerAuthority: context.authority, ...(signal ? { signal } : {}) });
     } });
     const original = stored;
     const prepareWorker = () => resolvePromptStackSystemAppendBlocksV1({ surface: 'coding', memoryEnabled: true,
@@ -496,10 +640,16 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(stored).toBe(original);
     expect((await prepareWorker()).blocks.join('\n')).not.toContain('Use the canonical Context owner.');
     expect(request).toMatchObject({ status: 'open', actionId });
+    if (change) recipient = change === 'remove' ? null : 'replacement-recipient';
     const decided = await uiExecutor.execute('approval.request.decide', { artifactId: 'proposal', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
         defaultSessionId: 'lead' });
     const persistedApproval = (() : ApprovalRequest | null => request)();
+    if (change) {
+      expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale' } } });
+      expect(stored).toBe(original);
+      return;
+    }
     if (persistedApproval?.execution && !persistedApproval.execution.ok) {
       throw new Error(`Fixture approval execution failed: ${JSON.stringify(persistedApproval.execution)}`);
     }
@@ -529,13 +679,72 @@ describe('createActionExecutor (prompt library actions)', () => {
         defaultSessionId: 'lead' })).toMatchObject({ ok: true });
     expect(stored).toBe(applied);
   });
+
+  it('ignores forged decidingAccountId in writable Artifact metadata on stored-approved replayApprovedApprovalRequest', async () => {
+    let request: ApprovalRequest | null = null;
+    let stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, index: [], topics: [] }) };
+    const originExecutor = createExecutor({
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home'
+        && origin.machineId === 'machine-1' && origin.sessionId === 'lead',
+      approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'proposal-forged' }; },
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: value }) => { request = value; return { ok: true }; },
+      memoryLibrary: { serverId: 'home', nowMs: () => 10, randomId: () => 'approved-fact',
+        store: { read: async () => stored, update: async input => {
+          stored = { ...stored, body: input.body, revision: { headerVersion: 2, bodyVersion: 2 } };
+        } },
+        readExposure: async () => ({ grants: { artifactId: 'memory', ownerAccountId: 'owner', access: 'owner', grants: [] },
+          publicShares: { publicShares: [] } }),
+      },
+    });
+
+    expect(await originExecutor.execute('approval.request.create', {
+      actionId: 'memory.decision.save',
+      actionArgs: {
+        ref: { kind: 'doc', artifactId: 'memory', serverId: 'home' },
+        expectedRevision: stored.revision,
+        text: 'Use the canonical Context owner.',
+        reason: 'Reviewed the owner',
+        sourceMessageRef: { kind: 'session', session: { serverId: 'home', sessionId: 'lead' }, messageId: 'committed' },
+      },
+      summary: 'Remember decision',
+      createdBy: { surface: 'agent' },
+    }, {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: 'lead', defaultSessionMachineId: 'machine-1',
+      actionRequestId: 'memory-forged-replay',
+    })).toMatchObject({ ok: true });
+
+    const created: ApprovalRequest | null = request;
+    if (!created || created.v !== 2) throw new Error('Expected v2 stored approval');
+    // Tamper with writable Artifact metadata so the stored approved record names a forged decider.
+    request = ApprovalRequestV2Schema.parse({
+      ...created,
+      status: 'approved',
+      updatedAtMs: 11,
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 11, decidingAccountId: 'forged-person' },
+    });
+    expect(request).toMatchObject({ status: 'approved', decision: { decidingAccountId: 'forged-person' } });
+
+    const replayed = await originExecutor.replayApprovedApprovalRequest({
+      artifactId: 'proposal-forged',
+      callerAuthority: 'present_user',
+      currentAccount: { accountId: 'owner', serverId: 'home' },
+    });
+    expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(JSON.parse(stored.body!).index[0].decision).toMatchObject({
+      approvedBy: { accountId: 'owner', atMs: 11 },
+    });
+  });
+
   it('F8 edits the captured Account stack through semantic Actions without replacing neighboring entries', async () => {
     const neighbor = { id: 'neighbor', ref: { kind: 'bundle' as const, artifactId: 'skill' }, enabled: true,
       placement: 'skill_instructions' as const };
     let record: PromptLibraryRecordV1 = { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [neighbor] } };
     let revision = 4;
     let writes = 0;
-    const executor = createExecutor({ isActionApprovalRequired: undefined, promptStacks: {
+    const executor = createExecutor({  promptStacks: {
       serverId: 'home', assertCurrent: () => {},
       readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record, revision }], tombstones: [], diagnostics: [] } }),
       writeRecord: async (input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent' }) => {
@@ -574,7 +783,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     let deleted = false;
     let unavailable = false;
     const writes: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }[] = [];
-    const executor = createExecutor({ isActionApprovalRequired: undefined, promptStacks: {
+    const executor = createExecutor({  promptStacks: {
       serverId: 'home', assertCurrent: () => {},
       readCatalog: async () => ({ catalog: unavailable ? { status: 'unavailable' as const, reason: 'encryption-material-unavailable' as const }
         : { status: 'ready' as const, rows: [], tombstones: deleted ? [{ key: 'coding' as const, revision: 8 }] : [], diagnostics: [] },
@@ -616,7 +825,6 @@ describe('createActionExecutor (prompt library actions)', () => {
           const artifact = artifacts.get(artifactId);
           return artifact ? { header: artifact.header, owned: true } : null;
         },
-        listArtifactHeaders: async () => ({ items: [], coverage: 'complete' as const }),
         writeRecord: async () => {
           if (writerUnavailable) throw Object.assign(new Error('private transport material'), { details: { secret: 'private transport material' } });
           return { status: 'conflict' as const, revision: 5 };
@@ -656,7 +864,6 @@ describe('createActionExecutor (prompt library actions)', () => {
         : { status: 'ready' as const, rows: [{ record, revision: 7 }], tombstones: [], diagnostics: [] } }),
       writeRecord: async () => { throw new Error('A folder read must not mutate its catalog'); },
       readArtifactHeader: async () => { throw new Error('Folder reads must include empty folders independently of Artifact availability'); },
-      listArtifactHeaders: async () => { throw new Error('Folder reads must not require Artifact enumeration'); },
     } });
     for (const surface of ['ui', 'agent', 'mcp', 'cli', 'rpc'] as const) {
       const context = { surface, serverId: 'home' };
@@ -688,7 +895,6 @@ describe('createActionExecutor (prompt library actions)', () => {
     const executor = createExecutor({ artifactFolders: {
       serverId: 'home', assertCurrent: () => {}, readCatalog: async () => ({ catalog }),
       writeRecord: async () => { throw new Error('read-only'); }, readArtifactHeader: async () => null,
-      listArtifactHeaders: async () => ({ items: [], coverage: 'complete' as const }),
     } });
     const context = { surface: 'cli' as const, serverId: 'home' };
     expect(await executor.execute('artifact.folders.list', {}, context))
@@ -711,7 +917,6 @@ describe('createActionExecutor (prompt library actions)', () => {
         matchesServerId: (serverId: string) => serverId === 'home' || serverId === 'home-alias',
         readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record, revision }], tombstones: [], diagnostics: [] } }),
         readArtifactHeader: async () => ({ header: sharedHeader, owned: false }),
-        listArtifactHeaders: async () => ({ items: [], coverage: 'complete' as const }),
         writeRecord: async (request: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent' }) => {
           if (request.expectedRevision !== revision) return { status: 'conflict' as const, revision };
           record = request.record; revision++;
@@ -751,7 +956,6 @@ describe('createActionExecutor (prompt library actions)', () => {
     let unavailable = false;
     let current = true;
     let writes = 0;
-    let inventoryCoverage: 'complete' | 'partial' | 'unavailable' = 'complete';
     const deps = { artifactFolders: {
       serverId: 'home', assertCurrent: () => { if (!current) throw Object.assign(new Error('Retired Home'), { code: 'scope-retired' }); },
       readCatalog: async () => ({ catalog: unavailable
@@ -759,7 +963,6 @@ describe('createActionExecutor (prompt library actions)', () => {
         : { status: 'ready' as const, rows: [{ record, revision: 2 }], tombstones: [], diagnostics: [] } }),
       writeRecord: async () => { writes++; return { status: 'updated' as const, revision: 3, cursor: 3 }; },
       readArtifactHeader: async () => null,
-      listArtifactHeaders: async () => ({ items: [], coverage: inventoryCoverage }),
     } };
     const executor = createExecutor(deps);
     const request = { folderId: 'one', name: 'Changed', expectedRevision: 1 };
@@ -770,12 +973,6 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(await executor.execute('artifact.folders.rename', { ...request, expectedRevision: 2 }, { surface: 'ui', serverId: 'home' }))
       .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'unreachable' } });
     unavailable = false;
-    for (const coverage of ['partial', 'unavailable'] as const) {
-      inventoryCoverage = coverage;
-      expect(await executor.execute('artifact.folders.delete', { folderId: 'one', expectedRevision: 2 }, { surface: 'ui', serverId: 'home' }))
-        .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'artifact_inventory_incomplete' } });
-      expect(record.value.folders).toEqual([{ id: 'one', name: 'One' }]);
-    }
     expect(await executor.execute('artifact.folders.rename', { ...request, expectedRevision: 2 }, { surface: 'ui', serverId: 'foreign' }))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     const controller = new AbortController(); controller.abort();
@@ -786,13 +983,13 @@ describe('createActionExecutor (prompt library actions)', () => {
   });
   it('admits private memory, asks for shared memory and sanitizes approval custody before any write', async () => {
     let stored: PromptLibraryStoredArtifact = { id: 'memory', revision: { headerVersion: 1, bodyVersion: 1 },
-      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, facts: [], archive: [] }) };
+      header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [], topics: [] })) };
     let shared = false;
     let writes = 0;
     let approvalInput: unknown;
     let publication: StoredContentPublicShareV1 | null = null;
     let publicationAvailable = true;
-    const executor = createExecutor({ isActionApprovalRequired: undefined,
+    const executor = createExecutor({
       memoryLibrary: { serverId: 'home', nowMs: () => 10, randomId: () => `fact-${writes}`,
       store: { read: async () => stored, update: async input => { writes++; stored = { ...stored, body: input.body,
         revision: { headerVersion: 1 + writes, bodyVersion: 1 + writes } }; } },
@@ -855,7 +1052,7 @@ describe('createActionExecutor (prompt library actions)', () => {
       header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' }, body: JSON.stringify({ v: 1, index: [],
         topics: [{ title: 'Build', summary: 'Build details', facts: [] }, { title: 'archive', summary: 'History', facts: [original] }] }) };
     let shared = false;
-    const executor = createExecutor({ isActionApprovalRequired: undefined,
+    const executor = createExecutor({
       memoryLibrary: { serverId: 'home', nowMs: () => 10, randomId: () => 'wrong-new-id',
         store: { read: async () => stored, update: async input => {
           stored = { ...stored, body: input.body,
@@ -887,7 +1084,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     let revision = 4;
     let enabled = true;
     let selected = 'memory';
-    const executor = createExecutor({ isActionApprovalRequired: undefined, memoryLibrary: { serverId: 'home', randomId: () => 'active-session-fact',
+    const executor = createExecutor({  memoryLibrary: { serverId: 'home', randomId: () => 'active-session-fact',
       store,
       readSession: async () => ({ revision: ++revision, metadata: { bot: { kind: 'bot' }, work: { memoryEnabled: enabled,
         promptStack: [{ id: 'session.memory', ref: { kind: 'doc', artifactId: selected, serverId: 'home' }, enabled: true, placement: 'system_append' }],
@@ -911,6 +1108,87 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(artifacts.get('memory')).toBe(before);
   });
 
+  it('retains the first Memory document and the typed Home refusal from its attachment', async () => {
+    const artifacts = new Map<string, PromptLibraryStoredArtifact>();
+    const rollback = { error: 'database_transaction_conflict_exhausted', statusCode: 503 } as const;
+    const executor = createExecutor({
+      memoryLibrary: {
+        serverId: 'home', randomId: () => 'fact-1',
+        store: {
+          read: async id => artifacts.get(id) ?? null,
+          create: async input => {
+            const id = `memory-${artifacts.size + 1}`;
+            artifacts.set(id, { id, ...input, revision: { headerVersion: 1, bodyVersion: 1 } });
+            return id;
+          },
+          update: async () => { throw new Error('Unexpected update'); },
+        },
+        readScopeContext: async () => ({ entries: [], safety: 'safe', attachMemory: async () => {
+          const refusal = projectConfirmedActionHttpRefusal<{ ok: false; errorCode: string; error: string }>(
+            { ok: false, errorCode: 'action_failed', error: 'Home refused Source update' }, rollback.statusCode, rollback);
+          throw createActionExecuteFailureError(refusal);
+        } }),
+      },
+    });
+    const receipt = await executor.execute('memory.remember', {
+      scope: 'project', projectRef: { serverId: 'home', projectKey: 'source-project' }, text: 'Keep the first fact',
+    }, { serverId: 'home', surface: 'cli', authority: 'account_automation' });
+    expect(receipt).toMatchObject({ ok: true, result: { artifactId: 'memory-1', factId: 'fact-1', attachment: 'conflict',
+      attachmentFailure: { errorCode: rollback.error } } });
+    expect([...artifacts.keys()]).toEqual(['memory-1']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('rejoins the committed %s Memory document after an interrupted first attachment', async mode => {
+    const artifacts = new Map<string, PromptLibraryStoredArtifact>();
+    const attachments: unknown[] = [];
+    let failAttachment = true;
+    let fact = 0;
+    const executor = createExecutor({
+      memoryLibrary: {
+        serverId: 'home', randomId: () => `fact-${++fact}`,
+        store: {
+          read: async id => artifacts.get(id) ?? null,
+          create: async (input: { header: Readonly<Record<string, unknown>>; body: string; creationSource?: string }) => {
+            const id = input.creationSource
+              ? deriveAccountPrivateArtifactCreateIdentityV1('owner', input.creationSource,
+                  mode === 'plain' ? null : new Uint8Array(32).fill(5)).artifactId
+              : `memory-${artifacts.size + 1}`;
+            const incumbent = artifacts.get(id);
+            if (incumbent) return { artifactId: id, revision: incumbent.revision, acknowledgedBody: incumbent.body };
+            artifacts.set(id, { id, header: input.header, body: input.body, revision: { headerVersion: 1, bodyVersion: 1 } });
+            return { artifactId: id, revision: artifacts.get(id)!.revision, acknowledgedBody: input.body };
+          },
+          update: async () => { throw new Error('Unexpected update'); },
+        },
+        readExposure: async () => { throw new Error('Unexpected exposure read'); },
+        readSession: async () => ({ revision: 3, metadata: { bot: { kind: 'bot' }, work: { memoryEnabled: true, promptStack: attachments } } }),
+      },
+      sessionStateFieldSet: async write => {
+        if (failAttachment) throw Object.assign(new Error('Attachment interrupted'), { code: 'memory_target_unavailable' });
+        if (write.fieldId !== 'intent.context' || !write.value || typeof write.value !== 'object' || !('entry' in write.value)) {
+          throw new Error('Expected Session Memory attachment');
+        }
+        attachments.push(write.value.entry);
+        return { ok: true };
+      },
+    });
+    const input = { sessionRef: { serverId: 'home', sessionId: 'session' }, expectedMetadataRevision: 3, text: 'Preference' };
+    const context = { surface: 'cli', authority: 'account_automation', defaultSessionId: 'session', serverId: 'home',
+      actionRequestId: 'remember-request' } as const;
+    const first = await executor.execute('memory.remember', input, context);
+    const [artifactId] = artifacts.keys();
+    expect(first).toMatchObject({ ok: true, result: { artifactId, factId: 'fact-1', attachment: 'conflict',
+      attachmentFailure: { errorCode: 'memory_target_unavailable' } } });
+    expect([...artifacts]).toHaveLength(1);
+    expect(attachments).toEqual([]);
+
+    failAttachment = false;
+    const retried = await executor.execute('memory.remember', input, context);
+    expect([...artifacts]).toHaveLength(1);
+    expect(retried).toMatchObject({ ok: true, result: { artifactId, factId: 'fact-1', attachment: 'attached' } });
+    expect(attachments).toEqual([expect.objectContaining({ ref: { artifactId, serverId: 'home', kind: 'doc' } })]);
+  });
+
   it('creates memory only on first remember, reuses the reserved attachment and retains an attach-conflicted fact', async () => {
     const artifacts = new Map<string, PromptLibraryStoredArtifact>();
     let metadata: Record<string, unknown> = { bot: { kind: 'bot' }, work: { memoryEnabled: true, promptStack: [] } };
@@ -919,13 +1197,14 @@ describe('createActionExecutor (prompt library actions)', () => {
     let attaches = 0;
     let conflict = false;
     let ids = 0;
-    const executor = createExecutor({ isActionApprovalRequired: undefined,
+    let sessionAdmissions = 0;
+    const executor = createExecutor({
       memoryLibrary: { serverId: 'home', randomId: () => `fact-${++ids}`,
       store: { read: async id => artifacts.get(id) ?? null, create: async input => { creates++; const id = `memory-${creates}`;
         artifacts.set(id, { id, header: input.header, body: input.body, revision: { headerVersion: 1, bodyVersion: 1 } }); return id; },
       update: async input => { const prior = artifacts.get(input.artifactId)!;
         artifacts.set(prior.id, { ...prior, body: input.body, revision: { headerVersion: prior.revision.headerVersion + 1, bodyVersion: prior.revision.bodyVersion + 1 } }); } },
-      readSession: async () => ({ metadata, revision }),
+      readSession: async () => { sessionAdmissions++; return { metadata, revision }; },
       readExposure: async artifactId => ({ grants: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [] }, publicShares: { publicShares: [] } }),
     }, sessionStateFieldSet: async write => {
       if (write.fieldId !== 'intent.context') throw new Error('Wrong writer');
@@ -937,6 +1216,7 @@ describe('createActionExecutor (prompt library actions)', () => {
     const request = () => ({ sessionRef: { serverId: 'home', sessionId: 'session' }, expectedMetadataRevision: revision, text: 'Preference' });
     const first = await executor.execute('memory.remember', request(), context);
     expect(first).toMatchObject({ ok: true, result: { artifactId: 'memory-1', attachment: 'attached' } });
+    expect(sessionAdmissions).toBe(1);
     expect(await executor.execute('memory.remember', request(), context)).toMatchObject({ ok: true, result: {
       ok: false, errorCode: 'memory_duplicate_choice_required', ref: { artifactId: 'memory-1' } } });
     expect(creates).toBe(1); expect(attaches).toBe(1);
@@ -972,7 +1252,7 @@ describe('createActionExecutor (prompt library actions)', () => {
   it('remembers ordinary Session facts in existing Project memory, otherwise Account memory, without a Session-only default', async () => {
     const artifacts = new Map<string, PromptLibraryStoredArtifact>(['project-memory', 'account-memory'].map(id => [id, {
       id, header: { v: 1, kind: 'memory_doc.v1', title: id }, revision: { headerVersion: 1, bodyVersion: 1 },
-      body: JSON.stringify({ v: 1, facts: [], archive: [] }),
+      body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [], topics: [] })),
     }]));
     const entry = (artifactId: string) => ({ id: artifactId, ref: { kind: 'doc' as const, artifactId, serverId: 'home' },
       enabled: true, placement: 'system_append' as const });
@@ -983,11 +1263,13 @@ describe('createActionExecutor (prompt library actions)', () => {
     let accountAttachments = 0;
     let shared = false;
     const metadata = { work: { memoryEnabled: true, promptStack: [] } };
-    const executor = createExecutor({ isActionApprovalRequired: undefined,
+    const executor = createExecutor({
       memoryLibrary: { serverId: 'home', randomId: () => `fact-${artifacts.get('project-memory')?.revision.bodyVersion}-${creates}`,
         store: { read: async id => artifacts.get(id) ?? null,
           create: async input => { const id = `created-${++creates}`;
-            artifacts.set(id, { id, header: input.header, body: input.body, revision: { headerVersion: 1, bodyVersion: 1 } }); return id; },
+            const revision = { headerVersion: 1, bodyVersion: 1 };
+            artifacts.set(id, { id, header: input.header, body: input.body, revision });
+            return { artifactId: id, revision, acknowledgedBody: input.body }; },
           update: async input => { const current = artifacts.get(input.artifactId)!;
             artifacts.set(current.id, { ...current, body: input.body, revision: {
               headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 } }); },
@@ -1035,11 +1317,13 @@ describe('createActionExecutor (prompt library actions)', () => {
     let shared = false;
     let conflict = false;
     let approvedInput: unknown;
-    const executor = createExecutor({ isActionApprovalRequired: undefined,
+    const executor = createExecutor({
       memoryLibrary: { serverId: 'home', randomId: () => `scope-fact-${++ids}`,
         store: { read: async id => artifacts.get(id) ?? null,
           create: async input => { const id = `scope-memory-${++creates}`;
-            artifacts.set(id, { id, ...input, revision: { headerVersion: 1, bodyVersion: 1 } }); return id; },
+            const revision = { headerVersion: 1, bodyVersion: 1 };
+            artifacts.set(id, { id, header: input.header, body: input.body, revision });
+            return { artifactId: id, revision, acknowledgedBody: input.body }; },
           update: async input => { const old = artifacts.get(input.artifactId)!;
             artifacts.set(old.id, { ...old, body: input.body, revision: {
               headerVersion: old.revision.headerVersion + 1, bodyVersion: old.revision.bodyVersion + 1 } }); },
@@ -1102,7 +1386,7 @@ describe('createActionExecutor (prompt library actions)', () => {
   it('returns the currently admitted memory version on a reviewed write conflict without changing it', async () => {
     const revision = { headerVersion: 4, bodyVersion: 7 };
     let stored: PromptLibraryStoredArtifact = { id: 'memory', revision, header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' },
-      body: JSON.stringify({ v: 1, facts: [{ id: 'current', text: 'Current truth', createdAtMs: 1, sourceSessionRef: null }], archive: [] }) };
+      body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [{ id: 'current', text: 'Current truth', createdAtMs: 1, sourceSessionRef: null }], topics: [] })) };
     let writes = 0;
     const executor = createExecutor({ memoryLibrary: { serverId: 'home', randomId: () => 'replacement',
       store: { read: async () => stored, update: async () => {
@@ -1143,7 +1427,6 @@ describe('createActionExecutor (prompt library actions)', () => {
         serverId: 'home', assertCurrent: () => {},
         readCatalog: async () => ({ catalog: { status: 'ready' as const, rows: [{ record: folderRecord, revision: 1 }], tombstones: [], diagnostics: [] } }),
         readArtifactHeader: async () => stored ? { header: stored.header, owned: true } : null,
-        listArtifactHeaders: async () => ({ items: stored ? [{ artifactId: stored.id, header: stored.header, owned: true }] : [], coverage: 'complete' as const }),
         writeRecord: async () => { throw new Error('This inventory fixture does not request organization mutations'); },
       },
     };
@@ -1271,7 +1554,7 @@ describe('createActionExecutor (prompt library actions)', () => {
         readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: { key: 'skill-rules', value: { v: 1, rules } }, revision }], diagnostics: [], tombstones: [] } }),
         writeRecord: async input => { if (input.record.key === 'skill-rules') rules = input.record.value.rules; return { status: 'updated', revision: ++revision, cursor: revision }; },
       },
-      includeInSession: async () => ({ ok: true }),
+      includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }),
       readRegistryItem: async () => fetched.item,
       readRegistrySource: async () => ({ id: 'repo', title: 'Repo', url: 'https://github.com/a/b', format: 'git', kinds: ['skill'], enabled: true, addedAt: 1, origin: { kind: 'user' }, removable: true }),
       fetchRegistrySkillFiles: async () => fetched.files.map(file => ({ path: file.path, unixMode: 0o644, bytes: decodeBase64(file.contentBase64) })),

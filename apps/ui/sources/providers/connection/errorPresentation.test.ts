@@ -1,9 +1,80 @@
 import { describe, expect, it } from 'vitest';
-import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
 
 describe('provider error presentation', () => {
+    it('distinguishes catalog, runtime, materialization, settings and connection failures in picker titles', () => {
+        const cases = [
+            ['provider_probe_response_invalid', 'settingsProviders.errors.probeResponseInvalidTitle'],
+            ['provider_agent_runtime_unsupported', 'settingsProviders.errors.agentRuntimeUnsupportedTitle'],
+            ['provider_materialization_failed', 'settingsProviders.errors.materializationFailedTitle'],
+            ['provider_settings_invalid', 'settingsProviders.errors.connectionInvalidTitle'],
+            ['provider_connection_invalid', 'settingsProviders.errors.connectionConfigurationInvalidTitle'],
+        ] as const;
+        for (const [code, titleKey] of cases) {
+            expect(presentProviderError(createProviderErrorV1(code)).titleKey).toBe(titleKey);
+        }
+    });
+    it('presents a refused server save with Retry and retains the closed database cause', () => {
+        const failureCause = { phase: 'providers.connections.save', errorCode: 'database_transaction_timeout',
+            errorClass: 'Error', httpStatus: 503 } as const;
+        expect(presentProviderError(createProviderErrorV1('provider_catalog_unavailable', { failureCause }))).toMatchObject({
+            titleKey: 'settingsProviders.errors.saveFailedTitle',
+            descriptionKey: 'settingsProviders.errors.saveFailedDescription',
+            action: 'retry', context: { failureCause },
+        });
+        expect(presentProviderError(createProviderErrorV1('provider_catalog_unavailable')).titleKey)
+            .toBe('settingsProviders.errors.genericTitle');
+    });
+
+    it('names an unresolvable host from the typed probe cause, and keeps the generic sentence otherwise', () => {
+        const cause = (errorCode: string) => ({ phase: 'providers.probe.resolve_host', errorCode, errorClass: 'Error', httpStatus: null });
+        const unreachable = createProviderErrorV1('provider_endpoint_unreachable');
+        expect(presentProviderError({ ...unreachable, failureCause: cause('ENOTFOUND') }).descriptionKey)
+            .toBe('settingsProviders.errors.hostNotFoundDescription');
+        expect(presentProviderError({ ...unreachable, failureCause: cause('ECONNRESET') }).descriptionKey)
+            .toBe(presentProviderError(unreachable).descriptionKey);
+    });
+
+    it('classifies stale Account grants separately from stale Machine grants', () => {
+        expect(presentProviderError(createProviderErrorV1('provider_account_grant_stale', { connectionId: 'pc_a' })))
+            .toMatchObject({ scope: 'account', action: 'review_account_grant', descriptionKey: 'settingsProviders.accountAccessStale' });
+        expect(presentProviderError(createProviderErrorV1('provider_machine_grant_stale', { connectionId: 'pc_a', machineId: 'machine-a' })))
+            .toMatchObject({ scope: 'machine', action: 'review_machine_grant' });
+    });
+
+    it('names the unavailable Machine plugin runtime in the picker and retains the request identity', () => {
+        const failureCause = { phase: 'dispatch', errorClass: 'Error',
+            errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', httpStatus: null } as const;
+        expect(presentProviderError(createProviderErrorV1('agent_error', {
+            machineId: 'machine-a', requestId: 'request-provider-read', failureCause,
+        }))).toMatchObject({
+            titleKey: 'settingsProviders.errors.pluginRuntimeUnavailableTitle',
+            descriptionKey: 'settingsProviders.errors.pluginRuntimeUnavailableDescription',
+            context: { machineId: 'machine-a', requestId: 'request-provider-read', failureCause },
+        });
+        expect(presentProviderError(createProviderErrorV1('agent_error')).titleKey)
+            .toBe('settingsProviders.errors.genericTitle');
+    });
+
+    it('keeps unavailable keys and Account-only enablement distinct from plugin or connection failures', () => {
+        expect(presentProviderError(createProviderErrorV1('provider_secret_unavailable'))).toMatchObject({
+            titleKey: 'settingsProviders.errors.secretUnavailableTitle',
+            descriptionKey: 'settingsProviders.errors.secretUnavailableDescription', action: 'retry',
+        });
+        expect(presentProviderError(createProviderErrorV1('provider_account_scope_required'))).toMatchObject({
+            titleKey: 'settingsProviders.errors.accountScopeRequiredTitle',
+            descriptionKey: 'settingsProviders.errors.accountScopeRequiredDescription', action: 'enable_connection',
+        });
+    });
+    it('identifies unsupported effort without rejecting a compatible Provider and Agent pairing', () => {
+        expect(presentProviderError(createProviderErrorV1('provider_model_config_option_unsupported'))).toMatchObject({
+            titleKey: 'settingsProviders.errors.effortUnsupportedTitle',
+            descriptionKey: 'settingsProviders.errors.effortUnsupportedDescription',
+            action: 'choose_model',
+        });
+    });
     it('presents direct Run inheritance as a credential selection requirement', () => {
         expect(presentProviderError('provider_run_credential_selection_required')).toMatchObject({
             titleKey: 'settingsProviders.errors.runCredentialRequiredTitle',
@@ -13,6 +84,13 @@ describe('provider error presentation', () => {
         expect(presentProviderError('provider_credential_transport_unavailable').titleKey)
             .toBe('settingsProviders.errors.credentialUnsupportedTitle');
     });
+    it('asks for a model when the launch owner requires an explicit choice', () => {
+        expect(presentProviderError(createProviderErrorV1('model_selection_required'))).toMatchObject({
+            titleKey: 'newSession.selectModelTitle', descriptionKey: 'newSession.selectModelDescription',
+            action: 'choose_model', severity: 'warning',
+        });
+    });
+
     it.each([
         ['model_not_granted', 'session.pendingMessages.admissionRejected.modelNotGranted', 'settingsProviders.errors.actions.chooseModel', 'choose_model'],
         ['permission_mode_not_granted', 'session.pendingMessages.admissionRejected.permissionModeNotGranted', 'settingsProviders.errors.actions.reviewAccountGrant', 'review_account_grant'],
@@ -34,10 +112,10 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.sourceUnavailableTitle');
     });
 
-    it('presents unsupported Agent runtimes through the existing review-connection recovery copy', () => {
+    it('distinguishes unsupported Agent runtimes while retaining connection review', () => {
         expect(presentProviderError('provider_agent_runtime_unsupported')).toEqual(expect.objectContaining({
-            titleKey: 'settingsProviders.errors.connectionInvalidTitle',
-            descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
+            titleKey: 'settingsProviders.errors.agentRuntimeUnsupportedTitle',
+            descriptionKey: 'settingsProviders.errors.incompatibleDescription',
             action: 'review_connection',
         }));
     });
@@ -57,8 +135,8 @@ describe('provider error presentation', () => {
 
     it('presents materialization failures as connection review rather than restart continuity', () => {
         expect(presentProviderError('provider_materialization_failed')).toEqual(expect.objectContaining({
-            titleKey: 'settingsProviders.errors.connectionInvalidTitle',
-            descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
+            titleKey: 'settingsProviders.errors.materializationFailedTitle',
+            descriptionKey: 'settingsProviders.errors.genericDescription',
             action: 'review_connection',
         }));
     });
@@ -139,6 +217,9 @@ describe('provider error presentation', () => {
 
     it('has an explicit presentation for every stable provider error code', () => {
         for (const code of ProviderErrorCodeV1Schema.options) {
+            const presentation = presentProviderError(code);
+            expect(presentation.titleKey, code).toBeTruthy();
+            expect(presentation.descriptionKey, code).toBeTruthy();
             expect(presentProviderError(code), code).not.toEqual({
                 titleKey: 'settingsProviders.errors.genericTitle',
                 descriptionKey: 'settingsProviders.errors.genericDescription',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { connectedAccountProjectionFamily } from './connectedAccounts';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol';
+import { projectManifestAgentFields } from './projectManifestAgentFields';
 
 function manualAuthentication(fields = [{
   id: 'token',
@@ -21,6 +22,22 @@ function manualAuthentication(fields = [{
 }
 
 describe('connectedAccountProjectionFamily', () => {
+  it('publishes an installed Agent native-login constraint beside its qualified Connected Account', () => {
+    const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+      id: 'subscription', title: 'Acme Login', authentication: manualAuthentication(),
+    });
+    const agent = projectManifestAgentFields({ pluginId: 'acme.accounts', provenance: 'external', source: { kind: 'path' },
+      definition: { id: 'native', title: 'Acme Native', runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        connectedAccounts: [{ purpose: 'login', service: 'subscription', materializationKinds: ['environment'] }] } });
+    const projected = connectedAccountProjectionFamily.project({ generation: 1, registry: {
+      agents: [agent], connectedAccountDescriptors: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.accounts', definition }],
+      scmHostingProviders: [], pluginDiagnosticsByPluginId: {},
+    } as never });
+    expect(projected.entriesById['acme.accounts/subscription']).toMatchObject({
+      nativeLoginRequiredBy: [{ identity: { pluginId: 'acme.accounts', localId: 'native' }, title: 'Acme Native' }],
+    });
+  });
   it('projects the declared organization usage identity requirement into the registry read', () => {
     const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({
       id: 'work', title: 'Work', authentication: manualAuthentication(),
@@ -91,6 +108,9 @@ describe('connectedAccountProjectionFamily', () => {
           definition: {
             id: 'bitbucket-account', title: 'Bitbucket account',
             authentication: manualAuthentication(),
+            hostAdapter: { clientSecret: 'PRIVATE_ADAPTER_SECRET' },
+            clientSecret: 'PRIVATE_DESCRIPTOR_SECRET',
+            executableHook: () => 'PRIVATE_EXECUTABLE_HOOK',
           },
         }],
         scmHostingProviders: [{ id: 'bitbucket', pluginId: 'happier.scm.forge.bitbucket', definition: { authService: 'bitbucket-account' } }],
@@ -100,9 +120,12 @@ describe('connectedAccountProjectionFamily', () => {
     expect(Object.values(projected.entriesById)).toEqual([
       expect.objectContaining({ id: 'bitbucket-account', serviceId: 'bitbucket', pluginId: 'happier.scm.forge.bitbucket' }),
     ]);
-    expect(JSON.stringify(projected)).not.toContain('hostAdapter');
-    expect(JSON.stringify(projected)).not.toContain('clientSecret');
-    expect(JSON.stringify(projected)).not.toContain('function');
+    const entry = projected.entriesById['happier.scm.forge.bitbucket/bitbucket-account'];
+    expect(entry).not.toHaveProperty('hostAdapter');
+    expect(entry).not.toHaveProperty('clientSecret');
+    expect(entry).not.toHaveProperty('executableHook');
+    expect(JSON.stringify(projected)).not.toContain('PRIVATE_ADAPTER_SECRET');
+    expect(JSON.stringify(projected)).not.toContain('PRIVATE_DESCRIPTOR_SECRET');
   });
 
   it('preserves localized copy, provenance, auth shape, capabilities, availability, and diagnostics', () => {

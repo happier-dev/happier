@@ -58,7 +58,7 @@ describe('QB87 Create admission through the real Home route', () => {
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
                 externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
         await seedBundledManagedAvailability(account.id, homeId, controller);
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
         instance.setValidatorCompiler(validatorCompiler);
         instance.setSerializerCompiler(serializerCompiler);

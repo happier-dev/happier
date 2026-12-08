@@ -5,6 +5,7 @@ import {
     HomeAccountSearchResultV1Schema,
     HomeAuditListResultV1Schema,
     HomeEmptinessV1Schema,
+    HomeGovernancePolicyProjectionV1Schema,
     HomeMailDeliveryReadinessV1Schema,
     HomeMailDeliveryTestResultV1Schema,
     HomeReachabilityV1Schema,
@@ -17,6 +18,7 @@ import {
     type HomeAccountSearchResultV1,
     type HomeAuditListResultV1,
     type HomeEmptinessV1,
+    type HomeGovernancePolicyProjectionV1,
     type HomeMailDeliveryReadinessV1,
     type HomeMailDeliveryTestResultV1,
     type HomeIrohModeV1,
@@ -27,11 +29,13 @@ import {
     type HomeSettingsProjectionV1,
     type HomeAuthenticationPolicyV1,
     type HomeGovernanceActionIdV1,
+    type HomePublicProfileHandleReclaimInputV1,
     type HomeIdentityNetworkPolicyV1,
     type HomeRoleV1,
     type HomeTeamProviderPolicyV1,
     type TeamCreationPolicyV1,
 } from '@happier-dev/protocol/home/governance';
+import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
@@ -40,9 +44,10 @@ import { awaitActionApprovalResult, createActionApprovalContinuation, type Actio
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { invalidateHomeGovernance } from '@/sync/engine/home/governance/homeGovernanceEngine';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { classifyHomeActionOutcome, type HomeActionOutcome } from './homeActionOutcome';
+import { type HomeActionOutcome } from './homeActionOutcome';
+import { executeHomeGovernanceAction as executeHomeAction, queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
+export type { HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 
 export { classifyHomeActionOutcome as classifyHomeGovernanceActionOutcome } from './homeActionOutcome';
 
@@ -86,10 +91,6 @@ export type HomeGovernanceMutationOutcome =
 export type HomeGovernanceAcknowledgedOutcome =
     Exclude<HomeGovernanceMutationOutcome, Readonly<{ kind: 'incomplete' }>>;
 
-export type HomeGovernanceQueryOutcome<TValue> =
-    | Readonly<{ kind: 'succeeded'; value: TValue }>
-    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure }>;
-
 /**
  * A mutation whose answer is the Home's new state (settings) or its verdict (a test send).
  * Unlike a query, an approval request is a real outcome here: the change has not run yet.
@@ -101,29 +102,6 @@ export type HomeGovernanceValueMutationOutcome<TValue> =
 
 const SUCCEEDED: HomeGovernanceAcknowledgedOutcome = Object.freeze({ kind: 'succeeded' as const });
 const INCOMPLETE: HomeGovernanceMutationOutcome = Object.freeze({ kind: 'incomplete' as const });
-
-/**
- * Runs one Home intent through the shared executor.
- *
- * The executor is built per call with this Home's family dependency: the scope
- * is captured before anything is awaited, so focusing another Home while the
- * intent is in flight cannot retarget it or publish its result under the wrong
- * Home.
- */
-async function executeHomeAction(params: Readonly<{
-    scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
-    input: unknown;
-    signal?: AbortSignal;
-}>): Promise<HomeActionOutcome> {
-    const result = await scopedHomeActionExecutor(params.scope)(params.actionId, params.input, {
-        surface: 'ui',
-        authority: 'present_user',
-        serverId: params.scope.serverId,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
-    return classifyHomeActionOutcome(result);
-}
 
 /**
  * An acknowledgement-only mutation. The Action row owns what a valid answer
@@ -248,6 +226,32 @@ export async function deleteHomeAccount(params: Readonly<{
     return parsed.data.status === 'deleted' ? SUCCEEDED : INCOMPLETE;
 }
 
+/**
+ * Takes one Account's public profile down, or lifts that takedown (`restore` never republishes: the
+ * owner publishes again). The reason is audited and, for a restriction, shown to the owner. The Home
+ * rechecks the operator's authority and answers `unavailable` only for an Account it cannot act on.
+ */
+export function moderateHomePublicProfile(params: Readonly<{
+    scope: ServerAccountScope;
+    accountId: string;
+    operation: 'restrict' | 'restore';
+    reason: string;
+}>): Promise<HomeGovernanceAcknowledgedOutcome> {
+    return mutate({
+        scope: params.scope,
+        actionId: params.operation === 'restrict' ? 'home.public_profiles.restrict' : 'home.public_profiles.restore',
+        input: { accountId: params.accountId, reason: params.reason },
+    });
+}
+
+/** Reclaims exactly the reviewed username; the Home owns authorization, audit and owner notice. */
+export function reclaimHomePublicProfileHandle(params: Readonly<
+    HomePublicProfileHandleReclaimInputV1 & { scope: ServerAccountScope }
+>): Promise<HomeGovernanceAcknowledgedOutcome> {
+    const { scope, ...input } = params;
+    return mutate({ scope, actionId: 'home.public_profiles.handle_reclaim', input });
+}
+
 export function setHomeTeamCreationPolicy(params: Readonly<{
     scope: ServerAccountScope;
     expectedRevision: number;
@@ -261,6 +265,26 @@ export function setHomeTeamCreationPolicy(params: Readonly<{
             teamCreationPolicy: params.teamCreationPolicy,
         },
     });
+}
+
+export async function setHomeSessionDefaults(params: Readonly<{
+    scope: ServerAccountScope;
+    expectedRevision: number;
+    sessionDefaults: ManagedSessionDefaultsV1 | null;
+}>): Promise<HomeGovernanceValueMutationOutcome<HomeGovernancePolicyProjectionV1>> {
+    const result = await mutateHomeGovernanceForValue({
+        scope: params.scope,
+        actionId: 'home.policy.set',
+        input: {
+            expectedRevision: params.expectedRevision,
+            sessionDefaults: params.sessionDefaults,
+        },
+        parse: (value) => HomeGovernancePolicyProjectionV1Schema.safeParse(value),
+    });
+    if (result.kind === 'succeeded') {
+        fireAndForget(invalidateHomeGovernance(params.scope), { tag: 'homeGovernanceOperations.revalidate' });
+    }
+    return result;
 }
 
 /** Whether members outside every Team see Teams: a field of the same policy document. */
@@ -343,37 +367,6 @@ export function claimHomeWithCode(params: Readonly<{
     });
 }
 
-/** Reads a typed answer whose shape the surface depends on. */
-async function query<TValue>(params: Readonly<{
-    scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
-    input: unknown;
-    parse: (value: unknown) => { success: true; data: TValue } | { success: false };
-}>): Promise<HomeGovernanceQueryOutcome<TValue>> {
-    const outcome = await executeHomeAction(params);
-    if (outcome.kind === 'failed') {
-        return Object.freeze({ kind: 'failed' as const, failure: outcome.failure });
-    }
-    if (outcome.kind === 'approval_pending') {
-        return Object.freeze({
-            kind: 'failed' as const,
-            failure: Object.freeze({
-                kind: 'conflict' as const,
-                retryable: false,
-                code: null,
-            }),
-        });
-    }
-    const parsed = params.parse(outcome.result);
-    if (!parsed.success) {
-        return Object.freeze({
-            kind: 'failed' as const,
-            failure: Object.freeze({ kind: 'invalid' as const, retryable: false, code: null }),
-        });
-    }
-    return Object.freeze({ kind: 'succeeded' as const, value: parsed.data });
-}
-
 /**
  * Reads one page of the Home's People list.
  *
@@ -383,11 +376,13 @@ async function query<TValue>(params: Readonly<{
  */
 export function listHomeAccounts(params: Readonly<{
     scope: ServerAccountScope;
+    signal?: AbortSignal;
     cursor?: string | null;
     limit?: number;
 }>): Promise<HomeGovernanceQueryOutcome<HomeAccountListResultV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.accounts.list',
         input: {
             ...(params.cursor ? { cursor: params.cursor } : {}),
@@ -403,10 +398,12 @@ export function listHomeAccounts(params: Readonly<{
  */
 export function getHomeAccount(params: Readonly<{
     scope: ServerAccountScope;
+    signal?: AbortSignal;
     accountId: string;
 }>): Promise<HomeGovernanceQueryOutcome<HomeAccountDetailV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.accounts.get',
         input: { accountId: params.accountId },
         parse: (value) => HomeAccountDetailV1Schema.safeParse(value),
@@ -425,9 +422,11 @@ export function getHomeAccount(params: Readonly<{
 export function searchHomeAccounts(params: Readonly<{
     scope: ServerAccountScope;
     query: string;
+    signal?: AbortSignal;
 }>): Promise<HomeGovernanceQueryOutcome<HomeAccountSearchResultV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.accounts.search',
         input: { query: params.query.trim(), scope: { kind: 'home' } },
         parse: (value) => HomeAccountSearchResultV1Schema.safeParse(value),
@@ -436,13 +435,15 @@ export function searchHomeAccounts(params: Readonly<{
 
 /**
  * A mutation answered with a typed value. Nothing here touches the governance projection: Home
- * settings and mail are not part of what the viewer may do, so the answer itself is the new state.
+ * settings, mail and billing are not part of what the viewer may do, so the answer itself is the new state.
  */
-async function mutateForValue<TValue>(params: Readonly<{
+export async function mutateHomeGovernanceForValue<TValue>(params: Readonly<{
     scope: ServerAccountScope;
     actionId: HomeGovernanceActionIdV1;
     input: unknown;
     parse: (value: unknown) => { success: true; data: TValue } | { success: false };
+    /** The asking surface is the confirmation (a flow sheet whose primary names the effect). */
+    approval?: 'surface_confirmed';
 }>): Promise<HomeGovernanceValueMutationOutcome<TValue>> {
     const outcome = await executeHomeAction(params);
     if (outcome.kind !== 'completed') return outcome;
@@ -459,9 +460,11 @@ async function mutateForValue<TValue>(params: Readonly<{
 /** The Home's effective configuration, one entry per registry key, with each value's source. */
 export function getHomeSettings(params: Readonly<{
     scope: ServerAccountScope;
+    signal?: AbortSignal;
 }>): Promise<HomeGovernanceQueryOutcome<HomeSettingsProjectionV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.settings.get',
         input: {},
         parse: (value) => HomeSettingsProjectionV1Schema.safeParse(value),
@@ -492,7 +495,7 @@ export async function setHomeSettings(params: Readonly<{
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
-    const outcome = await mutateForValue({
+    const outcome = await mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.settings.set',
         input: {
@@ -524,9 +527,11 @@ export function readHomeSettingsInvalidFailure(
 /** Whether this Home can send mail: a configured transport and a link a mail can carry. */
 export function getHomeMailDelivery(params: Readonly<{
     scope: ServerAccountScope;
+    signal?: AbortSignal;
 }>): Promise<HomeGovernanceQueryOutcome<HomeMailDeliveryReadinessV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.mailDelivery.get',
         input: {},
         parse: (value) => HomeMailDeliveryReadinessV1Schema.safeParse(value),
@@ -538,7 +543,7 @@ export function sendHomeTestEmail(params: Readonly<{
     scope: ServerAccountScope;
     to: string;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeMailDeliveryTestResultV1>> {
-    return mutateForValue({
+    return mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.mailDelivery.test',
         input: { to: params.to.trim() },
@@ -568,9 +573,11 @@ export function listHomeAudit(params: Readonly<{
 /** How this Home is reached: effective addresses with their sources, the host's access method, direct connections. */
 export function getHomeReachability(params: Readonly<{
     scope: ServerAccountScope;
+    signal?: AbortSignal;
 }>): Promise<HomeGovernanceQueryOutcome<HomeReachabilityV1>> {
     return query({
         scope: params.scope,
+        ...(params.signal ? { signal: params.signal } : {}),
         actionId: 'home.reachability.get',
         input: {},
         parse: (value) => HomeReachabilityV1Schema.safeParse(value),
@@ -585,7 +592,7 @@ export function setHomeIrohMode(params: Readonly<{
     scope: ServerAccountScope;
     mode: HomeIrohModeV1;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeReachabilityV1>> {
-    return mutateForValue({
+    return mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.reachability.iroh.set',
         input: { mode: params.mode },

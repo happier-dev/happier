@@ -1,7 +1,9 @@
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 import { type TeamAuthenticationPolicyComparisonBasisV1, type TeamAuthenticationPolicyUnavailableDetailsV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
+import { readManagedDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import type { Tx } from "@/storage/inTx";
@@ -28,9 +30,12 @@ import {
 import { toTeamViewer } from "./viewer";
 import { applyTeamSessionAuthenticationContextEffectsInTx } from "./memberships/sessionAccessEffects";
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./identity/teamAdmissionModeApplicability";
+import { authorizeTeamGroupDefaultsInTx } from "./groups/groupService";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { managedPlacementAudienceInTx } from "./managedPlacementAudience";
 
 /**
- * Team policy: a closed set of fixed enums with named downstream consumers.
+ * Team policy and managed Session defaults, with named downstream consumers.
  *
  * Each field records intent that its own canonical owner enforces. Nothing here
  * evaluates Session access, rewrites existing grants, or touches membership
@@ -45,13 +50,16 @@ export type TeamPolicyError =
     | "team_not_found"
     | "team_forbidden"
     | "team_archived"
+    | "group_not_found"
+    | "group_archived"
     | "invalid_team_input"
     | "invalid_team_authentication_policy"
     | "team_authentication_policy_conflict"
     | "team_authentication_policy_unavailable"
     | "team_authentication_unavailable"
     | "team_authentication_required"
-    | "teams_unavailable";
+    | "teams_unavailable"
+    | "managed_default_machine_not_member_usable";
 
 export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
@@ -66,11 +74,14 @@ export type SetTeamPolicyInput = Readonly<{
     teamId: string;
     env?: NodeJS.ProcessEnv;
     sessionCreationPolicy?: TeamSessionCreationPolicy;
+    reviewCreationPolicy?: TeamSessionCreationPolicy;
     externalSharingPolicy?: TeamExternalSharingPolicy;
     defaultSessionHistoryAccess?: SessionHistoryAccess;
     admissionMode?: TeamAdmissionMode;
     previousAuthenticationPolicy?: TeamAuthenticationPolicyComparisonBasisV1;
     authenticationPolicy?: TeamAuthenticationPolicyV1 | null;
+    managedDefaults?: ManagedDefaultsV1 | null;
+    managedGroupDefaults?: Readonly<{ teamGroupId: string; defaults: ManagedSessionDefaultsV1 | null }>;
     authentication?: TeamOperationAuthenticationContext;
 }>;
 
@@ -100,24 +111,43 @@ function sameAuthenticationPolicy(
 
 type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "sessionCreationPolicy"
+    | "reviewCreationPolicy"
     | "externalSharingPolicy"
     | "defaultSessionHistoryAccess"
     | "admissionMode"
     | "authenticationPolicy"
+    | "managedDefaults"
+    | "managedGroupDefaults"
 >;
+
+async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementAudienceInTx> {
+    if (!sameStrictJsonValue(previous?.team.placement, defaults.team.placement)) {
+        const team = await managedPlacementAudienceInTx(tx, { kind: "team", teamId }, defaults.team.placement);
+        if (!team.ok) return team;
+    }
+    for (const [groupId, groupDefaults] of Object.entries(defaults.groups)) {
+        if (sameStrictJsonValue(previous?.groups[groupId]?.placement, groupDefaults.placement)) continue;
+        const group = await managedPlacementAudienceInTx(tx, { kind: "group", groupId }, groupDefaults.placement);
+        if (!group.ok) return group;
+    }
+    return { ok: true };
+}
 
 /** Every changed field is authorized before any field is written. */
 export function authorizeTeamPolicyPatch(
     capabilities: TeamCapabilitiesV1,
     patch: TeamPolicyPatch,
 ): boolean {
-    const changesSessionPolicy = patch.sessionCreationPolicy !== undefined
+    const changesResourcePolicy = patch.sessionCreationPolicy !== undefined
+        || patch.reviewCreationPolicy !== undefined
         || patch.externalSharingPolicy !== undefined
         || patch.defaultSessionHistoryAccess !== undefined;
     const changesAuthentication = patch.admissionMode !== undefined
         || patch.authenticationPolicy !== undefined;
-    return (!changesSessionPolicy || capabilities.managePolicy)
-        && (!changesAuthentication || capabilities.manageAuthentication);
+    return (!changesResourcePolicy || capabilities.managePolicy)
+        && (!changesAuthentication || capabilities.manageAuthentication)
+        && (patch.managedDefaults === undefined || capabilities.manageSettings)
+        && (patch.managedGroupDefaults === undefined || capabilities.manageGroups);
 }
 
 export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Promise<TeamPolicyResult> {
@@ -137,7 +167,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (viewer === null) return { ok: false, error: "team_not_found" };
 
     const changesAuthenticationPolicy = input.authenticationPolicy !== undefined;
-    if (!authorizeTeamPolicyPatch(context!.teamCapabilities, input)) {
+    if (!authorizeTeamPolicyPatch(context!.capabilities, input)) {
         // "Archived" is only the honest reason for someone who would otherwise
         // hold the capability. Home administration never confers `managePolicy`,
         // so an administrator is refused as forbidden on an archived Team too.
@@ -146,6 +176,9 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         return { ok: false, error: archived && administersTeam ? "team_archived" : "team_forbidden" };
     }
 
+    if (input.managedDefaults !== undefined && input.managedGroupDefaults !== undefined) {
+        return { ok: false, error: "invalid_team_input" };
+    }
     const current = readCanonicalAuthenticationPolicy(viewer.team.authenticationPolicy);
     if (changesAuthenticationPolicy) {
         if (input.previousAuthenticationPolicy === undefined
@@ -163,8 +196,11 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     const isAuthenticationPolicyRepairOnly = current.status === "repair_required"
         && changesAuthenticationPolicy
         && input.sessionCreationPolicy === undefined
+        && input.reviewCreationPolicy === undefined
         && input.externalSharingPolicy === undefined
         && input.defaultSessionHistoryAccess === undefined
+        && input.managedDefaults === undefined
+        && input.managedGroupDefaults === undefined
         && input.admissionMode === undefined;
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, {
         context: context!,
@@ -175,6 +211,42 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
             : {}),
     });
     if (!qualification.ok) return qualification;
+
+    let managedDefaults = input.managedDefaults;
+    const stored = input.managedGroupDefaults !== undefined || managedDefaults != null
+        ? readManagedDefaultsV1(viewer.team.managedDefaults ?? null)
+        : null;
+    if (input.managedGroupDefaults !== undefined) {
+        const error = await authorizeTeamGroupDefaultsInTx(tx, {
+            context: context!, teamGroupId: input.managedGroupDefaults.teamGroupId,
+        });
+        if (error) return { ok: false, error };
+        // A scoped Group edit cannot discard malformed Team or sibling data.
+        // A settings administrator repairs the complete document explicitly.
+        if (stored?.status === "repair_required") return { ok: false, error: "invalid_team_input" };
+        const groups = { ...stored?.defaults?.groups };
+        if (input.managedGroupDefaults.defaults === null) delete groups[input.managedGroupDefaults.teamGroupId];
+        else groups[input.managedGroupDefaults.teamGroupId] = input.managedGroupDefaults.defaults;
+        managedDefaults = { team: stored?.defaults?.team ?? {}, groups };
+    } else if (managedDefaults !== undefined && managedDefaults !== null) {
+        const groupIds = Object.keys(managedDefaults.groups);
+        const groups = (await Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 2 })
+            .map(ids => tx.teamGroup.findMany({
+                where: { id: { in: [...ids] }, teamId: input.teamId }, select: { id: true, archivedAt: true },
+            })))).flat();
+        if (groups.length !== groupIds.length) return { ok: false, error: "group_not_found" };
+        for (const group of groups) {
+            // A full Team save may carry a retained preference for restoration;
+            // an archived Group still cannot receive a changed preference.
+            if (group.archivedAt !== null && !sameStrictJsonValue(
+                stored?.defaults?.groups[group.id], managedDefaults.groups[group.id],
+            )) return { ok: false, error: "group_archived" };
+        }
+    }
+    if (managedDefaults !== undefined && managedDefaults !== null) {
+        const audience = await managedDefaultsAreMemberUsableInTx(tx, input.teamId, managedDefaults, stored?.defaults ?? null);
+        if (!audience.ok) return audience;
+    }
 
     if (input.admissionMode !== undefined) {
         const applicability = await resolveTeamAdmissionModeApplicabilityInTx({
@@ -220,23 +292,27 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         if (!prospectiveQualification.ok) return prospectiveQualification;
     }
 
-    const data = {
-        ...(input.sessionCreationPolicy === undefined ? {} : { sessionCreationPolicy: input.sessionCreationPolicy }),
-        ...(input.externalSharingPolicy === undefined ? {} : { externalSharingPolicy: input.externalSharingPolicy }),
-        ...(input.defaultSessionHistoryAccess === undefined
-            ? {}
-            : { defaultSessionHistoryAccess: input.defaultSessionHistoryAccess }),
-        ...(input.admissionMode === undefined ? {} : { admissionMode: input.admissionMode }),
-        ...(input.authenticationPolicy === undefined
-            ? {}
-            : {
-                authenticationPolicy: input.authenticationPolicy === null
-                    ? getActivePrismaRuntime().DbNull
-                    : normalizeTeamAuthenticationPolicyV1(input.authenticationPolicy)
-                        ?? getActivePrismaRuntime().DbNull,
-            }),
+    const next = {
+        managedDefaults,
+        sessionCreationPolicy: input.sessionCreationPolicy,
+        reviewCreationPolicy: input.reviewCreationPolicy,
+        externalSharingPolicy: input.externalSharingPolicy,
+        defaultSessionHistoryAccess: input.defaultSessionHistoryAccess,
+        admissionMode: input.admissionMode,
+        authenticationPolicy: input.authenticationPolicy == null
+            ? input.authenticationPolicy : normalizeTeamAuthenticationPolicyV1(input.authenticationPolicy),
     };
-    if (Object.keys(data).length === 0) return { ok: false, error: "invalid_team_input" };
+    const supplied = (Object.keys(next) as (keyof typeof next)[]).filter(key => next[key] !== undefined);
+    if (supplied.length === 0) return { ok: false, error: "invalid_team_input" };
+    const changed = supplied.filter(key => !sameStrictJsonValue(viewer.team[key], next[key]));
+    if (changed.length === 0) {
+        return { ok: true, team: await projectForActorInTx(tx, viewer.team, input.actorAccountId, input.authentication) };
+    }
+    const data = {
+        ...next,
+        managedDefaults: next.managedDefaults === null ? getActivePrismaRuntime().DbNull : next.managedDefaults,
+        authenticationPolicy: next.authenticationPolicy === null ? getActivePrismaRuntime().DbNull : next.authenticationPolicy,
+    };
 
     const updated = await tx.team.update({
         where: { id: input.teamId },
@@ -244,7 +320,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         select: TEAM_PROJECTION_SELECT,
     });
     await publishTeamChangedInTx(tx, { teamId: input.teamId });
-    if (changesAuthenticationPolicy) {
+    if (changed.includes('authenticationPolicy')) {
         await applyTeamSessionAuthenticationContextEffectsInTx(tx, { teamIds: [input.teamId] });
     }
 

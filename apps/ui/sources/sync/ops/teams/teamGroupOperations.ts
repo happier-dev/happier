@@ -1,15 +1,21 @@
 import {
+    TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
     TeamGroupMemberMutationResultV1Schema,
     TeamGroupMembersPageV1Schema,
     TeamGroupV1Schema,
+    TeamGroupsListBatchResultV1Schema,
     TeamGroupsPageV1Schema,
+    teamErrorHttpStatusV1,
     type SessionHistoryAccessV1,
     type TeamActionIdV1,
     type TeamGroupMemberMutationResultV1,
     type TeamGroupMembersPageV1,
     type TeamGroupV1,
+    type TeamGroupsListBatchItemInputV1,
     type TeamGroupsPageV1,
 } from '@happier-dev/protocol/teams';
+import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -19,6 +25,7 @@ import {
     invalidateTeamGroupsForTeam,
 } from '@/sync/store/teams/teamsSnapshots';
 
+import { homeDomainFailureKindForHttpStatus, requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { runTeamAction, type HomeDomainFailure } from './teamActionClient';
 
 /**
@@ -60,9 +67,54 @@ export async function listTeamGroups(params: Readonly<{
             archived: params.archived,
             ...(params.cursor ? { cursor: params.cursor } : {}),
         },
-        parse: (value) => TeamGroupsPageV1Schema.parse(value),
+        outputSchema: TeamGroupsPageV1Schema,
     });
     return outcome.kind === 'succeeded' ? succeeded(outcome.value) : failed(outcome.failure);
+}
+
+export async function listTeamGroupsBatch(params: Readonly<{
+    scope: ServerAccountScope;
+    archived: 'active' | 'archived';
+    items: readonly TeamGroupsListBatchItemInputV1[];
+    signal?: AbortSignal;
+}>): Promise<ReadonlyMap<string, TeamGroupOutcome<TeamGroupsPageV1>> | null> {
+    if (params.items.length === 0) return new Map();
+    const outcomes = new Map<string, TeamGroupOutcome<TeamGroupsPageV1>>();
+    for (let start = 0; start < params.items.length; start += TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1) {
+        const slice = params.items.slice(start, start + TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1);
+        const result = await requestHomeDomain({
+            scope: params.scope,
+            method: 'POST',
+            path: TEAM_GROUPS_LIST_BATCH_PATH_V1,
+            input: { v: 1, archived: params.archived, items: slice },
+            schema: TeamGroupsListBatchResultV1Schema,
+            effect: 'read',
+            signal: params.signal,
+        });
+        if (!result.ok) {
+            if (result.failure.status === 404) return null;
+            for (const item of slice) outcomes.set(item.teamId, failed(result.failure));
+            continue;
+        }
+        if (result.value.results.length !== slice.length) return null;
+        for (let index = 0; index < slice.length; index++) {
+            const row = result.value.results[index]!;
+            const expected = slice[index]!;
+            if (row.teamId !== expected.teamId) return null;
+            if (row.ok) {
+                outcomes.set(row.teamId, succeeded({ items: row.items, nextCursor: row.nextCursor }));
+            } else {
+                const status = teamErrorHttpStatusV1(row.error);
+                outcomes.set(row.teamId, failed({
+                    kind: homeDomainFailureKindForHttpStatus(status, row.error),
+                    retryable: status >= 500 || status === 408 || status === 429,
+                    code: row.error,
+                    status,
+                }));
+            }
+        }
+    }
+    return outcomes;
 }
 
 export async function getTeamGroup(params: Readonly<{
@@ -87,7 +139,7 @@ async function groupMutation(params: Readonly<{
     actionId: TeamActionIdV1;
     input: unknown;
     onApprovalSucceeded?: (group: TeamGroupV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupV1>> {
     // One settlement for the immediate answer and the approved one. The Home
     // answered with the row the viewer now sees, so publish it to the one Group
@@ -126,8 +178,10 @@ async function groupMutation(params: Readonly<{
 export function createTeamGroup(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
-    name: string;
-    description: string | null;
+    /** Minted before sealing so the ciphertext is bound to the immutable Group row. */
+    groupId: string;
+    name: PrivateLabelStoredV1;
+    description: PrivateLabelStoredV1 | null;
     requestKey: string;
     /**
      * Receives the created Group once a deferred approval executes. Its id
@@ -135,7 +189,7 @@ export function createTeamGroup(params: Readonly<{
      * leave the manager on a submitted form with no route to the new Group.
      */
     onApprovalSucceeded?: (group: TeamGroupV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupV1>> {
     return groupMutation({
         scope: params.scope,
@@ -144,6 +198,7 @@ export function createTeamGroup(params: Readonly<{
         input: {
             v: 1,
             teamId: params.address.teamId,
+            groupId: params.groupId,
             name: params.name,
             description: params.description,
             requestKey: params.requestKey,
@@ -159,11 +214,13 @@ export function updateTeamGroup(params: Readonly<{
     groupId: string;
     name?: string;
     description?: string | null;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupV1>> {
     return groupMutation({
         scope: params.scope,
         address: params.address,
         actionId: 'teams.groups.update',
+        ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
         input: {
             v: 1,
             teamId: params.address.teamId,
@@ -178,11 +235,13 @@ export function archiveTeamGroup(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     groupId: string;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupV1>> {
     return groupMutation({
         scope: params.scope,
         address: params.address,
         actionId: 'teams.groups.archive',
+        ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
         input: { v: 1, teamId: params.address.teamId, groupId: params.groupId },
     });
 }
@@ -236,7 +295,7 @@ async function groupMemberMutation(params: Readonly<{
     actionId: TeamActionIdV1;
     input: unknown;
     onApprovalSucceeded?: (result: TeamGroupMemberMutationResultV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupMemberMutationResultV1>> {
     // A refusal or truthful idempotent no-op changed nothing on the Home, so it
     // must not cost every holder of these rows a re-read. In particular, an
@@ -288,7 +347,7 @@ export function addTeamGroupMember(params: Readonly<{
      * would silently abandon the manager's `all_existing` instruction.
      */
     onApprovalSucceeded?: (result: TeamGroupMemberMutationResultV1) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: Parameters<typeof runTeamAction>[0]['onApprovalFailed'];
 }>): Promise<TeamGroupOutcome<TeamGroupMemberMutationResultV1>> {
     return groupMemberMutation({
         scope: params.scope,

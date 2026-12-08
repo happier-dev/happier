@@ -1,3 +1,9 @@
+import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
+import { normalizeEditInput } from '@/agent/tools/normalization/families/edit';
+import { normalizeBashInput } from '@/agent/tools/normalization/families/execute';
+import { normalizeReadInput } from '@/agent/tools/normalization/families/read';
+import { normalizeWriteInput } from '@/agent/tools/normalization/families/write';
+
 export type PermissionToolCallLike = {
   kind?: unknown;
   toolName?: unknown;
@@ -6,6 +12,7 @@ export type PermissionToolCallLike = {
   input?: unknown;
   arguments?: unknown;
   content?: unknown;
+  locations?: unknown;
 };
 
 export type PermissionRequestLike = {
@@ -127,6 +134,29 @@ function extractCommandHintFromContentItems(value: unknown): string | null {
   return null;
 }
 
+function readAcpTextContent(item: unknown): string | null {
+  const record = asRecord(item);
+  const content = asRecord(record?.content);
+  return record?.type === 'content' && content?.type === 'text' && typeof content.text === 'string'
+    ? content.text
+    : null;
+}
+
+function extractExecuteDisplay(content: unknown): { command: string; cwd?: string } | null {
+  // Kimi Code 2.9.0 sends an exact command block, an optional cwd block and an action summary.
+  if (!Array.isArray(content) || (content.length !== 2 && content.length !== 3)) return null;
+  const command = readAcpTextContent(content[0]);
+  const summary = readAcpTextContent(content.at(-1));
+  if (!command?.trim() || !summary?.startsWith('Requesting approval to ')) return null;
+  if (content.length === 2) return { command };
+
+  const directoryLabel = 'Working directory\n';
+  const directoryBlock = readAcpTextContent(content[1]);
+  if (!directoryBlock?.startsWith(directoryLabel)) return null;
+  const cwd = directoryBlock.slice(directoryLabel.length);
+  return cwd.trim() ? { command, cwd } : { command };
+}
+
 function normalizePermissionInputCandidate(value: unknown): Record<string, unknown> | null {
   if (Array.isArray(value)) {
     const argv: string[] = [];
@@ -213,19 +243,24 @@ function normalizePermissionTitleCommand(value: unknown): Record<string, unknown
   return { command };
 }
 
-function isExecuteLikeToolCall(toolCall: PermissionToolCallLike | null | undefined): boolean {
+function isExecuteLikeToolCall(toolCall: PermissionToolCallLike | null | undefined, toolNameHint: string): boolean {
   const kind = typeof toolCall?.kind === 'string' ? toolCall.kind.trim().toLowerCase() : '';
   if (kind === 'execute') return true;
   const toolName = typeof toolCall?.toolName === 'string' ? toolCall.toolName.trim().toLowerCase() : '';
-  return SHELL_LIKE_PERMISSION_TOOL_NAMES.has(toolName);
+  return SHELL_LIKE_PERMISSION_TOOL_NAMES.has(toolName || (kind ? '' : toolNameHint.toLowerCase()));
 }
 
-export function extractPermissionInput(params: PermissionRequestLike): Record<string, unknown> {
+function extractPermissionInput(
+  params: PermissionRequestLike,
+  execute: boolean,
+  executeDisplay: ReturnType<typeof extractExecuteDisplay>,
+): Record<string, unknown> {
   const toolCall = params.toolCall ?? undefined;
   const candidates = [
     toolCall?.rawInput,
     toolCall?.input,
     toolCall?.arguments,
+    executeDisplay,
     toolCall?.content,
     params.rawInput,
     params.input,
@@ -240,7 +275,7 @@ export function extractPermissionInput(params: PermissionRequestLike): Record<st
     }
   }
 
-  if (isExecuteLikeToolCall(toolCall)) {
+  if (execute) {
     const titleCommand = normalizePermissionTitleCommand(toolCall?.title);
     if (titleCommand) return titleCommand;
   }
@@ -248,18 +283,52 @@ export function extractPermissionInput(params: PermissionRequestLike): Record<st
   return {};
 }
 
+/** The transcript's canonical input normalizers for the families whose permission cards read canonical keys. */
+const CANONICAL_PERMISSION_INPUT_FAMILIES: Readonly<Record<string, (input: unknown) => Record<string, unknown>>> = {
+  Read: normalizeReadInput,
+  Edit: normalizeEditInput,
+  Write: normalizeWriteInput,
+};
+
+function resolveCanonicalPermissionInputNormalizer(
+  input: Readonly<Record<string, unknown>>,
+  params: PermissionRequestLike,
+  toolNameHint: string,
+  execute: boolean,
+): ((input: unknown) => Record<string, unknown>) | null {
+  if (execute) return normalizeBashInput;
+  const toolName = [params.toolCall?.kind, params.toolCall?.toolName, toolNameHint]
+    .find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0);
+  if (!toolName) return null;
+  return CANONICAL_PERMISSION_INPUT_FAMILIES[canonicalizeToolNameV2({ protocol: 'acp', toolName, toolInput: input })] ?? null;
+}
+
+function extractFileDisplay(toolCall: PermissionToolCallLike | null | undefined): Record<string, unknown> {
+  const content = toolCall?.content;
+  const diff = Array.isArray(content) ? content.find((item: unknown) => asRecord(item)?.type === 'diff') : undefined;
+  return { locations: toolCall?.locations, ...(diff ? { items: [diff] } : {}) };
+}
+
+/** Publish canonical command and file fields for approval cards while preserving provider-supplied input. */
 export function extractPermissionInputWithFallback(
   params: PermissionRequestLike,
   fallbackInput?: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const extracted = extractPermissionInput(params);
-  if (Object.keys(extracted).length > 0) return extracted;
+  const toolNameHint = extractPermissionToolNameHint(params);
+  const execute = isExecuteLikeToolCall(params.toolCall, toolNameHint);
+  const executeDisplay = execute ? extractExecuteDisplay(params.toolCall?.content) : null;
+  const extracted = extractPermissionInput(params, execute, executeDisplay);
 
-  const fallback = fallbackInput;
-  if (fallback && typeof fallback === 'object' && !Array.isArray(fallback) && Object.keys(fallback).length > 0) {
-    return fallback;
-  }
-  return {};
+  const input = Object.keys(extracted).length === 0 && fallbackInput && typeof fallbackInput === 'object' && !Array.isArray(fallbackInput)
+    ? fallbackInput
+    : extracted;
+  const normalize = resolveCanonicalPermissionInputNormalizer(input, params, toolNameHint, execute);
+  if (!normalize) return { ...input };
+
+  const display = execute ? { cwd: executeDisplay?.cwd } : extractFileDisplay(params.toolCall);
+  const canonical = normalize({ ...display, ...input });
+  const added = Object.entries(canonical).filter(([key, value]) => !(key in input) && typeof value === 'string');
+  return { ...input, ...Object.fromEntries(added) };
 }
 
 export function extractPermissionToolNameHint(params: PermissionRequestLike): string {
@@ -335,6 +404,7 @@ export function extractPermissionToolNameHint(params: PermissionRequestLike): st
 
   if (toolName) return toolName;
   if (paramsKind) return paramsKind;
+  if (!kind && inferredFromMetadata === title) return inferredFromMetadata;
   return 'Unknown tool';
 }
 

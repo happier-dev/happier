@@ -1,22 +1,22 @@
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
     BrowserCommandV1,
+    BrowserCommandDispatchResultV1,
     BrowserEventV1,
+    BrowserDaemonViewV1,
     BrowserSidecarErrorCodeV1,
 } from '@happier-dev/protocol';
 
-import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
-import { browserCommandDispatchFailure } from '../control/types';
-import { createBrowserProfileStore, type BrowserProfileStore } from '../profiles/store';
-import { createBrowserStoragePartitionOwner } from '../storage/partitions';
-import {
-    resolveSidecarBrowserBinary,
-    type SidecarBrowserBinaryCandidate,
-    type SidecarBrowserBinaryResolution,
-} from './binary';
+import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind } from '../control/types';
+import type { BrowserExistingProfile } from '../control/types';
+import { deriveSessionBrowserProfileId, type BrowserProfileStore } from '../profiles/store';
+import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
+import { resolveProductBrowserSidecarBinary } from './binary';
 import type {
     BrowserSidecarControlAdapterFactory,
     BrowserSidecarControlAdapterFactoryResult,
@@ -24,52 +24,20 @@ import type {
     BrowserSidecarViewLifecycleSubscriber,
     BrowserSidecarCdpPageHandle,
     BrowserSidecarCdpCommandScope,
+    BrowserSidecarExtensionViewInput,
 } from './controlAdapter';
 import {
     createBrowserSidecarLaunchOwnerControlAdapterFactory,
     type BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
 } from './launchOwner';
 import { resolveManagedBrowserSidecarCandidate } from './source';
-import {
-    getBrowserChromiumArchiveDownloadInstallableAdapter,
-    type ArchiveDownloadInstallResult,
-} from '@/packagedRuntime/installables/sourceAdapters/browserChromium';
-
-const PRODUCT_SOURCE_MISSING_REASON = 'No source-backed managed or packaged Browser sidecar executable is registered.';
-
-// Product whitelist is narrowed to managed-only (FP-BRW-SOURCE-1 step 10a). System/PATH Chrome,
-// floating Chrome-for-Testing, Playwright caches, and Electron Chromium must NEVER count as a
-// product source — they stay fail-closed forever (TRACKING §10 Category 2). The launch owner and
-// `binary.ts` enforce the same invariant defensively.
-const PRODUCT_BROWSER_SIDECAR_SOURCES = new Set<SidecarBrowserBinaryCandidate['source']>([
-    'managedBrowserPackage',
-]);
-
-const PRODUCT_BROWSER_SIDECAR_DISCOVERY_KINDS = new Set<SidecarBrowserBinaryCandidate['discoveryKind']>([
-    'managedRuntime',
-    'packagedApp',
-]);
+import type { BrowserSidecarInteractions } from './interactions';
+import { inspectLocalBrowserWindowHost, type LocalBrowserWindowHost } from './localWindow';
+import { renderFiniteDocuments, type FiniteRenderFrame, type FiniteRenderResult } from './finiteRender';
 
 type CreateLaunchOwnerFactory = (
     input: BrowserSidecarLaunchOwnerControlAdapterFactoryInput,
 ) => BrowserSidecarControlAdapterFactory;
-
-/**
- * Lazy-install trigger seam (MCH-2). The managed browser-chromium source is a per-platform archive
- * fetched on first demand. When `resolveManagedBrowserSidecarCandidate` reports a supported,
- * digest-pinned platform whose artifact is not yet on disk (`available:false`), we run the
- * archive-download adapter once, then let the caller re-resolve. Injectable so the gate stays
- * unit-testable without touching the network.
- */
-export type InstallManagedBrowserChromiumFn = (params: Readonly<{
-    platform?: NodeJS.Platform | string;
-    arch?: string;
-}>) => Promise<ArchiveDownloadInstallResult>;
-
-function defaultInstallManagedBrowserChromium(): InstallManagedBrowserChromiumFn {
-    const adapter = getBrowserChromiumArchiveDownloadInstallableAdapter();
-    return (params) => adapter.installOrUpgrade(params);
-}
 
 function unavailable(
     errorCode: BrowserSidecarErrorCodeV1,
@@ -82,37 +50,6 @@ function unavailable(
     };
 }
 
-function isProductCandidate(candidate: SidecarBrowserBinaryCandidate): boolean {
-    return PRODUCT_BROWSER_SIDECAR_SOURCES.has(candidate.source)
-        && PRODUCT_BROWSER_SIDECAR_DISCOVERY_KINDS.has(candidate.discoveryKind);
-}
-
-function missingProductSourceResolution(): SidecarBrowserBinaryResolution {
-    return {
-        ok: false,
-        source: 'managedBrowserPackage',
-        errorCode: 'managed_package_missing',
-        disabledReason: PRODUCT_SOURCE_MISSING_REASON,
-        diagnostics: [],
-    };
-}
-
-export function resolveProductBrowserSidecarBinary(params: Readonly<{
-    platform?: NodeJS.Platform | string;
-    candidates?: readonly SidecarBrowserBinaryCandidate[];
-}> = {}): SidecarBrowserBinaryResolution {
-    const productCandidates = (params.candidates ?? []).filter(isProductCandidate);
-    if (productCandidates.length === 0) {
-        return missingProductSourceResolution();
-    }
-
-    return resolveSidecarBrowserBinary({
-        platform: params.platform ?? process.platform,
-        sourcePreference: 'managed-first',
-        candidates: productCandidates,
-    });
-}
-
 /**
  * The product browser-source gate (BRW-7 / FP-BRW-SOURCE-1). It flips OPEN only for a managed,
  * provenance-verified Chrome-for-Testing candidate resolved by `source.ts`, then delegates to the
@@ -122,76 +59,75 @@ export function resolveProductBrowserSidecarBinary(params: Readonly<{
 export function createProductBrowserSidecarControlAdapterFactory(params: Readonly<{
     platform?: NodeJS.Platform | string;
     arch?: string;
-    // The resolved `browser.sidecar` server feature decision, threaded from the daemon startup
-    // gate. The source rejects disabled sessions before constructing a launch owner.
-    featureEnabled: boolean;
     resolveManagedCandidate?: typeof resolveManagedBrowserSidecarCandidate;
     createLaunchOwnerFactory?: CreateLaunchOwnerFactory;
-    // Lazy-install trigger (MCH-2). When `false`, a missing artifact stays fail-closed instead of
-    // fetching on demand (used to preserve the existing strict-resolution behavior in tests/QA).
-    autoInstallWhenMissing?: boolean;
-    installManagedBrowserChromium?: InstallManagedBrowserChromiumFn;
     profileStore?: BrowserProfileStore;
+    /** Existing admitted Session attribution; absent ownership never grants guest access. */
+    readSessionAccountId?: (sessionId: string) => string | null;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
+    localWindowHost?: LocalBrowserWindowHost;
 }>): BrowserSidecarControlAdapterFactory {
     const resolveCandidate = params.resolveManagedCandidate ?? resolveManagedBrowserSidecarCandidate;
     const createLaunchOwner = params.createLaunchOwnerFactory
         ?? createBrowserSidecarLaunchOwnerControlAdapterFactory;
-    const autoInstallWhenMissing = params.autoInstallWhenMissing ?? true;
-    const installManagedBrowserChromium = params.installManagedBrowserChromium
-        ?? defaultInstallManagedBrowserChromium();
     const platform = params.platform ?? process.platform;
     const arch = params.arch ?? process.arch;
 
     return async (factoryInput) => {
-        let candidate = await resolveCandidate({ platform, arch });
-
-        // Lazy-install seam: a supported, digest-pinned platform whose artifact is not yet installed
-        // surfaces as `available:false` (NOT null). Trigger the archive-download adapter once, then
-        // re-resolve so the freshly-installed binary can promote to a real candidate.
-        if (autoInstallWhenMissing && candidate && candidate.available === false) {
-            const installResult = await installManagedBrowserChromium({ platform, arch });
-            if (installResult.ok) {
-                candidate = await resolveCandidate({ platform, arch });
-            }
-        }
-
-        if (!candidate) {
-            return unavailable('managed_package_missing', PRODUCT_SOURCE_MISSING_REASON);
-        }
+        const candidate = await resolveCandidate({ platform, arch });
 
         const binaryResolution = resolveProductBrowserSidecarBinary({
             platform,
-            candidates: [candidate],
+            candidates: candidate ? [candidate] : [],
         });
         if (!binaryResolution.ok) {
             return unavailable(binaryResolution.errorCode, binaryResolution.disabledReason);
         }
 
-        // Provenance is mandatory: a managed candidate without a locally-verified pinned digest
-        // must never reach the launch owner. This is the BRW-7 acceptance invariant.
-        if (binaryResolution.provenance?.origin !== 'managed_package') {
-            return unavailable(
-                'binary_resolution_failed',
-                'Managed Browser sidecar source resolved without verified provenance.',
-            );
-        }
-
-        if (!params.featureEnabled) return unavailable('feature_disabled', 'browser.sidecar feature disabled');
-        const profileStore = params.profileStore ?? createBrowserProfileStore({
-            storageRootDirectory: configuration.happyHomeDir,
-            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: configuration.happyHomeDir }),
-        });
+        const profileStore = params.profileStore ?? createConfiguredBrowserProfileStore();
         type Launched = Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>;
-        type SessionLaunch = { promise: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched; closing: boolean; pendingCommands: number };
+        type SessionLaunch = { promise?: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched;
+            stop: () => Promise<void>; closing: boolean; pendingCommands: number;
+            terminalViews: readonly BrowserDaemonViewV1[];
+            profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
+        const retainedPages = await profileStore.readRetainedSessionPages();
+        const profileIds = [...new Set(retainedPages.flatMap(command => command.profileId ? [command.profileId] : []))];
+        const loadedProfiles = await Promise.allSettled(profileIds.map(profileId => profileStore.loadPersistentProfile(profileId)));
+        const profilesById = new Map(profileIds.map((profileId, index) => [profileId, loadedProfiles[index]]));
+        for (const command of retainedPages) {
+            const profileId = command.profileId ?? deriveSessionBrowserProfileId(command.browserSessionId);
+            if (command.profileId) {
+                const loaded = profilesById.get(profileId)!;
+                if (loaded.status === 'rejected') throw loaded.reason;
+            }
+            else profileStore.register({ profileId, storageMode: 'ephemeral',
+                owner: { kind: 'session', id: command.browserSessionId }, cleanupOnSessionClose: true });
+            sessions.set(command.browserSessionId, { profileId, closing: true, pendingCommands: 0,
+                extensionDirectories: [], presentation: 'headless', stop: async () => {}, terminalViews: [{
+                    browserSessionId: command.browserSessionId, viewId: command.viewId,
+                    sourceId: `restarted:${command.viewId}`, target: command.target, platform: command.platform,
+                    adapterKind: 'chromiumSidecar', closedAfterRestart: command,
+                    events: [{ kind: 'viewClosed', browserSessionId: command.browserSessionId, viewId: command.viewId,
+                        eventId: `restarted:${command.viewId}`, occurredAt: Date.now(), reasonCode: 'daemon_restarted' }],
+                }] });
+        }
+        // A profile restart replaces a physical page, not the selected workspace view.
+        // Keep that view discoverable until the finite replacement operation settles.
+        const profileReplacements = new Map<string, { view: BrowserDaemonViewV1; closedEvent?: BrowserEventV1 }>();
         const eventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
         const viewListeners = new Set<BrowserSidecarViewLifecycleSubscriber>();
         const browserEventListeners = new Set<(event: BrowserEventV1) => void>();
+        const interactionListeners = new Set<Parameters<BrowserSidecarInteractions['subscribe']>[0]>();
         let disposal: Promise<void> | null = null;
 
-        const profileIdForSession = (sessionId: string): string =>
-            `browser_session_${createHash('sha256').update(sessionId).digest('hex')}`;
+        function sessionCreatedEvent(browserSessionId: string) {
+            const profileId = sessions.get(browserSessionId)?.profileId;
+            const profile = profileId ? profileStore.getProfile(profileId) : null;
+            if (!profile || profile.lifecycleState !== 'active' || profile.createdAt === undefined) return null;
+            return { kind: 'sessionCreated', eventId: `${profile.profileId}:created`, browserSessionId,
+                profileId: profile.profileId, occurredAt: profile.createdAt } satisfies BrowserEventV1;
+        }
         function emit<T>(listeners: ReadonlySet<(event: T) => void>, event: T): void {
             for (const listener of listeners) {
                 try { listener(event); } catch { /* Observers cannot break browser control. */ }
@@ -210,49 +146,153 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const handle = !session?.closing ? session?.result?.contextCapture?.resolvePageHandle(view) : null;
             return handle ? handleForSession(view.browserSessionId, handle) : null;
         }
-        async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserSidecarControlAdapterFactoryResult> {
+        function resolveInteractions(view: Readonly<{ browserSessionId: string }>) {
+            const session = sessions.get(view.browserSessionId);
+            return !session?.closing ? session?.result?.contextCapture?.interactions : undefined;
+        }
+        // Interactions retain their real per-process CDP transport, view bindings and staging.
+        // The product surface only selects the Session owner, just like control and capture.
+        const interactions: BrowserSidecarInteractions = {
+            getState: view => resolveInteractions(view)?.getState(view) ?? null,
+            subscribe(listener) { interactionListeners.add(listener); return () => { interactionListeners.delete(listener); }; },
+            execute: async request => resolveInteractions(request)?.execute(request) ?? { ok: false, errorCode: 'view_closed' },
+            stageUpload: async (view, files) => {
+                const owner = resolveInteractions(view);
+                if (!owner) throw new Error('Browser view is closed');
+                return owner.stageUpload(view, files);
+            },
+            dispose: async () => {
+                await Promise.all([...sessions.values()].map(session => session.result?.contextCapture?.interactions?.dispose()));
+                interactionListeners.clear();
+            },
+        };
+        function canAccessSessionProfile(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, existingProfile?: BrowserExistingProfile): boolean {
+            const requester = scope?.requester;
+            const shared = scope?.sessionBrowserAccess;
+            if (shared && (shared.sessionId !== sessionId || !shared.effectiveAccess.capabilities.readTranscript)) return false;
+            if (!requester || requester.role === 'manage'
+                || requester.actorAccountId && requester.actorAccountId === requester.custodianAccountId) return true;
+            // Mounted UI records belong to their adapter, outside the native profile store.
+            if (existingProfile && !isBrowserDaemonControlAdapterKind(existingProfile.adapterKind)) return true;
+            if (!shared && (!requester.actorAccountId || params.readSessionAccountId?.(sessionId) !== requester.actorAccountId)) return false;
+            if (existingProfile && !existingProfile.profileId) return false;
             const existing = sessions.get(sessionId);
-            if (existing) return existing.promise;
-            const profileId = profileIdForSession(sessionId);
-            if (profileStore.getProfile(profileId)?.lifecycleState === 'unusable') {
-                return unavailable('launch_failed', 'Browser session profile is unusable after a failed purge.');
+            // Admission reuses only a running/starting engine. Terminal discovery
+            // supplies its retained profile provenance through existingProfile instead.
+            const profileId = existingProfile?.profileId ?? (existing?.promise ? existing.profileId : undefined);
+            // Persistent profiles may contain owner logins. Commands and discovery
+            // share this decision, including reusing an already-running engine.
+            return !requestedProfileId && (!profileId || profileStore.getProfile(profileId)?.storageMode === 'ephemeral');
+        }
+        function getCommandAccessFailure(command: Readonly<{ commandId: string; browserSessionId: string; profileId?: string; existingProfile?: BrowserExistingProfile }>, scope?: BrowserSidecarCdpCommandScope) {
+            if (scope?.sessionBrowserAccess && !scope.sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput) {
+                return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
+                    code: 'permission_denied', message: 'This Session share permits viewing the Browser.', completion: 'known', retryable: false });
+            }
+            return canAccessSessionProfile(command.browserSessionId, scope, command.profileId, command.existingProfile) ? undefined
+                : browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
+                    code: 'profile_policy_denied', message: 'This Browser profile is unavailable to this Session.', completion: 'known', retryable: false });
+        }
+        function terminalViewsForSession(sessionId: string): readonly BrowserDaemonViewV1[] {
+            const session = sessions.get(sessionId);
+            if (!session) return [];
+            const adapter = session.result?.adapter;
+            if (!adapter) return session.terminalViews;
+            const terminalViews = adapter.listTerminalViews?.(sessionId) ?? [];
+            const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
+            return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
+        }
+        function stopEmptySession(sessionId: string, session: SessionLaunch, pendingCommands: number) {
+            if (!session.closing && session.pendingCommands === pendingCommands
+                && session.result?.adapter.listViews?.(sessionId).length === 0) return session.stop();
+        }
+
+        async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless', finite = false): Promise<BrowserSidecarControlAdapterFactoryResult> {
+            const existing = sessions.get(sessionId);
+            if (existing?.promise) {
+                if (requestedProfileId && existing.profileId !== requestedProfileId) {
+                    return unavailable('profile_policy_denied', 'Close this browser before selecting a different profile.');
+                }
+                return existing.promise;
+            }
+            const profileId = requestedProfileId ?? deriveSessionBrowserProfileId(sessionId);
+            if (requestedProfileId && [...sessions.values()].some(current => current.promise && current.profileId === profileId)) {
+                return unavailable('profile_policy_denied', 'This browser profile is already open in another Session.');
+            }
+            const previousProfile = profileStore.getProfile(profileId);
+            if (!requestedProfileId && previousProfile && previousProfile.lifecycleState !== 'active') {
+                return unavailable('launch_failed', 'Browser session profile is purging or unusable after a failed purge.');
             }
             let session: SessionLaunch;
             const cancellation = new AbortController();
             const cancelLaunch = () => cancellation.abort();
             if (scope?.signal?.aborted || (scope?.deadlineMs !== undefined && scope.deadlineMs <= Date.now())) cancelLaunch();
             else scope?.signal?.addEventListener('abort', cancelLaunch, { once: true });
-            const profile = profileStore.register({
-                profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: sessionId },
-                cleanupOnSessionClose: true,
-                beforePurge: async () => {
-                    session.closing = true;
-                    cancellation.abort();
-                    const result = await session.promise;
+            let stopping: Promise<void> | undefined;
+            const retire = () => {
+                // Preserve only the binding owner's final facts and profile custody until
+                // this Session ends. Release the native engine, transport and launch promise.
+                session.terminalViews = terminalViewsForSession(sessionId);
+                session.result = undefined;
+                session.promise = undefined;
+                session.extensionDirectories = [];
+                session.stop = async () => {};
+            };
+            const stop = (): Promise<void> => {
+                session.closing = true;
+                // Cancel an unfinished launch. Established engines finish orderly
+                // disposal before cancellation closes their native transport.
+                if (!session.result) cancellation.abort();
+                stopping ??= (async () => {
+                    const result = await session.promise?.catch(() => undefined);
                     try {
-                        if (result.ok) await result.dispose?.();
+                        const disposal = result?.ok ? result.dispose?.() : undefined;
+                        await disposal;
                     } catch (error) {
-                        // A failed CDP cleanup keeps the profile unusable, but an
-                        // observed child exit must still release its memory slot.
-                        if (result.ok && result.isProcessAlive?.() === false) sessions.delete(sessionId);
+                        // An observed child exit releases its memory slot even if
+                        // CDP cleanup failed. A purge still reports that failure.
+                        if (result?.ok && result.isProcessAlive?.() === false) retire();
                         throw error;
+                    } finally {
+                        cancellation.abort();
                     }
-                    sessions.delete(sessionId);
-                },
+                    retire();
+                })();
+                return stopping;
+            };
+            const beforePurge = async () => {
+                await sessions.get(sessionId)?.stop();
+                sessions.delete(sessionId);
+            };
+            const ephemeralProfile = requestedProfileId ? null : profileStore.register({
+                profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: sessionId },
+                createdAt: previousProfile?.createdAt,
+                cleanupOnSessionClose: true,
+                beforePurge,
             });
             const promise = Promise.resolve().then(async () => {
+                let profile = ephemeralProfile;
+                if (requestedProfileId) {
+                    const persistent = await profileStore.loadPersistentProfile(requestedProfileId);
+                    if (!persistent) return unavailable('profile_policy_denied', 'The selected persistent browser profile does not exist.');
+                    const extensions = await profileStore.listExtensions(requestedProfileId);
+                    if (!extensions.ok) return unavailable('profile_policy_denied', `Browser profile extensions are unavailable: ${extensions.reason}.`);
+                    profile = profileStore.register({ ...persistent, beforePurge });
+                    session.extensionDirectories = extensions.extensions.filter(extension => extension.enabled).map(extension => extension.directory);
+                }
+                if (!profile) return unavailable('profile_policy_denied', 'Browser profile is unavailable.');
                 const remainingDeadlineMs = scope?.deadlineMs === undefined ? undefined : scope.deadlineMs - Date.now();
                 if (remainingDeadlineMs !== undefined && remainingDeadlineMs <= 0) cancelLaunch();
                 const result = await createLaunchOwner({
                     browserSessionId: sessionId,
                     sidecarId: profileId,
-                    featureEnabled: params.featureEnabled,
-                    allowPersistentProfiles: false,
                     profile,
                     profileDirectory: profileStore.resolveProfileDirectory(profileId),
+                    extensionDirectories: session.extensionDirectories,
+                    presentation,
                     binaryResolution,
                     signal: cancellation.signal,
-                    ...(remainingDeadlineMs !== undefined ? { endpointTimeoutMs: remainingDeadlineMs } : {}),
+                    ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
                     // Registered profile lifecycle owns deletion, after dispose has settled CDP
                     // and the process. Never delete these same bytes through a second owner.
                     cleanupProfileDirectory: () => {},
@@ -260,131 +300,337 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (result.ok) {
                     session.result = result;
                     invalidateProcessLaunchDiscovery();
+                    // Private render pages have no ordinary Browser diagnostics, views or history.
+                    if (finite) return result;
                     result.contextCapture?.subscribeCdpEvents?.((notification) => emit(eventListeners, {
                         ...notification,
                         ...(notification.sessionId ? { sessionId: JSON.stringify([sessionId, notification.sessionId]) } : {}),
                     }));
-                    result.contextCapture?.subscribeViewLifecycle?.((event) => emit(viewListeners, event));
-                    result.contextCapture?.subscribeBrowserEvents?.((event) => emit(browserEventListeners, event));
+                    result.contextCapture?.subscribeViewLifecycle?.((event) => {
+                        if (event.type === 'bound') session.terminalViews = session.terminalViews.filter(view => !view.closedAfterRestart);
+                        emit(viewListeners, event);
+                        if (event.type === 'unbound' && event.captureScoped && event.sourceDestroyed) {
+                            void stopEmptySession(sessionId, session, 0)
+                                ?.catch(() => logger.warn('[browser] Capture engine could not be retired.'));
+                        }
+                    });
+                    result.contextCapture?.subscribeBrowserEvents?.((event) => {
+                        const replacement = profileReplacements.get(event.browserSessionId);
+                        if (event.kind === 'viewClosed' && event.viewId === replacement?.view.viewId) {
+                            replacement.closedEvent = event;
+                            return;
+                        }
+                        emit(browserEventListeners, event);
+                    });
+                    result.contextCapture?.interactions?.subscribe((view) => emit(interactionListeners, view));
                 }
                 return result;
             }).finally(() => scope?.signal?.removeEventListener('abort', cancelLaunch));
-            session = { promise, closing: false, pendingCommands: 0 };
+            session = { promise, stop, closing: false, pendingCommands: 0,
+                terminalViews: existing?.profileId === profileId ? existing.terminalViews : [],
+                profileId, extensionDirectories: [], presentation };
             sessions.set(sessionId, session);
             return promise;
         }
-        function failed(command: BrowserCommandV1, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' = 'adapter_unavailable') {
+        function failed(command: Readonly<{ commandId: string }>, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' | 'profile_policy_denied' = 'adapter_unavailable') {
             return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar', code, message });
         }
         const readResourceTargets = () => [...sessions.entries()].flatMap(([sessionId, session]) => {
                 if (session.closing || disposal) return [];
                 return (session.result?.readResourceTargets?.() ?? []).map(target => ({ ...target,
+                    stopAndPurge: async () => {
+                        if (sessions.get(sessionId) !== session || session.closing) throw new Error('Browser session is no longer current.');
+                        const outcome = await profileStore.purgeForExplicitRequest({ profileIds: [session.profileId] });
+                        if (outcome.failedProfileIds.length) throw new Error('Browser session profile purge failed.');
+                    },
                     root: { ...target.root, stop: async () => {
                         if (sessions.get(sessionId) !== session || session.closing) throw new Error('Browser session is no longer current.');
-                        const outcome = await profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(sessionId)] });
-                        if (outcome.failedProfileIds.length) throw new Error('Browser session profile purge failed.');
+                        await session.stop();
                     } },
                 }));
             });
+        async function retireExitedEngines() {
+            for (const current of sessions.values()) {
+                if (!current.closing && current.result?.isProcessAlive?.() === false) await current.stop();
+            }
+        }
+        function engineCapacityFailure() {
+            const policy = params.readMachineResourcesPolicy?.();
+            if (policy && policy.status !== 'ready') {
+                return { code: 'policy_unavailable', message: 'Browser resource settings are unavailable.' } as const;
+            }
+            // Live Linux observation, 2026-10-12T13:24:11Z: peak main + descendants RSS
+            // was 2340.7 MiB across eleven Chromium trees. RSS can double-count shared pages.
+            // The vitals owner reports effective memory including Linux cgroup limits.
+            const memory = factoryInput.readMachineMemory?.();
+            const ram = memory?.reported ? memory.totalBytes : 0;
+            const automatic = Math.min(4, Math.max(1, Number.isFinite(ram) ? Math.floor(ram / (4 * 1024 ** 3)) : 1));
+            const limit = policy?.status === 'ready' ? policy.policy.processes.browserMaxConcurrent ?? automatic : automatic;
+            const activeEngines = [...sessions.values()].filter(session => session.promise).length;
+            if (activeEngines >= limit) return {
+                code: 'waiting_for_memory',
+                message: `Waiting for memory: ${activeEngines} of ${limit} browser sidecars are in use. Close a browser or raise the browser limit in resource settings, then retry.`,
+            } as const;
+            return undefined;
+        }
+        async function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
+            if (!frames.length) return { ok: true, observations: [] };
+            await retireExitedEngines();
+            if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
+            if (disposal) return { ok: false, errorCode: 'adapter_unavailable' };
+            const denied = engineCapacityFailure();
+            if (denied) return { ok: false, errorCode: denied.code };
+
+            const batchId = randomUUID();
+            let result: FiniteRenderResult;
+            try {
+                const launch = await launchSession(batchId, scope, undefined, 'headless', true);
+                if (!launch.ok) result = { ok: false, errorCode: launch.errorCode };
+                else {
+                    const context = launch.contextCapture;
+                    const openPage = context?.transport.openPage;
+                    result = context && openPage
+                        ? await renderFiniteDocuments(context, openPage, frames, scope)
+                        : { ok: false, errorCode: 'cdp_unavailable' };
+                }
+            } catch {
+                // Private URLs and document bytes must never appear in a public failure.
+                result = { ok: false, errorCode: scope?.signal?.aborted ? 'cancelled' : 'capture_failed' };
+            }
+            try {
+                const purge = await profileStore.purgeForExplicitRequest({ profileIds: [deriveSessionBrowserProfileId(batchId)] });
+                if (purge.failedProfileIds.length) return { ...result, cleanupFailed: true };
+            } catch {
+                return { ...result, cleanupFailed: true };
+            }
+            return result;
+        }
+        async function dispatchSessionCommand(
+            command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{
+                kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string; retireOnAbort?: true;
+            }>,
+            scope: BrowserSidecarCdpCommandScope | undefined,
+            dispatch: (result: Launched) => ReturnType<Launched['adapter']['dispatchCommand']>,
+            presentation: 'headless' | 'window' = 'headless',
+        ): Promise<BrowserCommandDispatchResultV1> {
+            if (disposal) return failed(command, 'Browser runtime is closing.');
+            const accessFailure = getCommandAccessFailure(command, scope);
+            if (accessFailure) return accessFailure;
+            if (command.kind === 'openView') {
+                await retireExitedEngines();
+                if (disposal) return failed(command, 'Browser runtime is closing.');
+                if (!sessions.get(command.browserSessionId)?.promise) {
+                    const denied = engineCapacityFailure();
+                    if (denied) {
+                        return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
+                            ...denied, completion: 'known', retryable: true });
+                    }
+                    // launchSession reserves synchronously before its first awaited
+                    // launch, so concurrent opens cannot pass the same vacant slot.
+                }
+            }
+            const session = sessions.get(command.browserSessionId);
+            // Reserve command use before awaiting launch too: a failed first page
+            // must not retire the engine underneath a sibling still opening a view.
+            const pendingResult = command.kind === 'openView'
+                ? launchSession(command.browserSessionId, scope, command.profileId, presentation)
+                : session?.promise;
+            const commandSession = sessions.get(command.browserSessionId);
+            if (commandSession) commandSession.pendingCommands++;
+            try {
+                let result: BrowserSidecarControlAdapterFactoryResult | undefined;
+                try {
+                    result = await pendingResult;
+                } catch {
+                    await commandSession?.stop();
+                    return failed(command, 'Browser session launch failed.');
+                }
+                if (!result?.ok) {
+                    if (result && !session?.promise) await commandSession?.stop();
+                    return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
+                        result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied'
+                            ? result.errorCode : 'adapter_unavailable');
+                }
+                if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
+                const dispatched = await dispatch(result);
+                if (dispatched.status === 'dispatched' && !command.retireOnAbort) {
+                    // Keep one recoverable page through the profile owner, including when a
+                    // closed tab leaves another page alive. Never replace the native result
+                    // with a metadata-write failure after the effect has already happened.
+                    try {
+                        const session = sessions.get(command.browserSessionId);
+                        const pages = result.adapter.listViews?.(command.browserSessionId)
+                            .filter(view => !result.adapter.isCaptureView?.(view)) ?? [];
+                        const page = pages.find(page => page.viewId === command.viewId) ?? pages.at(-1);
+                        if (page && session) {
+                            const currentUrl = session.result?.contextCapture?.getNavigationState?.(page)?.currentUrl;
+                            const profile = profileStore.getProfile(session.profileId);
+                            const profileId = profile?.storageMode === 'user' || profile?.storageMode === 'plugin'
+                                ? profile.profileId : undefined;
+                            await profileStore.retainSessionPage({ kind: 'openView', commandId: command.commandId,
+                                browserSessionId: page.browserSessionId, viewId: page.viewId, platform: page.platform,
+                                target: page.target.kind === 'externalUrl' && currentUrl ? { ...page.target, url: currentUrl } : page.target,
+                                focus: true, ...(profileId ? { profileId } : {}) });
+                        } else if (command.kind === 'closeView') await profileStore.forgetSessionPage(command.browserSessionId);
+                    } catch {
+                        logger.warn('[browser] Restart recovery metadata could not be saved.');
+                    }
+                }
+                if (commandSession) {
+                    // Retire the engine after the final in-flight command drains,
+                    // retaining its Session workspace for the next open.
+                    await stopEmptySession(command.browserSessionId, commandSession, 1);
+                }
+                const created = command.kind === 'openView' && dispatched.status === 'dispatched'
+                    ? sessionCreatedEvent(command.browserSessionId) : null;
+                return created && dispatched.status === 'dispatched'
+                    ? { ...dispatched, events: [created, ...dispatched.events] } : dispatched;
+            } finally {
+                if (commandSession) commandSession.pendingCommands--;
+            }
+        }
         return {
             ok: true,
+            renderFiniteBatch,
+            stopSession: async browserSessionId => {
+                await sessions.get(browserSessionId)?.stop();
+                sessions.delete(browserSessionId);
+                await profileStore.forgetSessionPage(browserSessionId);
+            },
             readResourceTargets,
             readProcessRoots: () => readResourceTargets().map(target => target.root),
+            localWindow: {
+                async showAsWindow(command) {
+                    const host = await inspectLocalBrowserWindowHost(params.localWindowHost);
+                    if (!host.available) return { ok: false, reason: host.reason };
+                    const existing = sessions.get(command.browserSessionId);
+                    if (existing?.promise) {
+                        const control = factoryInput.resolveInputControl?.(command);
+                        if (existing.closing || existing.pendingCommands || !existing.result
+                            || control?.getAdmissionFailure('human') === 'busy' || control?.isObservationHeld()) {
+                            return { ok: false, reason: 'browser_busy' };
+                        }
+                        const views = existing.result.adapter.listViews?.(command.browserSessionId) ?? [];
+                        const view = views.find(view => view.viewId === command.viewId);
+                        if (!view) return { ok: false, reason: 'view_not_found' };
+                        // A Chromium process belongs to a Session. Never relaunch siblings for a per-view intent.
+                        if (views.length !== 1) return { ok: false, reason: 'shared_browser_session' };
+                        if (command.profileId && command.profileId !== existing.profileId) return { ok: false, reason: 'profile_mismatch' };
+                        if (existing.presentation === 'window') {
+                            const result = await dispatchSessionCommand(command, undefined,
+                                launched => launched.adapter.dispatchCommand({ ...command, kind: 'focusView' }));
+                            return result.status === 'dispatched' ? { ok: true, result } : { ok: false, reason: 'open_failed', result };
+                        }
+                        const currentUrl = existing.result.contextCapture?.getNavigationState?.(command)?.currentUrl
+                            ?? (view.target.kind === 'externalUrl' ? view.target.url : undefined);
+                        const url = BrowserHttpUrlV1Schema.safeParse(currentUrl);
+                        if (!url.success) return { ok: false, reason: 'unsupported_view' };
+                        const profile = profileStore.getProfile(existing.profileId);
+                        command = { ...command, target: { kind: 'externalUrl', targetId: view.target.targetId, url: url.data },
+                            profileId: profile?.storageMode === 'user' || profile?.storageMode === 'plugin' ? existing.profileId : undefined };
+                        try { await existing.stop(); }
+                        catch { return { ok: false, reason: 'open_failed' }; }
+                    }
+                    const result = await dispatchSessionCommand(command, undefined,
+                        launched => launched.adapter.dispatchCommand(command), 'window');
+                    return result.status === 'dispatched' ? { ok: true, result } : { ok: false, reason: 'open_failed', result };
+                },
+            },
+            extensions: {
+                openView: (input: BrowserSidecarExtensionViewInput, scope) => dispatchSessionCommand({
+                    commandId: input.commandId, browserSessionId: input.browserSessionId,
+                    kind: 'openView', profileId: input.profileId,
+                }, scope, result => result.extensions?.openView(input, scope)
+                    ?? Promise.resolve(failed(input, 'Browser extension pages are unavailable.'))),
+                restartProfile: async (profileId) => {
+                    await Promise.all([...sessions.values()].filter(session => session.profileId === profileId).map(session => session.stop()));
+                },
+                getProfileRuntime: (profileId) => {
+                    const session = [...sessions.values()].find(current => current.profileId === profileId && !current.closing);
+                    return { active: Boolean(session), extensionDirectories: session?.extensionDirectories ?? [] };
+                },
+            },
             adapter: {
                 adapterKind: 'chromiumSidecar',
-                listViews: (browserSessionId) => {
+                subscribeViewLifecycle: listener => { viewListeners.add(listener); return () => { viewListeners.delete(listener); }; },
+                getCommandAccessFailure,
+                listTerminalViews: (browserSessionId, scope) => {
+                    if (!canAccessSessionProfile(browserSessionId, scope, undefined, {
+                        adapterKind: 'chromiumSidecar', profileId: sessions.get(browserSessionId)?.profileId,
+                    })) return [];
+                    const replacement = profileReplacements.get(browserSessionId);
+                    return terminalViewsForSession(browserSessionId).filter(view => !view.events.some(event =>
+                        event.kind === 'viewClosed' && event.viewId === replacement?.view.viewId));
+                },
+                listViews: (browserSessionId, scope) => {
+                    if (!canAccessSessionProfile(browserSessionId, scope)) return [];
                     const session = sessions.get(browserSessionId);
-                    return !session?.closing ? session?.result?.adapter.listViews?.(browserSessionId) ?? [] : [];
+                    const created = sessionCreatedEvent(browserSessionId);
+                    // Discovery materializes the daemon's real Session/profile binding,
+                    // including views opened by an agent before any UI was mounted.
+                    const views = (!session?.closing ? session?.result?.adapter.listViews?.(browserSessionId) ?? [] : []).map(view => created
+                        ? { ...view, events: [created, ...view.events] } : view);
+                    const replacement = profileReplacements.get(browserSessionId);
+                    return replacement && !views.some(view => view.viewId === replacement.view.viewId)
+                        ? [...views, replacement.view] : views;
+                },
+                async replaceProfile(command, scope) {
+                    const denied = getCommandAccessFailure(command, scope);
+                    if (denied) return denied;
+                    const views = sessions.get(command.browserSessionId)?.result?.adapter.listViews?.(command.browserSessionId, scope) ?? [];
+                    const view = views.find(view => view.viewId === command.viewId);
+                    if (!view) return browserCommandDispatchFailure({ commandId: command.commandId, code: 'view_not_found',
+                        message: 'The Browser page is no longer available.' });
+                    const replacement = { view, closedEvent: undefined as BrowserEventV1 | undefined };
+                    profileReplacements.set(command.browserSessionId, replacement);
+                    let replaced = false;
+                    try {
+                        const events: BrowserEventV1[] = [];
+                        for (const current of views) {
+                            const closed = await dispatchSessionCommand({ kind: 'closeView', browserSessionId: command.browserSessionId,
+                                commandId: `${command.commandId}:close:${current.viewId}` }, scope,
+                            result => result.adapter.dispatchCommand({ kind: 'closeView', browserSessionId: command.browserSessionId,
+                                viewId: current.viewId, commandId: `${command.commandId}:close:${current.viewId}` }, scope));
+                            if (closed.status !== 'dispatched') return closed;
+                            events.push(...closed.events.filter(event => event.kind !== 'viewClosed' || event.viewId !== command.viewId));
+                        }
+                        const opened = await dispatchSessionCommand(command, scope, result => result.adapter.dispatchCommand(command, scope));
+                        replaced = opened.status === 'dispatched';
+                        return opened.status === 'dispatched' ? { ...opened, events: [...events, ...opened.events] } : opened;
+                    } finally {
+                        profileReplacements.delete(command.browserSessionId);
+                        if (!replaced && replacement.closedEvent) emit(browserEventListeners, replacement.closedEvent);
+                        emit(viewListeners, { type: resolvePageHandle(command) ? 'bound' : 'unbound',
+                            browserSessionId: command.browserSessionId, viewId: command.viewId });
+                    }
                 },
                 supportsOpenView: (command) => !disposal && command.target.kind === 'externalUrl',
                 ownsView: (view) => {
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing && Boolean(session?.result?.adapter.ownsView(view));
                 },
-                dispatchCommand: async (command, scope) => {
-                    if (disposal) return failed(command, 'Browser runtime is closing.');
-                    if (command.kind === 'openView') {
-                        // Retire exited engines through their profile lifecycle, not a second
-                        // counter. A starting or stopping engine still occupies its slot.
-                        for (const [sessionId, current] of sessions) {
-                            if (!current.closing && current.result?.isProcessAlive?.() === false) {
-                                await profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(sessionId)] });
-                            }
-                        }
-                        if (disposal) return failed(command, 'Browser runtime is closing.');
-                        if (!sessions.has(command.browserSessionId)) {
-                            const policy = params.readMachineResourcesPolicy?.();
-                            if (policy && policy.status !== 'ready') {
-                                return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                                    code: 'policy_unavailable', message: 'Browser resource settings are unavailable.', completion: 'known', retryable: true });
-                            }
-                            // Live Linux observation, 2026-10-12T13:24:11Z: among eleven
-                            // Chromium trees, peak main + descendants RSS was 2340.7 MiB
-                            // (/proc stat RSS * getconf PAGESIZE). Round up to the next
-                            // binary GiB budget, 4 GiB per engine. RSS can double-count
-                            // shared pages; this is a sizing proxy, not a memory ceiling.
-                            // R47 Auto admits 1 below 8 GiB, 2 at 8, 3 at 12, 4 at 16+;
-                            // smaller hosts retain one usable engine. Users may override.
-                            // The vitals owner reports effective memory, including Linux
-                            // cgroup limits; physical host RAM would over-admit containers.
-                            const memory = factoryInput.readMachineMemory?.();
-                            const ram = memory?.reported ? memory.totalBytes : 0;
-                            const automatic = Math.min(4, Math.max(1, Number.isFinite(ram) ? Math.floor(ram / (4 * 1024 ** 3)) : 1));
-                            const limit = policy?.status === 'ready' ? policy.policy.processes.browserMaxConcurrent ?? automatic : automatic;
-                            if (sessions.size >= limit) {
-                                return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                                    code: 'waiting_for_memory', completion: 'known', retryable: true,
-                                    message: `Waiting for memory: ${sessions.size} of ${limit} browser sidecars are in use. Close a browser or raise the browser limit in resource settings, then retry.` });
-                            }
-                            // launchSession reserves synchronously before its first awaited
-                            // launch, so concurrent opens cannot pass the same vacant slot.
-                        }
-                    }
-                    const session = sessions.get(command.browserSessionId);
-                    // Reserve command use before awaiting launch too: a failed first page
-                    // must not retire the engine underneath a sibling still opening a view.
-                    const pendingResult = command.kind === 'openView'
-                        ? launchSession(command.browserSessionId, scope)
-                        : session?.promise;
-                    const commandSession = sessions.get(command.browserSessionId);
-                    if (commandSession) commandSession.pendingCommands++;
-                    try {
-                        let result: BrowserSidecarControlAdapterFactoryResult | undefined;
-                        try {
-                            result = await pendingResult;
-                        } catch {
-                            await profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(command.browserSessionId)] });
-                            return failed(command, 'Browser session launch failed.');
-                        }
-                        if (!result?.ok) {
-                            if (result) await profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(command.browserSessionId)] });
-                            return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
-                                result?.errorCode === 'sandbox_unavailable' ? 'sandbox_unavailable' : 'adapter_unavailable');
-                        }
-                        if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
-                        const dispatched = await result.adapter.dispatchCommand(command, scope);
-                        if (commandSession?.pendingCommands === 1
-                            && result.adapter.listViews?.(command.browserSessionId).length === 0) {
-                            // Also retire when the final in-flight command drains after
-                            // another command closed the last view. No ghost slot remains.
-                            await profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(command.browserSessionId)] });
-                        }
-                        return dispatched;
-                    } finally {
-                        if (commandSession) commandSession.pendingCommands--;
-                    }
-                },
+                dispatchCommand: (command, scope) => dispatchSessionCommand(command, scope,
+                    result => result.adapter.dispatchCommand(command, scope)),
             },
             contextCapture: {
+                resolveViewportOwner: view => sessions.get(view.browserSessionId)?.result?.contextCapture?.resolveViewportOwner?.(view),
+                interactions,
                 resolvePageHandle,
                 resolveNativeObservation: (view) => resolvePageHandle(view)
                     ? sessions.get(view.browserSessionId)?.result?.contextCapture?.resolveNativeObservation?.(view) : undefined,
+                getNavigationEvent: (view) => {
+                    const session = sessions.get(view.browserSessionId);
+                    return !session?.closing ? session?.result?.contextCapture?.getNavigationEvent?.(view) ?? null : null;
+                },
                 getNavigationState: (view) => {
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing ? session?.result?.contextCapture?.getNavigationState?.(view) ?? null : null;
                 },
                 subscribeBrowserEvents: (listener) => { browserEventListeners.add(listener); return () => { browserEventListeners.delete(listener); }; },
-                resolveProfile: (view) => resolvePageHandle(view) ? profileStore.getProfile(profileIdForSession(view.browserSessionId)) : null,
+                resolveProfile: (view) => {
+                    const profileId = sessions.get(view.browserSessionId)?.profileId;
+                    return profileId && resolvePageHandle(view) ? profileStore.getProfile(profileId) : null;
+                },
                 transport: {
                     dispatchPageCommand: async (command) => {
                         const targetParts: unknown = JSON.parse(command.targetId);
@@ -405,12 +651,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             },
             dispose: () => {
                 disposal ??= (async () => {
-                    const outcomes = await Promise.all([...sessions.keys()].map((sessionId) =>
-                        profileStore.purgeForRuntimeStopped({ profileIds: [profileIdForSession(sessionId)] })));
+                    // Runtime disposal is not Session end. Keep workspace bytes and
+                    // registrations with the shared store for explicit/Session purge.
+                    await Promise.all([...sessions.values()].map(session => session.stop()));
+                    sessions.clear();
                     eventListeners.clear();
                     viewListeners.clear();
                     browserEventListeners.clear();
-                    if (outcomes.some((outcome) => outcome.failedProfileIds.length > 0)) throw new Error('Browser session profile purge failed.');
+                    interactionListeners.clear();
                 })();
                 return disposal;
             },

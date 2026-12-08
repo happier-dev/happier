@@ -3,12 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, createActionExecutor } from '@happier-dev/protocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import {
   ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1,
   type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectSetupSetOutputV1Schema } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -16,6 +20,8 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
 import { updateSettings } from '@/persistence';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { logger } from '@/ui/logger';
 
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
 const ref = { id: 'workspace-a', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo', projectKey: 'anchor-a', createdAtMs: 1 };
@@ -33,14 +39,15 @@ function accountRows(rows: ProjectAccountRowV1[], options?: Readonly<{ rejectAft
     return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
   });
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-    if (String(url).endsWith('/v1/account/project-rows/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows } };
+    if (String(url).endsWith('/v1/account/project-rows/list')) return projectAccountRowsReadHttpResponse(rows, String(url), body);
     if (String(url).endsWith('/v1/account/project-rows/read')) {
       const { key } = ProjectAccountRowReadRequestV1Schema.parse(body);
       const row = rows.find(prior => buildProjectAccountRowPhysicalKeyV1(prior.key) === buildProjectAccountRowPhysicalKeyV1(key));
       return { status: 200, data: row ? { status: 'present', row } : { status: 'absent' } };
     }
     if (!String(url).endsWith('/v1/account/project-rows/mutate')) throw new Error(`Unexpected POST ${url}`);
-    const request = ProjectAccountRowMutationRequestV1Schema.parse(body);
+    // Axios crosses a JSON boundary; optional undefined fields do not reach the Home or its acknowledgement.
+    const request = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(JSON.stringify(body)));
     const updates: ProjectAccountRowV1[] = [];
     for (const mutation of request.mutations) {
       const prior = rows.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(mutation.key));
@@ -58,7 +65,7 @@ function accountRows(rows: ProjectAccountRowV1[], options?: Readonly<{ rejectAft
   });
   return { get, post, writes: () => post.mock.calls.filter(([url]) => String(url).endsWith('/mutate')) };
 }
-function refRow(value = ref): ProjectAccountRowV1 {
+function refRow(value: WorkspaceRefV1 = ref): ProjectAccountRowV1 {
   const key = { kind: 'workspace-ref' as const, serverId: value.serverId, id: value.id };
   return { key, revision: 2, content: { t: 'plain', v: { key, value } } };
 }
@@ -80,6 +87,45 @@ function graphRow(): ProjectAccountRowV1 {
 }
 
 describe('credentialed Session Project mutation and Sync row ports', () => {
+  it.each([
+    { scenario: 'matching', present: true, sameHome: true, errorCode: null },
+    { scenario: 'missing', present: false, sameHome: true, errorCode: 'workspace_ref_missing' },
+    { scenario: 'different Home', present: true, sameHome: false, errorCode: 'server_scope_mismatch' },
+  ])('links only the selected managed checkout through the Source Action ($scenario)', async ({ present, sameHome, errorCode }) => {
+    const guest = { v: 2, kind: 'managed', id: 'guest-row', serverId: ref.serverId,
+      rootPath: ref.rootPath, managedId: 'managed-a', controller: { machineId: ref.machineId, installationId: 'install-a' },
+      createdAtMs: 1 } satisfies WorkspaceRefV1;
+    const rows = present ? [refRow(), refRow(guest)] : [refRow()];
+    const boundary = accountRows(rows);
+    const repository = {
+      provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' },
+      protocol: 'https',
+    };
+    const sourceInput = { serverId: ref.serverId, name: 'Acme repository', requestKey: 'confirm-repository', repository };
+    const acceptedSource = { id: 'confirmed-source', name: sourceInput.name, repository, revision: 2,
+      owner: { kind: 'account', accountId: 'account-a' }, audience: [], createdByAccountId: 'account-a' };
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+      expect(request.url).toBe('https://home-a.example.test/v1/projects/sources');
+      expect(request.data).toEqual(sourceInput);
+      return { status: 201, data: { ok: true, source: acceptedSource, canManage: true } };
+    });
+
+    await expect(createActionExecutor(dependencies()).execute('projects.sources.create',
+      { ...sourceInput, checkout: workspaceAddressFromRefV2(sameHome ? guest : { ...guest, serverId: 'home-b' }) },
+      { surface: 'cli', bypassApprovals: true })).resolves.toMatchObject({
+      ok: true, result: { ok: true, source: acceptedSource, checkout: errorCode
+        ? { status: 'unlinked', errorCode }
+        : { status: 'linked', workspaceId: guest.id } },
+    });
+    expect(rows[0]).toEqual(refRow());
+    expect(boundary.post.mock.calls.filter(([url]) => String(url).endsWith('/read')).map(([, body]) => body))
+      .toEqual(sameHome ? [{ key: refRow(guest).key }] : []);
+    const expectedGuest = errorCode ? guest : { ...guest, source: { sourceId: acceptedSource.id, revision: acceptedSource.revision } };
+    expect(rows[1]?.content).toEqual(present ? { t: 'plain', v: { key: refRow(guest).key, value: expectedGuest } } : undefined);
+    expect(boundary.writes()).toHaveLength(errorCode ? 0 : 1);
+  });
+
   it('admits portable Home Account listing and exact Workspace reads while refusing lost bindings', async () => {
     await withTempDir('project-rows-portable-', async home => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
@@ -94,10 +140,18 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
           homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
             canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }) };
         await updateSettings(settings => ({ ...settings, activeServerId: profileId, servers: { [profileId]: profile } }));
-        const portableRef = { ...ref, serverId: homeId };
+        // Set up from a Source: a Project the person added, so the Home's list includes it (owner 11-08).
+        const portableRef = { ...ref, serverId: homeId, source: { sourceId: 'portable-source', revision: 1 } };
         const boundary = accountRows([refRow(portableRef), refRow({ ...refB, serverId: homeId }), graphRow()]);
-        const invoke = vi.fn().mockImplementation(async method => method.startsWith('usage.sources.') ? { sources: [] }
-          : method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT ? { type: 'not_required' }
+        const invoke = vi.fn().mockImplementation(async (method, request) => method.startsWith('usage.sources.') ? { sources: [] }
+          : method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
+            ? request.operationId === 'portable-replace' && request.replaceRelationshipId !== 'rel-ab'
+              ? { error: 'Handoff target root overlaps an active operation', errorCode: 'workspace_root_in_use' }
+              : { type: 'not_required' }
+          : method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE ? {
+              outcome: 'succeeded', relationshipId: 'rel-portable', controllerMachineId: ref.machineId,
+              sourceWorkspaceRefId: ref.id, targetWorkspaceRefId: refB.id,
+            }
           : method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE ? {
               v: 1, created: true, relationshipId: 'rel-portable', controllerMachineId: ref.machineId,
               sourceWorkspaceRefId: ref.id, targetWorkspaceRefId: refB.id,
@@ -107,7 +161,7 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
             }
           : { status: 'page', relationshipId: 'rel-ab', conflicts: [], totalCount: 0, nextCursor: null });
         const actions = createCliActionDeps({ token, credentials: { token, encryption: null },
-          serverId: profileId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, sessionId: 'session-a', mode: 'plain', ctx: null,
+          serverId: profileId, serverHttpBaseUrl: serverUrl, sessionId: 'session-a', mode: 'plain', ctx: null,
           machineActionDirectTargetTransport: { machineId: 'machine-a', invoke } });
         const executor = createActionExecutor(actions);
         const context = { surface: 'cli' as const, serverId: homeId, bypassApprovals: true };
@@ -122,6 +176,18 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
           expect.objectContaining({ operationId: 'portable-sync' }),
           expect.objectContaining({ localActionContext: expect.objectContaining({ surface: 'agent' }) }),
         );
+        const replacement = await executor.execute('workspace.sync.relationship.replace', {
+          v: 1, replaceRelationshipId: 'rel-ab', sourceWorkspaceRefId: ref.id,
+          targetMachineId: ref.machineId, targetPath: refB.rootPath, mode: 'keep_both_in_sync',
+          contentPolicy: relationship().contentPolicy, destinationIntent: 'use_existing',
+        }, { ...context, surface: 'agent', serverId: profileId, serverIdentityId: homeId, actionRequestId: 'portable-replace' });
+        expect(replacement, JSON.stringify(replacement)).toMatchObject({ ok: true,
+          result: { created: true, relationshipId: 'rel-portable' } });
+        await expect(actions.workspaceSyncRelationshipObserveCreation!({ serverId: profileId, operationId: 'portable-sync',
+          input: { v: 1, sourceWorkspaceRefId: ref.id, targetMachineId: refB.machineId, targetPath: refB.rootPath,
+            mode: 'keep_synced', contentPolicy: relationship().contentPolicy,
+            destinationIntent: 'materialize_from_source_workspace', purpose: 'worker_clean_copy' },
+        })).resolves.toMatchObject({ outcome: 'succeeded', relationshipId: 'rel-portable' });
         const syncRead = await actions.workspaceSyncConflictsList!({ input: { controllerMachineId: ref.machineId, relationshipId: 'rel-ab', limit: 50 } })
           .catch(error => ({ errorCode: error.code }));
         expect.soft(syncRead).toMatchObject({ status: 'page', relationshipId: 'rel-ab' });
@@ -199,7 +265,11 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
 
   it('atomically renames and pins the accepted ref, retaining Hide and its Project anchor', async () => {
     const boundary = accountRows([refRow(), { key: organizationKey, revision: 3,
-      content: { t: 'plain', v: { key: organizationKey, value: { hidden: true, promptStack: [] } } } }]);
+      content: { t: 'plain', v: { key: organizationKey, value: { hidden: true, promptStack: [] } } } },
+      ...Array.from({ length: 1024 }, (_, index): ProjectAccountRowV1 => {
+        const key = { kind: 'project-organization' as const, serverId: 'home-a', projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+      })]);
     await expect(dependencies().projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: ref.id, label: 'Renamed', pinned: true }, {
       runtimeAccountId: 'account-a',
     })).resolves.toMatchObject({
@@ -207,6 +277,31 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
     });
     expect(boundary.writes()).toHaveLength(1);
     expect(boundary.writes()[0]?.[1]).toMatchObject({ topologyChange: false, mutations: [{ expectedRevision: 2 }, { expectedRevision: 3 }] });
+    expect(boundary.post.mock.calls.filter(([url]) => !String(url).endsWith('/mutate')).map(([, body]) => body)).toEqual([
+      { key: { kind: 'workspace-ref', serverId: 'home-a', id: ref.id } }, { key: organizationKey },
+    ]);
+  });
+
+  it('pins and unpins a service through the Home\'s one Services organization row, read by its key (projects.services.pin)', async () => {
+    const services = { kind: 'services-organization' as const, serverId: 'home-a' };
+    const boundary = accountRows([refRow(), { key: services, revision: 1,
+      content: { t: 'plain', v: { key: services, value: { pinnedEnvironmentIds: ['env-a'] } } } }]);
+    const pin = ActionIdSchema.parse('projects.services.pin');
+    expect(getActionSpec(pin)).toMatchObject({ safety: 'safe', executionPlacement: 'account',
+      surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true } });
+    const executor = createActionExecutor(dependencies());
+    expect(await executor.execute(pin, { serverId: 'home-a', environmentId: 'env-b', pinned: true },
+      { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { ok: true, pinnedEnvironmentIds: ['env-b', 'env-a'] } });
+    expect(boundary.writes()).toHaveLength(1);
+    expect(boundary.writes()[0]?.[1]).toMatchObject({ topologyChange: false, expectedRefs: [], mutations: [{ key: services, expectedRevision: 1 }] });
+    // Already pinned: nothing is written.
+    expect(await executor.execute(pin, { serverId: 'home-a', environmentId: 'env-b', pinned: true },
+      { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { pinnedEnvironmentIds: ['env-b', 'env-a'] } });
+    expect(await executor.execute(pin, { serverId: 'home-a', environmentId: 'env-a', pinned: false },
+      { surface: 'cli', bypassApprovals: true })).toMatchObject({ ok: true, result: { pinnedEnvironmentIds: ['env-b'] } });
+    expect(boundary.writes()).toHaveLength(2);
+    // Only the services row is read: never the Project census.
+    expect(boundary.post.mock.calls.filter(([url]) => String(url).endsWith('/list'))).toHaveLength(0);
   });
 
   it('Forget tombstones the exact Home ref with the graph and retains the other Home', async () => {
@@ -215,6 +310,52 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
     expect(boundary.writes()[0]?.[1]).toMatchObject({ topologyChange: true, mutations: [
       { key: { kind: 'workspace-ref', serverId: 'home-a', id: ref.id }, content: null }, { key: { kind: 'relationship-graph' } },
     ] });
+  });
+
+  it.each([
+    { projectKey: 'self', destinationKey: ref.id, pinned: true },
+    { projectKey: 'anchor-b', destinationKey: 'anchor-b', pinned: false },
+  ])('persists combined grouping and pin through JSON acknowledgement ($projectKey, $pinned)', async ({ projectKey, destinationKey, pinned }) => {
+    const destinationOrganizationKey = { ...organizationKey, projectKey: destinationKey };
+    const formerOrganization: ProjectAccountRowV1 = { key: organizationKey, revision: 3,
+      content: { t: 'plain', v: { key: organizationKey, value: { pinned, hidden: false } } } };
+    const rows = [refRow(), refRow({ ...refB, projectKey: 'anchor-b' }), formerOrganization,
+      { key: destinationOrganizationKey, revision: 4,
+        content: { t: 'plain' as const, v: { key: destinationOrganizationKey, value: { pinned: !pinned, hidden: true } } } }];
+    accountRows(rows);
+    await expect(createActionExecutor(dependencies()).execute(ActionIdSchema.parse('projects.workspace.update'),
+      { serverId: 'home-a', workspaceId: ref.id, projectKey, pinned },
+      { surface: 'cli', bypassApprovals: true })).resolves.toMatchObject({
+      ok: true, result: { workspaceRef: { id: ref.id, projectKey: destinationKey }, organization: { pinned, hidden: true } },
+    });
+    expect(rows.find(row => row.key.kind === 'project-organization' && row.key.projectKey === destinationKey))
+      .toMatchObject({ content: { t: 'plain', v: { value: { pinned, hidden: true } } } });
+    expect(rows.find(row => row.key.kind === 'project-organization' && row.key.projectKey === organizationKey.projectKey))
+      .toEqual(formerOrganization);
+  });
+
+  it('retains an absent Project key through JSON acknowledgement of a label change', async () => {
+    const { projectKey: _projectKey, ...standalone } = ref;
+    const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+    accountRows([{ key, revision: 1, content: { t: 'plain', v: { key, value: standalone } } }]);
+    await expect(createActionExecutor(dependencies()).execute(ActionIdSchema.parse('projects.workspace.update'),
+      { serverId: 'home-a', workspaceId: ref.id, label: 'Named standalone checkout' },
+      { surface: 'cli', bypassApprovals: true })).resolves.toMatchObject({
+      ok: true, result: { workspaceRef: { id: ref.id, label: 'Named standalone checkout' } },
+    });
+  });
+
+  it('groups a checkout with another Project, separates it with self, and refuses an unknown Project (owner 11-08)', async () => {
+    const separate = { ...refB, projectKey: refB.id };
+    const boundary = accountRows([refRow(), refRow(separate)]);
+    await expect(dependencies().projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: separate.id, projectKey: 'anchor-a' }))
+      .resolves.toMatchObject({ ok: true, workspaceRef: { id: separate.id, projectKey: 'anchor-a' } });
+    expect(boundary.writes().at(-1)?.[1]).toMatchObject({ topologyChange: false, mutations: [
+      { key: { kind: 'workspace-ref', serverId: 'home-a', id: separate.id } }] });
+    await expect(dependencies().projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: ref.id, projectKey: 'self' }))
+      .resolves.toMatchObject({ ok: true, workspaceRef: { id: ref.id, projectKey: ref.id } });
+    await expect(dependencies().projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: ref.id, projectKey: 'missing' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'project_not_found' });
   });
 
   it('keeps an acknowledged label change successful when the Home goes offline immediately afterwards', async () => {
@@ -250,20 +391,21 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
   });
 
   it('refuses wrong-Home and foreign requester mutation before opening the custodian rows', async () => {
+    const warn = vi.spyOn(logger, 'warnLocalFile');
     const boundary = accountRows([refRow()]);
     const actions = dependencies();
     await expect(actions.projectsWorkspaceUpdate!({ serverId: 'home-b', workspaceId: ref.id, label: 'Wrong' })).resolves.toMatchObject({ ok: false });
-    await expect(actions.projectsWorkspaceForget!({ serverId: 'home-a', workspaceId: ref.id }, { runtimeAccountId: 'foreign-account' })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+    await expect(actions.projectsWorkspaceForget!({ serverId: 'home-a', workspaceId: ref.id }, { runtimeAccountId: 'foreign-account' })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'runtime_account_mismatch' } });
     await expect(actions.projectsWorkspaceForget!({ serverId: 'home-a', workspaceId: ref.id }, {
       rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session-a' },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'rpc_session_without_account' } });
     // Matching public identity is not an admitted host-private requester projection.
     await expect(actions.projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: ref.id, label: 'Unadmitted' }, {
       externalActionCredential: { accountId: 'account-a', principalId: 'principal-a', credentialId: 'credential-a', grant: API_TOKEN_FULL_GRANT_V1 },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'external_credential_without_root' } });
     await expect(actions.projectsWorkspaceUpdate!({ serverId: 'home-a', workspaceId: ref.id, label: 'Foreign' }, {
       externalActionCredential: { accountId: 'foreign-account', principalId: 'foreign-principal', credentialId: 'foreign-credential', grant: API_TOKEN_FULL_GRANT_V1 },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'external_credential_without_root' } });
     await expect(actions.projectsWorkspaceForget!({ serverId: 'home-a', workspaceId: ref.id }, {
       externalActionExecutionAuthorization: { v: 1, token: 'authorization', binding: {
         accountId: 'foreign-account', custodianAccountId: 'account-a', principalId: 'foreign-principal', credentialId: 'foreign-credential',
@@ -271,7 +413,15 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
         actionId: 'projects.workspace.forget', requestId: 'request-a', requestEnvelopeDigest: 'a'.repeat(43),
         target: { kind: 'machine', machineId: 'machine-a' },
       } },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+    })).resolves.toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'signed_root_projection' },
+      // Approval history and the managed operation keep only the closed cause (L12 r197/r199).
+      failureCause: { phase: 'project.requester_admission', errorCode: 'project_requester_authority_unavailable',
+        nativeErrorReason: 'signed_root_projection' } });
+    // The core executor result, which approval history records, keeps that cause.
+    expect(await createActionExecutor(actions).execute(ActionIdSchema.parse('projects.workspace.forget'),
+      { serverId: 'home-a', workspaceId: ref.id }, { surface: 'cli', bypassApprovals: true, runtimeAccountId: 'foreign-account' }))
+      .toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable',
+        failureCause: { nativeErrorReason: 'runtime_account_mismatch' } });
     await expect(actions.projectsVisibilitySet!({ target: { serverId: 'home-a', projectKey: 'anchor-a' }, expectedRevision: 'absent', hidden: true },
       { runtimeAccountId: 'foreign-account' })).resolves.toMatchObject({ ok: false, errorCode: 'project_visibility_access_denied' });
     const contextInput = { target: { serverId: 'home-a', projectKey: 'anchor-a' }, expectedRevision: 'absent' as const,
@@ -280,6 +430,67 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
       .resolves.toEqual({ ok: false, errorCode: 'project_context_access_denied' });
     await expect(actions.projectsContextUpdate!(contextInput, { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session-a' } }))
       .resolves.toEqual({ ok: false, errorCode: 'project_context_access_denied' });
+    expect(warn).toHaveBeenCalledWith('[ProjectAdmission] requester authority refused', { reason: 'signed_root_projection' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('foreign-credential');
+    expect(boundary.get).not.toHaveBeenCalled();
+    expect(boundary.post).not.toHaveBeenCalled();
+  });
+
+  it('preserves a signed root refusal as partial Machine reboot review evidence', async () => {
+    const boundary = accountRows([]);
+    const input = { serverId: 'home-a', machineId: 'machine-a', expectedInstallationId: 'installation-a' };
+    const actionId = 'machines.reboot';
+    await expect(prepareApprovalRequest({ deps: dependencies(), actionId, input, actionArgs: input,
+      context: { surface: 'cli', externalActionExecutionAuthorization: { v: 1, token: 'authorization', binding: {
+        accountId: 'foreign-account', custodianAccountId: 'account-a', principalId: 'foreign-principal', credentialId: 'foreign-credential',
+        grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'home-a-identity', machineId: 'machine-a', installationId: 'installation-a',
+        actionId, requestId: 'request-a', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-a' },
+      } } },
+    })).resolves.toMatchObject({ preview: { machineRebootReview: { deploymentReferences: {
+      homeId: 'home-a', machineId: 'machine-a', coverage: 'partial', references: [], nextCursor: null,
+      failureCause: { phase: 'project.requester_admission', errorCode: 'project_requester_authority_unavailable',
+        nativeErrorReason: 'signed_root_projection' },
+    } } } });
+    expect(boundary.get).not.toHaveBeenCalled();
+    expect(boundary.post).not.toHaveBeenCalled();
+  });
+
+  it('returns partial Managed Machine references with the typed requester refusal', async () => {
+    const boundary = accountRows([]);
+    const deps = dependencies();
+    const target = { homeId: 'home-a', managedId: 'managed-a' };
+    const context = { surface: 'cli' as const, bypassApprovals: true, runtimeAccountId: 'foreign-account' };
+    const partial = {
+      homeId: 'home-a', machineId: null, coverage: 'partial', references: [], unavailable: ['requester_authority'],
+      failureCause: { phase: 'project.requester_admission', errorCode: 'project_requester_authority_unavailable',
+        nativeErrorReason: 'runtime_account_mismatch' },
+    };
+    await expect(createActionExecutor(deps).execute('machines.managed.references.get', target, context))
+      .resolves.toMatchObject({ ok: true, result: partial });
+    const actionId = 'machines.managed.delete';
+    const input = { ...target, expectedRevision: 2, when: 'now', intent: 'delete', reviewedDependencies: true };
+    await expect(deps.buildApprovalPreview!({ actionId, input, context,
+      defaultPreview: { actionId, actionArgs: input, summary: 'Delete managed Machine' },
+    })).resolves.toMatchObject({ machineReferences: partial });
+    expect(boundary.get).not.toHaveBeenCalled();
+    expect(boundary.post).not.toHaveBeenCalled();
+  });
+
+  it('retains the requester refusal in the Project Setup result without opening Project rows', async () => {
+    const boundary = accountRows([refRow()]);
+    const result = await dependencies().projectsSetupSet!({
+      input: {
+        projectRef: { serverId: ref.serverId, projectKey: ref.projectKey },
+        workspace: { serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath },
+        expectedRevision: 'absent',
+        intent: { kind: 'detach' },
+      },
+      context: { runtimeAccountId: 'foreign-account' },
+      executeCanonicalAction: async () => { throw new Error('Refused Project Setup must not execute a child'); },
+    });
+    expect(ProjectSetupSetOutputV1Schema.parse(result)).toEqual({
+      ok: false, errorCode: 'project_requester_authority_unavailable', details: { reason: 'runtime_account_mismatch' },
+    });
     expect(boundary.get).not.toHaveBeenCalled();
     expect(boundary.post).not.toHaveBeenCalled();
   });

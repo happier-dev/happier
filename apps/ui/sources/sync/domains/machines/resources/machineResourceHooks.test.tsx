@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import type { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -40,6 +40,9 @@ vi.mock('@react-navigation/native', async () => {
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+// Cold app-entry registration belongs to collection, after installing physical boundaries.
+// Per-case setup below still restores the real singleton after each Home reset.
+await loadSyncSingletonForTests();
 let homeA = '';
 let homeB = '';
 
@@ -65,6 +68,294 @@ describe('machine resource visibility and demand', () => {
         storage.setState({ machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
         await homes.reset();
         vi.unstubAllGlobals();
+    });
+
+
+    it('bounds mounted row demand through the physical viewport and withdraws it when scrolled away', async () => {
+        const { MachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+        const root = { getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }) };
+        const row = { current: { getBoundingClientRect: () => ({ x: 0, y: 500, left: 0, top: 500, width: 400, height: 40 }) } };
+        const tracker = createNearViewportTracker({ quantum: 40, initialViewportHeight: 100, readContentNode: () => root });
+        const pending = createDeferred<unknown>();
+        let watchSignal: AbortSignal | undefined;
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'daemon.vitals.watch') { watchSignal = input.signal; return pending.promise; }
+            return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const screen = await renderScreen(React.createElement(PluginUiScrollActivityProvider, { tracker },
+            React.createElement(MachineResourceLiveDemand, {
+                machineKeys: [{ serverId: homeA, machineId: 'machine-a' }], detail: 'summary', viewportRef: row,
+            })));
+        try {
+            await flushHookEffects({ cycles: 20 });
+            expect(boundary.rpc).not.toHaveBeenCalled();
+            // The DOM boundary fixture supplies only the scroll fields this native event adapter reads.
+            await act(async () => tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 480 } } } as never));
+            await waitForHomeGovernance(() => expect(watchSignal).toBeDefined());
+            expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(1);
+            await act(async () => tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } } as never));
+            expect(watchSignal?.aborted).toBe(true);
+            const count = boundary.rpc.mock.calls.length;
+            await flushHookEffects({ cycles: 20 });
+            expect(boundary.rpc).toHaveBeenCalledTimes(count);
+        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+    });
+
+    it('measures a retained meter mark only while demand is enabled and withdraws it when offscreen', async () => {
+        const { MachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [
+            createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 }),
+        ]);
+        let shellReads = 0;
+        const root = { getBoundingClientRect: () => {
+            shellReads++;
+            return { left: 0, top: 0, width: 400, height: 500 };
+        } };
+        let markReads = 0;
+        const mark = { current: { getBoundingClientRect: () => {
+            markReads++;
+            return { left: 0, top: 0, width: 20, height: 20 };
+        } } };
+        const tracker = createNearViewportTracker({ quantum: 40, initialViewportHeight: 100, readContentNode: () => root });
+        const pending = createDeferred<unknown>();
+        let read: AbortSignal | undefined;
+        let onLayout = () => {};
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'machines.vitals.get') { read = input.signal; return pending.promise; }
+            return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const body = (enabled: boolean) => <PluginUiScrollActivityProvider tracker={tracker}>
+            <MachineResourceLiveDemand machineKeys={[{ serverId: homeA, machineId: 'machine-a' }]} detail="summary" enabled={enabled} viewportRef={mark}>
+                {measure => { onLayout = measure; return 'retained mark'; }}
+            </MachineResourceLiveDemand>
+        </PluginUiScrollActivityProvider>;
+        const screen = await renderScreen(body(false));
+        try {
+            const attach = markReads;
+            await act(async () => { tracker.invalidateLayout(); await tracker.measureSpan(root); onLayout(); });
+            expect({ attach, layout: markReads - attach, shell: shellReads }).toEqual({ attach: 0, layout: 0, shell: 2 });
+            expect(boundary.rpc).not.toHaveBeenCalled();
+            await screen.update(body(true));
+            await waitForHomeGovernance(() => expect(read).toBeDefined());
+            expect(markReads).toBeGreaterThan(0);
+            await act(async () => tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 480 } } } as never));
+            expect(read?.aborted).toBe(true);
+        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+    });
+
+    it('remeasures a live meter when its row moves without changing the scroll extent', async () => {
+        const { MachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+        let top = 0;
+        const root = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 100 }) };
+        const row = { current: { getBoundingClientRect: () => ({ left: 0, top, width: 400, height: 40 }) } };
+        const tracker = createNearViewportTracker({ quantum: 40, initialViewportHeight: 100, readContentNode: () => root });
+        const pending = createDeferred<unknown>();
+        let watchSignal: AbortSignal | undefined;
+        let onLayout = () => {};
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'daemon.vitals.watch') { watchSignal = input.signal; return pending.promise; }
+            return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracker}>
+            <MachineResourceLiveDemand machineKeys={[{ serverId: homeA, machineId: 'machine-a' }]} detail="summary" viewportRef={row}>
+                {measure => { onLayout = measure; return null; }}
+            </MachineResourceLiveDemand>
+        </PluginUiScrollActivityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(watchSignal).toBeDefined());
+            await act(async () => { top = 500; onLayout(); });
+            expect(watchSignal?.aborted).toBe(true);
+            const count = boundary.rpc.mock.calls.length;
+            await flushHookEffects({ cycles: 20 });
+            expect(boundary.rpc).toHaveBeenCalledTimes(count);
+        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+    });
+
+    it('keeps the session chooser passive when it presents published machine presence', async () => {
+        const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const machine = { ...createMachineFixture({ id: 'chooser-machine', active: true, activeAt: Date.now() }),
+            serverId: homeA, serverName: 'Home A' };
+        storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        const pending = createDeferred<unknown>();
+        boundary.rpc.mockImplementation(async input => input.method === 'daemon.vitals.watch' ? pending.promise
+            : { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
+        const screen = await renderScreen(<NewSessionMachineSelectionContent
+            groups={[{ serverId: homeA, serverName: 'Home A', loading: false, signedOut: false, machines: [machine] }]}
+            selectedMachine={machine} selectedServerId={homeA} recentMachines={[]} favoriteMachines={[]}
+            onSelectMachine={() => {}} onSelectScopedMachine={() => {}} serverId={homeA} onToggleFavorite={() => {}}
+            showCliGlyphs={false} autoDetectCliGlyphs={false} showSearch={false} />);
+        try {
+            await flushHookEffects({ cycles: 20 });
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+    });
+
+    it('reads ceiling Room from the captured Home only while the approval fields are open', async () => {
+        const { ActionApprovalFieldsCard } = await import('@/components/approvals/ActionApprovalFieldsCard');
+        const { describeApprovalActionFields } = await import('@/components/approvals/approvalFieldValues');
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const sampledAt = Date.now();
+        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt });
+        storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        const aborted: string[] = [];
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'daemon.vitals.watch') {
+                const answer = createDeferred<unknown>();
+                input.signal?.addEventListener('abort', () => {
+                    aborted.push(input.method);
+                    answer.resolve({ changed: false });
+                }, { once: true });
+                return answer.promise;
+            }
+            return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+                cpu: { reported: true, busyPct: 20 },
+                memory: { reported: true, totalBytes: 2 ** 33, availableBytes: 2 ** 31, usedBytes: 6 * 2 ** 30,
+                    pressure: { level: 'calm', source: 'psi' } },
+                disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 } },
+                series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'cli' }, actionId: 'machines.guard.sessionCeiling.set', summary: 'Change the ceiling',
+            actionArgs: { machineId: machine.id, sessionId: 'session', bytes: 2 ** 30 },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                serverId: homeA, actionId: 'machines.guard.sessionCeiling.set', requestId: 'ceiling-room' } });
+        const screen = await renderScreen(<ActionApprovalFieldsCard request={request} serverId={homeA} collapsed
+            presentation={describeApprovalActionFields(request)} />);
+        const reads = () => boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get');
+        const watches = () => boundary.rpc.mock.calls.filter(([input]) => input.method === 'daemon.vitals.watch');
+        expect(reads()).toHaveLength(0);
+        expect(watches()).toHaveLength(0);
+        const setExpanded = async (expanded: boolean) => {
+            const disclosure = screen.findAllByTestId('approvals.details-disclosure')
+                .find(node => typeof node.props.onExpandedChange === 'function');
+            if (!disclosure) throw new Error('Missing fields disclosure');
+            await act(async () => disclosure.props.onExpandedChange(expanded));
+        };
+        await setExpanded(true);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2 GB free of 8 GB'));
+        expect(reads()).toHaveLength(1);
+        expect(watches()).toHaveLength(1);
+        expect(reads()[0]![0].serverId).toBe(homeA);
+        await setExpanded(false);
+        await waitForHomeGovernance(() => expect(aborted).toContain('daemon.vitals.watch'));
+        expect(reads()).toHaveLength(1);
+        expect(watches()).toHaveLength(1);
+        await screen.unmount();
+    });
+
+    it('joins published core capacity to held sampled load without requesting a second observation', async () => {
+        const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
+        const { machineResourceStore } = await import('./machineResourceStore');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const sampledAt = Date.now();
+        const resources = { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, effectiveCores: 0.5, memoryTotalBytes: 100, bootedAt: 1 },
+            attention: { level: 'calm', reasons: [] } };
+        const machine = createMachineFixture({ id: 'cpu-capacity', active: true, activeAt: sampledAt,
+            daemonStateVersion: 1, daemonState: { resources } });
+        storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        boundary.rpc.mockResolvedValue({ state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+            cpu: { reported: true, busyPct: 20, load1: 0 }, memory: { reported: false, reason: 'platform' },
+            disk: { reported: false, reason: 'platform' }, network: { reported: false, reason: 'platform' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
+        const key = { serverId: homeA, expectedAccountId: 'owner', machineId: machine.id, view: 'summary' as const };
+        const hook = await renderHook(() => useMachineResourceSummary(key));
+        try {
+            expect(boundary.rpc).not.toHaveBeenCalled();
+            await act(async () => { await machineResourceStore.read(key); });
+            const current = hook.getCurrent();
+            expect(current?.kind === 'reporting' ? current.summary?.cpu : null)
+                .toMatchObject({ load1: 0, logicalCores: 4, effectiveCores: 0.5 });
+            const { host: _host, ...withoutHost } = resources;
+            await act(async () => {
+                storage.setState({ machineListByServerId: { [homeA]: [{ ...machine,
+                    daemonStateVersion: 2, daemonState: { resources: withoutHost } }] } });
+            });
+            const withdrawn = hook.getCurrent();
+            const cpu = withdrawn?.kind === 'reporting' ? withdrawn.summary?.cpu : null;
+            expect(cpu).toMatchObject({ load1: 0 });
+            expect(cpu).not.toHaveProperty('logicalCores');
+            expect(boundary.rpc).toHaveBeenCalledTimes(1);
+        } finally { await hook.unmount(); }
+    });
+
+    it('projects monitoring Off for passive summaries while retaining readings for re-enable', async () => {
+        const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
+        const { machineResourceStore } = await import('./machineResourceStore');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const sampledAt = Date.now();
+        const fixture = createMachineFixture({ id: 'off-summary', active: true, activeAt: sampledAt,
+            daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                attention: { level: 'calm', reasons: [] } } } });
+        const publish = (mode: 'always' | 'off') => storage.setState({
+            machineListByServerId: { [homeA]: [{ ...fixture, metadata: { ...fixture.metadata!,
+                resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode } }) } }] },
+            machineListStatusByServerId: { [homeA]: 'idle' },
+        });
+        publish('always');
+        boundary.rpc.mockResolvedValue({ state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+            cpu: { reported: true, busyPct: 88 }, memory: { reported: false, reason: 'platform' },
+            disk: { reported: false, reason: 'platform' }, network: { reported: false, reason: 'platform' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
+        const key = { serverId: homeA, expectedAccountId: 'owner', machineId: fixture.id, view: 'summary' as const };
+        await machineResourceStore.read(key);
+        const retained = machineResourceStore.getState(key).summary;
+        const hook = await renderHook(() => useMachineResourceSummary(key));
+        try {
+            expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', summary: { cpu: { busyPct: 88 } } });
+            boundary.rpc.mockClear();
+            await act(async () => { publish('off'); });
+            expect(hook.getCurrent()).toEqual({ kind: 'monitoring_off' });
+            expect(machineResourceStore.getState(key).summary).toBe(retained);
+            await act(async () => { publish('always'); });
+            const resumed = hook.getCurrent();
+            expect(resumed?.kind === 'reporting' ? resumed.summary : null).toBe(retained);
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
+    });
+
+    it('shows and clears Machine enrollment recovery from a cold row with Monitoring Off', async () => {
+        const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const machine = createMachineFixture({ id: 'off-enrollment-recovery', active: true, activeAt: Date.now() });
+        const reason = 'account_mode_downgrade_unverified';
+        const publish = async (enrollmentRecovery: typeof reason | null, revision: number) => {
+            const operationProtocolCapabilities = { ...machine.operationProtocolCapabilities, enrollmentRecovery };
+            await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [{
+                ...machine, metadata: { ...machine.metadata!,
+                    resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) },
+                operationProtocolCapabilities, operationProtocolCapabilitiesRevision: revision,
+            }]);
+        };
+        await publish(reason, 1);
+        const hook = await renderHook(() => useMachineResourceSummary({ serverId: homeA, machineId: machine.id }));
+        try {
+            expect(hook.getCurrent()).toEqual({ kind: 'needs_recovery', reason, step: 'keep_encryption_keys_and_reconnect' });
+            await act(async () => { await publish(null, 2); });
+            expect(hook.getCurrent()).toEqual({ kind: 'monitoring_off' });
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
     });
 
     it('reads row-local published availability without creating value reads or live demand', async () => {
@@ -152,7 +443,7 @@ describe('machine resource visibility and demand', () => {
         expect(boundary.rpc).toHaveBeenCalledTimes(reads);
         await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2 }] } }); });
         await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(boundary.rpc).toHaveBeenCalledTimes(reads + 1);
+        await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledTimes(reads + 1));
         await hook.unmount();
     });
 
@@ -186,9 +477,11 @@ describe('machine resource visibility and demand', () => {
             });
             await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2 }] } }); });
             await flushHookEffects({ cycles: 3, turns: 3 });
-            expect(boundary.rpc.mock.calls.length).toBeGreaterThan(reads);
-            expect(hook.getCurrent().status).toBe('ready');
-            expect(hook.getCurrent().history?.range).toBe('1h');
+            await waitForHomeGovernance(() => {
+                expect(boundary.rpc.mock.calls.length).toBeGreaterThan(reads);
+                expect(hook.getCurrent().status).toBe('ready');
+                expect(hook.getCurrent().history?.range).toBe('1h');
+            });
         } finally {
             await hook.unmount();
         }
@@ -278,6 +571,179 @@ describe('machine resource visibility and demand', () => {
         pendingFirst.resolve({ state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
     });
 
+    it('never demands a machine whose monitoring is Off, and demands it again once monitoring is back on', async () => {
+        const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const sampledAt = Date.now();
+        const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
+        const machine = (id: string, mode: 'off' | 'always') => {
+            const fixture = createMachineFixture({ id, activeAt: sampledAt, daemonState: { resources } });
+            return { ...fixture, metadata: { ...fixture.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode } }) } };
+        };
+        const fleet = (quietMode: 'off' | 'always') => {
+            const list = [machine('quiet', quietMode), machine('busy', 'always')];
+            storage.setState({ machines: Object.fromEntries(list.map(entry => [entry.id, entry])),
+                machineListByServerId: { [homeA]: list }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        };
+        fleet('off');
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'daemon.vitals.watch') {
+                const answer = createDeferred<unknown>();
+                input.signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+                return answer.promise;
+            }
+            return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+                cpu: { reported: true, busyPct: 30 }, memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+                disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 } },
+                series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const keys = [{ serverId: homeA, machineId: 'quiet' }, { serverId: homeA, machineId: 'busy' }];
+        const hook = await renderHook(() => useMachineResourceLiveDemand(keys, { detail: 'summary' }));
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        const reads = (machineId: string) => boundary.rpc.mock.calls.filter(([input]) => input.machineId === machineId).length;
+        // Off: not one read or watch for that machine; its neighbour reads as usual.
+        expect(reads('quiet')).toBe(0);
+        expect(reads('busy')).toBeGreaterThan(0);
+        await act(async () => { fleet('always'); });
+        await waitForHomeGovernance(() => expect(reads('quiet')).toBeGreaterThan(0));
+        await hook.unmount();
+    });
+
+    it('reads only the changed monitoring target in a 400-Machine demand, and none on a foreign write', async () => {
+        const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { machineResourceStore } = await import('./machineResourceStore');
+        const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const monitoring = await import('./useMachineMonitoringMode');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const demand = vi.spyOn(machineResourceStore, 'demand');
+        const resolve = vi.spyOn(resolver, 'resolveServerScopedMachine');
+        const mode = vi.spyOn(monitoring, 'readMachineMonitoringMode');
+        const rows = Array.from({ length: 400 }, (_, index) =>
+            createMachineFixture({ id: `monitor-${index}`, activeAt: Date.now() }));
+        await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, rows);
+        await publishMachineInventoryForTest({ serverId: homeB, accountId: 'owner-b' }, [rows[0]!]);
+        boundary.rpc.mockImplementation(() => new Promise(() => {}));
+        let identityRows = 0;
+        let demandVisits = 0;
+        const stringify = JSON.stringify;
+        const count = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...rest) => {
+            if (Array.isArray(value) && value.length > 0) {
+                if (typeof value[0]?.machineId === 'string' && value[0].machineId.startsWith('monitor-')) {
+                    const caller = new Error().stack ?? '';
+                    if (caller.includes('useMachineDaemonReadTarget.ts')) identityRows += value.length;
+                    if (caller.includes('useMachineResourceLiveDemand.ts') && value[1] === 'summary') demandVisits++;
+                }
+            }
+            return Reflect.apply(stringify, JSON, [value, ...rest]);
+        });
+        let keyedVisits = 0;
+        const mapGet = Map.prototype.get;
+        const reconcile = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key) {
+            if (typeof key === 'string' && key.startsWith('[{"machineId":"monitor-')
+                && new Error().stack?.includes('at reconcile (')) keyedVisits++;
+            return mapGet.call(this, key);
+        });
+        const keys = [...rows.map(row => ({ serverId: homeA, machineId: row.id })),
+            { serverId: homeA, machineId: rows[0]!.id, expectedAccountId: 'different-account' }];
+        const hook = await renderHook(() => useMachineResourceLiveDemand(keys, { detail: 'summary' }));
+        try {
+            await waitForHomeGovernance(() => expect(demand).toHaveBeenCalledTimes(400));
+            const current = (home: string) => storage.getState().machineRecordsByServerId[home]![rows[0]!.id]!;
+            const push = (row: typeof rows[number], serverId = homeA) => act(async () => {
+                storage.getState().applyMachines([row], false, { sourceServerId: serverId, sourceAccountId: serverId === homeA ? 'owner' : 'owner-b' });
+            });
+            const report = current(homeA);
+            resolve.mockClear(); mode.mockClear(); demand.mockClear();
+            await push({ ...report, daemonStateVersion: report.daemonStateVersion + 1,
+                daemonState: { ...report.daemonState, status: 'running' } });
+            expect(resolve.mock.calls.filter(([, , id]) => id.startsWith('monitor-')).length).toBeLessThanOrEqual(1);
+            expect(mode).not.toHaveBeenCalled();
+            expect(demand).not.toHaveBeenCalled();
+
+            resolve.mockClear();
+            const foreign = current(homeB);
+            await push({ ...foreign, metadataVersion: foreign.metadataVersion + 1,
+                metadata: { ...foreign.metadata!, displayName: 'Other Home' } }, homeB);
+            await push(createMachineFixture({ id: 'foreign-monitor-join', activeAt: Date.now() }), homeB);
+            expect(resolve).not.toHaveBeenCalled();
+            expect(mode).not.toHaveBeenCalled();
+            expect(demand).not.toHaveBeenCalled();
+
+            identityRows = 0;
+            demandVisits = 0;
+            keyedVisits = 0;
+            const off = current(homeA);
+            await push({ ...off, metadataVersion: off.metadataVersion + 1, metadata: {
+                ...off.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+            } });
+            expect(resolve.mock.calls.filter(([, , id]) => id.startsWith('monitor-')).length).toBeLessThanOrEqual(1);
+            expect(mode).toHaveBeenCalledTimes(1);
+            expect(demand).not.toHaveBeenCalled();
+            expect({ identityRows, demandVisits, keyedVisits }).toEqual({ identityRows: 0, demandVisits: 0, keyedVisits: 1 });
+            identityRows = 0;
+            demandVisits = 0;
+            keyedVisits = 0;
+            const on = current(homeA);
+            await push({ ...on, metadataVersion: on.metadataVersion + 1, metadata: report.metadata });
+            expect(demand.mock.calls.map(([input]) => [input.machineId, input.expectedAccountId])).toEqual([[off.id, 'owner']]);
+            expect({ identityRows, demandVisits, keyedVisits }).toEqual({ identityRows: 0, demandVisits: 0, keyedVisits: 1 });
+        } finally { reconcile.mockRestore(); count.mockRestore(); await hook.unmount(); demand.mockRestore(); resolve.mockRestore(); mode.mockRestore(); }
+    });
+
+    it('checks one current credential lifetime for 400 daemon targets in one Home', async () => {
+        const { useMachineDaemonReadIdentities } = await import('../useMachineDaemonReadTarget');
+        const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+            await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const countCurrent = vi.fn();
+        const retired = vi.fn();
+        function BoundHome({ children }: React.PropsWithChildren) {
+            const state = useServerCredentialAccountScopeBinding(homeA);
+            const binding = state.binding;
+            // Count the predicate at the public binding seam and forward to the real lifetime.
+            const observed = React.useMemo(() => binding ? { ...binding, isCurrent: () => {
+                countCurrent();
+                return binding.isCurrent();
+            } } : null, [binding]);
+            React.useEffect(() => {
+                const retirement = observed?.onRetire(retired);
+                return () => retirement?.dispose();
+            }, [observed]);
+            const value = React.useMemo(() => ({ ...state, binding: observed }), [state, observed]);
+            return <ServerCredentialAccountScopeBindingProvider serverId={homeA} state={value}>
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>;
+        }
+        const inputs = [
+            ...Array.from({ length: 400 }, (_, index) => ({ serverId: homeA, machineId: `meter-${index}`, expectedAccountId: 'owner' })),
+            { serverId: homeA, machineId: 'wrong-account', expectedAccountId: 'owner-b' },
+            { serverId: homeB, machineId: 'other-home', expectedAccountId: 'owner-b' },
+        ];
+        const hook = await renderHook(({ firstEnabled }: { firstEnabled: boolean }) => useMachineDaemonReadIdentities(
+            inputs.map((input, index) => ({ ...input, enabled: index !== 0 || firstEnabled })),
+        ), { initialProps: { firstEnabled: true }, wrapper: BoundHome });
+        try {
+            await waitForHomeGovernance(() => {
+                const identities = hook.getCurrent();
+                expect(identities.filter(identity => identity.enabled)).toHaveLength(401);
+                expect(identities[400]).toMatchObject({ enabled: false, accountMatches: false });
+            });
+            countCurrent.mockClear();
+            await hook.rerender({ firstEnabled: false });
+            expect(hook.getCurrent()[0]?.enabled).toBe(false);
+            expect(hook.getCurrent()[1]?.enabled).toBe(true);
+            expect(countCurrent).toHaveBeenCalledTimes(1);
+            await act(async () => homes.switchAccount(homeA, 'replacement-owner'));
+            await waitForHomeGovernance(() => {
+                expect(retired).toHaveBeenCalledTimes(1);
+                expect(hook.getCurrent().filter(identity => identity.enabled).map(identity => identity.key.machineId)).toEqual(['other-home']);
+            });
+        } finally { await hook.unmount(); }
+    });
+
     it('re-reads only the machines that join the demanded set when another machine comes or goes', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const sampledAt = Date.now();
@@ -303,6 +769,40 @@ describe('machine resource visibility and demand', () => {
         await flushHookEffects({ cycles: 3, turns: 3 });
         expect(reads().sort()).toEqual(['four', 'one', 'three', 'two']);
         await hook.unmount();
+    });
+
+    it('reads a demanded machine again for a daemon version change, never for a rename or a demand that carries no version', async () => {
+        const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
+        storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        // The daemon cannot answer right now: the held state is a failure, which a real daemon change re-reads.
+        boundary.rpc.mockRejectedValue(new RpcError('Daemon unavailable', RPC_ERROR_CODES.INTERNAL_ERROR));
+        const key = { serverId: homeA, machineId: machine.id };
+        // A row reads the published summary, and its meter demands live values without knowing the daemon version.
+        const hook = await renderHook(() => {
+            const summary = useMachineResourceSummary(key);
+            useMachineResourceLiveDemand([key], { detail: 'summary' });
+            return summary;
+        });
+        try {
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            const reads = () => boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length;
+            const before = reads();
+            expect(before).toBeGreaterThan(0);
+            await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, metadataVersion: 2,
+                metadata: { ...machine.metadata!, displayName: 'Renamed' } }] } }); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(reads()).toBe(before);
+            await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2,
+                metadata: { ...machine.metadata!, displayName: 'Renamed' } }] } }); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(reads()).toBeGreaterThan(before);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('keeps one credential binding and a pending Overview read through detail renders and unrelated Home publications', async () => {
@@ -509,9 +1009,11 @@ describe('machine resource visibility and demand', () => {
         expect(boundary.rpc).not.toHaveBeenCalled();
         await act(async () => { boundary.visibility = 'visible'; documentBoundary.dispatchEvent(new Event('visibilitychange')); });
         await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(1);
-        expect(watches).toHaveLength(1);
-        expect(hook.getCurrent()?.kind).toBe('never_sampled');
+        await waitForHomeGovernance(() => {
+            expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(1);
+            expect(watches).toHaveLength(1);
+            expect(hook.getCurrent()?.kind).toBe('never_sampled');
+        });
         const hydrated = hook.getCurrent();
         await act(async () => { boundary.appState?.emit('background'); });
         expect(watches[0].signal?.aborted).toBe(true);
@@ -521,8 +1023,10 @@ describe('machine resource visibility and demand', () => {
         expect(hook.getCurrent()).toBe(hydrated);
         await act(async () => { boundary.appState?.emit('active'); });
         await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(2);
-        expect(watches).toHaveLength(2);
+        await waitForHomeGovernance(() => {
+            expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(2);
+            expect(watches).toHaveLength(2);
+        });
         await hook.rerender({ enabled: false });
         expect(watches[1].signal?.aborted).toBe(true);
         const closedCount = boundary.rpc.mock.calls.length;

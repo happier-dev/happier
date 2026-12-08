@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { SelectionList, resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList';
 import type { SelectionListHeightBehavior, SelectionListOptionPresentation, SelectionListSelection, SelectionListStep } from '@/components/ui/selectionList';
@@ -17,18 +19,23 @@ const DEFAULT_MAX_WIDTH_CAP = 420;
 const DEFAULT_TEST_ID = 'agent-input-selection-list-popover';
 
 export type AgentInputSelectionListPopoverProps = Readonly<{
+    currentUiContextCommandScope?: string;
     open: boolean;
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
     rootStep: SelectionListStep;
+    onActiveStepChange?: (step: SelectionListStep) => void;
+    onChangeInputValue?: (next: string) => void;
     selectedOptionId?: string | null;
     /** Several choices at once (`kind: 'multiple'`): rows toggle and the popover stays open. */
     selection?: SelectionListSelection;
-    onSelect: (id: string) => void;
-    onRequestClose: () => void;
+    onSelect: (id: string, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
+    onRequestClose: (context?: ActionExecutorContext) => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
     heightBehavior?: SelectionListHeightBehavior;
+    /** `field`: a field select's picker, opened below its field when there is room (see `useAgentInputPopoverLayout`). */
+    anchor?: 'field';
     /** Preserve the list primitive's declared grid semantics for interactive expanded content. */
     optionsHostInlineControls?: boolean;
     optionPresentation?: SelectionListOptionPresentation;
@@ -59,22 +66,30 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
             onRequestClose={props.onRequestClose}
             maxHeightCap={props.maxHeightCap ?? DEFAULT_MAX_HEIGHT_CAP}
             maxWidthCap={props.maxWidthCap ?? DEFAULT_MAX_WIDTH_CAP}
+            {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
+            // A list that keeps its whole height needs its whole cap: it opens toward the side that holds it.
+            {...(props.heightBehavior === 'fixedToMaxHeight' ? { contentRoom: props.maxHeightCap ?? DEFAULT_MAX_HEIGHT_CAP } : {})}
         >
-            {({ maxHeight }) => (
+            {({ maxHeight, dismiss }) => (
                 <AgentInputPopoverSurface
                     testID={props.testID ?? DEFAULT_TEST_ID}
                     maxHeight={maxHeight}
                     scrollEnabled={false}
                 >
                     <SelectionList
+                        currentUiContextCommandScope={props.currentUiContextCommandScope}
+                        currentUiContextForegroundOverlay
                         rootStep={props.rootStep}
+                        onActiveStepChange={props.onActiveStepChange}
+                        onChangeInputValue={props.onChangeInputValue}
                         {...(props.selection ? { selection: props.selection } : { selectedOptionId: props.selectedOptionId })}
                         autoFocusInputOnWeb
-                        onSelect={(id) => {
+                        onSelect={(id, _option, context, invocation) => {
                             // The caller's onSelect runs synchronously so any
                             // per-row mutation/state update is committed against
                             // the still-valid synthetic event.
-                            props.onSelect(id);
+                            if (context || invocation) props.onSelect(id, context, invocation);
+                            else props.onSelect(id);
                             // A multiple choice toggles in place; only a single choice is terminal.
                             if (props.selection?.kind === 'multiple') return;
                             // FR3-B (FR3-3): on web, closing a portaled popover
@@ -86,13 +101,14 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                             // option row first. On native this calls
                             // onRequestClose synchronously (no portal click
                             // fall-through to guard against).
-                            deferAgentInputPopoverClose(props.onRequestClose);
+                            deferAgentInputPopoverClose(context ? () => props.onRequestClose(context) : props.onRequestClose);
                         }}
-                        onRequestClose={props.onRequestClose}
+                        // The list's own close (Escape) is a dismissal; a + menu row's picker then returns to the menu.
+                        onRequestClose={dismiss ?? props.onRequestClose}
                         maxHeight={maxHeight}
                         heightBehavior={resolvePopoverSelectionListHeightBehavior(props.heightBehavior)}
                         optionsHostInlineControls={props.optionsHostInlineControls}
-                        // A floating chip menu draws inset rounded rows like every other menu
+                        // A floating chip menu draws edge-to-edge rows like every other menu
                         // (dropdowns, action lists, the command palette), not full-bleed bands.
                         optionPresentation={props.optionPresentation ?? 'menu'}
                     />

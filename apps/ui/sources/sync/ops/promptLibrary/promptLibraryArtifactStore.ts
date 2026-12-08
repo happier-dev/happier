@@ -3,6 +3,7 @@ import type {
   PromptLibraryStoredArtifact,
 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
+import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -16,7 +17,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { randomUUID } from '@/platform/randomUUID';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { isArtifactInventoryLoaded, PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
+import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { readPromptLibraryCatalogInCapturedAccount } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 
 function readCompleteAccountArtifactInventory(scope: ServerAccountScope, kinds?: readonly string[]) {
   const state = readRegisteredStorageState();
@@ -65,6 +67,11 @@ export async function withUiPromptLibraryArtifactStore<T>(
   }
 }
 
+type QualifiedArtifactHeader = Readonly<{
+  header: Readonly<Record<string, unknown>>;
+  access: PromptLibraryStoredArtifact['access'];
+}> | null;
+
 /** A preparation owns these qualified reads and discards them when it finishes. */
 export async function withUiPromptLibraryArtifactReader<T>(
   run: (
@@ -74,10 +81,8 @@ export async function withUiPromptLibraryArtifactReader<T>(
       ): Promise<PromptLibraryStoredArtifact | null>;
       readArtifactHeader(
         ref: PromptArtifactRefV1,
-      ): Promise<Readonly<{
-        header: Readonly<Record<string, unknown>> | null;
-        access: PromptLibraryStoredArtifact['access'];
-      }> | null>;
+      ): Promise<QualifiedArtifactHeader>;
+      readArtifactHeaders(refs: readonly PromptArtifactRefV1[]): Promise<PromiseSettledResult<QualifiedArtifactHeader>[]>;
     }>,
   ) => Promise<T>,
   options?: Readonly<{ serverId?: string | null; signal?: AbortSignal; accountContext?: LazyActionAccountContext }>,
@@ -85,10 +90,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
   const defaultServerId =
     options?.serverId?.trim() || options?.accountContext?.serverId || getActiveServerAccountScope()?.serverId;
   const accounts = new Map<string, Promise<LazyActionAccountContext>>();
-  const headers = new Map<
-    string,
-    Promise<Readonly<{ items: ReadonlyMap<string, Readonly<{ header: Readonly<Record<string, unknown>>; access: PromptLibraryStoredArtifact['access'] }>>; coverage: 'complete' | 'partial' }>>
-  >();
+  const headers = new Map<string, Map<string, Promise<QualifiedArtifactHeader>>>();
   const accountFor = (ref: PromptArtifactRefV1) => {
     throwIfAborted(options?.signal);
     const serverId = ref.serverId?.trim() || defaultServerId;
@@ -111,8 +113,50 @@ export async function withUiPromptLibraryArtifactReader<T>(
     }
     return { serverId, pending };
   };
+  const readArtifactHeaders = (refs: readonly PromptArtifactRefV1[]) => {
+    const groups = new Map<string, { pending: Promise<LazyActionAccountContext>; ids: Set<string> }>();
+    const locations = refs.map(ref => {
+      try {
+        const { serverId, pending } = accountFor(ref);
+        let group = groups.get(serverId);
+        if (!group) {
+          group = { pending, ids: new Set() };
+          groups.set(serverId, group);
+        }
+        if (!headers.get(serverId)?.has(ref.artifactId)) group.ids.add(ref.artifactId);
+        return { serverId, id: ref.artifactId } as const;
+      } catch (reason) {
+        return { reason } as const;
+      }
+    });
+    for (const [serverId, group] of groups) {
+      if (group.ids.size === 0) continue;
+      const ids = [...group.ids];
+      const batch = group.pending.then(account => account.readArtifactHeaders(ids, { signal: options?.signal }));
+      const homeHeaders = headers.get(serverId) ?? new Map<string, Promise<QualifiedArtifactHeader>>();
+      headers.set(serverId, homeHeaders);
+      ids.forEach((id, index) => homeHeaders.set(id, batch.then(results => {
+        const result = results[index];
+        if (result?.status === 'rejected') throw result.reason;
+        if (result?.value === null) return null;
+        const artifact = result?.value;
+        if (!artifact?.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
+          throw Object.assign(new Error('Artifact header is unavailable'), { code: 'content_unavailable' });
+        return { header: artifact.rawHeader, access: artifact.access };
+      })));
+    }
+    return Promise.allSettled(locations.map(async location => {
+      if ('reason' in location) throw location.reason;
+      const { serverId, id } = location;
+      const pending = groups.get(serverId)!.pending;
+      const artifact = await headers.get(serverId)!.get(id)!;
+      (await pending).assertCurrent();
+      return artifact;
+    }));
+  };
   try {
     return await run({
+      readArtifactHeaders,
       readArtifact: async (ref) => {
         const { pending } = accountFor(ref);
         const account = await pending;
@@ -121,39 +165,9 @@ export async function withUiPromptLibraryArtifactReader<T>(
         ).read(ref.artifactId, { signal: options?.signal });
       },
       readArtifactHeader: async (ref) => {
-        const { serverId, pending } = accountFor(ref);
-        let inventory = headers.get(serverId);
-        if (!inventory) {
-          inventory = pending.then(async (account) => {
-            const admitted = readCompleteAccountArtifactInventory(account.accountLifetime.scope, PROMPT_LIBRARY_ARTIFACT_KINDS);
-            if (admitted) return { items: new Map(admitted.map(item => [item.id,
-              { header: item.rawHeader!, access: item.access }])), coverage: 'complete' as const };
-            const page = await listArtifactHeadersV1({
-              options: { includeBody: false, kinds: PROMPT_LIBRARY_ARTIFACT_KINDS, signal: options?.signal },
-              readPage: (options) => account.listArtifacts(options ?? {}),
-              encodeCursor: (item) =>
-                account.encodeArtifactListCursor({
-                  artifactId: item.artifactId,
-                  updatedAt: item.updatedAt,
-                }),
-            });
-            account.assertCurrent();
-            return { items: new Map(page.items.map((item) => [item.artifactId, { header: item.header, access: item.access }])), coverage: page.coverage };
-          });
-          headers.set(serverId, inventory);
-        }
-        const page = await inventory;
-        const artifact = page.items.get(ref.artifactId);
-        (await pending).assertCurrent();
-        if (!artifact) {
-          if (page.coverage !== 'complete') throw Object.assign(new Error('Artifact header inventory is incomplete'), { code: 'artifact_read_unavailable' });
-          return null;
-        }
-        if (Object.keys(artifact.header).length === 0)
-          throw Object.assign(new Error('Artifact header is locked'), {
-            code: 'content_unavailable',
-          });
-        return artifact;
+        const [result] = await readArtifactHeaders([ref]);
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
       },
     });
   } finally {
@@ -172,6 +186,14 @@ export async function withUiPromptLibraryArtifactReader<T>(
 /** The Action host already owns an exact Account Artifact transport and CAS. */
 export function createUiPromptLibraryArtifactStore(
   artifacts: WorkflowDefinitionArtifactOperations,
+  account: LazyActionAccountContext,
+): PromptLibraryArtifactStore & Readonly<{ organization: ArtifactFolderActionPortV1 }>;
+export function createUiPromptLibraryArtifactStore(
+  artifacts: WorkflowDefinitionArtifactOperations,
+  account?: LazyActionAccountContext,
+): PromptLibraryArtifactStore;
+export function createUiPromptLibraryArtifactStore(
+  artifacts: WorkflowDefinitionArtifactOperations,
   account?: LazyActionAccountContext,
 ): PromptLibraryArtifactStore {
   const storedArtifact = (artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>): PromptLibraryStoredArtifact | null => artifact ? {
@@ -184,27 +206,7 @@ export function createUiPromptLibraryArtifactStore(
     serverId: account.serverId,
     matchesServerId: serverId => areServerProfileIdentifiersEquivalent(serverId, account.serverId),
     assertCurrent: account.assertCurrent,
-    readCatalog: async (signal, key = 'folders') => {
-      const { getPromptLibraryCatalogSnapshot, getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
-      throwIfAborted(signal);
-      account.assertCurrent();
-      const scope = { serverId: account.serverId, accountId: account.accountId };
-      // The reviewed fresh row is usable authority; the Home CAS detects any unobserved remote edit.
-      // A known-stale row is never used to construct a mutation.
-      const row = getPromptLibraryCatalogValue(scope, key);
-      if (row.status !== 'ready' || row.stale) {
-        const { readPromptLibraryCatalogProjectionInContext } = await import('@/sync/api/account/apiPromptLibraryCatalog');
-        const projection = await readPromptLibraryCatalogProjectionInContext(account, signal);
-        throwIfAborted(signal);
-        account.assertCurrent();
-        return projection;
-      }
-      throwIfAborted(signal);
-      account.assertCurrent();
-      const projection = getPromptLibraryCatalogSnapshot(scope);
-      if (!projection) throw new Error('Artifact folder catalog is unavailable');
-      return projection;
-    },
+    readCatalog: (signal, key = 'folders') => readPromptLibraryCatalogInCapturedAccount(account, signal, key),
     writeRecord: async (input, signal) => {
       const { writePromptLibraryRecordAndPublishInContext } = await import('@/sync/api/account/apiPromptLibraryCatalog');
       return await writePromptLibraryRecordAndPublishInContext(account, input, signal);
@@ -217,14 +219,6 @@ export function createUiPromptLibraryArtifactStore(
         throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
       return { header: artifact.rawHeader, owned: artifact.access === 'owner' };
     },
-    listArtifactHeaders: async signal => {
-      const page = await listArtifactHeadersV1({ options: { includeBody: false, signal },
-        readPage: options => account.listArtifacts(options ?? {}),
-        encodeCursor: item => account.encodeArtifactListCursor({ artifactId: item.artifactId, updatedAt: item.updatedAt }) });
-      account.assertCurrent();
-      return { items: page.items.map(item => ({ artifactId: item.artifactId, header: item.header, owned: item.access === 'owner' })),
-        coverage: page.nextCursor ? 'partial' : page.coverage };
-    },
   } : undefined;
   return {
     ...(organization ? { organization } : {}),
@@ -234,14 +228,40 @@ export function createUiPromptLibraryArtifactStore(
       account.assertCurrent(); throwIfAborted(options?.signal);
       return results.map(result => result.status === 'rejected' ? result
         : { status: 'fulfilled' as const, value: storedArtifact(result.value) });
+    }, readHeadersByIds: async (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) => {
+      throwIfAborted(options?.signal);
+      if (ids.length === 0) return [];
+      const batch = account.readArtifactHeaders(ids, options);
+      return Promise.allSettled(ids.map(async (_id, index) => {
+        const result = (await batch)[index];
+        if (result?.status === 'rejected') throw result.reason;
+        if (!result) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        const artifact = result.value;
+        account.assertCurrent(); throwIfAborted(options?.signal);
+        if (!artifact) return null;
+        if (!artifact.isDecrypted || !artifact.rawHeader || artifact.bodyVersion === undefined || artifact.access === undefined)
+          throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return { id: artifact.id, header: artifact.rawHeader, body: null,
+          revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+          ...(artifact.provenance ? { provenance: artifact.provenance } : {}), owned: artifact.access === 'owner', access: artifact.access };
+      }));
     } } : {}),
     read: async (id, options) => {
       throwIfAborted(options?.signal);
       const artifact = await (account ? account.readArtifactContent(id, options) : artifacts.read(id, options));
       return storedArtifact(artifact);
     },
-    create: async (input) => {
+    create: async ({ creationSource, ...input }) => {
       throwIfAborted(input.signal);
+      if (creationSource !== undefined) {
+        if (!account) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        const { accountMode, encryption } = await account.resolveAccountEncryption(input.signal);
+        if (accountMode === 'e2ee' && !encryption) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        const identity = deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource,
+          accountMode === 'e2ee' && encryption ? encryption.getContentPrivateKey() : null);
+        const created = await account.createArtifactDocument({ ...input, ...identity });
+        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body };
+      }
       const artifactId = randomUUID();
       if (account) {
         const created = await account.createArtifactDocument({ ...input, artifactId });
@@ -270,7 +290,10 @@ export function createUiPromptLibraryArtifactStore(
       const scope = account?.accountLifetime.scope;
       // A selective read must not wait for an unrelated full inventory scan.
       const filtered = (options?.coarseKind !== undefined || options?.kinds !== undefined) && account !== undefined;
-      let rows = scope ? readCompleteAccountArtifactInventory(scope, options?.kinds) : null;
+      // Background inventory deliberately omits private attribution. Demand the
+      // existing header projection when listing Skills so absence stays honest.
+      const skills = options?.coarseKind === 'skill' || options?.kinds?.includes('prompt_bundle.v2');
+      let rows = scope && !skills ? readCompleteAccountArtifactInventory(scope, options?.kinds) : null;
       if (!filtered && !rows && account && scope
         && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
         && areServerAccountScopesEqual(readRegisteredStorageState()?.settingsScope, scope)) {
@@ -287,12 +310,15 @@ export function createUiPromptLibraryArtifactStore(
         const page = selectArtifactHeaderPageV1({
           items: rows.map(artifact => ({ artifactId: artifact.id,
             header: artifact.isDecrypted ? artifact.rawHeader ?? {} : {},
+            provenance: artifact.provenance, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
             createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access })),
           options,
           encodeCursor: item => account.encodeArtifactListCursor(item),
         });
         account.assertCurrent();
         return { items: page.items.map(item => ({ id: item.artifactId, header: item.header,
+          ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
+          ...(item.provenance ? { provenance: item.provenance } : {}),
           updatedAtMs: item.updatedAt, owned: item.access === 'owner' })), coverage: 'complete',
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
       }
@@ -305,6 +331,8 @@ export function createUiPromptLibraryArtifactStore(
         items: page.items.map((item) => ({
           id: item.artifactId,
           header: item.header,
+          ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
+          ...(item.provenance ? { provenance: item.provenance } : {}),
           updatedAtMs: item.updatedAt,
           owned: item.access === 'owner',
         })),

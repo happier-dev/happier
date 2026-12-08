@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 
@@ -7,7 +7,7 @@ const SHA256_HEX_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 
 export type PluginUiArtifactDigestV1 = `sha256:${string}`;
 
-function isPluginUiArtifactDigestV1(value: string): value is PluginUiArtifactDigestV1 {
+export function isPluginUiArtifactDigestV1(value: string): value is PluginUiArtifactDigestV1 {
   return SHA256_HEX_DIGEST_PATTERN.test(value);
 }
 

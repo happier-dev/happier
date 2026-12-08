@@ -1,34 +1,26 @@
 import * as React from 'react';
+import { applySessionCompanionHumanIntent } from './presentation/sessionCompanionHumanAction';
 import { I18nManager, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
-import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import type { SessionBoardPrimaryMountResolver } from '@/sync/domains/session/board';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useSessionWidgetSurface } from '@/components/widgets/surface/useWidgetInputsEditor';
 
 import { SessionCompanionContent } from './SessionCompanionContent';
-import {
-    applySessionCompanionMutationWithNotice,
-    buildSessionPresentationNoticeKeyPrefix,
-} from './presentation/sessionCompanionPresentationAdapter';
 import { buildSessionCompanionMenuActions } from './sessionCompanionMenu';
 import { SessionCompanionAddControl } from './picker/SessionCompanionAddControl';
 import { useSessionCompanionBoardAdd } from './picker/useSessionCompanionBoardAdd';
 import type { SessionCompanionItemRefV1 } from './state/sessionCompanionPreference';
-import { resolveSessionCompanionItemCount } from './state/sessionCompanionPreference';
 import { useSessionCompanionController } from './state/useSessionCompanionController';
 import type { SessionSummaryDestinationHandlers } from './summary/SessionSummaryCard';
 
 const stylesheet = StyleSheet.create(() => ({
     root: { flex: 1, minHeight: 0 },
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
 }));
 
 /**
@@ -44,7 +36,6 @@ type SessionCompanionScreenProps = Readonly<{
     onRevealBoardItem: (itemId: string) => void;
     onRequestClose: () => void;
     summaryDestinations?: SessionSummaryDestinationHandlers;
-    resolvePrimaryHost: SessionBoardPrimaryMountResolver;
 }>;
 
 export const SessionCompanionScreen = React.memo(function SessionCompanionScreen(
@@ -59,26 +50,13 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
         // The full surface IS this screen; it never re-navigates to itself.
         openFullSurface: () => {},
     });
-    const noticeKeyPrefix = React.useMemo(
-        () => buildSessionPresentationNoticeKeyPrefix(props.address, props.sessionId),
-        [props.address, props.sessionId],
-    );
-    const mutateCompanion = React.useCallback((input: Readonly<{
-        kind: string;
-        message: string;
-        apply: Parameters<typeof applySessionCompanionMutationWithNotice>[0]['apply'];
-    }>) => applySessionCompanionMutationWithNotice({
-        companion: controller,
-        publishNotice: publishPresentationNotice,
-        noticeKeyPrefix,
-        ...input,
-    }), [controller, noticeKeyPrefix]);
+    const mutateCompanion = React.useCallback((intent: Parameters<typeof applySessionCompanionHumanIntent>[0]['intent']) =>
+        applySessionCompanionHumanIntent({ address: props.address, intent }), [props.address]);
     const addBoard = useSessionCompanionBoardAdd(mountedBoard);
     const addItem = React.useCallback(async (item: SessionCompanionItemRefV1) => {
-        const outcome = mutateCompanion({
+        const outcome = await mutateCompanion({
             kind: 'companion.item.add',
-            message: t('sessionBoard.companion.notices.added'),
-            apply: (companion) => companion.addItem(item),
+            item,
         });
         if (!outcome) throw new Error('session_companion_write_refused');
     }, [mutateCompanion]);
@@ -103,63 +81,44 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
             layoutDirection: I18nManager.isRTL ? 'rtl' : 'ltr',
             setEdge: (edge) => { mutateCompanion({
                 kind: 'companion.edge.set',
-                message: t('sessionBoard.companion.notices.moved'),
-                apply: (companion) => companion.setEdge(edge),
+                edge,
             }); },
             setDensity: (density) => { mutateCompanion({
                 kind: 'companion.density.set',
-                message: density === 'compact'
-                    ? t('sessionBoard.companion.actions.compact')
-                    : t('sessionBoard.companion.actions.comfortable'),
-                apply: (companion) => companion.setDensity(density),
+                density,
             }); },
             // This surface is always full height, so collapse/expand would be
             // controls with no observable effect; they are absent, not disabled.
             setCollapsed: () => {},
-            hide: () => {
-                mutateCompanion({
-                    kind: 'companion.hide',
-                    message: t('sessionBoard.companion.notices.hidden'),
-                    apply: (companion) => companion.hide(),
-                });
-                props.onRequestClose();
-            },
+            hide: () => { void mutateCompanion({ kind: 'companion.hide' }).then(applied => { if (applied) props.onRequestClose(); }); },
         }).filter((action) => action.id !== 'collapse' && action.id !== 'expand'),
         [controller.preference, mutateCompanion, props.onRequestClose],
     );
 
     // The cockpit's large title is the one heading (session-tabs lab Cp). The Companion tells it where
     // it lives and how much it holds, and hands it the one menu (side, size, Hide).
-    const itemCount = resolveSessionCompanionItemCount({ visible: controller.preference.visible,
-        itemCount: controller.preference.items.length });
-    // Phone (lab CAp): + in the navigation bar opens the same picker as the rail's
-    // "Add to Companion" row, beside the one options menu.
-    const headerAction = React.useMemo(() => (controller.availability === 'ready' ? (
-        <View style={styles.headerActions}>
-            <SessionCompanionAddControl
-                binding={navAddBinding}
-                variant="icon"
-                testID="session-companion-screen-add"
-            />
-            <ItemRowActions
-                title={t('sessionBoard.companion.title')}
-                actions={menuActions}
-                compactThreshold={Number.POSITIVE_INFINITY}
-                overflowTriggerTestID="session-companion-screen-menu"
-                overflowTriggerAccessibilityLabel={t('sessionBoard.companion.actions.menuA11y')}
-                iconSize={18}
-                gap={6}
-            />
-        </View>
-    ) : null), [controller.availability, menuActions, navAddBinding, styles.headerActions]);
+    // The screen counts what its body shows. A hidden Companion's Show preview (the header toggle's
+    // projected count) is not shown here, where the body invites adding the summary instead.
+    const itemCount = controller.preference.items.length;
+    // Phone (lab CAp): + in the header opens the same picker as the rail's "Add to Companion" row.
+    // The side, size and Hide options go to the header's one ⋯ (pane header slot contract), so a
+    // Companion beside the chat (side panel) or on a phone never draws a second ⋯.
+    const ready = controller.availability === 'ready';
+    const headerAction = React.useMemo(() => (ready ? (
+        <SessionCompanionAddControl
+            binding={navAddBinding}
+            variant="icon"
+            testID="session-companion-screen-add"
+        />
+    ) : null), [navAddBinding, ready]);
     const headerLine = React.useMemo(() => ({
         segments: itemCount > 0
             ? [t('sessionBoard.companion.pane.besideChat'), t('sessionBoard.companion.pane.itemCount', { count: itemCount })]
             : [t('sessionBoard.companion.pane.justForYou')],
     }), [itemCount]);
     usePaneHeaderSlotContent(React.useMemo(
-        () => ({ line: headerLine, action: headerAction }),
-        [headerAction, headerLine],
+        () => ({ line: headerLine, action: headerAction, ...(ready ? { menuActions } : {}) }),
+        [headerAction, headerLine, menuActions, ready],
     ));
 
     if (!session) {
@@ -194,7 +153,6 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
                 serverId={props.address.serverId}
                 controller={controller}
                 boardBinding={mountedBoard?.binding ?? null}
-                resolvePrimaryHost={props.resolvePrimaryHost}
                 {...(mountedBoard?.pluginRuntime ? { pluginRuntime: mountedBoard.pluginRuntime } : {})}
                 {...(mountedBoard
                     ? { resolveSourceAvailability: mountedBoard.controller.resolveSourceAvailability }
@@ -207,7 +165,6 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
                 {...(canManageBoardItemPlugin ? { onManageBoardItemPlugin: manageBoardItemPlugin } : {})}
                 addBinding={addBoard}
                 addPlacement="external"
-                revealTranscript={props.onRequestClose}
                 presentation="full"
             />
         </View>

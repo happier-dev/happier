@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
 import { z } from "zod/mini";
 
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -15,6 +16,7 @@ import {
     preparePluginWebhookSignatureVerifierV1,
     type PreparedPluginWebhookSignatureVerifierV1,
 } from "@/app/plugins/webhooks/ingest";
+import { recordPluginWebhookHeartbeatReceiptV1 } from "@/app/plugins/webhooks/heartbeat";
 import {
     PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1,
     resolvePluginWebhookIngressPolicyV1,
@@ -27,6 +29,7 @@ import {
 } from "@/app/plugins/webhooks/rawBody";
 import type { ActivePluginWebhookEndpointV1 } from "@/app/plugins/webhooks/routeStore";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "@/app/plugins/webhooks/wake";
+import { getServerRoleFromEnv, getSocketAdapterFromEnv } from "@/config/backends";
 import { getRedisClient } from "@/storage/redis/redis";
 
 import type { Fastify } from "../../../types";
@@ -39,7 +42,6 @@ const MAX_HEADER_BYTES_V1 = 32 * 1024;
 const DISTRIBUTED_RESERVATION_TTL_MS_V1 = PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1;
 const UNSUPPORTED_INGRESS_METHODS_V1 = [
     "DELETE",
-    "GET",
     "HEAD",
     "OPTIONS",
     "PATCH",
@@ -72,7 +74,7 @@ export type RegisterPluginWebhookIngressRouteOptions = Readonly<{
 }>;
 
 type RequestReservationV1 = {
-    declaredBytes: number;
+    declaredBytes: number | null;
     deadlineAtMs: number;
     ownerToken: string;
     localRelease: () => void;
@@ -112,24 +114,13 @@ function readHeaderBoundsV1(headers: Readonly<Record<string, unknown>>): boolean
     return true;
 }
 
-function scopeIdentityV1(kind: "public-ingress" | "route" | "endpoint" | "account", value: string): string {
+function scopeIdentityV1(kind: "client-ip" | "endpoint" | "account", value: string): string {
     return `${kind}:${createHash("sha256").update(value, "utf8").digest("hex")}`;
 }
 
-function publicIngressScopeV1(policy: WebhookIngressPolicyV1): PluginWebhookDistributedScopeV1 {
+function clientIpScopeV1(clientIp: string, policy: WebhookIngressPolicyV1): PluginWebhookDistributedScopeV1 {
     return {
-        key: scopeIdentityV1("public-ingress", "public-ingress"),
-        ratePerMinute: policy.route.ratePerMinute,
-        concurrency: policy.route.concurrency,
-    };
-}
-
-function routeScopeV1(
-    opaqueRouteId: string,
-    policy: WebhookIngressPolicyV1,
-): PluginWebhookDistributedScopeV1 {
-    return {
-        key: scopeIdentityV1("route", opaqueRouteId),
+        key: scopeIdentityV1("client-ip", clientIp),
         ratePerMinute: policy.route.ratePerMinute,
         concurrency: policy.route.concurrency,
     };
@@ -174,7 +165,6 @@ function resolveDistributedAdmissionV1(
 async function releaseReservationV1(reservation: RequestReservationV1 | undefined): Promise<void> {
     if (!reservation || reservation.releasing) return;
     reservation.releasing = true;
-    clearTimeout(reservation.deadlineTimer);
     if (reservation.custody) {
         try {
             await reservation.custody;
@@ -182,6 +172,7 @@ async function releaseReservationV1(reservation: RequestReservationV1 | undefine
             // Custody ends when the operation settles, however it settles.
         }
     }
+    clearTimeout(reservation.deadlineTimer);
     reservation.localRelease();
     await Promise.all(reservation.distributedReleases.splice(0).map(async (release) => {
         try {
@@ -218,7 +209,10 @@ export function registerPluginWebhookIngressRoute(
         maxWorkingBytes: policy.process.maxWorkingBytes,
     });
     const distributedAdmission = resolveDistributedAdmissionV1(env, options.distributedAdmission);
-    const distributedAdmissionRequired = options.distributedAdmission === undefined;
+    const distributedAdmissionUnavailable = !distributedAdmission && (
+        getServerRoleFromEnv(env) !== "all"
+        || getSocketAdapterFromEnv(env, SERVER_CONFIG.HAPPIER_SOCKET_ADAPTER.default) === "redis-streams"
+    );
     const reservations = new WeakMap<object, RequestReservationV1>();
     const releaseTrackedReservation = async (request: object): Promise<void> => {
         const reservation = reservations.get(request);
@@ -241,16 +235,16 @@ export function registerPluginWebhookIngressRoute(
             (_request, payload, done) => done(null, payload),
         );
 
-        scoped.post("/v1/plugins/webhooks/:opaqueRouteId", {
+        scoped.route({
+            method: ["POST", "GET"],
+            exposeHeadRoute: false,
+            url: "/v1/plugins/webhooks/:opaqueRouteId",
             schema: {
                 params: z.strictObject({ opaqueRouteId: z.string().check(z.regex(ROUTE_ID_PATTERN_V1)) }),
             },
             onRequest: async (request, reply) => {
                 if (!await isServerFeatureEnabledForHome("plugins.webhooks", { env, request })) {
                     return publicEmpty(reply, 404);
-                }
-                if (distributedAdmissionRequired && !distributedAdmission) {
-                    return publicEmpty(reply, 503, 5);
                 }
                 if (request.headers["transfer-encoding"] !== undefined) {
                     return publicEmpty(reply, 415);
@@ -262,12 +256,14 @@ export function registerPluginWebhookIngressRoute(
                     return publicEmpty(reply, 400);
                 }
                 const declared = readWebhookDeclaredContentLengthV1(request.headers["content-length"]);
-                if (!declared.ok) {
+                if (!declared.ok && declared.code !== "missing") {
                     return publicEmpty(reply, declared.code === "tooLarge" ? 413 : 411);
                 }
+                if (distributedAdmissionUnavailable) return publicEmpty(reply, 503, 5);
+                const declaredBytes = declared.ok ? declared.bytes : null;
                 const deadlineAtMs = Date.now() + PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1;
-                // `declared.bytes` is already bounded to the protocol raw-body ceiling above.
-                const local = processAdmission.acquire(declared.bytes);
+                // Bodyless capabilities still pay request admission; signed handlers require a length below.
+                const local = processAdmission.acquire(declaredBytes ?? 0);
                 if (!local) return publicEmpty(reply, 503, 5);
                 const deadlineController = new AbortController();
                 let localReleased = false;
@@ -294,7 +290,7 @@ export function registerPluginWebhookIngressRoute(
                     }
                 }, Math.max(0, deadlineAtMs - Date.now()));
                 const requestReservation: RequestReservationV1 = {
-                    declaredBytes: declared.bytes,
+                    declaredBytes,
                     deadlineAtMs,
                     ownerToken: `wh_req_${randomBytes(16).toString("base64url")}`,
                     localRelease: releaseLocal,
@@ -307,25 +303,12 @@ export function registerPluginWebhookIngressRoute(
                 reservation = requestReservation;
                 reservations.set(request, requestReservation);
 
-                const opaqueRouteId = (request.params as { opaqueRouteId: string }).opaqueRouteId;
                 if (distributedAdmission) {
-                    // The approved r0.20 order admits the public route by its
-                    // opaque URL identity before any database or credential
-                    // work: no route lookup may precede or gate this
-                    // acquisition, and an unknown route id pays the same shared
-                    // public-ingress plus per-route pressure scopes instead of a
-                    // cheaper database probe. These scopes protect the shared route
-                    // and this replica only —
-                    // charging an endpoint's or an Account's tenant budget here
-                    // would let anyone who learns a public URL exhaust that one
-                    // customer's admission budget without ever producing a
-                    // valid signature, so tenant sublimits are acquired at the
-                    // first authenticated routing point below, and signature
-                    // verifier preparation owns the sole route and credential
-                    // resolution.
+                    // Bound pre-verification work per Fastify client IP across every
+                    // opaque URL. Verifier preparation owns the route lookup, and
+                    // tenant budgets are charged only after authentication.
                     const acquireDistributed = distributedAdmission.acquire([
-                        publicIngressScopeV1(policy),
-                        routeScopeV1(opaqueRouteId, policy),
+                        clientIpScopeV1(request.ip, policy),
                     ], {
                         nowMs: Date.now(),
                         ttlMs: DISTRIBUTED_RESERVATION_TTL_MS_V1,
@@ -366,16 +349,22 @@ export function registerPluginWebhookIngressRoute(
             onResponse: async (request) => {
                 await releaseTrackedReservation(request);
             },
-        }, async (request, reply) => {
+        handler: async (request, reply) => {
             const reservation = reservations.get(request);
             if (!reservation) return publicEmpty(reply, 503, 5);
             try {
+                // Node joins repeated custom headers with commas, which can also
+                // occur in a valid token. Preserve ambiguity for single-header
+                // readers instead of authenticating that joined value.
+                const headers: Record<string, unknown> = { ...request.headers };
+                const seenHeaders = new Set<string>();
+                for (let index = 0; index < request.raw.rawHeaders.length; index += 2) {
+                    const name = request.raw.rawHeaders[index]!.toLowerCase();
+                    if (seenHeaders.has(name)) headers[name] = [];
+                    seenHeaders.add(name);
+                }
                 if (reservation.deadlineController.signal.aborted) {
                     return reply.sent ? reply : publicEmpty(reply, 503, 5);
-                }
-                const body = request.body as unknown as AsyncIterable<Uint8Array> | null;
-                if (!body || typeof body[Symbol.asyncIterator] !== "function") {
-                    return publicEmpty(reply, 400);
                 }
                 const resolvedAdmissionFailure: {
                     current: Readonly<{ statusCode: 429 | 503; retryAfterMs: number }> | null;
@@ -411,14 +400,26 @@ export function registerPluginWebhookIngressRoute(
                     const prepared = await awaitUntilAbortedV1(
                         preparePluginWebhookSignatureVerifierV1({
                             opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,
-                            headers: request.headers,
+                            method: request.method,
+                            headers,
                             signal: reservation.deadlineController.signal,
                         }),
                         reservation.deadlineController.signal,
                     );
+                    if (prepared.kind === "recordReceiptOnly") {
+                        const receipt = recordPluginWebhookHeartbeatReceiptV1({
+                            routeId: prepared.route.routeId,
+                            deadlineAtMs: reservation.deadlineAtMs,
+                            signal: reservation.deadlineController.signal,
+                        });
+                        reservation.custody = receipt;
+                        const accepted = await awaitUntilAbortedV1(receipt, reservation.deadlineController.signal);
+                        return publicEmpty(reply, accepted ? 202 : 404);
+                    }
                     if (prepared.kind !== "ready") {
-                        const rawRequest = request.raw as Readonly<{ destroy?(): void }>;
-                        rawRequest.destroy?.();
+                        if (prepared.statusCode === 405) reply.header("Allow", "POST");
+                        // Close after the reply if the refused request still has an unread body.
+                        if (!request.raw.complete) reply.header("Connection", "close");
                         return publicEmpty(
                             reply,
                             prepared.statusCode,
@@ -428,6 +429,14 @@ export function registerPluginWebhookIngressRoute(
                     streamingVerifier = prepared.verifier;
                 }
 
+                // Signed webhook handlers remain POST-only; capability receipts need no body.
+                if (request.method === "GET") {
+                    reply.header("Allow", "POST");
+                    return publicEmpty(reply, 405);
+                }
+                if (reservation.declaredBytes === null) return publicEmpty(reply, 411);
+                const body = request.body as unknown as AsyncIterable<Uint8Array> | null;
+                if (!body || typeof body[Symbol.asyncIterator] !== "function") return publicEmpty(reply, 400);
                 let rawBody: Uint8Array;
                 try {
                     rawBody = await awaitUntilAbortedV1(readWebhookRawBodyV1({
@@ -449,12 +458,13 @@ export function registerPluginWebhookIngressRoute(
 
                 const ingestPromise = streamingVerifier
                     ? (() => {
-                        const verification = streamingVerifier.verify();
+                        const verification = streamingVerifier.verify(rawBody);
+                        if (verification && 'challenge' in verification) return Promise.resolve(verification);
                         return verification
                             ? admitVerifiedPluginWebhookV1({
                                 verification,
                                 rawBody,
-                                headers: request.headers,
+                                headers,
                                 signal: reservation.deadlineController.signal,
                                 deadlineAtMs: reservation.deadlineAtMs,
                                 ...(options.onCommittedWake ? { onCommittedWake: options.onCommittedWake } : {}),
@@ -465,15 +475,18 @@ export function registerPluginWebhookIngressRoute(
                     : suppliedIngest!({
                         opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,
                         rawBody,
-                        headers: request.headers,
+                        headers,
                         signal: reservation.deadlineController.signal,
                         deadlineAtMs: reservation.deadlineAtMs,
                         ...(options.onCommittedWake ? { onCommittedWake: options.onCommittedWake } : {}),
                         ...(reserveResolvedEndpoint ? { reserveResolvedEndpoint } : {}),
                     });
-                reservation.custody = ingestPromise;
+                reservation.custody = ingestPromise.then(result => result.kind === "accepted" ? result.hostedStatusNotice : undefined);
                 const result = await awaitUntilAbortedV1(ingestPromise, reservation.deadlineController.signal);
-                if (result.kind === "accepted") return publicEmpty(reply, 202);
+                if (result.kind === "challenge") {
+                    return reply.header("Cache-Control", "no-store").code(200).send({ challenge: result.challenge });
+                }
+                if (result.kind === "accepted" || result.kind === "receiptAccepted") return publicEmpty(reply, 202);
                 if (resolvedAdmissionFailure.current) {
                     return publicEmpty(
                         reply,
@@ -487,6 +500,7 @@ export function registerPluginWebhookIngressRoute(
             } finally {
                 await releaseTrackedReservation(request);
             }
+        },
         });
         scoped.route({
             method: [...UNSUPPORTED_INGRESS_METHODS_V1],

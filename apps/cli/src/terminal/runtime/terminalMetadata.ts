@@ -2,7 +2,28 @@ import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import type { TerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 
+import { isHostedTerminalMode, isTerminalMode, terminalModesRealizedByHostKind, type HostedTerminalMode } from './terminalConfig';
 import type { TerminalRuntimeFlags } from './terminalRuntimeFlags';
+
+export function resolveTerminalHostRealizedMode(input: Readonly<{
+  hostKind: TerminalHostHandle['kind'];
+  attachmentId: string;
+  terminal: Metadata['terminal'] | undefined;
+  launchedTerminal?: Metadata['terminal'];
+}>): HostedTerminalMode | null {
+  if (input.hostKind !== 'pty') return input.hostKind;
+  const realizedModes = terminalModesRealizedByHostKind(input.hostKind);
+  // The launch owner can prove the replacement's realized mode before its first Session report.
+  const launched = input.launchedTerminal?.controlServiceabilityV1?.attachmentId === input.attachmentId
+    ? input.launchedTerminal : undefined;
+  for (const terminal of [input.terminal, launched]) {
+    const binding = terminal?.controlServiceabilityV1?.attachmentId;
+    if (binding !== undefined && binding !== input.attachmentId) continue;
+    const mode = terminal?.mode;
+    if (isHostedTerminalMode(mode) && realizedModes.includes(mode)) return mode;
+  }
+  return null;
+}
 
 function buildTerminalControlServiceability(
   attachmentId: string | undefined,
@@ -138,15 +159,11 @@ export function buildTerminalMetadataFromHostHandle(
     };
   }
 
-  if (handle.kind === 'windows_console') {
-    return {
-      ...binding,
-      mode: 'windows_console',
-      windows: {
-        host: 'console',
-        ...(handle.paneId ? { windowId: handle.paneId } : {}),
-      },
-    };
+  // The PTY terminal host: its Agent runs in the Session holder's terminal (POSIX pty or
+  // Windows ConPTY) on every OS and is attached by Session id. Sessions written before keep
+  // their `windows_console` metadata.
+  if (handle.kind === 'pty') {
+    return { ...binding, mode: 'pty', pty: { host: 'holder' } };
   }
 
   if (handle.kind === 'herdr') {
@@ -182,7 +199,7 @@ export function buildTerminalMetadataFromRuntimeFlags(
   if (!flags) return undefined;
 
   const mode = flags.mode;
-  if (mode !== 'plain' && mode !== 'tmux' && mode !== 'zellij' && mode !== 'herdr' && mode !== 'windows_terminal' && mode !== 'windows_console') return undefined;
+  if (!isTerminalMode(mode)) return undefined;
 
   const terminal: NonNullable<Metadata['terminal']> = {
     mode,
@@ -234,6 +251,8 @@ export function buildTerminalMetadataFromRuntimeFlags(
       ...(flags.zellijSocketDir?.trim() ? { socketDirV1: flags.zellijSocketDir.trim() } : {}),
     };
   }
+
+  if (mode === 'pty') terminal.pty = { host: 'holder' };
 
   if (mode === 'windows_terminal' || mode === 'windows_console') {
     terminal.windows = {

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 export const GEMINI_ACP_AUTH_METHOD_ENV = 'HAPPIER_GEMINI_ACP_AUTH_METHOD';
@@ -111,20 +112,60 @@ function createAbortError(): Error {
   return error;
 }
 
-export async function resolveGeminiAcpFlag(exec: Pick<ExecService, 'run'>, params: {
-  env?: Readonly<Record<string, string>>;
-  signal?: AbortSignal;
-}): Promise<GeminiAcpFlag> {
-  return await resolveGeminiAcpFlagFromHelpProbe(async () => {
+type GeminiAcpFlagCacheEntry = Readonly<{ binary: string; flag: GeminiAcpFlag }>;
+const geminiAcpFlagByExecutablePath = new Map<string, GeminiAcpFlagCacheEntry>();
+
+async function statLocalGeminiBinary(executablePath: string | undefined): Promise<string | null> {
+  if (!executablePath) return null;
+  return await stat(executablePath)
+    .then((file) => `${file.size}:${file.mtimeMs}:${file.ino}`)
+    .catch(() => null);
+}
+
+export async function resolveGeminiAcpFlag(
+  exec: Pick<ExecService, 'run'> & Partial<Pick<ExecService, 'systemTools'>>,
+  params: {
+    env?: Readonly<Record<string, string>>;
+    signal?: AbortSignal;
+  },
+): Promise<GeminiAcpFlag> {
+  if (params.signal?.aborted) throw createAbortError();
+  let executablePath: string | undefined;
+  let binaryKey: string | null = null;
+  if (exec.systemTools?.resolve) {
+    try {
+      const resolved = await exec.systemTools.resolve({
+        toolId: 'gemini-cli',
+        purpose: 'Probe Gemini CLI ACP flag',
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      executablePath = resolved.executablePath;
+      binaryKey = await statLocalGeminiBinary(executablePath);
+      if (binaryKey !== null && executablePath) {
+        const cached = geminiAcpFlagByExecutablePath.get(executablePath);
+        if (cached?.binary === binaryKey) return cached.flag;
+      }
+    } catch (error) {
+      if (isAbortLikeError(error)) throw error;
+      // Fall through to the direct exec.run probe below.
+    }
+  }
+  let probeSucceeded = false;
+  const flag = await resolveGeminiAcpFlagFromHelpProbe(async () => {
     const result = await exec.run({
       executable: { kind: 'systemTool', id: 'gemini-cli' },
       args: ['--help'],
       env: params.env,
       timeoutMs: 2000,
     }, { signal: params.signal });
+    probeSucceeded = result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
     const decoder = new TextDecoder();
     return `${decoder.decode(result.stdout)}\n${decoder.decode(result.stderr)}`;
   }, params.signal);
+  if (probeSucceeded && binaryKey !== null && executablePath) {
+    geminiAcpFlagByExecutablePath.set(executablePath, { binary: binaryKey, flag });
+  }
+  return flag;
 }
 
 /** The native launcher and preflight share one interpretation of the vendor help surface. */

@@ -1,13 +1,14 @@
 import * as React from 'react';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { isOwnComputerDefaultCandidate } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
-import { isMachineAdministrationCandidateExplicitlySelectable, isMachineAdministrationCandidateSelectable, resolveMachineAdministrationTargetState } from '@/sync/domains/machines/administration/targetSelection';
+import { isMachineAdministrationCandidateExplicitlySelectable, machineAdministrationTargetsEqual, resolveMachineAdministrationTargetState } from '@/sync/domains/machines/administration/targetSelection';
 import {
-  useMachineAdministrationTargetPickerRows,
+  useMachineAdministrationTargetRows,
   resolveFreshMachineAdministrationExecutionTarget,
   doesMachineAdministrationTargetMatchActiveAccount,
   type MachineAdministrationTargetSelectionV1,
@@ -15,18 +16,28 @@ import {
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useMachineListForServer, useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useSetting, useMachineListForServer, useManagedControllerCandidateIds, useServerScopedLaunchMachine } from '@/sync/domains/state/storage';
+import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useIsMachineListSettled, useMachineListStatusForServer } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { storage } from '@/sync/domains/state/storageStore';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, setMachineAdministrationTargetPreference } from '@/sync/domains/machines/administration/selectionPreferences';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readMachineAdministrationTargetPreference } from '@/sync/domains/machines/administration/selectionPreferences';
+import { rememberMachineAdministrationTargetObservation, useMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
 import { readMachineRequestReachabilityObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { useAdmittedManagedMachineAbsentEnrolledIds } from './useManagedMachineInventory';
+import { useAdmittedManagedMachineAbsentEnrolledIds, useManagedMachineInventory } from './useManagedMachineInventory';
+import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
+
+export type ManagedControllerChoice = Readonly<{ scope: ServerAccountScope; controller: ManagedControllerV1 }>;
+
+export type ManagedControllerDraftSelection = Readonly<{
+  choice: ManagedControllerChoice | undefined;
+  select: (choice: ManagedControllerChoice) => void;
+}>;
 
 export type ManagedControllerScope = Readonly<{
   /** The machine whose installation runs provider calls: the person's choice, else the preselected default. */
@@ -35,6 +46,10 @@ export type ManagedControllerScope = Readonly<{
   machine: Machine | undefined;
   /** Whether this Home has installed controller identities to show, including unavailable choices. */
   hasCandidates: boolean;
+  /** Something in the chooser is online: nothing chosen yet is then a choice to make, not an outage. */
+  hasOnlineCandidate: boolean;
+  /** The chosen machine's pushed presence says it is offline: what it runs can't be created until it is back. */
+  controllerOffline: boolean;
   /**
    * Whether this Home's machine list has been read: an empty `hasCandidates` before that is not
    * "no machine can manage", and `unavailable` is a list that could not be read (retry re-reads it).
@@ -51,13 +66,21 @@ export type ManagedControllerScope = Readonly<{
  * (lab `m-add` / `m-config`). It is shown through the canonical header chip
  * (`MachineAdministrationTargetSelector presentation="chip"`), offering only machines that can manage,
  * and starts on an online controller admitted by the Action protocol, preferring held installed
- * provisioners and the person's last choice. The choice is page-local, as the
+ * provisioners and the person's last own-computer choice. Managed guests require a configured default or explicit selection;
+ * their presence in this Home is not an invitation to use them as a controller. The choice is page-local, as the
  * draft it scopes is.
  */
-/** Installed controllers, including asleep ones, but never retired identities. */
-export function isManagedControllerCandidate(machine: Machine): boolean {
-  return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine);
-}
+const NOOP_SUBSCRIBE = () => () => {};
+const IDLE_MANAGED_CONTROLLER_SCOPE: ManagedControllerScope = Object.freeze({
+  controller: undefined,
+  machine: undefined,
+  hasCandidates: false,
+  hasOnlineCandidate: false,
+  controllerOffline: false,
+  machineList: 'loading',
+  chip: null,
+  selection: undefined,
+});
 
 /** Provisioner calls use the same operation protocol required by external Action admission. */
 function supportsManagedControllerActions(machine: Machine): boolean {
@@ -70,47 +93,77 @@ export function useManagedControllerScope(
     serverId: string;
     /** A machine the page already names (a preset's controller, the picker's handoff), used until the person picks. */
     preferred?: ManagedControllerV1;
+    draftSelection?: ManagedControllerDraftSelection;
+    /** Exact preset authority fixes the controller without granting a Machine picker. */
+    delegatedPreset?: boolean;
+    /** Acquisition may prefer this device; recipe authoring does not demand its native task runner. */
+    observeThisComputer?: boolean;
+    /** Suspends all controller reads, store subscriptions, and presence observation (e.g. closed menus). */
     disabled?: boolean;
+    /** Disables only the rendered chip control while keeping the controller scope active. */
+    selectorDisabled?: boolean;
     onSelect?: (controller: ManagedControllerV1) => void;
     testIDPrefix: string;
   }>,
 ): ManagedControllerScope {
-  const machines = useMachineListForServer(input.serverId);
-  const listSettled = useIsMachineListSettled(input.serverId);
-  const listStatus = useMachineListStatusForServer(input.serverId);
+  const active = input.disabled !== true;
+  const activeServerId = active ? input.serverId : '';
+  const listSettled = useIsMachineListSettled(activeServerId);
+  const listStatus = useMachineListStatusForServer(activeServerId);
   const activeAccountScope = useActiveServerAccountScope();
-  const { binding } = useServerCredentialAccountScopeBinding(input.serverId);
-  const rows = useMachineAdministrationTargetPickerRows();
-  const thisMachineId = useThisComputerMachineId();
-  // The person's last explicit pick on this device, so re-entering Add starts where they left off.
-  const rememberedTarget = useSetting('machineAdministrationTargetsLocalV1')[MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines];
+  const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
+  const thisMachineId = useThisComputerMachineId(undefined, active && input.observeThisComputer !== false);
+  const preferences = useSetting('machineAdministrationTargetsLocalV1');
   const settingsScope = useAccountSettingsScope();
+  const observationScope = active && binding?.isCurrent() ? binding.scope : null;
+  const lastPickedTarget = useMachineAdministrationTargetObservation(observationScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines);
+  // An explicit named default and a last visit are distinct intents and owners.
+  const defaultTarget = active && areAccountSettingsScopesEqual(settingsScope, observationScope)
+    ? readMachineAdministrationTargetPreference(preferences, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines) : null;
+  const rememberedTarget = defaultTarget ?? lastPickedTarget;
   const [chosen, setChosen] = React.useState<Readonly<{
     serverId: string; accountId: string | undefined; controller: ManagedControllerV1; explicit: boolean;
   }>>();
-  const accountId = binding?.isCurrent() ? binding.scope.accountId : undefined;
+  const accountId = active && binding?.isCurrent() ? binding.scope.accountId : undefined;
   const scopedChoice = chosen && chosen.accountId === accountId && areServerProfileIdentifiersEquivalent(chosen.serverId, input.serverId)
     ? chosen : undefined;
   const preferredMachineId = input.preferred?.machineId;
   const preferredInstallationId = input.preferred?.installationId;
-  const namedRetained = scopedChoice?.explicit ? scopedChoice.controller
-    : preferredMachineId && preferredInstallationId ? input.preferred : undefined;
   const { onSelect } = input;
+  const draftChoice = input.draftSelection?.choice;
+  const selectDraftController = input.draftSelection?.select;
+  const namedRetained = !active ? undefined
+    : draftChoice && areAccountSettingsScopesEqual(draftChoice.scope, observationScope) ? draftChoice.controller
+    : scopedChoice?.explicit ? scopedChoice.controller
+    : preferredMachineId && preferredInstallationId ? input.preferred : scopedChoice?.controller;
 
-  // The open shared chooser already demands this Home's managed inventory. Observe its
-  // admitted absence facts without opening or retaining a second list read.
-  const absentMachineIds = useAdmittedManagedMachineAbsentEnrolledIds(input.serverId, binding);
+  // The chooser owns its inventory demand, including an answer that removes its last row.
+  // Row-owned demand alone would release that answer as soon as filtering unmounts the rows.
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const closedMachineId = active && !pickerOpen ? namedRetained?.machineId : undefined;
+  const allMachines = useMachineListForServer(activeServerId, active && !closedMachineId, active, 'launch');
+  const namedMachine = useServerScopedLaunchMachine(activeServerId, closedMachineId);
+  const machines = React.useMemo(() => !active ? null : closedMachineId ? namedMachine ? [namedMachine] : [] : allMachines,
+    [active, allMachines, closedMachineId, namedMachine]);
+  const controllerIds = useManagedControllerCandidateIds(activeServerId);
+  const { inventoryRows: rows, pickerRows } = useMachineAdministrationTargetRows({
+    enabled: active, accountScope: observationScope ?? undefined, selectedMachineId: closedMachineId, managedInventoryDemand: active && pickerOpen,
+  });
+  const inventoryHomes = React.useMemo(() => active && pickerOpen ? [input.serverId] : [], [active, input.serverId, pickerOpen]);
+  const { machinesByEnrolledMachineIdByServerId } = useManagedMachineInventory(inventoryHomes);
+  const managedByMachineId = active ? machinesByEnrolledMachineIdByServerId[input.serverId] : undefined;
+  const absentMachineIds = useAdmittedManagedMachineAbsentEnrolledIds(activeServerId, active ? binding : null);
   const controllerMachines = React.useMemo(() => (machines ?? []).filter(isManagedControllerCandidate), [machines]);
-  const controllerIds = React.useMemo(() => new Set(controllerMachines.map(machine => machine.id)), [controllerMachines]);
   const eligible = React.useMemo(
     () =>
       controllerMachines.filter(machine => !absentMachineIds.has(machine.id)),
     [absentMachineIds, controllerMachines],
   );
   const eligibleById = React.useMemo(() => new Map(eligible.map(machine => [machine.id, machine])), [eligible]);
-  const availabilityReader = React.useMemo(() => binding?.isCurrent() ? readPluginAccountAvailability(binding.scope) : null, [binding]);
-  const subscribeCapabilities = React.useCallback((notify: () => void) => availabilityReader?.subscribe(notify) ?? (() => {}), [availabilityReader]);
+  const availabilityReader = React.useMemo(() => active && binding?.isCurrent() ? readPluginAccountAvailability(binding.scope) : null, [active, binding]);
+  const subscribeCapabilities = React.useCallback((notify: () => void) => availabilityReader?.subscribe(notify) ?? NOOP_SUBSCRIBE(), [availabilityReader]);
   const readCapabilities = React.useCallback(() => {
+    if (!active) return '';
     const installed = binding?.isCurrent() ? availabilityReader?.readInstalledPlugins() : undefined;
     if (installed?.kind !== 'available') return eligible.map(() => 'unknown').join('|');
     const declarations = new Map<string, 'supported' | 'unknown'>();
@@ -119,67 +172,80 @@ export function useManagedControllerScope(
       if (!materialization.enabled || materialization.trustState !== 'trusted'
         || !areServerProfileIdentifiersEquivalent(materialization.serverIdentityId, input.serverId)
         || !eligibleById.has(materialization.machineId) || declarations.get(materialization.machineId) === 'supported') continue;
-      const provisioners = installation.declaration?.contributes.machineProvisioners ?? [];
+      const declaration = installation.contributorDeclaration;
+      const provisioners = declaration?.contributes.machineProvisioners ?? [];
       const platform = eligibleById.get(materialization.machineId)?.metadata?.platform;
       if (platform && provisioners.some(provisioner => provisioner.platforms.some(supported => supported === platform))) {
         declarations.set(materialization.machineId, 'supported');
-      } else if (installation.declarationState === 'preparing' || !platform && provisioners.length > 0) {
+      } else if (!declaration || !platform && provisioners.length > 0) {
         declarations.set(materialization.machineId, 'unknown');
       }
     }
-    // A missing/preparing declaration is unknown. Only a complete admitted census can
-    // establish no installed provisioner; the primitive projection ignores cursor/heartbeat churn.
+    // Missing or unavailable declarations are not absence. Only a complete admitted census can
+    // exclude a controller; the primitive result ignores renewal/heartbeat churn.
     return eligible.map(machine => declarations.get(machine.id) === 'supported' ? 'supported'
       : installed.completeness === 'complete' && declarations.get(machine.id) !== 'unknown' ? 'unsupported' : 'unknown').join('|');
-  }, [availabilityReader, binding, eligible, eligibleById, input.serverId]);
+  }, [active, availabilityReader, binding, eligible, eligibleById, input.serverId]);
   const capabilities = React.useSyncExternalStore(subscribeCapabilities, readCapabilities, readCapabilities);
   const capabilityStates = React.useMemo(() => capabilities.split('|'), [capabilities]);
   const installedProvisionerMachines = React.useMemo(() => new Set(eligible.filter((_machine, index) => capabilityStates[index] === 'supported').map(machine => machine.id)), [capabilityStates, eligible]);
   const unsupportedProvisionerMachines = React.useMemo(() => new Set(eligible.filter((_machine, index) => capabilityStates[index] === 'unsupported').map(machine => machine.id)), [capabilityStates, eligible]);
   const scopedRows = React.useMemo(() => {
-      const scoped = rows.filter(
+      const isWakeable = (machineId: string) => {
+        const managed = managedByMachineId?.[machineId];
+        return !!managed && resolveManagedMachineWakeStateV1(managed, machineId) !== null;
+      };
+      const scoped = pickerRows.filter(
         (row) =>
           areServerProfileIdentifiersEquivalent(row.serverId, input.serverId) &&
+          !absentMachineIds.has(row.candidate.target.machineId) &&
           (row.candidate.target.machineId === namedRetained?.machineId || controllerIds.has(row.candidate.target.machineId)),
       );
-      // Absence withdraws admission, not the row's stable position or chooser lifetime.
-      return scoped.map(row => absentMachineIds.has(row.candidate.target.machineId)
-        ? { ...row, candidate: { ...row.candidate, availability: 'missing' as const } } : row);
-    }, [absentMachineIds, controllerIds, input.serverId, namedRetained?.machineId, rows],
+      return scoped.sort((left, right) =>
+        Number(right.candidate.availability === 'online') - Number(left.candidate.availability === 'online')
+        || Number(isMachineAdministrationCandidateExplicitlySelectable(right.candidate, 'lastKnown'))
+          - Number(isMachineAdministrationCandidateExplicitlySelectable(left.candidate, 'lastKnown'))
+        || Number(isWakeable(right.candidate.target.machineId)) - Number(isWakeable(left.candidate.target.machineId))
+        || (left.candidate.availability === 'offline' && right.candidate.availability === 'offline'
+          ? (readMachineActivity(right.machine).activeAt ?? 0) - (readMachineActivity(left.machine).activeAt ?? 0) : 0));
+    }, [absentMachineIds, controllerIds, input.serverId, managedByMachineId, namedRetained?.machineId, pickerRows],
   );
-  const automaticCandidates = React.useMemo(() => {
-    const onlineIds = new Set(scopedRows.filter(row => isMachineAdministrationCandidateSelectable(row.candidate)).map(row => row.candidate.target.machineId));
+  const automaticState = React.useMemo(() => {
     const readScope = binding?.isCurrent() ? binding.scope : null;
-    const online = eligible.filter(machine => onlineIds.has(machine.id) && supportsManagedControllerActions(machine)
-      && !unsupportedProvisionerMachines.has(machine.id)
-      && readMachineRequestReachabilityObservation(readScope, machine.id)?.outcome !== 'failed');
-    const knownCapable = online.filter(machine => installedProvisionerMachines.has(machine.id));
-    return (knownCapable.length > 0 ? knownCapable : online).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-  }, [binding, eligible, installedProvisionerMachines, scopedRows, unsupportedProvisionerMachines]);
-  const automaticRetainedRow = !namedRetained && scopedChoice && !scopedChoice.explicit
-    ? scopedRows.find((row) => row.candidate.target.machineId === scopedChoice.controller.machineId)
-    : undefined;
-  // An automatic pick is kept across presence churn only while its machine is still selectable; one that went
-  // offline (a first frame from warm cache, a stale beat) yields to the next online controller.
-  const automaticRetained = automaticRetainedRow && scopedChoice
-    && automaticCandidates.some(machine => machine.id === scopedChoice.controller.machineId
-      && machine.installationId === scopedChoice.controller.installationId)
-    ? scopedChoice.controller
-    : undefined;
-  const retained = namedRetained ?? automaticRetained;
+    return resolveMachineAdministrationTargetState({
+      storedTarget: defaultTarget,
+      candidates: scopedRows.map(row => row.candidate),
+      automaticSelection: {
+        isEligible: candidate => {
+          const machine = eligibleById.get(candidate.target.machineId);
+          return !!machine && supportsManagedControllerActions(machine)
+            && isOwnComputerDefaultCandidate(machine)
+            && !unsupportedProvisionerMachines.has(machine.id)
+            && readMachineRequestReachabilityObservation(readScope, machine.id)?.outcome !== 'failed';
+        },
+        compare: (left, right) => {
+          const leftId = left.target.machineId;
+          const rightId = right.target.machineId;
+          return Number(installedProvisionerMachines.has(rightId)) - Number(installedProvisionerMachines.has(leftId))
+            || Number(!!rememberedTarget && machineAdministrationTargetsEqual(right.target, rememberedTarget))
+              - Number(!!rememberedTarget && machineAdministrationTargetsEqual(left.target, rememberedTarget))
+            || Number(rightId === thisMachineId) - Number(leftId === thisMachineId);
+        },
+      },
+    });
+  }, [binding, defaultTarget, eligibleById, installedProvisionerMachines, rememberedTarget, scopedRows, thisMachineId, unsupportedProvisionerMachines]);
   // Kept identity-stable by its ids: presence updates must not restart the reads it scopes.
   const preferred = React.useMemo(() => {
-    // A draft keeps its exact installation even when asleep, missing or replaced; fresh execution
-    // admission decides whether it can run. Inventory churn must never silently redirect it.
-    if (retained) return retained;
-    const remembered = rememberedTarget ? automaticCandidates.find((candidate) => candidate.id === rememberedTarget.machineId
-      && scopedRows.some((row) => row.candidate.target.machineId === candidate.id
-        && row.candidate.target.serverIdentityId === rememberedTarget.serverIdentityId)) : undefined;
-    const machine = remembered ?? automaticCandidates.find((candidate) => candidate.id === thisMachineId) ?? automaticCandidates[0];
+    // Resolve a default only once per page scope. Availability updates its status, never its identity;
+    // fresh execution admission still decides whether the retained installation can run.
+    if (namedRetained) return namedRetained;
+    const machine = automaticState.kind !== 'unselected'
+      && (automaticState.kind === 'online' || defaultTarget && automaticState.snapshot)
+      ? eligibleById.get(automaticState.target.machineId) : undefined;
     return machine?.installationId
       ? { machineId: machine.id, installationId: machine.installationId }
       : undefined;
-  }, [retained?.machineId, retained?.installationId, automaticCandidates, scopedRows, thisMachineId, rememberedTarget?.machineId, rememberedTarget?.serverIdentityId]);
+  }, [namedRetained?.machineId, namedRetained?.installationId, automaticState, defaultTarget, eligibleById]);
   const controllerMachineId = preferred?.machineId;
   const controllerInstallationId = preferred?.installationId;
   const controller = React.useMemo(
@@ -190,16 +256,21 @@ export function useManagedControllerScope(
     [controllerMachineId, controllerInstallationId],
   );
   React.useEffect(() => {
-    if (!retained && controller) setChosen({ serverId: input.serverId, accountId, controller, explicit: false });
-  }, [retained?.machineId, retained?.installationId, controller, input.serverId, accountId]);
+    if (!active) return;
+    if (!namedRetained && controller) setChosen({ serverId: input.serverId, accountId, controller, explicit: false });
+  }, [active, namedRetained?.machineId, namedRetained?.installationId, controller, input.serverId, accountId]);
 
   const selection =
     React.useMemo((): MachineAdministrationTargetSelectionV1 => {
-      const candidates = scopedRows.map(row => row.candidate);
+      const candidates = rows.filter(row => areServerProfileIdentifiersEquivalent(row.serverId, input.serverId))
+        .map(row => row.candidate);
       const selectedTarget =
-        scopedRows.find(
-          (row) => row.candidate.target.machineId === controller?.machineId,
-        )?.candidate.target ?? null;
+        rows.find(
+          (row) => areServerProfileIdentifiersEquivalent(row.serverId, input.serverId)
+            && row.candidate.target.machineId === controller?.machineId,
+        )?.candidate.target ?? (controller && binding?.isCurrent()
+          ? { serverIdentityId: binding.scope.serverId, machineId: controller.machineId }
+          : null);
       const matchesAccount = doesMachineAdministrationTargetMatchActiveAccount({ target: selectedTarget, activeAccountServerId: activeAccountScope?.serverId });
       const resolveExecutionTarget = (options?: MachineAdministrationExecutionTargetOptions) => {
         if (!matchesAccount || !selectedTarget || !controller || !binding?.isCurrent()) return null;
@@ -214,6 +285,7 @@ export function useManagedControllerScope(
           storedTarget: selectedTarget,
           candidates,
           allowSoleCandidate: false,
+          isInventoryKnown: () => listSettled,
         }),
         selectedTarget,
         selectedTargetServerMatchesActiveAccount: matchesAccount,
@@ -223,45 +295,52 @@ export function useManagedControllerScope(
           if (!scopedRows.some(row => row.candidate.target.machineId === target.machineId
             && row.candidate.target.serverIdentityId === target.serverIdentityId
             && isMachineAdministrationCandidateExplicitlySelectable(row.candidate, 'lastKnown'))) return;
-          const machine = eligible.find(
-            (candidate) => candidate.id === target.machineId,
-          );
-          if (!machine?.installationId) return;
+          const machine = resolveServerScopedMachine(storage.getState(), input.serverId, target.machineId);
+          if (!machine || !isManagedControllerCandidate(machine) || !machine.installationId) return;
           const next = {
             machineId: machine.id,
             installationId: machine.installationId,
           };
-          setChosen({ serverId: input.serverId, accountId, controller: next, explicit: true });
-          const current = storage.getState();
-          if (settingsScope && areAccountSettingsScopesEqual(settingsScope, current.settingsScope)) {
-            getSyncSingleton().applySettings({ machineAdministrationTargetsLocalV1: setMachineAdministrationTargetPreference(
-              current.settings.machineAdministrationTargetsLocalV1, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines, target) },
-              { expectedSettingsScope: settingsScope, source: 'ui' });
+          const scope = binding?.isCurrent() ? binding.scope : null;
+          if (selectDraftController && scope) {
+            selectDraftController({ scope, controller: next });
+          } else {
+            setChosen({ serverId: input.serverId, accountId, controller: next, explicit: true });
+          }
+          if (scope) {
+            rememberMachineAdministrationTargetObservation(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines, target);
           }
           onSelect?.(next);
         },
         clearTarget: () => {},
         resolveExecutionTarget,
       };
-    }, [absentMachineIds, binding, controller?.machineId, controller?.installationId, eligible, onSelect, scopedRows, activeAccountScope?.serverId, input.serverId, accountId, settingsScope]);
+    }, [absentMachineIds, binding, controller?.machineId, controller?.installationId, eligible, onSelect, scopedRows, rows, listSettled, activeAccountScope?.serverId, input.serverId, accountId, selectDraftController]);
 
+  if (!active) return IDLE_MANAGED_CONTROLLER_SCOPE;
   const chip =
-    scopedRows.length > 0 ? (
+    controllerMachines.length > 0 || controller ? (
       <MachineAdministrationTargetSelector
         presentation="chip"
         selection={selection}
         groupTitle={t('managedMachines.config.managedFrom')}
         selectionPolicy="lastKnown"
-        disabled={input.disabled}
+        currentUiContextDraftCommandScope="machine.administration.controller"
+        chipOpen={pickerOpen}
+        onChipOpenChange={setPickerOpen}
+        disabled={input.selectorDisabled === true}
         testIDPrefix={input.testIDPrefix}
       />
     ) : null;
   return {
-    controller,
+    controller: input.delegatedPreset ? input.preferred : controller,
     machine: machines?.find((machine) => machine.id === controller?.machineId),
     hasCandidates: controllerMachines.length > 0,
+    hasOnlineCandidate: scopedRows.some(row => row.candidate.availability === 'online'),
     machineList: listSettled ? 'settled' : listStatus === 'error' || listStatus === 'signedOut' ? 'unavailable' : 'loading',
-    chip,
-    selection,
+    controllerOffline: scopedRows.some(row => row.candidate.target.machineId === (input.delegatedPreset ? input.preferred : controller)?.machineId
+      && row.candidate.availability === 'offline'),
+    chip: input.delegatedPreset ? null : chip,
+    selection: input.delegatedPreset ? undefined : selection,
   };
 }

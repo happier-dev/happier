@@ -9,18 +9,14 @@ import {
   resolveFirstPartyVersionInstallPath,
   resolveInstalledFirstPartyComponentPaths,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
 
 type HappierInstallations = NonNullable<NonNullable<DoctorSnapshot['installations']>['happier']>;
 type HappierInstallation = HappierInstallations['installations'][number];
 type HappierActiveInvocation = NonNullable<HappierInstallations['activeInvocation']>;
-type SnapshotRing = NonNullable<HappierInstallation['ring']>;
-
-const CLI_CHANNELS: readonly PublicReleaseRingId[] = ['stable', 'preview', 'publicdev'];
-
-function toSnapshotRing(channel: PublicReleaseRingId): SnapshotRing {
-  return getReleaseRingCatalogEntry(channel).publicLabel;
+function toSnapshotRing(channel: PublicReleaseRingId): HappierInstallation['ring'] {
+  return channel === 'alpha' ? null : getReleaseRingPublicLabel(channel);
 }
 
 async function readPackageVersion(packageRoot: string): Promise<string | null> {
@@ -106,7 +102,7 @@ async function readManagedInstallation(channel: PublicReleaseRingId): Promise<Ha
       });
 
   return {
-    id: `firstPartyManaged:${toSnapshotRing(channel)}`,
+    id: `firstPartyManaged:${getReleaseRingPublicLabel(channel)}`,
     source: 'firstPartyManaged',
     components: ['happier-cli'],
     ring: toSnapshotRing(channel),
@@ -171,7 +167,7 @@ async function readActiveInvocation(installations: readonly HappierInstallation[
 
 export async function readDoctorInstallations(): Promise<HappierInstallations> {
   const managedInstallations = (
-    await Promise.all(CLI_CHANNELS.map(async (channel) => await readManagedInstallation(channel)))
+    await Promise.all(PUBLIC_RELEASE_RING_IDS.map(async (channel) => await readManagedInstallation(channel)))
   ).filter((installation): installation is HappierInstallation => installation !== null);
 
   const activeInvocation = await readActiveInvocation(managedInstallations);

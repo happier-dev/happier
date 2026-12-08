@@ -9,6 +9,7 @@ import {
     type SelectionListStep,
 } from '@/components/ui/selectionList';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { getTeamGroupsSnapshot } from '@/sync/store/teams/teamsSnapshots';
@@ -19,6 +20,7 @@ import {
     readSessionListAudienceTeamStepAddress,
     SESSION_LIST_FILTER_ARCHIVED_DESTINATION_OPTION_ID,
     resolveSessionListFilterEditorSelectionChange,
+    reduceSessionListFilterEditorSelection,
     resolveSessionListFilterScopeAvailability,
     type SessionListFilterAudienceOption,
     type SessionListFilterEditorLabels,
@@ -31,21 +33,35 @@ import {
     type SessionListViewContext,
     type SessionListViewFilters,
 } from './sessionListViewFilters';
-import type { CollectionConditionEdit, CollectionConditionValueCountRequest, CollectionConditionValueCounts, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
-import { CollectionConditionEditor } from '@/components/ui/lists/collection/CollectionConditionEditor';
+import type {
+    CollectionConditionEdit,
+    CollectionConditionValueCountRequest,
+    CollectionConditionValueCounts,
+    CollectionFilter,
+    HappierCollectionConditionValuePicker,
+} from '@happier-dev/plugin-ui/components';
 import {
-    SESSION_LIST_CONDITION_FIELD_ICONS,
+    ScopedFilterMenu,
+    ScopedFilterTokens,
+    type CollectionFilterBuilder,
+} from '@/components/ui/lists/collection/useCollectionConditionHeader';
+import {
     SESSION_LIST_CONDITION_GROUPS,
     SESSION_LIST_LOCKED_CONDITION_FIELDS,
     applySessionListConditionEdit,
     buildSessionListConditionBindings,
     buildSessionListConditionModel,
     resolveSessionListBaseConditionFields,
+    restoreSessionListConditionToBase,
     type SessionListConditionCopy,
 } from './sessionListConditionFields';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
-import { useSessionListFilterProjectOptions } from './useSessionListFilterProjectOptions';
+import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
+
 import { useSessionListFilterLocalOptions } from './useSessionListFilterLocalOptions';
+import { t } from '@/text';
+import { useSessionListFilterMachineOptions } from './useSessionListFilterMachineOptions';
+
 /*
  * Audience identity belongs to the filter state owner. This component consumes its
  * qualified JSON key rather than maintaining a parallel Team-only syntax.
@@ -55,15 +71,13 @@ function teamAudienceIdentity(serverId: string, teamId: string): string {
 }
 
 export type SessionListFilterEditorCopy = SessionListFilterEditorLabels & Readonly<{
-    title: string;
-    clear: string;
+    /** The phone sheet's way back when the list's count is not known. */
     done: string;
-    resultCount: (count: number) => string;
     runsNeedingYouAlwaysShow: string;
     needsMeOnly: string;
     needsMeOnlyDescription: string;
     moreTags: (count: number) => string;
-    /** The condition list's own words (lab `clfilter`). */
+    /** The Session fields' own words in the shared filter menu. */
     conditions: SessionListConditionCopy;
     /** The Archived destination's label; shown only when the host passes `onOpenArchived`. */
     archived?: string;
@@ -78,6 +92,7 @@ export type SessionListFilterEditorCopy = SessionListFilterEditorLabels & Readon
 export type SessionListFilterEditorProps = Readonly<{
     conditionValueCounts?: CollectionConditionValueCounts;
     onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
+    /** What the list now shows: the phone sheet's way back says it ("Show 14 sessions") when it is complete. */
     result?: EntityListFilterResultV1;
     filters: SessionListViewFilters;
     includeInactive: boolean;
@@ -101,53 +116,48 @@ export type SessionListFilterEditorProps = Readonly<{
     /** Source is a persisted device preference, so it is written through its own owner. */
     setSource(source: SessionListViewFilters['source']): void;
     resetFilters(): void;
-    /** Opens the archived list from the scope menu. Omitted on the archived corpus itself. */
+    /** Opens the archived list from Whose. Omitted on the archived corpus itself. */
     onOpenArchived?: () => void;
-    /** Sessions the list currently shows for these choices, from the list's own derivation. */
-    resultCount?: number;
     /**
-     * What the list starts from (its saved space, or the context default): a condition shows while its
+     * What the list starts from (its saved space, or the context default): a condition is a token while its
      * part of the filter differs from this, and removing it restores this. Defaults to a fresh filter.
      */
     baseFilters?: SessionListViewFilters;
     baseIncludeInactive?: boolean;
-    /** Opens the save form with the current conditions (the Sessions column only). */
+    /** The menu ends with "Save current filters as a view…" (the Sessions column only). */
     onSaveAsSpace?: () => void;
     /** Where the filter is evaluated: a daemon rule (Follow, matching) offers only the fields the daemon can answer. */
     evaluator?: 'list' | 'daemonRule';
     doneLabel?: string;
-    /** Worded result for a host whose result is a live preview rather than the list's count. */
-    resultSummary?: string;
-    onDone?: () => void;
-    doneDisabled?: boolean;
-    maxHeight?: number;
     disableTransitions?: boolean;
 }>;
-
-/** The shared editor's way back above a field's own value list. */
-const PICKER_HEADER_HEIGHT = 44;
 
 /** Session fields whose values keep the editor model's own list (see renderValuePicker). */
 const SESSION_LIST_PICKER_SECTIONS: Readonly<Record<string, string>> = { scope: 'show', audiences: 'audiences' };
 
-const stylesheet = StyleSheet.create({
-    root: {
-        minWidth: 280,
-        flexShrink: 1,
-    },
-});
+/** One Sessions filter: the shared filter's source, and how many conditions it says beyond its base. */
+export type SessionListFilter = Readonly<{ build: CollectionFilterBuilder; activeCount: number }>;
 
-export const SessionListFilterEditor = React.memo(function SessionListFilterEditor(
-    props: SessionListFilterEditorProps,
-) {
-    const styles = stylesheet;
+/**
+ * The Sessions binding of the one filter menu (`CollectionFilter`): the Session registry's conditions with Whose
+ * locked, Work/People/Kind as the menu's sections, Whose and Shared with drawn by the list's own pickers, and every
+ * edit routed to the facet's writer. Team audiences are read only while the menu, a value list or a Team condition
+ * asks for them.
+ */
+export function useSessionListFilter(props: SessionListFilterEditorProps, menuOpen: boolean): SessionListFilter {
     const audienceServerIds = React.useMemo(
         () => props.homes.map((home) => home.serverId),
         [props.homes],
     );
     const teamAudienceEnabled = props.queryEnabled && props.teamAudienceContext !== undefined;
+    // The value list presented now (the menu's, or a token's): it demands its own choices, nothing else.
+    const [openedFieldId, setOpenedFieldId] = React.useState<string | null>(null);
+    const teamAudienceSelected = [...props.filters.audiences.include, ...props.filters.audiences.exclude]
+        .some((audience) => audience.kind !== 'outside_teams');
+    // Closed and with no Team condition on, the filter asks the Teams directory for nothing.
+    const teamAudienceDemanded = teamAudienceEnabled && (menuOpen || openedFieldId !== null || teamAudienceSelected);
     const directory = useTeamsDirectory({
-        enabled: teamAudienceEnabled,
+        enabled: teamAudienceDemanded,
         serverIds: audienceServerIds,
         scope: 'member',
         archived: 'active',
@@ -163,7 +173,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         ? drilledTeamState.address
         : null;
     const selectedGroupTeam = React.useMemo<TeamAddress | null>(() => {
-        const selected = props.filters.audiences.find((audience) => (
+        const selected = [...props.filters.audiences.include, ...props.filters.audiences.exclude].find((audience) => (
             audience.kind === 'group' && audienceServerIds.includes(audience.serverId)
         ));
         return selected?.kind === 'group'
@@ -188,13 +198,17 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         scope: activeTeamScope,
         address: activeTeam,
         archived: 'active',
-        enabled: teamAudienceEnabled && activeTeam !== null,
+        enabled: teamAudienceDemanded && activeTeam !== null,
     });
-    const directoryComplete = teamAudienceEnabled
+    const openedGroupDisplayNames = useTeamGroupDisplayNames({
+        scope: activeTeamScope,
+        groups: groups.rows,
+    });
+    const directoryComplete = teamAudienceDemanded
         && directory.kind !== 'loading'
         && !directory.partial
         && !directory.hasMore;
-    const activeGroupsComplete = teamAudienceEnabled
+    const activeGroupsComplete = teamAudienceDemanded
         && activeTeam !== null
         && groups.status === 'ready'
         && groups.isCurrent
@@ -230,7 +244,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
             // These rows reify retained filter IDs only. They never claim to be
             // directory results and disappear once the current directory can
             // authoritatively prove that the Team no longer exists.
-            for (const selected of props.filters.audiences) {
+            for (const selected of [...props.filters.audiences.include, ...props.filters.audiences.exclude]) {
                 if (selected.kind === 'outside_teams' || !audienceServerIds.includes(selected.serverId)) continue;
                 const key = teamAudienceIdentity(selected.serverId, selected.teamId);
                 if (representedTeams.has(key)) continue;
@@ -258,12 +272,12 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
                     kind: 'group',
                     teamId: activeTeam.teamId,
                     groupId: group.id,
-                    label: group.name,
+                    label: openedGroupDisplayNames.get(group.id) ?? t('common.unavailable'),
                 });
             }
             if (!activeGroupsComplete) {
                 const representedGroups = new Set(groups.rows.map((group) => group.id));
-                for (const selected of props.filters.audiences) {
+                for (const selected of [...props.filters.audiences.include, ...props.filters.audiences.exclude]) {
                     if (selected.kind !== 'group'
                         || selected.serverId !== activeTeam.serverId
                         || selected.teamId !== activeTeam.teamId
@@ -287,6 +301,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         directory.rows,
         directoryComplete,
         groups.rows,
+        openedGroupDisplayNames,
         props.audiences,
         props.filters.audiences,
         props.homes,
@@ -305,7 +320,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         const currentGroups = activeGroupsComplete && activeTeam
             ? new Set(groups.rows.map((group) => group.id))
             : null;
-        const deletedAudiences = props.filters.audiences.filter((audience) => {
+        const deletedAudiences = [...props.filters.audiences.include, ...props.filters.audiences.exclude].filter((audience) => {
             if (audience.kind === 'outside_teams') return false;
             if (currentTeams && context.kind === 'global'
                 && !currentTeams.has(teamAudienceIdentity(audience.serverId, audience.teamId))) return true;
@@ -344,7 +359,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         props.removeAuthoritativelyDeletedSelections,
         props.teamAudienceContext,
     ]);
-    const projects = useSessionListFilterProjectOptions();
+    const projects = useProjectPickerOptions();
     const model = React.useMemo(() => buildSessionListFilterEditorModel({
         filters: props.filters,
         includeInactive: props.includeInactive,
@@ -499,14 +514,14 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         ?? createSessionListViewFilterDefaults({ homeServerIds: props.homes.map((home) => home.serverId) }),
     [props.baseFilters, props.homes]);
     const baseIncludeInactive = props.baseIncludeInactive ?? true;
-    const [openedLocalFieldId, setOpenedLocalFieldId] = React.useState<string | null>(null);
-    const localOptions = useSessionListFilterLocalOptions(props.homes, openedLocalFieldId,
+    const localOptions = useSessionListFilterLocalOptions(props.homes, openedFieldId,
         Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length));
     const handleValuePickerChange = React.useCallback((request: CollectionConditionValueCountRequest | null) => {
-        setOpenedLocalFieldId(request?.fieldId ?? null);
+        setOpenedFieldId(request?.fieldId ?? null);
         props.onConditionValueCountRequest?.(request);
     }, [props.onConditionValueCountRequest]);
     const conditionLabels = props.labels.conditions;
+    const machines = useSessionListFilterMachineOptions(props.filters.machines);
     const choices = React.useMemo(() => buildSessionListConditionBindings({
         editorLabels: props.labels,
         copy: conditionLabels,
@@ -516,26 +531,52 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         projects,
         ...localOptions,
         audiences,
+        machines,
         fixedShow: props.fixedShow,
         attentionAvailable: props.queryEnabled,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,
         ...(props.evaluator ? { evaluator: props.evaluator } : {}),
-    }), [audiences, conditionLabels, localOptions, projects, props]);
-    const conditionModel = React.useMemo(
+    }), [audiences, conditionLabels, localOptions, machines, projects, props]);
+    const fixedShow = props.fixedShow;
+    const heldModel = React.useMemo(
         () => buildSessionListConditionModel(props.filters, props.includeInactive, choices.bindings, props.conditionValueCounts),
         [choices.bindings, props.filters, props.includeInactive, props.conditionValueCounts],
     );
+    // A fixed destination is the page's, not a condition; inactive Sessions shown narrows nothing.
+    const conditionModel = React.useMemo(() => {
+        const rows = heldModel.rows.filter((row) => !(row.fieldId === 'show' && fixedShow !== undefined)
+            && !(row.fieldId === 'includeInactive' && props.includeInactive));
+        return rows.length === heldModel.rows.length ? heldModel : { ...heldModel, rows };
+    }, [fixedShow, heldModel, props.includeInactive]);
     const hiddenFieldIds = React.useMemo(() => {
         const hidden = new Set(resolveSessionListBaseConditionFields({
             filters: props.filters, base: baseFilters, includeInactive: props.includeInactive, baseIncludeInactive,
         }));
+        // Whose is where the list starts: a token only once it differs from its base's.
+        if (props.filters.scope === baseFilters.scope) hidden.add('scope');
         // A surface without inactive visibility (archived, a stored selector) has no such condition to show.
         if (props.inactiveVisibilityAvailable === false) hidden.add('includeInactive');
         return hidden;
     }, [baseFilters, baseIncludeInactive, props.filters, props.includeInactive, props.inactiveVisibilityAvailable]);
     const handleEdit = React.useCallback((edit: CollectionConditionEdit) => {
-        applySessionListConditionEdit(edit, {
+        // Removing a condition returns its field to where the list starts (its space, or nothing).
+        const removed = edit.type === 'remove' ? conditionModel.rows.find((row) => row.id === edit.rowId) : undefined;
+        if (removed) {
+            restoreSessionListConditionToBase(removed.fieldId, {
+                filters: props.filters,
+                base: baseFilters,
+                baseIncludeInactive,
+                updateFilters: props.updateFilters,
+                setSource: props.setSource,
+                setIncludeInactive: props.setIncludeInactive,
+            });
+            return;
+        }
+        // A condition added over a field the filter holds at its no-narrowing value replaces that value.
+        const held = edit.type === 'add' ? heldModel.rows.find((row) => row.fieldId === edit.condition.fieldId
+            && row.operator === edit.condition.operator) : undefined;
+        applySessionListConditionEdit(held ? { type: 'change', rowId: held.id, condition: edit.condition } : edit, {
             filters: props.filters,
             includeInactive: props.includeInactive,
             updateFilters: props.updateFilters,
@@ -543,11 +584,12 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
             setIncludeInactive: props.setIncludeInactive,
             resetFilters: props.resetFilters,
         });
-    }, [props.filters, props.includeInactive, props.resetFilters, props.setIncludeInactive, props.setSource, props.updateFilters]);
+    }, [baseFilters, baseIncludeInactive, conditionModel.rows, heldModel.rows, props.filters, props.includeInactive, props.resetFilters,
+        props.setIncludeInactive, props.setSource, props.updateFilters]);
     // Two Session fields keep their own value lists: Whose carries the Archived way out, and Shared with walks
     // Teams into Groups page by page. Each lists one section of the SAME editor model (same option ids), so
-    // search, pagination and the Team drill-down behave as before. Status is the shared editor's grouped field.
-    const renderValuePicker = React.useCallback<HappierCollectionConditionValuePicker>(({ field, close, maxHeight }) => {
+    // search, pagination and the Team drill-down behave as before. Status is the shared menu's grouped field.
+    const renderValuePicker = React.useCallback<HappierCollectionConditionValuePicker>(({ field, operator, onChange, close, maxHeight }) => {
         const sectionId = SESSION_LIST_PICKER_SECTIONS[field.id];
         if (!sectionId) return null;
         const section = model.rootStep.sections.find((candidate) => candidate.id === sectionId)
@@ -562,12 +604,21 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
             <SelectionList
                 key={field.id}
                 rootStep={{ ...model.rootStep, inputPlaceholder: field.label, sections: [{ ...section, title: undefined }] }}
-                selection={model.selection}
+                selection={audiencesPicker ? { kind: 'multiple', selectedIds: new Set(
+                    (operator === 'is_not' ? props.filters.audiences.exclude : props.filters.audiences.include)
+                        .map(audience => `audience:${buildQualifiedAudienceSelectionKey(audience)}`),
+                ) } : model.selection}
                 syncActiveStep={audiencesPicker && props.teamAudienceContext?.kind === 'global' ? syncedAudienceStep : undefined}
                 onActiveStepChange={handleActiveStepChange}
                 listAccessibilityLabel={field.label}
                 onSelect={(optionId) => {
-                    handleSelect(optionId);
+                    if (audiencesPicker) {
+                        const next = reduceSessionListFilterEditorSelection(props.filters, optionId, {
+                            fixedAudienceKeys: props.fixedAudienceKeys,
+                            operator: operator === 'is_not' ? 'is_not' : 'is',
+                        });
+                        onChange([...(operator === 'is_not' ? next.audiences.exclude : next.audiences.include)]);
+                    } else handleSelect(optionId);
                     // One Whose is the whole answer; audiences stay open for more.
                     if (sectionId === 'show') close();
                 }}
@@ -575,7 +626,7 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
                 onRequestClose={close}
                 autoFocusInputOnWeb
                 autoFocusInputOnNative={false}
-                maxHeight={maxHeight === undefined ? undefined : Math.max(0, maxHeight - PICKER_HEADER_HEIGHT)}
+                maxHeight={maxHeight}
                 heightBehavior="content"
                 showsVerticalScrollIndicator
                 disableTransitions={props.disableTransitions}
@@ -583,35 +634,62 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
             />
         );
     }, [handleActiveStepChange, handleSelect, model.rootStep, model.selection, pagination, props.disableTransitions,
-        props.labels.sharedWith, props.teamAudienceContext, syncedAudienceStep, teamAudienceEnabled]);
+        props.labels.sharedWith, props.teamAudienceContext, props.filters, props.fixedAudienceKeys, syncedAudienceStep, teamAudienceEnabled]);
 
+    const activeCount = conditionModel.rows.filter((row) => !hiddenFieldIds.has(row.fieldId)).length;
+    const conditionGroups = conditionLabels.groups;
+    const fieldGroups = React.useMemo(() => [
+        { id: 'work', title: conditionGroups.work, fieldIds: SESSION_LIST_CONDITION_GROUPS.work },
+        { id: 'people', title: conditionGroups.people, fieldIds: SESSION_LIST_CONDITION_GROUPS.people },
+        { id: 'kind', title: conditionGroups.kind, fieldIds: SESSION_LIST_CONDITION_GROUPS.kind },
+    ], [conditionGroups]);
+    const { onSaveAsSpace, result } = props;
+    const doneLabel = props.doneLabel ?? (result?.coverage === 'complete'
+        ? t('sessionsList.filterShowCount', { count: result.matchedCount }) : props.labels.done);
+    const build = React.useCallback((labels: CollectionFilter['labels']): CollectionFilter => ({
+        model: conditionModel,
+        labels,
+        onChange: handleEdit,
+        hiddenFieldIds,
+        lockedFieldIds: SESSION_LIST_LOCKED_CONDITION_FIELDS,
+        addableFieldIds: choices.addableFieldIds,
+        fieldGroups,
+        formatValue: choices.formatValue,
+        renderValuePicker,
+        onValuePickerChange: handleValuePickerChange,
+        ...(onSaveAsSpace === undefined ? {} : {
+            views: { items: [], radioGroups: [], selectItem: () => false, onSave: onSaveAsSpace, modified: activeCount > 0 },
+        }),
+        doneLabel,
+        testID: 'session-list-filter-conditions',
+    }), [activeCount, choices.addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
+        handleValuePickerChange, hiddenFieldIds, onSaveAsSpace, renderValuePicker]);
+    return React.useMemo(() => ({ build, activeCount }), [activeCount, build]);
+}
+
+const styles = StyleSheet.create((theme) => ({
+    root: {
+        alignItems: 'flex-start',
+        gap: theme.space.s4,
+        flexShrink: 1,
+    },
+}));
+
+/**
+ * A Sessions filter with no search field to end (a board's, a stored rule's): the counted filter button opens the
+ * shared filter menu, and what is on reads as the shared token line under it.
+ */
+export const SessionListFilterEditor = React.memo(function SessionListFilterEditor(
+    props: SessionListFilterEditorProps & Readonly<{ testIDPrefix?: string }>,
+) {
+    const [open, setOpen] = React.useState(false);
+    const filter = useSessionListFilter(props, open);
+    const prefix = props.testIDPrefix ?? 'session-list';
     return (
-        <View testID="session-list-filter-editor-surface" style={styles.root}>
-            <CollectionConditionEditor
-                testID="session-list-filter-conditions"
-                model={conditionModel}
-                onValuePickerChange={handleValuePickerChange}
-                onChange={handleEdit}
-                labels={{ ...conditionLabels, count: conditionLabels.resultCount }}
-                result={props.result ?? (props.resultCount === undefined ? undefined : { matchedCount: props.resultCount, coverage: 'complete' })}
-                {...(props.resultSummary === undefined ? {} : { resultSummary: props.resultSummary })}
-                {...(props.onSaveAsSpace ? { onSaveAsSpace: props.onSaveAsSpace } : {})}
-                {...(props.onDone ? { onDone: props.onDone } : {})}
-                doneLabel={props.doneLabel ?? props.labels.done}
-                {...(props.doneDisabled === undefined ? {} : { doneDisabled: props.doneDisabled })}
-                lockedFieldIds={SESSION_LIST_LOCKED_CONDITION_FIELDS}
-                hiddenFieldIds={hiddenFieldIds}
-                addableFieldIds={choices.addableFieldIds}
-                fieldGroups={[
-                    { id: 'work', title: conditionLabels.groups.work, fieldIds: SESSION_LIST_CONDITION_GROUPS.work },
-                    { id: 'people', title: conditionLabels.groups.people, fieldIds: SESSION_LIST_CONDITION_GROUPS.people },
-                    { id: 'kind', title: conditionLabels.groups.kind, fieldIds: SESSION_LIST_CONDITION_GROUPS.kind },
-                ]}
-                fieldIcons={SESSION_LIST_CONDITION_FIELD_ICONS}
-                formatValue={choices.formatValue}
-                renderValuePicker={renderValuePicker}
-                {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
-            />
+        <View testID={`${prefix}-filter`} style={styles.root}>
+            <ScopedFilterMenu build={filter.build} trigger="well" activeCount={filter.activeCount}
+                open={open} onOpenChange={setOpen} testID={`${prefix}-filter-open`} />
+            {filter.activeCount > 0 ? <ScopedFilterTokens build={filter.build} testIDPrefix={`${prefix}-filter`} /> : null}
         </View>
     );
 });

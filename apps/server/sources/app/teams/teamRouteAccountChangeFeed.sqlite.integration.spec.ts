@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { readTeamChangeTargetsV1 } from "@happier-dev/protocol/changes";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { plainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 import { registerTeamGroupRoutes } from "./groups/registerTeamGroupRoutes";
 import { registerTeamInvitationRoutes } from "./invitations/registerTeamInvitationRoutes";
@@ -79,7 +83,7 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         });
     }
 
-    async function readTeamChange(accountId: string, after: number) {
+    async function readTeamChange(accountId: string, after: number, expectedTeamId?: string, observedTeamCursor = expectedTeamId === undefined ? undefined : after) {
         const response = await app.inject({
             method: "GET",
             url: `/v2/changes?after=${after}&limit=50`,
@@ -91,9 +95,9 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
             expect.objectContaining({
                 kind: "account",
                 entityId: TEAM_CHANGE_ENTITY_ID,
-                hint: null,
             }),
         ]);
+        expect(readTeamChangeTargetsV1(body.changes, cursor => cursor === observedTeamCursor)).toEqual(expectedTeamId ? [expectedTeamId] : undefined);
         expect(body.nextCursor).toBeGreaterThan(after);
         return body.nextCursor as number;
     }
@@ -108,6 +112,31 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         expect(response.json()).toMatchObject({ changes: [], nextCursor: after });
     }
 
+    it("retains the coarse Team wake when a reader paged past a coalesced Team change", async () => {
+        const owner = await account();
+        const first = await post("/v1/teams/create", owner.id, {
+            v: 1, name: "First Team", requestKey: randomUUID(),
+        });
+        expect(first.statusCode, first.body).toBe(200);
+        const firstCursor = await readTeamChange(owner.id, 0, first.json().id);
+        await inTx(tx => markAccountChanged(tx, { accountId: owner.id, kind: "account", entityId: "public-profile" }));
+        const second = await post("/v1/teams/create", owner.id, {
+            v: 1, name: "Second Team", requestKey: randomUUID(),
+        });
+        expect(second.statusCode, second.body).toBe(200);
+        const page = await app.inject({
+            method: "GET",
+            url: "/v2/changes?after=0&limit=1",
+            headers: { "x-test-user-id": owner.id },
+        });
+        expect(page.statusCode, page.body).toBe(200);
+        const { changes, nextCursor } = page.json();
+        expect(changes).toEqual([expect.objectContaining({ entityId: "public-profile" })]);
+        expect(nextCursor).toBeGreaterThan(firstCursor);
+        await readTeamChange(owner.id, nextCursor);
+        await readTeamChange(owner.id, nextCursor, second.json().id, firstCursor);
+    });
+
     it("publishes each committed Team, membership, Group, and invitation route mutation through /v2/changes", async () => {
         const owner = await account();
         const member = await account();
@@ -119,7 +148,7 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         });
         expect(created.statusCode, created.body).toBe(200);
         const teamId = created.json().id as string;
-        let ownerCursor = await readTeamChange(owner.id, 0);
+        let ownerCursor = await readTeamChange(owner.id, 0, teamId);
 
         const added = await post("/v1/teams/members/add", owner.id, {
             v: 1,
@@ -129,13 +158,14 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
             historyAccess: "from_membership",
         });
         expect(added.statusCode, added.body).toBe(200);
-        ownerCursor = await readTeamChange(owner.id, ownerCursor);
-        let memberCursor = await readTeamChange(member.id, 0);
+        ownerCursor = await readTeamChange(owner.id, ownerCursor, teamId);
+        let memberCursor = await readTeamChange(member.id, 0, teamId);
 
         const refusedGroup = await post("/v1/teams/groups/create", member.id, {
             v: 1,
             teamId,
-            name: "Not authorized",
+            groupId: randomUUID(),
+            name: plainPrivateLabel("Not authorized"),
             requestKey: randomUUID(),
         });
         expect(refusedGroup.statusCode, refusedGroup.body).toBe(403);
@@ -145,11 +175,14 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         const group = await post("/v1/teams/groups/create", owner.id, {
             v: 1,
             teamId,
-            name: "Reviewers",
+            groupId: randomUUID(),
+            name: plainPrivateLabel("Reviewers"),
             requestKey: randomUUID(),
         });
         expect(group.statusCode, group.body).toBe(200);
         const groupId = group.json().id as string;
+        ownerCursor = await readTeamChange(owner.id, ownerCursor, teamId);
+        memberCursor = await readTeamChange(member.id, memberCursor, teamId);
 
         const groupMember = await post("/v1/teams/groups/members/add", owner.id, {
             v: 1,
@@ -159,8 +192,8 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
             historyAccess: "all_existing",
         });
         expect(groupMember.statusCode, groupMember.body).toBe(200);
-        ownerCursor = await readTeamChange(owner.id, ownerCursor);
-        memberCursor = await readTeamChange(member.id, memberCursor);
+        ownerCursor = await readTeamChange(owner.id, ownerCursor, teamId);
+        memberCursor = await readTeamChange(member.id, memberCursor, teamId);
 
         const invitation = await post("/v1/teams/invitations/create", owner.id, {
             v: 1,
@@ -173,7 +206,7 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         expect(invitation.statusCode, invitation.body).toBe(200);
         expect(invitation.json().joinUrl).toMatch(/^https:\/\/app\.example\.test\/join\//u);
 
-        await readTeamChange(owner.id, ownerCursor);
-        await readTeamChange(member.id, memberCursor);
+        await readTeamChange(owner.id, ownerCursor, teamId);
+        await readTeamChange(member.id, memberCursor, teamId);
     });
 });

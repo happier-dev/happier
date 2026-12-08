@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture, teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
+import { teamSharedKindPath } from './teamsRoutes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,6 +38,9 @@ vi.mock('@/platform/randomUUID', () => ({
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
     BUNDLED_PLUGIN_UI_APP_ARTIFACTS: Object.freeze([]),
     BUNDLED_PLUGIN_UI_APP_DECLARATIONS: Object.freeze([]),
+    // The Agent marks on the members' defaults rows read brand marks from the same inventory.
+    BUNDLED_PLUGIN_BRAND_MARKS: Object.freeze([]),
+    BUNDLED_PLUGIN_PACKAGED_RESOURCES: Object.freeze([]),
 }));
 
 // The logo picker reads picked bytes through the platform file API, which has no
@@ -57,6 +61,7 @@ installSettingsViewCommonModuleMocks({
         useRouter: () => ({ push: routerPush, back: routerBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
+        usePathname: () => '/settings/teams',
     }),
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -73,6 +78,11 @@ const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSn
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
+// Collect the real graphs after boundary installation, alongside their reset
+// owners, so cold module loading cannot outlive a case and render into its successor.
+const { TeamSettingsScreen } = await import('./TeamSettingsScreen');
+const { TeamNewMembersScreen } = await import('./newMembers/TeamNewMembersScreen');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const TEAM_UPDATE_PATH = '/v1/teams/update';
@@ -83,11 +93,14 @@ const TEAM_LOGO_SET_PATH = '/v1/teams/logo/set';
 const TEAM_LOGO_REMOVE_PATH = '/v1/teams/logo/remove';
 const ACCOUNT_SETTINGS_V2_PATH = '/v2/account/settings';
 const ARTIFACT_CREATE_PATH = '/v1/artifacts';
-const APPROVAL_ARTIFACT_ID = '00000000-0000-4000-8000-000000000001';
 
 async function renderSettings(serverId: string) {
-    const { TeamSettingsScreen } = await import('./TeamSettingsScreen');
     return renderScreen(<TeamSettingsScreen serverId={serverId} teamId="team-1" />);
+}
+
+/** The member-defaults editor lives on What new members get; Team Settings links to it. */
+async function renderNewMembers(serverId: string) {
+    return renderScreen(<TeamNewMembersScreen serverId={serverId} teamId="team-1" />);
 }
 
 async function addHomeWithTeam(
@@ -137,7 +150,8 @@ async function waitForTestId(
     testID: string,
 ): Promise<void> {
     await vi.waitFor(() => {
-        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(testID);
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids, ids.join(', ')).toContain(testID);
     });
 }
 
@@ -150,6 +164,8 @@ beforeEach(async () => {
     await harness.selectHomes([]);
     routerBack.mockReset();
     pickImages.mockReset();
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -157,6 +173,52 @@ afterEach(() => {
 });
 
 describe('TeamSettingsScreen', () => {
+    it('keeps a read-only member machine default settled when another machine changes', async () => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture());
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { TeamMemberMachineDefaultRow } = await import('./defaults/TeamMemberMachineDefaultRow');
+        const machine = createMachineFixture({ id: 'selected' });
+        const other = createMachineFixture({ id: 'other', metadata: { ...machine.metadata!, host: 'other.local' } });
+        storage.setState({ profileScope: { serverId, accountId: 'account-ada' },
+            machineListByServerId: { [serverId]: [machine, other] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="default" onRender={() => { commits += 1; }}>
+            <TeamMemberMachineDefaultRow testID="member-default" conflict={false} state={{
+                serverId, teamId: 'team-1', defaults: { placement: { kind: 'machine', target: { serverId, machineId: machine.id } } },
+                editable: false, disabled: false, conflictNote: '', save: () => {},
+            }} />
+        </React.Profiler>);
+        const before = commits;
+        await act(async () => storage.setState({ machineListByServerId: { [serverId]: [machine, { ...other, activeAt: 42 }] } }));
+        expect(commits).toBe(before);
+        await act(async () => storage.setState({ machineListByServerId: { [serverId]: [{ ...machine,
+            metadata: { ...machine.metadata!, host: 'renamed.local' } }, other] } }));
+        expect(screen.getTextContent()).toContain('renamed.local');
+        await act(async () => storage.setState({ machineListByServerId: { [serverId]: [{ ...machine,
+            metadata: { ...machine.metadata!, host: 'renamed.local' } }, { ...other,
+            metadata: { ...other.metadata!, displayName: 'renamed.local' } }] } }));
+        expect(screen.getTextContent()).toContain('renamed.local ·');
+    });
+
+    it('keeps credential broker placement settled when another Home inventory changes', async () => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture());
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { TeamCredentialBrokerPlacementSection } = await import('./credentials/teamCredentialEditorDraft');
+        storage.setState({ profileScope: { serverId, accountId: 'account-ada' },
+            machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        let commits = 0;
+        await renderScreen(<React.Profiler id="broker" onRender={() => { commits += 1; }}>
+            <TeamCredentialBrokerPlacementSection scope={{ serverId, accountId: 'account-ada' }}
+                brokerPresentation={teamCredentialResourceFixture().brokerPresentation} savedPlacement={null}
+                placement={null} disabled={false} onChange={() => {}} testIDPrefix="broker" />
+        </React.Profiler>);
+        const before = commits;
+        await act(async () => storage.setState({ machineListByServerId: {
+            ...storage.getState().machineListByServerId, 'unrelated-home': [createMachineFixture()],
+        } }));
+        expect(commits).toBe(before);
+    });
+
     it('classifies an initial Team 503 as a server read failure, not an unreachable Home', async () => {
         const serverId = await addHomeWithTeam(teamSummaryFixture());
         harness.answer(serverId, '/v1/teams/get', { status: 503 });
@@ -171,7 +233,7 @@ describe('TeamSettingsScreen', () => {
         await waitForTestId(screen, 'team-settings-session-creation');
         harness.answer(serverId, '/v1/teams/get', { status: 503 });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1} = await import('@happier-dev/protocol/changes');
         await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
         await waitForTestId(screen, 'team-stale');
         expect(screen.getTextContent()).toContain('teams.errors.loadFailed');
@@ -353,6 +415,39 @@ describe('TeamSettingsScreen', () => {
         expect(screen.findByTestId('team-settings-name')?.props.value).toBe('Maybe renamed');
     });
 
+    it.each([
+        { status: 400, code: 'invalid_team_input', label: 'teams.errors.invalidTeamDetails' },
+        { status: 403, code: 'team_forbidden', label: 'teams.errors.forbidden' },
+        { status: 403, code: 'team_forbidden', details: { reason: 'legacy_home_credential' }, label: 'teams.errors.signInOutdated', signIn: '/settings/account' },
+        { status: 403, code: 'team_authentication_required', label: 'teams.errors.authenticationRequired', signIn: 'team' },
+        { status: 404, code: 'team_not_found', label: 'teams.errors.notFound' },
+        { status: 404, code: 'teams_unavailable', label: 'teams.unavailable.disabled' },
+        { status: 409, code: 'team_archived', label: 'teams.errors.archived' },
+        { status: 503, code: 'team_authentication_unavailable', label: 'teams.credentials.externalApi.authenticationUnavailable' },
+    ])('presents the metadata refusal $code ($label) with the available recovery', async ({ status, code, details, label, signIn }) => {
+        const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const serverId = await addHomeWithTeam(team);
+        harness.answer(serverId, TEAM_UPDATE_PATH, { status, body: { error: code, ...(details ? { details } : {}) } });
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-name');
+        act(() => screen.changeTextByTestId('team-settings-name', 'New name'));
+        await screen.pressByTestIdAsync('team-settings-save');
+
+        await waitForTestId(screen, 'team-settings-identity-error');
+        expect(screen.getTextContent()).toContain(label);
+        expect(screen.findByTestId('team-settings-name')?.props.value).toBe('New name');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-settings-identity-error-retry');
+        if (signIn) {
+            routerPush.mockClear();
+            await screen.pressByTestIdAsync('team-settings-identity-error-sign-in');
+            expect(routerPush).toHaveBeenCalledWith(signIn === 'team'
+                ? `/teams/team-1/sign-in?serverId=${encodeURIComponent(serverId)}`
+                : signIn);
+        } else {
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-settings-identity-error-sign-in');
+        }
+    });
+
     it('renders only the controls the Home says this viewer has', async () => {
         const serverId = await addHomeWithTeam(teamSummaryFixture({
             // A Team owner by role, but the Home has withdrawn everything except
@@ -370,20 +465,23 @@ describe('TeamSettingsScreen', () => {
         expect(ids).not.toContain('team-settings-archive');
     });
 
-    it('shows a viewer who can change nothing who can, and the values as text rather than dimmed controls', async () => {
+    it.each([undefined, 'team_required'] as const)('shows a viewer who can change nothing the published policy as text (%s)', async (reviewCreationPolicy) => {
         const serverId = await addHomeWithTeam(teamSummaryFixture({
             viewerRole: 'member',
             capabilities: teamCapabilitiesFixture({}),
+            policy: teamPolicyFixture({ reviewCreationPolicy }),
         }));
 
         const screen = await renderSettings(serverId);
         await waitForTestId(screen, 'team-settings-read-only');
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
-        for (const row of ['team-settings-session-creation', 'team-settings-external-sharing', 'team-settings-history-default']) {
+        for (const row of ['team-settings-session-creation', 'team-settings-review-creation', 'team-settings-external-sharing', 'team-settings-history-default']) {
             expect(ids).toContain(row);
             expect(ids.filter((id) => id.startsWith(`${row}:`))).toEqual([]);
         }
+        expect(screen.getTextContent())
+            .toContain(reviewCreationPolicy === undefined ? 'common.unknown' : 'teams.settings.option.alwaysShared');
         expect(ids).toContain('team-settings-name-fact');
         expect(ids).not.toContain('team-settings-archive');
     });
@@ -412,6 +510,54 @@ describe('TeamSettingsScreen', () => {
         // A history-default change must not ride along: it would look like a
         // rewrite of existing membership horizons.
         expect(request).not.toHaveProperty('defaultSessionHistoryAccess');
+    });
+
+    it('orders shared Reviews before other files and opens their resource list', async () => {
+        const { TeamSharedResourcesView } = await import('./TeamSharedResourcesSection');
+        const open = vi.fn();
+        const screen = await renderScreen(<TeamSharedResourcesView
+            teamName="Design" serverId="home-a"
+            summary={{ status: 'ready', kinds: [
+                { kind: 'otherArtifacts', status: 'available', count: 1 },
+                { kind: 'reviews', status: 'available', count: 2 },
+            ], error: null, reload: vi.fn() }}
+            destinationOf={({ kind }) => teamSharedKindPath({ serverId: 'home-a', teamId: 'team-1' }, kind)} onOpen={open}
+        />);
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.indexOf('team-overview-shared:reviews')).toBeLessThan(ids.indexOf('team-overview-shared:otherArtifacts'));
+        await screen.pressByTestIdAsync('team-overview-shared:reviews');
+        expect(open).toHaveBeenCalledWith('/settings/teams/home-a/team-1/shared?kind=reviews');
+    });
+
+    it('changes Review creation policy independently and retains the published choice after refusal for retry', async () => {
+        const team = teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ managePolicy: true }),
+            policy: teamPolicyFixture({ reviewCreationPolicy: 'private_default', sessionCreationPolicy: 'team_default' }),
+        });
+        const serverId = await addHomeWithTeam(team);
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-review-creation:private_default');
+        await screen.pressByTestIdAsync('team-settings-review-creation:private_default');
+        expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(0);
+
+        harness.answer(serverId, TEAM_POLICY_PATH, { status: 403, body: { error: 'team_forbidden' } });
+        await screen.pressByTestIdAsync('team-settings-review-creation:team_default');
+        await waitForTestId(screen, 'team-settings-policy-error');
+        expect(screen.findByTestId('team-settings-review-creation:private_default')?.props.accessibilityState)
+            .toMatchObject({ checked: true });
+        expect(screen.findByTestId('team-settings-session-creation:team_default')?.props.accessibilityState)
+            .toMatchObject({ checked: true });
+
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: { ...team,
+            policy: { ...team.policy, reviewCreationPolicy: 'team_required' } } });
+        await screen.pressByTestIdAsync('team-settings-review-creation:team_required');
+        await vi.waitFor(() => expect(screen.findByTestId('team-settings-review-creation:team_required')?.props.accessibilityState)
+            .toMatchObject({ checked: true }));
+        expect(harness.requestsFor(TEAM_POLICY_PATH).map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', reviewCreationPolicy: 'team_default' },
+            { v: 1, teamId: 'team-1', reviewCreationPolicy: 'team_required' },
+        ]);
+        expect(screen.findByTestId('team-settings-policy-error')).toBeNull();
     });
 
     it('closes the same-frame duplicate policy window before the busy state renders', async () => {
@@ -444,10 +590,14 @@ describe('TeamSettingsScreen', () => {
 
         const screen = await renderSettings(serverId);
         await waitForTestId(screen, 'team-settings-session-creation:private_default');
+        for (const option of ['private_default', 'team_default', 'team_required']) {
+            expect(screen.findByTestId(`team-settings-review-creation:${option}`)?.props.accessibilityState)
+                .toMatchObject({ checked: false });
+        }
 
         const selectedChoices = [
             ['team-settings-session-creation:team_default', 'teams.settings.sessionDefaultsSection'],
-            ['team-settings-external-sharing:allowed', 'teams.settings.sharingOutsideTeam(team=Platform)'],
+            ['team-settings-external-sharing:allowed', 'teams.settings.sharingOutsideTeam'],
             ['team-settings-history-default:from_membership', 'teams.settings.historyDefaultSection'],
         ] as const;
 
@@ -533,6 +683,33 @@ describe('TeamSettingsScreen', () => {
         });
     });
 
+    it.each([
+        { status: 400, code: 'invalid_team_input', message: 'teams.logo.failed' },
+        { status: 409, code: 'team_archived', message: 'teams.errors.archived' },
+        { status: 404, code: 'team_not_found', message: 'teams.errors.notFound' },
+    ])('shows $code after the Home refuses a Team logo without offering the same upload', async ({ status, code, message }) => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
+        }));
+        const bytes = new Uint8Array([137, 80, 78, 71]);
+        pickImages.mockResolvedValue([{
+            kind: 'web',
+            file: { type: 'image/png', arrayBuffer: async () => bytes.buffer },
+        }]);
+        harness.answer(serverId, TEAM_LOGO_SET_PATH, { status, body: { error: code } });
+
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-logo-set');
+        await screen.pressByTestIdAsync('team-settings-logo-set');
+        await waitForTestId(screen, 'team-settings-logo-use');
+        await screen.pressByTestIdAsync('team-settings-logo-use');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+        expect(screen.getTextContent()).not.toContain('teams.logo.retry');
+        expect(screen.findByTestId('team-settings-logo-use')).toBeNull();
+        if (code === 'invalid_team_input') expect(screen.findByTestId('team-settings-logo-set')).not.toBeNull();
+    });
+
     it('starts only one confirmed logo upload when activated twice before busy renders', async () => {
         let releaseUpload = (): void => {};
         const respondAfter = new Promise<void>((resolve) => { releaseUpload = resolve; });
@@ -609,7 +786,7 @@ describe('TeamSettingsScreen', () => {
         await act(async () => releaseRemoval());
     });
 
-    it('surfaces a required Team approval instead of rejecting the UI action', async () => {
+    it.each(['external-sharing:disabled', 'review-creation:team_required'])('confirms an explicit Ask policy change locally and saves it without a self-approval Artifact (%s)', async (choice) => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ managePolicy: true, archiveTeam: true }),
         });
@@ -622,16 +799,16 @@ describe('TeamSettingsScreen', () => {
         });
 
         const screen = await renderSettings(serverId);
-        await waitForTestId(screen, 'team-settings-external-sharing:disabled');
-        await screen.pressByTestIdAsync('team-settings-external-sharing:disabled');
+        await waitForTestId(screen, `team-settings-${choice}`);
+        await screen.pressByTestIdAsync(`team-settings-${choice}`);
 
-        await waitForTestId(screen, 'team-approval');
-        expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(0);
-        expect(screen.findByTestId('team-settings-history-default:from_membership')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('team-settings-archive')?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        const { Modal } = await import('@/modal');
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
     });
 
-    it('surfaces a required approval for an identity save without sending the mutation twice', async () => {
+    it('confirms an explicit Ask identity save locally and sends the mutation once', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageSettings: true }),
         });
@@ -645,15 +822,13 @@ describe('TeamSettingsScreen', () => {
         act(() => screen.changeTextByTestId('team-settings-name', 'Approval rename'));
         await screen.pressByTestIdAsync('team-settings-save');
 
-        await vi.waitFor(() => {
-            expect(harness.requests.map((request) => request.path)).toContain(ARTIFACT_CREATE_PATH);
-        });
-        await waitForTestId(screen, 'team-approval');
-        expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
-        expect(screen.findByTestId('team-settings-save')?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        const { Modal } = await import('@/modal');
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
     });
 
-    it('clears a canceled identity approval so the user can retry without redispatching it', async () => {
+    it('keeps a declined Ask identity draft available for a later confirmed save', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageSettings: true }),
         });
@@ -667,46 +842,20 @@ describe('TeamSettingsScreen', () => {
         const screen = await renderSettings(serverId);
         await waitForTestId(screen, 'team-settings-name');
         act(() => screen.changeTextByTestId('team-settings-name', 'Approval rename'));
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         await screen.pressByTestIdAsync('team-settings-save');
 
-        await waitForTestId(screen, 'team-approval');
-        expect(screen.findByTestId('team-settings-save')?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(screen.findByTestId('team-settings-save')?.props.disabled).not.toBe(true));
         expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
-        await expect(decideApprovalAsInbox(serverId, APPROVAL_ARTIFACT_ID, 'cancel')).resolves.toMatchObject({ ok: true });
-
-        await vi.waitFor(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-approval');
-            expect(screen.findByTestId('team-settings-save')?.props.disabled).not.toBe(true);
-        });
-        expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
-    });
-
-    it('refreshes the Team after an approved identity replay executes without redispatching the mutation', async () => {
-        const team = teamSummaryFixture({
-            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
-        });
-        const serverId = await addHomeWithTeam(team, {
-            waiveDangerousUi: false,
-            homeKey: 'identity-approval-executed',
-        });
-        await harness.requireUiApproval(serverId, 'teams.update');
-
+        expect(screen.findByTestId('team-settings-name')?.props.value).toBe('Approval rename');
+        expect(screen.findByTestId('team-settings-save')?.props.disabled).not.toBe(true);
         harness.answer(serverId, TEAM_UPDATE_PATH, { body: { ...team, name: 'Approval rename' } });
-        const screen = await renderSettings(serverId);
-        await waitForTestId(screen, 'team-settings-name');
-        const teamReadsBeforeApproval = harness.requestsFor(TEAM_GET_PATH).length;
-        act(() => screen.changeTextByTestId('team-settings-name', 'Approval rename'));
         await screen.pressByTestIdAsync('team-settings-save');
-
-        await waitForTestId(screen, 'team-approval');
-        expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
-        await expect(decideApprovalAsInbox(serverId, APPROVAL_ARTIFACT_ID, 'approve')).resolves.toMatchObject({ ok: true });
-
-        await vi.waitFor(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-approval');
-            expect(harness.requestsFor(TEAM_GET_PATH).length).toBeGreaterThan(teamReadsBeforeApproval);
-        });
-        expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1);
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(Modal.confirm).toHaveBeenCalledTimes(2);
     });
 
     it('leaves the Team after archiving it and offers restore from the archived Team', async () => {
@@ -720,13 +869,14 @@ describe('TeamSettingsScreen', () => {
 
         const screen = await renderSettings(serverId);
         await waitForTestId(screen, 'team-settings-archive');
+        expect(screen.getTextContent()).toContain('teams.archive.archivedBody');
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
         // The row opens a confirmation; the final confirm button owns the
         // destructive emphasis.
         const archiveRow = screen.findAll((node) => (
             node.props.testID === 'team-settings-archive'
-            && node.props.title === 'teams.archive.action(name=Platform)'
+            && node.props.title === 'teams.archive.action'
         ))[0];
         expect(archiveRow).toBeDefined();
         expect(archiveRow?.props.destructive).not.toBe(true);
@@ -742,16 +892,56 @@ describe('TeamSettingsScreen', () => {
         // modal-confirmed action reaches the Home once without an Artifact.
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
-        expect(routerBack).toHaveBeenCalled();
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('teams.archive.archivedBody');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalled());
     });
 
-    it('honors an explicit required UI approval after archive confirmation', async () => {
+    describe.each(['archive', 'restore'] as const)('Team %s refusals', (operation) => {
+        it.each([
+            { status: 403, code: 'team_authentication_required', details: undefined, message: 'teams.errors.authenticationRequired', destination: '/teams/team-1/sign-in' },
+            { status: 403, code: 'team_forbidden', details: { reason: 'legacy_home_credential' }, message: 'teams.errors.signInOutdated', destination: '/settings/account' },
+            { status: 503, code: 'team_authentication_unavailable', details: undefined, message: 'teams.credentials.externalApi.authenticationUnavailable', destination: null },
+            { status: 403, code: 'team_forbidden', details: undefined, message: 'teams.errors.forbidden', destination: null },
+            { status: 404, code: 'team_not_found', details: undefined, message: 'teams.errors.notFound', destination: null },
+            { status: 404, code: 'teams_unavailable', details: undefined, message: 'teams.unavailable.disabled', destination: null },
+        ])('shows $code with its available recovery once', async ({ status, code, details, message, destination }) => {
+            const team = teamSummaryFixture({
+                ...(operation === 'restore' ? { archivedAt: 1_700_000_000_000 } : {}),
+                capabilities: teamCapabilitiesFixture({ archiveTeam: operation === 'archive', restoreTeam: operation === 'restore' }),
+            });
+            const serverId = await addHomeWithTeam(team);
+            const path = operation === 'archive' ? TEAM_ARCHIVE_PATH : TEAM_RESTORE_PATH;
+            harness.answer(serverId, path, { status, body: { error: code, ...(details ? { details } : {}) } });
+            const screen = await renderSettings(serverId);
+            await waitForTestId(screen, `team-settings-${operation}`);
+            await screen.pressByTestIdAsync(`team-settings-${operation}`);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+            expect(screen.getTextContent().split(message)).toHaveLength(2);
+            expect(harness.requestsFor(path)).toHaveLength(1);
+            expect(screen.findByTestId('team-settings-lifecycle-retry')).toBeNull();
+            const signIn = screen.findByTestId('team-settings-lifecycle-sign-in');
+            if (destination === null) {
+                expect(signIn).toBeNull();
+            } else {
+                expect(signIn).not.toBeNull();
+                await screen.pressByTestIdAsync('team-settings-lifecycle-sign-in');
+                const recovery = new URL(routerPush.mock.lastCall?.[0] ?? '', 'https://app.example');
+                expect(recovery.pathname).toBe(destination);
+                if (destination === '/teams/team-1/sign-in') expect(recovery.searchParams.get('serverId')).toBe(serverId);
+            }
+        });
+    });
+
+    it('confirms archive once under explicit Ask and executes without a self-approval Artifact', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageSettings: true, archiveTeam: true }),
         });
         const serverId = await addHomeWithTeam(team, {
             waiveDangerousUi: false,
             homeKey: 'archive-explicit-approval',
+        });
+        harness.answer(serverId, TEAM_ARCHIVE_PATH, {
+            body: { ...team, archivedAt: 1_700_000_000_000 },
         });
 
         const screen = await renderSettings(serverId);
@@ -760,14 +950,13 @@ describe('TeamSettingsScreen', () => {
         vi.mocked(Modal.confirm).mockClear();
         await screen.pressByTestIdAsync('team-settings-archive');
 
-        await waitForTestId(screen, 'team-approval');
-        expect(Modal.confirm).not.toHaveBeenCalled();
-        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(1);
-        expect(harness.requestsFor(TEAM_ARCHIVE_PATH)).toHaveLength(0);
-        expect(routerBack).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_ARCHIVE_PATH)).toHaveLength(1));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalled());
     });
 
-    it('keeps restore reachable but disables it while its approval is unresolved', async () => {
+    it('keeps restore reachable while its local Ask confirmation is unresolved', async () => {
         const team = teamSummaryFixture({
             archivedAt: 1_700_000_000_000,
             capabilities: teamCapabilitiesFixture({ restoreTeam: true }),
@@ -781,12 +970,17 @@ describe('TeamSettingsScreen', () => {
         await waitForTestId(screen, 'team-settings-restore');
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
-        await screen.pressByTestIdAsync('team-settings-restore');
+        let settleConfirmation!: (confirmed: boolean) => void;
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise(resolve => { settleConfirmation = resolve; }));
+        act(() => screen.pressByTestId('team-settings-restore'));
 
-        await waitForTestId(screen, 'team-approval');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(harness.requestsFor(TEAM_RESTORE_PATH)).toHaveLength(0);
         expect(screen.findByTestId('team-settings-restore')).not.toBeNull();
-        expect(screen.findByTestId('team-settings-restore')?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(screen.findByTestId('team-settings-restore')?.props.accessibilityState?.disabled).toBe(true));
+        await act(async () => settleConfirmation(true));
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_RESTORE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
     it('keeps an archived Team read-only while restore stays reachable', async () => {
@@ -812,7 +1006,7 @@ describe('TeamSettingsScreen', () => {
         expect(ids).not.toContain('team-settings-archive');
         const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
         expect(screen.tree.findByType(AttentionBanner).props.action.display).toBe('default');
-        // Nothing can change, so nothing is drawn as a control: the values read as text.
+        // Archived Team settings are read-only. The values read as text.
         expect(ids).toContain('team-settings-session-creation');
         expect(ids.filter((id) => id.startsWith('team-settings-session-creation:'))).toEqual([]);
         expect(ids).not.toContain('team-settings-name');
@@ -882,5 +1076,92 @@ describe('TeamSettingsScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-settings-name');
         expect(screen.findByTestId('team-unavailable')?.props.accessibilityRole).toBe('alert');
         expect(screen.findByTestId('team-unavailable')?.props.accessibilityLiveRegion).toBe('assertive');
+    });
+});
+
+describe('TeamSettingsScreen defaults for members', () => {
+    async function claudeTargetKey(): Promise<string> {
+        const { getResolvedAgentCatalogEntries } = await import('@/agents/backendCatalog/agentCatalogProjection');
+        const entry = getResolvedAgentCatalogEntries({ enabledAgentIds: ['claude'] }).find((candidate) => candidate.agentId === 'claude');
+        return entry!.backendTargetKey!;
+    }
+
+    it('saves a member default through teams.policy.set and keeps every Group default', async () => {
+        const key = await claudeTargetKey();
+        const groups = { 'group-1': { placement: { kind: 'machine' as const, target: { serverId: 'home', machineId: 'm1' } } } };
+        const team = teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
+            policy: teamPolicyFixture({ managedDefaults: { team: {}, groups }, managedDefaultsStatus: 'available' }),
+        });
+        const serverId = await addHomeWithTeam(team);
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: team });
+
+        const screen = await renderNewMembers(serverId);
+        await waitForTestId(screen, 'team-new-members-defaults-otherAgents:header');
+        await screen.pressByTestIdAsync('team-new-members-defaults-otherAgents:header');
+        await waitForTestId(screen, 'team-new-members-defaults-agent:claude:header');
+        await screen.pressByTestIdAsync('team-new-members-defaults-agent:claude:header');
+        await waitForTestId(screen, 'team-new-members-defaults-agent:claude:permission');
+        // The menu's popover is a web/native overlay this renderer has no window for; choose
+        // through the real menu's own selection callback, as a person picking the row does.
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const menu = screen.findAllByType(DropdownMenu).find((node) =>
+            node.props.itemTrigger?.itemProps?.testID === 'team-new-members-defaults-agent:claude:permission');
+        expect(menu?.props.items.map((item: { id: string }) => item.id)).toContain('read-only');
+        await act(async () => menu?.props.onSelect('read-only'));
+
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(TEAM_POLICY_PATH)[0]?.input).toEqual({
+            v: 1,
+            teamId: 'team-1',
+            managedDefaults: { team: { permissionModeByAgentTargetKey: { [key]: 'read-only' } }, groups },
+        });
+    });
+
+    it('explains read-only defaults and omits unset Agent choices', async () => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: false, managePolicy: false }),
+        }));
+
+        const screen = await renderNewMembers(serverId);
+        await waitForTestId(screen, 'team-new-members-defaults');
+        expect(screen.getTextContent()).toContain('teams.settings.memberDefaults.readOnlyTeam');
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids).not.toContain('team-new-members-defaults-otherAgents:header');
+        expect(ids).not.toContain('team-new-members-defaults-agent:claude:header');
+    });
+
+    it('shows members\' defaults to a viewer who cannot change them as values, with the reason', async () => {
+        const key = await claudeTargetKey();
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            // Sharing policy is theirs to change; Team settings (and so these defaults) are not.
+            capabilities: teamCapabilitiesFixture({ managePolicy: true }),
+            policy: teamPolicyFixture({
+                managedDefaults: { team: { permissionModeByAgentTargetKey: { [key]: 'read-only' } }, groups: {} },
+            }),
+        }));
+
+        const screen = await renderNewMembers(serverId);
+        await waitForTestId(screen, 'team-new-members-defaults-agent:claude:header');
+        expect(screen.getTextContent()).toContain('teams.settings.memberDefaults.readOnlyTeam');
+        await screen.pressByTestIdAsync('team-new-members-defaults-agent:claude:header');
+        await waitForTestId(screen, 'team-new-members-defaults-agent:claude:permission');
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.filter((id) => id.startsWith('team-new-members-defaults-agent:claude:permission:'))).toEqual([]);
+        expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(0);
+    });
+
+    it('says where Groups disagree, as the precedence reader decides it', async () => {
+        const machine = (machineId: string) => ({ kind: 'machine' as const, target: { serverId: 'home', machineId } });
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
+            policy: teamPolicyFixture({
+                managedDefaults: { team: {}, groups: { 'group-1': { placement: machine('m1') }, 'group-2': { placement: machine('m2') } } },
+            }),
+        }));
+
+        const screen = await renderNewMembers(serverId);
+        await waitForTestId(screen, 'team-new-members-defaults-machine');
+        expect(screen.getTextContent()).toContain('teams.settings.memberDefaults.conflictTeam');
     });
 });

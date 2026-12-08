@@ -1,28 +1,27 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { usePendingTerminalConnect } from '@/hooks/session/usePendingTerminalConnect';
 
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
-import { getAuthProvider } from '@/auth/providers/registry';
-import { describeHomeAuthenticationAction } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { readAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { useLocalSetting } from '@/sync/store/hooks';
+import { onboardingAuthHistoryState, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { formatAccountServiceHost } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
-import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { t } from '@/text';
-import { PhoneWelcomeDoorway } from '@/components/homes/journeys/phone/PhoneWelcomeDoorway';
+import { presentUseServiceAsHomeSheet } from '@/components/homes/journeys/serviceHome/UseServiceAsHomeSheet';
+import { resolveReverseQrTargetProfileId } from '@/components/onboarding/restore/loginWays';
+import { usePublishFirstOpenWelcomeModel } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
+import { getOrganizationPolicyFieldLock, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { useReturningGreeting } from './useReturningGreeting';
-import { WelcomeActionCard } from './WelcomeActionCard';
-import { WelcomeActionList, type WelcomeActionAdmission } from './WelcomeActionList';
+import type { WelcomeActionAdmission } from './WelcomeActionList';
+import { WelcomeEntryView } from './WelcomeEntryView';
+import { CHOOSE_ANOTHER_SERVICE_TEST_ID, projectWelcomeEntryViewModel, type WelcomeEntryViewModel } from './welcomeEntryViewModel';
 import {
     composeWelcomeEntryModel,
-    type WelcomeEntryModel,
     type WelcomeAuthenticationMethod,
 } from './composeWelcomeEntryModel';
 
@@ -30,6 +29,14 @@ export type WelcomeDecisionPanelProps = Readonly<{
     authEntryOptions: AuthEntryOptions;
     /** A setup/authentication parent can supply the task's heading. */
     showGreeting?: boolean;
+    /** The Approve step uses the same admitted catalog for its alternative ways in. */
+    restoreWays?: boolean;
+    /** Keep the last waiting presentation inert while the requester adopts credentials. */
+    restoreApprovalVisible?: boolean;
+    onLeaveRestore?: () => void;
+    onOpenTerminalLink?: () => void;
+    /** Marks Approve puts first on the ways row (Back on a computer, the recovery key). */
+    waysLeading?: React.ReactNode;
     /**
      * Advertised methods of the exact effective sign-in service. These remain additive to any
      * usable Home methods and never retarget the Home authority.
@@ -39,7 +46,7 @@ export type WelcomeDecisionPanelProps = Readonly<{
     /** Key sign-in on the selected sign-in service. Never touches the focused Home. */
     onContinueWithAccountServiceKey?: (request: WelcomeAuthenticationMethod) => Promise<void> | void;
     onChooseAccountService?: () => Promise<void> | void;
-    onContinueWithHomeAuthentication?: (request: WelcomeAuthenticationMethod) => Promise<void> | void;
+    onContinueWithHomeAuthentication?: (request: WelcomeAuthenticationMethod, emailProvision?: WelcomeAuthenticationMethod) => Promise<void> | void;
     onOpenRestore: () => void;
     onOpenSecretKeyLogin?: () => void;
     onChangeRelay: () => void;
@@ -47,28 +54,27 @@ export type WelcomeDecisionPanelProps = Readonly<{
     canScanQr?: boolean;
     canCreatePersonalHome?: boolean;
     onCreatePersonalHome?: () => void;
+    /**
+     * "Connect to a Home directly" (phone doorway and every width): the wizard's own step for it. Absent
+     * when setup policy does not allow adding a Home by its address, and the way in is left out.
+     */
+    onConnectHomeDirectly?: () => void;
 }>;
 
-type WelcomeEntryModelAction = WelcomeEntryModel['actions'][number];
-
 export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(props: WelcomeDecisionPanelProps) {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
+    const homePolicy = readOrganizationPolicyFieldState('home');
+    const servicePolicy = readOrganizationPolicyFieldState('accountService');
     const options = props.authEntryOptions;
-    const showBlocked = options.serverAvailability === 'unavailable' || options.serverAvailability === 'incompatible';
-    const handleLogin = props.onOpenRestore;
-    // Returning users (those who have authenticated on this device before) get
-    // a warmer copy variant — a randomly-rotating warm greeting + an inverted
-    // button hierarchy (Login becomes primary because that's the most likely
-    // intent for a returning visit). The flag is flipped in
-    // AuthContext.loginWithCredentials and preserved on logout, so it remains
-    // true across re-installs of the session — exactly like the brand-hero
-    // seen flag.
-    const isReturningUser = useLocalSetting('hasCompletedAuthOnce');
-    const returningGreeting = useReturningGreeting();
-    // A phone's first run is the Homes doorway (lab K1p): a phone never hosts a Home, so it asks how
-    // to reach one. A chosen Home, or a returning person, keeps the Home's own sign-in below.
-    const viewportClass = useViewportClass();
+    // welcome-1115 r2: the wide panel reads its intro at the reading size with a s24 step to the doors; a phone
+    // column is tighter (40 px headline, body-size intro, s10 and s16 steps).
+    const compactViewport = useViewportClass() === 'compact';
+    // The success of this visit belongs to the next Welcome. Keep this greeting through the Home hand-off.
+    const [hasCompletedAuth] = React.useState(() => onboardingAuthHistoryState.read('completed') === true);
+    const lastSignInMethodId = useLastSignInMethod();
+    // A terminal link hands off to sign-in here: the heading says what signing in is for, for as
+    // long as that link can still be approved. The pairing's own expiry decides, not a second clock.
+    const pendingTerminal = usePendingTerminalConnect(props.showGreeting !== false);
+    const terminalWaiting = pendingTerminal !== null;
     const activeActionIdRef = React.useRef<string | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const runAction = React.useCallback(async (actionId: string, action: () => Promise<void> | void) => {
@@ -91,6 +97,11 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const accountServiceEntry = props.accountServiceEntry;
     const requestedHomeTarget = options.requestedHomeTarget;
     const homeTarget = options.homeTarget;
+    const customHomeUrl = requestedHomeTarget && !isHappierCloudServerUrl(options.serverUrlForCopy)
+        ? canonicalizeServerUrl(options.serverUrlForCopy) : null;
+    // A build without a default Home has nothing to report on: status lines about "this Home" would
+    // describe a Home nobody chose.
+    const hasHome = homeTarget != null && options.serverUrlForCopy.trim().length > 0;
     const homeMethods: WelcomeAuthenticationMethod[] = homeTarget
         && options.showAuthActions
         && props.onContinueWithHomeAuthentication
@@ -126,261 +137,148 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 : accountServiceEntry?.status === 'unsupported'
                     ? { kind: 'unsupported' as const, hintName: serviceName ?? undefined }
                     : { kind: 'not_offered' as const };
-    const model = composeWelcomeEntryModel({
-        target: requestedHomeTarget
-            ? { kind: 'selected_home', home: requestedHomeTarget, label: options.homeLabel ?? t('settingsAccount.thisHomeTitle') }
-            : accountServiceEntry?.endpoint.source === 'user'
-                ? { kind: 'selected_service', label: serviceName ?? formatAccountServiceHost(accountServiceEntry.endpoint.url) }
-                : { kind: 'none' },
+    // Only the first load holds the primary door's place; a retry keeps the form it last settled into.
+    const catalogSettled = React.useRef(false);
+    const catalogLoading = (homeTarget != null && options.serverAvailability === 'loading')
+        || accountServiceEntry?.status === 'loading';
+    if (!catalogLoading) catalogSettled.current = true;
+    const catalogFirstLoad = catalogLoading && !catalogSettled.current;
+    const heldRestoreView = React.useRef<WelcomeEntryViewModel | null>(null);
+    const approving = props.restoreWays === true && props.restoreApprovalVisible === true;
+    const frozenView = approving ? heldRestoreView.current : null;
+    const model = frozenView ? null : composeWelcomeEntryModel({
+        target: accountServiceEntry?.selectedInWelcome
+            ? { kind: 'selected_service', label: serviceName ?? t('welcome.yourSignInService') }
+            : requestedHomeTarget
+                ? { kind: 'selected_home', home: requestedHomeTarget, label: options.homeLabel ?? t('settingsAccount.thisHomeTitle') }
+                : accountServiceEntry?.endpoint.source === 'user'
+                    ? { kind: 'selected_service', label: serviceName ?? formatAccountServiceHost(accountServiceEntry.endpoint.url) }
+                    : { kind: 'none' },
         homeMethods,
+        catalogFirstLoad,
+        homePairingAvailable: options.homePairingAvailable,
+        selectedHomeAddress: customHomeUrl ? new URL(customHomeUrl).host : undefined,
         ...(homeTarget && homeMethods.length > 0 && accountServiceEntry
             && createServerUrlComparableKey(accountServiceEntry.endpoint.url) === createServerUrlComparableKey(options.serverUrlForCopy)
             && (!accountServiceEntry.endpoint.serverIdentityId || accountServiceEntry.endpoint.serverIdentityId === options.observedHomeServerIdentityId)
             ? { observedHomeAtServiceEndpoint: { home: homeTarget, label: options.homeLabel ?? t('settingsAccount.thisHomeTitle') } } : {}),
         ...(options.observedHomeServerIdentityId ? { observedHomeServerIdentityId: options.observedHomeServerIdentityId } : {}),
-        context: { kind: 'home' },
+        context: { kind: props.restoreWays ? 'restore' : 'home' },
+        terminalWaiting,
         allowedNavigation: {
-            changeHome: props.canChangeHome !== false,
-            selectService: props.onChooseAccountService != null,
+            // A Home or sign-in service fixed by the organization policy is shown as the managed
+            // value; the ways to pick another are left out rather than offered dead.
+            changeHome: props.canChangeHome !== false && !homePolicy.disabled,
+            selectService: props.onChooseAccountService != null && (props.restoreWays === true || !servicePolicy.disabled),
             // Camera support controls how the restore surface starts, not
             // whether it exists: every client can paste a Home link.
-            scanOrPasteHome: true,
+            scanOrPasteHome: !homePolicy.disabled,
+            openTerminalLink: props.onOpenTerminalLink != null,
             createPersonalHome: props.canCreatePersonalHome === true && props.onCreatePersonalHome != null,
         },
         serviceCatalogState,
-        userHistory: isReturningUser ? 'returning' : 'first_time',
+        userHistory: hasCompletedAuth ? 'returning' : 'first_time',
+        placement: {
+            hasHome,
+            canConnectDirectly: props.onConnectHomeDirectly != null,
+            platform: compactViewport ? 'phone' : 'computer',
+            canScanQr: props.canScanQr === true,
+            canShowQr: compactViewport && resolveReverseQrTargetProfileId() !== null,
+            ...(discovery && serviceName ? { serviceHome: { name: serviceName, url: discovery.endpointUrl } } : {}),
+        },
+        lastSignInMethodId,
     });
-    const phoneDoorway = viewportClass === 'compact'
-        && !isReturningUser
-        && !(model.notice?.kind === 'service_unsupported' && model.notice.hasUsableHomeMethods)
-        && !options.requestedHomeTarget
-        && accountServiceEntry?.endpoint.source !== 'user'
-        && props.canCreatePersonalHome !== true;
-    const renderActions = () => {
-        const renderAction = (row: WelcomeEntryModelAction, index: number) => {
-            const action = row.action;
-            if (action.kind === 'scan_or_paste_home') {
-                const canScanQr = props.canScanQr === true;
-                return <WelcomeActionCard
-                    key={row.id}
-                    actionId={row.id}
-                    testID="welcome-scan-existing-home"
-                    primary={row.emphasis === 'primary'}
-                    title={t(canScanQr ? 'connect.scanExistingHomeQrTitle' : 'connect.enterUrlManually')}
-                    subtitle={t(canScanQr ? 'welcome.welcomeSecondarySubtitle' : 'connect.pairingLinkRequired')}
-                    iconName={canScanQr ? 'qr-code' : 'link'}
-                    onPress={handleLogin}
-                />;
-            }
-            if (action.kind === 'choose_home') {
-                return <WelcomeActionCard key={row.id} actionId={row.id} testID="welcome-use-different-home" primary={row.emphasis === 'primary'} title={t('welcome.useDifferentHome')} subtitle={t('welcome.useDifferentHomeSubtitle', { home: options.homeLabel ?? t('settingsAccount.thisHomeTitle') })} iconName="house" onPress={props.onChangeRelay} />;
-            }
-            if (action.kind === 'choose_sign_in_service') {
-                return <WelcomeActionCard key={row.id} actionId={row.id} testID="welcome-account-service-choose" primary={row.emphasis === 'primary'} title={t('welcome.chooseSignInService')} subtitle={t('welcome.signInServiceUrlPrompt')} iconName="globe" onPress={props.onChooseAccountService!} />;
-            }
-            if (action.kind === 'create_personal_home') {
-                return <WelcomeActionCard key={row.id} actionId={row.id} testID="welcome-create-personal-home" primary={row.emphasis === 'primary'} title={t('setupOnboarding.setupNewRelayAction')} subtitle={t('setupOnboarding.relayOnThisComputerSubtitle')} iconName="house" onPress={props.onCreatePersonalHome!} />;
-            }
-            if (action.kind !== 'authenticate') return null;
-            const request = action.request;
-            const provider = request.method.presentation?.displayName ?? getAuthProvider(request.method.id)?.displayName ?? request.method.id;
-            const presentation = describeHomeAuthenticationAction({
-                execution: request.execution,
-                providerName: provider,
-            });
-            const isKey = request.execution.kind === 'key_entry' || request.execution.kind === 'generated_key';
-            const isMtls = request.execution.kind === 'mtls';
-            const isService = request.authority.purpose === 'account_service';
-            const isNewHere = action.labelRole === 'new_here';
-            const testID = isService
-                ? isKey ? 'welcome-account-service-key' : `welcome-account-service-provider-${request.method.id}`
-                : isNewHere ? 'welcome-primary-start'
-                    : isMtls ? (row.emphasis === 'primary' ? 'welcome-mtls-primary' : 'welcome-mtls-login')
-                        : request.execution.kind === 'email_password' ? `welcome-${presentation.slug}`
-                            : index === 0 ? 'welcome-provider-primary' : 'welcome-login-provider';
-            const title = isNewHere
-                ? (isReturningUser ? t('welcome.welcomeReturningStartFreshButton') : t('welcome.welcomePrimaryButton'))
-                : presentation.title;
-            const subtitle = isNewHere
-                ? isService
-                    ? t('welcome.newHereServiceSubtitle', { service: serviceName ?? t('welcome.yourSignInService') })
-                    : t('welcome.newHereHomeSubtitle', { home: options.homeLabel ?? t('settingsAccount.thisHomeTitle') })
-                : isService
-                    ? serviceName ?? t('welcome.yourSignInService')
-                    // The Home is named once (New here, Use a different Home); each of its
-                    // own methods says what it does instead of repeating that name.
-                    : presentation.description;
-            const invoke = () => {
-                if (request.authority.purpose === 'account_service') {
-                    return request.execution.kind === 'oauth'
-                        ? props.onContinueWithAccountServiceProvider?.(request)
-                        : props.onContinueWithAccountServiceKey?.(request);
-                }
-                return props.onContinueWithHomeAuthentication?.(request);
-            };
-            return <WelcomeActionCard key={row.id} actionId={row.id} testID={testID} primary={row.emphasis === 'primary'} title={title} subtitle={subtitle} iconName={presentation.iconName} accentColor={request.method.presentation?.connectButtonColor} onPress={invoke} />;
-        };
-        return (
-            <View style={styles.actionStack}>
-                {model.showHomeStatus && options.serverAvailability === 'loading' ? (
-                    <View testID="welcome-auth-loading" style={styles.statusBlock}>
-                        <ActivitySpinner color={theme.colors.text.primary} />
-                        <Text style={styles.statusText}>{t('common.loading')}</Text>
-                        <WelcomeActionCard testID="welcome-auth-loading-retry" title={t('common.retry')} onPress={options.retryServerCheck} />
-                    </View>
-                ) : null}
-                {model.showHomeStatus && showBlocked ? (
-                    <View testID="welcome-auth-blocked" style={styles.statusBlock}>
-                        <Text style={styles.statusTitle}>{options.serverAvailability === 'incompatible' ? t('welcome.serverIncompatibleTitle') : t('welcome.serverUnavailableTitle')}</Text>
-                        <Text style={styles.statusText}>{options.serverAvailability === 'incompatible'
-                            ? t('welcome.serverIncompatibleBody', { serverUrl: options.homeLabel ?? t('settingsAccount.thisHomeTitle') })
-                            : t('welcome.serverUnavailableBody', { serverUrl: options.homeLabel ?? t('settingsAccount.thisHomeTitle') })}</Text>
-                        <WelcomeActionCard testID="welcome-auth-blocked-retry" title={t('common.retry')} onPress={options.retryServerCheck} />
-                    </View>
-                ) : null}
-                {/*
-                  * The Home probe owns the first-paint Loading block, so the
-                  * service notice stays out of that moment instead of stacking a
-                  * second identical card under it. A service state that arrives
-                  * later is its own announced block, named for the service the
-                  * user chose and explaining what they can do about it.
-                  */}
-                {model.notice && !(model.showHomeStatus && model.notice.kind === 'service_loading' && options.serverAvailability === 'loading') ? (
-                    <View testID={model.notice.kind === 'service_loading' ? 'welcome-account-service-loading' : 'welcome-account-service-recovery'}
-                        style={styles.statusBlock}
-                        accessibilityLiveRegion="polite"
-                        role="status">
-                        {model.notice.kind === 'service_loading' ? <ActivitySpinner color={theme.colors.text.primary} /> : null}
-                        <Text style={styles.statusText}>
-                            {model.notice.kind === 'service_loading'
-                                ? `${t('common.loading')}${model.notice.serviceName ? ` · ${model.notice.serviceName}` : ''}`
-                                : model.notice.kind === 'service_unavailable'
-                                    ? `${t('welcome.signInServiceUnavailableTitle')}${model.notice.serviceName ? ` · ${model.notice.serviceName}` : ''}`
-                                    : model.notice.kind === 'service_methodless'
-                                        ? t('welcome.signInServiceMethodlessTitle')
-                                        : t('welcome.signInServiceUnsupportedTitle')}
-                        </Text>
-                        {model.notice.kind === 'service_loading' ? null : (
-                            <Text style={styles.statusText}>
-                                {model.notice.kind === 'service_unavailable'
-                                    ? model.notice.hasUsableHomeMethods
-                                        ? t('welcome.signInServiceUnavailableHomeBody')
-                                        : t('welcome.signInServiceUnavailableBody', {
-                                            service: model.notice.serviceName ?? t('welcome.yourSignInService'),
-                                        })
-                                    : model.notice.kind === 'service_methodless'
-                                        ? t('welcome.signInServiceMethodlessBody')
-                                        : t('welcome.signInServiceUnsupportedBody')}
-                            </Text>
-                        )}
-                        {model.notice.kind !== 'service_loading' && accountServiceEntry ? <WelcomeActionCard testID="welcome-account-service-retry" title={t('common.retry')} onPress={accountServiceEntry.retry} /> : null}
-                    </View>
-                ) : null}
-                {model.actions.map(renderAction)}
-                {model.showHomeStatus && options.authEntryUnavailable ? (
-                    <View testID="welcome-auth-entry-degraded" style={styles.statusBlock}>
-                        <Text style={styles.statusText}>{t('welcome.signInOptionsPartialTitle')}</Text>
-                        <WelcomeActionCard testID="welcome-auth-entry-degraded-retry" title={t('common.retry')} onPress={options.retryServerCheck} />
-                    </View>
-                ) : null}
-            </View>
-        );
-    };
+    const returningGreeting = useReturningGreeting({ besideLogin: model?.hasLoginDoor ?? false });
+    const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
+    const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');
+    // A Retry re-reads the Home it could not use; until that read settles the page keeps saying what it last knew
+    // about this Home, Retry busy, instead of flashing "Loading" and the doors between two identical verdicts.
+    const blockedVerdict = React.useRef<Readonly<{ home: string; options: AuthEntryOptions }> | null>(null);
+    if (options.serverAvailability === 'unavailable' || options.serverAvailability === 'incompatible') {
+        blockedVerdict.current = { home: options.serverUrlForCopy, options };
+    } else if (options.serverAvailability !== 'loading' || blockedVerdict.current?.home !== options.serverUrlForCopy) {
+        blockedVerdict.current = null;
+    }
+    const retrying = options.serverAvailability === 'loading' && blockedVerdict.current !== null;
+    const viewModel = model ? projectWelcomeEntryViewModel(model, {
+        options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
+        retrying,
+        ...(hasHome ? { homeAddress: readHomeAddress(options.serverUrlForCopy) } : {}),
+        showGreeting: !props.restoreWays && props.showGreeting !== false,
+        terminalWaiting,
+        returningGreeting,
+        hasHome,
+        serviceName,
+        serviceRefusal: accountServiceEntry?.refusal,
+        canRetryService: accountServiceEntry != null,
+        policy: props.restoreWays ? undefined : policyLock ? {
+            kind: 'managed',
+            field: policyField,
+            display: { organization: policyLock.organization, hasSupport: Boolean(policyLock.supportUrl) },
+        } : readOrganizationPolicy().status === 'invalid' ? { kind: 'invalid' } : undefined,
+        canChooseService: props.onChooseAccountService != null && (props.restoreWays === true || !servicePolicy.disabled),
+    }) : frozenView;
+    React.useLayoutEffect(() => {
+        if (props.restoreWays && !approving) heldRestoreView.current = viewModel;
+    }, [approving, props.restoreWays, viewModel]);
+    usePublishFirstOpenWelcomeModel(props.restoreWays ? null : viewModel);
 
-    return (
-        <View testID="welcome-decision-panel" style={styles.root}>
-            {/*
-              * The mobile wordmark is rendered by WorkflowPanel (absolutely
-              * pinned to the top-left of the pane) so it stays anchored at the
-              * top of the screen while the welcome content sits at the bottom
-              * — same coordinates as the brand hero's wordmark so users see
-              * the same logo position across both mobile screens.
-              */}
-            {props.showGreeting !== false ? <View style={styles.headingBlock}>
-                <Text accessibilityRole="header" style={styles.title}>
-                    {isReturningUser ? returningGreeting.title : t('welcome.welcomeQuestionTitle')}
-                </Text>
-                <Text accessibilityRole="header" style={styles.subtitleTitle}>
-                    {isReturningUser ? returningGreeting.subtitle : t('welcome.welcomeQuestionSubtitle')}
-                </Text>
-            </View> : null}
-            {model.showHomeStatus && options.showAuthActions
-                && (options.serverAvailability === 'ready' || options.serverAvailability === 'legacy')
-                && options.authenticationActions !== undefined
-                && !options.authenticationActions.some(({ action }) => action.id === 'provision') ? (
-                <Text testID="welcome-signup-disabled" style={[styles.statusText, styles.signupDisabledNotice]}>
-                    {options.isPersonalHome === true
-                        ? t('personalHome.auth.signupClosed')
-                        : t('errors.signupDisabled')}
-                </Text>
-            ) : null}
-            <WelcomeActionList admission={actionAdmission}>
-                {phoneDoorway
-                    ? <PhoneWelcomeDoorway canScanQr={props.canScanQr === true} onScan={handleLogin} />
-                    : renderActions()}
-            </WelcomeActionList>
-        </View>
-    );
+    if (!viewModel) return null;
+    if (approving || !model) {
+        return <WelcomeEntryView model={viewModel} compact={compactViewport} waysLeading={props.waysLeading} />;
+    }
+
+    const onAction = (index: number) => {
+        const action = model.actions[index]?.action;
+        // The certificate step owns its own result. Let the mounted QR retain
+        // its waiting state until that new step takes over.
+        if (action && !(action.kind === 'authenticate' && action.request.execution.kind === 'mtls')) {
+            props.onLeaveRestore?.();
+        }
+        switch (action?.kind) {
+            case 'scan_or_paste_home': return props.onOpenRestore();
+            case 'choose_home': return model.chooseHomeDestination === 'picker'
+                ? props.onChangeRelay() : props.onConnectHomeDirectly?.();
+            case 'choose_sign_in_service': return props.onChooseAccountService?.();
+            case 'open_terminal_link': return props.onOpenTerminalLink?.();
+            case 'create_personal_home': return props.onCreatePersonalHome?.();
+            case 'use_service_as_home':
+                presentUseServiceAsHomeSheet({ serviceName: action.name, serviceUrl: action.url });
+                return;
+            case 'authenticate': {
+                const request = action.request;
+                if (request.authority.purpose === 'home') return 'emailProvision' in action && action.emailProvision
+                    ? props.onContinueWithHomeAuthentication?.(request, action.emailProvision)
+                    : props.onContinueWithHomeAuthentication?.(request);
+                return request.execution.kind === 'oauth'
+                    ? props.onContinueWithAccountServiceProvider?.(request)
+                    : props.onContinueWithAccountServiceKey?.(request);
+            }
+        }
+    };
+    const onNoticeAction = (testID: string) => {
+        if (testID === CHOOSE_ANOTHER_SERVICE_TEST_ID) void props.onChooseAccountService?.();
+        else if (testID === 'welcome-account-service-retry') accountServiceEntry?.retry();
+        else options.retryServerCheck();
+    };
+    return <WelcomeEntryView model={viewModel} compact={compactViewport} waysLeading={props.waysLeading} interaction={{
+        admission: actionAdmission,
+        getActionId: (index) => model.actions[index]?.id,
+        onAction,
+        onNoticeAction,
+        onSelfHosting: props.onChangeRelay,
+        onRetryRetention: options.retentionDisclosure?.kind === 'unreadable' ? options.retentionDisclosure.retry : undefined,
+        policySupportUrl: policyLock?.supportUrl,
+    }} />;
 });
 
-const stylesheet = StyleSheet.create((theme) => ({
-    root: {
-        flex: 1,
-        justifyContent: 'center',
-        width: '100%',
-        maxWidth: 520,
-        alignSelf: 'center',
-        gap: 30,
-    },
-    headingBlock: {
-        // No vertical gap between the two title lines — matches the brand
-        // tagline's `Start coding anywhere. / Continue everywhere.` rhythm, where
-        // line-height == font-size and the lines sit flush against each other.
-    },
-    title: {
-        ...Typography.default('semiBold'),
-        fontSize: 44,
-        // line-height == font-size mirrors the brand tagline (48/48). At 44px
-        // this gives the same tight, deliberate vertical spacing the planet
-        // tagline uses on the left pane.
-        lineHeight: 44,
-        letterSpacing: -1.54,
-        color: theme.colors.text.primary,
-    },
-    subtitleTitle: {
-        ...Typography.default('semiBold'),
-        fontSize: 44,
-        lineHeight: 44,
-        letterSpacing: -1.54,
-        color: theme.colors.text.secondary,
-    },
-    actionStack: {
-        gap: theme.space.s12,
-        width: '100%',
-    },
-    statusBlock: {
-        width: '100%',
-        gap: theme.space.s10,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: 14,
-    },
-    statusTitle: {
-        ...Typography.variant('heading'),
-        color: theme.colors.text.primary,
-    },
-    statusText: {
-        ...Typography.default(),
-        fontSize: 14,
-        lineHeight: 20,
-        color: theme.colors.text.secondary,
-    },
-    signupDisabledNotice: {
-        textAlign: 'center',
-        maxWidth: 440,
-        alignSelf: 'center',
-    },
-}));
+/** A Home's host and port, how it is named when it has no label ("127.0.0.1:19978"). */
+function readHomeAddress(serverUrl: string): string | undefined {
+    const canonical = canonicalizeServerUrl(serverUrl);
+    if (!canonical) return undefined;
+    try {
+        return new URL(canonical).host || undefined;
+    } catch {
+        return undefined;
+    }
+}

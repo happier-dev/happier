@@ -1,9 +1,11 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 
 import {
   createStartableRuntimeSnapshotFixture,
@@ -11,20 +13,13 @@ import {
   waitForHealth,
 } from './testkit/runtime_snapshot_start_testkit.mjs';
 import { checkDaemonStatePingAware } from './daemon.mjs';
+import { isPidAlive } from './utils/proc/pids.mjs';
+import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
+import { buildStackStableScopeId } from './utils/auth/stable_scope_id.mjs';
 
 function stackRootDirFromMeta(metaUrl) {
   const scriptsDir = dirname(fileURLToPath(metaUrl));
   return dirname(scriptsDir);
-}
-
-function isPidAlive(pid) {
-  if (!Number.isFinite(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function waitFor(condition, { timeoutMs = 10_000, intervalMs = 100, label = 'condition' } = {}) {
@@ -95,13 +90,17 @@ function terminateExecutorProcessGroup(child) {
   }
 }
 
-test('background start returns before readiness and survives its invoking executor termination', { timeout: 45_000 }, async (t) => {
+for (const pinServerPort of [true, false]) test(`background start waits for readiness and survives its invoking executor termination (${pinServerPort ? 'pinned' : 'allocated'})`, { timeout: 90_000 }, async (t) => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'runtime-detached-owner',
     serverReadyDelayMs: 4_000,
+    listenerDiscoveryMode: 'delayed-group-proof',
   });
-  const executorResultPath = join(fixture.stackDir, 'executor-result.json');
+  if (!pinServerPort) {
+    const envPath = join(fixture.stackDir, 'env');
+    await writeFile(envPath, (await readFile(envPath, 'utf8')).replace(/^HAPPIER_STACK_SERVER_PORT=.*\n/m, ''));
+  }
   const executorPath = join(fixture.root, 'background-start-executor.mjs');
   const startArgs = [
     join(rootDir, 'bin', 'hstack.mjs'),
@@ -115,60 +114,114 @@ test('background start returns before readiness and survives its invoking execut
     '--no-browser',
   ];
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_TEST_BACKGROUND_START_ARGS: JSON.stringify(startArgs),
-    HAPPIER_TEST_BACKGROUND_START_RESULT: executorResultPath,
+    ...fixture.listenerDiscoveryEnv,
   };
   await writeFile(executorPath, `
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
 
-const startedAt = Date.now();
 const result = spawnSync(process.execPath, JSON.parse(process.env.HAPPIER_TEST_BACKGROUND_START_ARGS), {
   cwd: ${JSON.stringify(rootDir)},
   env: process.env,
   stdio: 'ignore',
 });
-writeFileSync(process.env.HAPPIER_TEST_BACKGROUND_START_RESULT, JSON.stringify({
+process.send({
   status: result.status,
   signal: result.signal,
-  elapsedMs: Date.now() - startedAt,
-}) + '\\n');
+});
 setInterval(() => {}, 1_000);
 `, 'utf8');
 
   const executor = spawn(process.execPath, [executorPath], {
     cwd: rootDir,
     env,
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     detached: true,
     windowsHide: true,
   });
 
   try {
-    await waitFor(
-      async () => await readFile(executorResultPath, 'utf8').then(() => true, () => false),
-      { timeoutMs: 2_000, intervalMs: 25, label: 'prompt background command return' },
-    );
-    const executorResult = JSON.parse(await readFile(executorResultPath, 'utf8'));
+    const [executorResult] = await once(executor, 'message', { signal: t.signal });
     assert.equal(executorResult.status, 0, JSON.stringify(executorResult));
-    assert.ok(
-      executorResult.elapsedMs < 2_000,
-      `background command waited ${executorResult.elapsedMs}ms for a server delayed by 4000ms`,
-    );
+    const publishedRuntime = JSON.parse(await readFile(join(fixture.stackDir, 'stack.runtime.json'), 'utf8'));
+    const baseUrl = new URL(fixture.baseUrl);
+    baseUrl.port = String(publishedRuntime.ports.server);
+    assert.ok(Number(publishedRuntime.processes?.serverWrapperPid) > 1,
+      'normal background readiness must publish its owned server before a caller can stop it');
+    const health = await fetch(new URL('/health', baseUrl));
+    assert.equal(health.status, 200, 'background command must return with a ready server');
 
     terminateExecutorProcessGroup(executor);
-    await waitForHealth(fixture.baseUrl, { timeoutMs: 15_000 });
+    await once(executor, 'exit', { signal: t.signal });
+    await waitForHealth(String(baseUrl).replace(/\/$/, ''), { timeoutMs: 15_000 });
 
     const runtimeState = JSON.parse(await readFile(join(fixture.stackDir, 'stack.runtime.json'), 'utf8'));
     assert.ok(Number(runtimeState.ownerPid) > 1, `missing background owner: ${JSON.stringify(runtimeState)}`);
     assert.ok(isPidAlive(Number(runtimeState.ownerPid)), `background owner ${runtimeState.ownerPid} exited with its executor`);
+    const stopped = await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
+      cwd: rootDir,
+      env,
+    });
+    assert.equal(stopped.code, 0, 'explicit stop must succeed after the starter exits');
+    await waitFor(() => !isPidAlive(Number(runtimeState.ownerPid)), { label: 'explicit stop of detached runner' });
   } finally {
     terminateExecutorProcessGroup(executor);
+    await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
+      cwd: rootDir,
+      env,
+    });
+  }
+});
+
+for (const pinServerPort of [true, false]) test(`Ctrl-C during background start cancels the runner before returning (${pinServerPort ? 'pinned' : 'allocated'})`, {
+  skip: process.platform === 'win32' ? 'POSIX terminal process-group signal; Windows console requires native QA' : false,
+  timeout: 90_000,
+}, async (t) => {
+  const rootDir = stackRootDirFromMeta(import.meta.url);
+  const fixture = await createStartableRuntimeSnapshotFixture(t, {
+    stackName: 'runtime-cancel-start',
+    serverReadyDelayMs: 30_000,
+  });
+  if (!pinServerPort) {
+    const envPath = join(fixture.stackDir, 'env');
+    await writeFile(envPath, (await readFile(envPath, 'utf8')).replace(/^HAPPIER_STACK_SERVER_PORT=.*\n/m, ''));
+  }
+  const env = {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
+    HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
+    HAPPIER_STACK_STACK: fixture.stackName,
+    HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
+  };
+  const starter = spawn(process.execPath, [
+    // Exercise the dispatched CLI itself so its exit also proves readiness
+    // observation stopped, rather than only the outer launcher exiting.
+    join(rootDir, 'scripts', 'stack.mjs'), 'start', fixture.stackName,
+    '--background', '--runtime', '--no-daemon', '--no-ui', '--no-browser',
+  ], { cwd: rootDir, env, detached: true, stdio: 'ignore' });
+  const starterExit = once(starter, 'exit', { signal: t.signal });
+  try {
+    // The server records its environment before its artificial readiness delay, so this
+    // observes a live runner while the real start command is still waiting.
+    await waitFor(async () => readFile(fixture.serverEnvCapturePath, 'utf8').then(() => true, () => false), {
+      timeoutMs: 60_000,
+      label: 'server launch before background readiness',
+    });
+    const runtime = JSON.parse(await readFile(join(fixture.stackDir, 'stack.runtime.json'), 'utf8'));
+    assert.ok(isPidAlive(Number(runtime.ownerPid)));
+    assert.equal(starter.exitCode, null);
+    process.kill(-starter.pid, 'SIGINT');
+    await starterExit;
+    await waitFor(() => !isPidAlive(Number(runtime.ownerPid)), {
+      label: 'Ctrl-C cancellation of detached runner',
+    });
+  } finally {
+    terminateExecutorProcessGroup(starter);
     await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
       cwd: rootDir,
       env,
@@ -181,7 +234,7 @@ test('hstack stack start --runtime --background launches the active runtime snap
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-prod' });
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -216,8 +269,8 @@ test('hstack stack start --runtime --background launches the active runtime snap
       join(fixture.stackDir, 'runtime', 'current', 'server', 'prisma', 'sqlite', 'migrations'),
     );
     assert.equal(
-      serverRuntimeEnv.DATABASE_URL,
-      `${pathToFileURL(join(fixture.stackDir, 'server-light', 'happier-server-light.sqlite')).href}?socket_timeout=30&connection_limit=4`,
+      new URL(serverRuntimeEnv.DATABASE_URL).href,
+      `${pathToFileURL(join(fixture.stackDir, 'server-light', 'happier-server-light.sqlite')).href}?socket_timeout=30&connection_limit=1`,
     );
     assert.equal(serverRuntimeEnv.HAPPIER_SERVER_LIGHT_DATA_DIR, join(fixture.stackDir, 'server-light'));
 
@@ -234,7 +287,7 @@ test('runtime stack projects the advertised web hostname as the signed auth audi
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-auth-audience' });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -274,7 +327,7 @@ test('unmanaged full runtime migrates from the admitted immutable server directo
     serverComponent: 'happier-server',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -308,7 +361,7 @@ test('unmanaged full runtime with no artifact migration command fails before nor
     runtimeMigration: 'missing',
   });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -334,7 +387,7 @@ test('hstack stack start --runtime --no-ui publishes the effective disabled UI d
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-no-ui' });
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -388,7 +441,7 @@ test('hstack stack start --runtime --background fails when the requested daemon 
   );
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -416,7 +469,7 @@ test('hstack stack start --runtime --restart reuses persisted direct-peer topolo
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-direct-peer' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -482,7 +535,7 @@ test('hstack stack start --runtime --restart restarts the daemon in service mode
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-daemon-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -526,12 +579,81 @@ test('hstack stack start --runtime --restart restarts the daemon in service mode
   }
 });
 
+test('hstack stack start --runtime --restart restores a running named identity daemon with stale runtime intent', async (t) => {
+  const rootDir = stackRootDirFromMeta(import.meta.url);
+  const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-daemon-identity-reload' });
+  const identity = 'account-a';
+  const identityHome = join(fixture.stackDir, 'cli-identities', identity);
+  const activeServerId = buildStackStableScopeId({ stackName: fixture.stackName, cliIdentity: identity });
+  const identityCredentialPaths = resolveStackCredentialPaths({
+    cliHomeDir: identityHome,
+    serverUrl: fixture.baseUrl,
+    env: { HAPPIER_ACTIVE_SERVER_ID: activeServerId },
+  });
+  await mkdir(identityHome, { recursive: true });
+  await mkdir(dirname(identityCredentialPaths.serverScopedPath), { recursive: true });
+  await writeFile(identityCredentialPaths.serverScopedPath, 'fixture-credential\n', 'utf8');
+  if (identityCredentialPaths.hostPortServerScopedPath) {
+    await mkdir(dirname(identityCredentialPaths.hostPortServerScopedPath), { recursive: true });
+    await writeFile(identityCredentialPaths.hostPortServerScopedPath, 'fixture-credential\n', 'utf8');
+  }
+  if (identityCredentialPaths.urlHashServerScopedPath) {
+    await mkdir(dirname(identityCredentialPaths.urlHashServerScopedPath), { recursive: true });
+    await writeFile(identityCredentialPaths.urlHashServerScopedPath, 'fixture-credential\n', 'utf8');
+  }
+  await writeFile(join(identityHome, 'settings.json'), JSON.stringify({ machineId: 'runtime-identity-fixture' }) + '\n', 'utf8');
+
+  const baseEnv = {
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
+    HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
+    HAPPIER_STACK_STACK: fixture.stackName,
+    HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
+  };
+  const startArgs = [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'start', fixture.stackName, '--background', '--runtime', '--no-browser'];
+  const restartArgs = [...startArgs, '--restart'];
+  const identityArgs = [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'daemon', fixture.stackName, 'start', '--runtime', `--identity=${identity}`, '--json'];
+
+  const startRes = await runNode(startArgs, { cwd: rootDir, env: baseEnv });
+  assert.equal(startRes.code, 0, `stdout:\n${startRes.stdout}\nstderr:\n${startRes.stderr}`);
+
+  try {
+    await waitForHealth(fixture.baseUrl, { timeoutMs: 30_000 });
+    const identityStartRes = await runNode(identityArgs, { cwd: rootDir, env: baseEnv });
+    assert.equal(identityStartRes.code, 0, `stdout:\n${identityStartRes.stdout}\nstderr:\n${identityStartRes.stderr}`);
+    const before = await checkDaemonStatePingAware(identityHome, { serverUrl: fixture.baseUrl, env: baseEnv });
+    assert.match(String(before?.status ?? ''), /running/i);
+
+    const runtimePath = join(fixture.stackDir, 'stack.runtime.json');
+    const staleRuntime = JSON.parse(await readFile(runtimePath, 'utf8'));
+    delete staleRuntime.daemon;
+    await writeFile(runtimePath, JSON.stringify(staleRuntime));
+
+    const restartRes = await runNode(restartArgs, { cwd: rootDir, env: baseEnv });
+    assert.equal(restartRes.code, 0, `stdout:\n${restartRes.stdout}\nstderr:\n${restartRes.stderr}`);
+    await waitForHealth(fixture.baseUrl, { timeoutMs: 30_000 });
+    await waitFor(async () => {
+      const after = await checkDaemonStatePingAware(identityHome, { serverUrl: fixture.baseUrl, env: baseEnv });
+      return /running/i.test(String(after?.status ?? '')) && Number(after?.pid) !== Number(before?.pid);
+    }, { timeoutMs: 30_000, label: 'named identity daemon after stack reload' });
+
+    const identityLog = await readFile(join(identityHome, 'runtime-daemon.log'), 'utf8');
+    assert.equal(identityLog.split(/\r?\n/).filter(line => line.startsWith('start:')).length, 2,
+      'one initial launch and one replacement launch');
+  } finally {
+    await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
+      cwd: rootDir,
+      env: baseEnv,
+    });
+  }
+});
+
 test('hstack stack start --runtime --restart keeps a service-owned daemon alive across restart when credentials are absent', async (t) => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-service-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -611,7 +733,7 @@ test('hstack stack start --runtime --restart cleans preserved daemon state when 
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-restart-failure-cleanup' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,
@@ -706,7 +828,7 @@ test('hstack stack start --runtime --restart keeps a service-mode stack healthy'
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-service-mode-restart' });
 
   const baseEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
     HAPPIER_STACK_STACK: fixture.stackName,

@@ -2,8 +2,8 @@ import * as React from 'react';
 
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 
-import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import {
     captureActiveServerAccountScopeCurrentness,
@@ -11,6 +11,7 @@ import {
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import {
     getMachineContributionRegistryProjectionRevision,
@@ -27,7 +28,8 @@ import {
 import {
     createDaemonVoiceModelCatalogObservation,
     getDaemonVoiceModelCatalogObservation,
-    readDaemonVoiceModelCatalogErrorCode as readErrorCode,
+    readDaemonVoiceModelCatalogFailure,
+    type DaemonVoiceModelCatalogObservationState,
     type DaemonVoiceModelCatalogErrorCode,
 } from './daemonVoiceModelCatalogObservation';
 export type { DaemonVoiceModelCatalogErrorCode } from './daemonVoiceModelCatalogObservation';
@@ -36,6 +38,8 @@ export type DaemonVoiceModelCatalogState = Readonly<{
     /** Per-pack daemon status snapshots, keyed-by-pack-id in the consumer. */
     statuses: readonly DaemonVoiceInferenceModelStatus[];
     errorCode: DaemonVoiceModelCatalogErrorCode;
+    message?: DaemonVoiceModelCatalogObservationState['message'];
+    failureCause?: DaemonVoiceModelCatalogObservationState['failureCause'];
     loading: boolean;
     /** Pack id of an in-flight install/remove action, or null when idle. */
     actionPackId: string | null;
@@ -44,6 +48,8 @@ export type DaemonVoiceModelCatalogState = Readonly<{
         packId: string;
         operation: 'install' | 'remove';
         errorCode: Exclude<DaemonVoiceModelCatalogErrorCode, null>;
+        message?: string;
+        failureCause?: DaemonVoiceModelCatalogObservationState['failureCause'];
     }> | null;
 }>;
 
@@ -58,13 +64,11 @@ type CatalogActionState = Pick<DaemonVoiceModelCatalogState, 'actionPackId' | 'a
  * Merge the effective selected-host discovery list with explicit status for
  * every canonical catalog pack, then expose per-pack install/remove actions.
  * This drives the whole grouped STT/TTS list and preserves external discovered
- * packs without hiding never-installed built-ins. Polls while any pack is
- * installing or an action is in flight so progress and warm/ready transitions
- * stream into the UI.
+ * packs without hiding never-installed built-ins. The shared observation
+ * refreshes progress for installing packs while there is visible demand.
  */
 export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     enabled?: boolean;
-    pollIntervalMs?: number;
     client?: DaemonVoiceModelCatalogClient;
     /** Re-fetch when the canonical execution-machine identity changes. */
     refreshKey?: unknown;
@@ -77,12 +81,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
 }> {
     const providedClient = params?.client;
     const enabled = params?.enabled !== false;
+    const daemonInferenceEnabled = useFeatureEnabled('voice.daemonInference', { scopeKind: 'runtime' });
     const client = React.useMemo<DaemonVoiceModelCatalogClient>(
         () => providedClient ?? new DaemonVoiceInferenceClient(),
         [providedClient],
     );
     const settingsScope = useAccountSettingsScope();
-    const actions = useMountedActionExecution(settingsScope, { openOnRequest: true });
+    const actions = useMountedActionExecution(settingsScope);
     const capturedAccount = captureActiveServerAccountScopeLifetime();
     const account = capturedAccount && areServerAccountScopesEqual(settingsScope, capturedAccount.scope)
         ? capturedAccount : null;
@@ -105,7 +110,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     }, [machineId]);
     const [actionState, setActionState] = React.useState<CatalogActionState>({ actionPackId: null, actionError: null });
     const state = React.useMemo<DaemonVoiceModelCatalogState>(() => ({
-        statuses: observed.statuses, errorCode: observed.errorCode, loading: observed.loading, ...actionState,
+        ...observed, ...actionState,
     }), [observed, actionState]);
     const refreshSequenceRef = React.useRef(0);
     const nextActionTokenRef = React.useRef(0);
@@ -138,16 +143,21 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                     : current.actionError?.operation === 'remove'
                         ? failedStatus?.installState === 'not_installed'
                         : false;
-                return {
-                    ...current,
-                    actionError: actionNowSucceeded ? null : current.actionError,
-                };
+                return actionNowSucceeded ? { ...current, actionError: null } : current;
             });
         } catch {
             // The shared observation retains the typed read failure.
         }
     }, [client, enabled, observation]);
     const refresh = React.useCallback(() => refreshCatalog(true), [refreshCatalog]);
+
+    React.useEffect(() => {
+        // Enabling Account policy makes its cached refusal recoverable. Refresh
+        // discovery once; an admitted install keeps its existing lifetime.
+        if (enabled && daemonInferenceEnabled && observation.getSnapshot().errorCode === 'feature_disabled') {
+            void refreshCatalog(true);
+        }
+    }, [enabled, daemonInferenceEnabled, observation, refreshCatalog]);
 
     React.useEffect(() => account?.onRetire(observation.invalidate).dispose, [account, observation]);
 
@@ -199,32 +209,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         };
     }, [enabled, params?.refreshKey, refreshCatalog]);
 
-    const anyInstalling = state.statuses.some((status) => status.installState === 'installing');
-
+    const presentation = useLayoutPresentationSignal();
     React.useEffect(() => {
-        const shouldPoll = enabled && (state.actionPackId !== null || anyInstalling);
-        if (!shouldPoll) {
-            return;
-        }
-        const pollIntervalMs = params?.pollIntervalMs
-            ?? VOICE_RUNTIME_CONFIG_DEFAULTS.daemonInference.statusPollMs;
-        let cancelled = false;
-        let timeout: ReturnType<typeof setTimeout> | null = null;
-        const poll = async () => {
-            await refreshCatalog();
-            if (cancelled) return;
-            timeout = setTimeout(() => {
-                void poll();
-            }, pollIntervalMs);
-        };
-        timeout = setTimeout(() => {
-            void poll();
-        }, pollIntervalMs);
-        return () => {
-            cancelled = true;
-            if (timeout !== null) clearTimeout(timeout);
-        };
-    }, [anyInstalling, enabled, params?.pollIntervalMs, refreshCatalog, state.actionPackId]);
+        if (!enabled) return;
+        return followSignal(presentation, (presented) => {
+            if (presented) return observation.watchInstallProgress({ client });
+        });
+    }, [client, enabled, observation, presentation]);
 
     const runAction = React.useCallback(async (
         packId: string,
@@ -253,7 +244,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             isCurrent: () => actionStillOwnsState() && !actionAbortController.signal.aborted,
             cancel: () => actionAbortController.abort() });
         setCancellationCommand(command);
-        observation.publish({ ...observation.getSnapshot(), errorCode: null });
+        observation.publish({ ...observation.getSnapshot(), errorCode: null, message: undefined, failureCause: undefined });
         setActionState((current) => ({
             ...current,
             actionPackId: packId,
@@ -265,10 +256,10 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         } catch (error) {
             if (!actionStillOwnsState()) return;
             if (actionAbortController.signal.aborted) return;
-            const errorCode = readErrorCode(error) ?? 'internal_error';
+            const failure = readDaemonVoiceModelCatalogFailure(error);
             setActionState((current) => ({
                 ...current,
-                actionError: { packId, operation, errorCode },
+                actionError: { packId, operation, ...failure },
             }));
         } finally {
             retirement.dispose();

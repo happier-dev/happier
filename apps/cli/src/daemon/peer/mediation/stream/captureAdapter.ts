@@ -72,6 +72,7 @@ export type MachineLiveStreamCaptureSession = Readonly<{
 }>;
 
 export type MachineLiveStreamCaptureStartInput = Readonly<{
+  signal?: AbortSignal;
   /** Host-verified RPC authority, never a field from the public start request. */
   callerAuthority?: ActionExecutorContext['authority'];
   streamId: string;
@@ -83,6 +84,7 @@ export type MachineLiveStreamCaptureStartInput = Readonly<{
   startedAtMs: number;
   expiresAtMs: number;
   nowMs: () => number;
+  getFramePayloadByteLimit?: (frame: MachineLiveStreamFrameV1) => number | undefined;
   offerFrame: (frame: MachineLiveStreamFrameV1) => MachineLiveStreamFrameOfferResult;
   applyControl: (control: MachineLiveStreamControlV1) => MachineLiveStreamControlApplyResult;
   emitReceipt: (receipt: MachineLiveStreamReceiptV1) => void;
@@ -90,7 +92,7 @@ export type MachineLiveStreamCaptureStartInput = Readonly<{
 
 export type MachineLiveStreamCaptureStartResult = Readonly<
   | { ok: true; session: MachineLiveStreamCaptureSession; sourceCapabilities?: MachineLiveStreamCaptureSourceV1 }
-  | { ok: false; reasonCode: string }
+  | Extract<import('@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1').DaemonMachineLiveStreamRelayStartResponseV1['result'], { ok: false }>
 >;
 
 export type MachineLiveStreamCaptureAdapter = Readonly<{
@@ -111,8 +113,10 @@ export function createDaemonMachineLiveStreamCaptureAdapter(
           };
         }
         const selected = source.source;
-        if (input.startRequest.sourceOccurrenceId !== undefined
-            && input.startRequest.sourceOccurrenceId !== selected.sourceOccurrenceId) {
+        const authorization = input.startRequest.authorization?.payload;
+        const sourceOccurrenceId = authorization?.v === 2
+          ? authorization.personalSourceAdmission.sourceOccurrenceId : input.startRequest.sourceOccurrenceId;
+        if (sourceOccurrenceId !== undefined && sourceOccurrenceId !== selected.sourceOccurrenceId) {
           return { ok: false, reasonCode: 'capture_source_unavailable' };
         }
         let session: MachineLiveStreamCaptureSession | null = null;

@@ -41,6 +41,16 @@ import {
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 
 export type SessionRuntimeControls = {
+  openAgentTerminalPresentation?: import('@/agent/runtime/session/loop/terminalRemoteModeRuntime').HostSessionTerminalRemoteModeLoop['openAgentTerminalPresentation'];
+  readExecutionRunRolePolicy?: (request: import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').SessionExecutionRunRolePolicyRequestV1) =>
+    import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').SessionGoalRolePolicyDecisionV1;
+  /** Actual admitted Agent and transport selected by the current Session runtime. */
+  readToolNormalizationSource?: () => import('@happier-dev/protocol/tools/v2/meta').ToolNormalizationSourceV3 | null;
+  /** Same host-captured Account/Agent reader used by the current native runtime.
+   * It is withdrawn with these controls, not reconstructed by child Runs. */
+  resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+  /** The isolated Session's installed payload also supplies its child Runs' MCP relay. */
+  managedHappierBinaryPath?: string;
   /** The incumbent host permission owner; Session-owned Runs retain its live callbacks. */
   readPermissionHandler?: () => import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | null;
   /** Safe identities from this generation's applied model and auth owners. */
@@ -50,7 +60,7 @@ export type SessionRuntimeControls = {
   readCodingPromptBehavior?: () => import('@happier-dev/protocol').CodingPromptBehaviorV1 | null;
   /** Host-owned effective configuration, not caller metadata or provider guesses. */
   readEffectiveInputConfiguration?: () => Readonly<{
-    modelSelection: import('@happier-dev/protocol').ProviderBoundModelRef | null;
+    modelSelection: import('@happier-dev/protocol/providers/selection/v2').SessionModelRef | null;
     permissionMode: import('@happier-dev/protocol').SessionPermissionMode;
   }>;
   /** FIN's coordinator withdraws only an exact prepared workflow step at its Session queue owner. */
@@ -132,8 +142,8 @@ export type SessionRuntimeControls = {
   }>) => Promise<unknown> | unknown;
   /** Exact active-turn input correlation projected by the incumbent Session runtime. */
   readActiveTurnInputId?: () => string | null;
-  /** Cancels the incumbent active turn; callers must prove exact currentness first. */
-  cancelActiveTurn?: () => Promise<void> | void;
+  /** Exact-current Stop withdraws foreground requests; default cancellation preserves questions. */
+  cancelActiveTurn?: (options?: Readonly<{ intent: 'stop' }>) => Promise<void> | void;
   handleUserMessage?: (
     request: Readonly<{
       text: string;
@@ -407,7 +417,8 @@ export function registerSessionControlHandlers(
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_GET, async (raw: unknown, context) => {
     const parsed = SessionGoalGetRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
-    if (typeof opts.sessionRuntimeControls?.refreshGoal !== 'function') {
+    const readsRolePolicy = parsed.data.capabilitiesOnly === true && parsed.data.rolePolicy !== undefined;
+    if (!readsRolePolicy && typeof opts.sessionRuntimeControls?.refreshGoal !== 'function') {
       const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
       context?.signal.throwIfAborted();
       if (ready === false) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_GET);
@@ -419,7 +430,9 @@ export function registerSessionControlHandlers(
       const nativeGoalOwner = typeof opts.sessionRuntimeControls?.refreshGoal === 'function'
         && typeof opts.sessionRuntimeControls?.setGoal === 'function'
         && typeof opts.sessionRuntimeControls?.clearGoal === 'function';
-      return { workState: readWorkState(opts.getSessionMetadata), nativeGoalOwner };
+      return { workState: readWorkState(opts.getSessionMetadata), nativeGoalOwner,
+        ...(parsed.data.rolePolicy ? { rolePolicy: opts.sessionRuntimeControls?.readExecutionRunRolePolicy?.(parsed.data.rolePolicy)
+          ?? { status: 'undecidable' as const } } : {}) };
     }
     if (typeof opts.sessionRuntimeControls?.refreshGoal !== 'function') {
       return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_GET);
@@ -613,7 +626,7 @@ export function registerSessionControlHandlers(
     }
 
     try {
-      await cancelActiveTurn();
+      await cancelActiveTurn({ intent: 'stop' });
       return SessionInputCancelExactTurnResultV1Schema.parse({
         ok: true,
         status: 'cancelled',

@@ -7,6 +7,7 @@ import {
     type ProviderRecoveryActionV1,
 } from '@happier-dev/protocol/providers/errors';
 
+import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { TranslationKeyNoParams } from '@/text';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
 
@@ -15,8 +16,13 @@ export type ProviderErrorPresentation = Readonly<{
     descriptionKey: TranslationKeyNoParams;
     action: ProviderRecoveryActionV1 | null;
     severity: 'neutral' | 'warning' | 'danger';
+    /** The grant being repaired; independent of the Machine currently inspected. */
+    scope: 'account' | 'machine' | null;
     context: Readonly<{
+        requestId?: string;
+        failureCause?: ProviderErrorV1['failureCause'];
         connectionId?: string;
+        connectedAccountTarget?: ProviderErrorV1['connectedAccountTarget'];
         machineId?: string;
         sourceProfileId?: string;
         retryAfterMs?: number;
@@ -25,10 +31,24 @@ export type ProviderErrorPresentation = Readonly<{
 
 type ProviderErrorCopy = Pick<ProviderErrorPresentation, 'titleKey' | 'descriptionKey'>;
 
+export const PROVIDER_CREDENTIAL_KIND_RECOVERY_DESCRIPTION_KEYS = {
+    refresh_sign_in: 'connectedServices.diagnostics.body.refreshSignInForCredentialKind',
+    reconnect_token: 'connectedServices.diagnostics.body.reconnectTokenForCredentialKind',
+    refresh_sign_in_or_reconnect_token: 'connectedServices.diagnostics.body.refreshSignInOrReconnectTokenForCredentialKind',
+} as const satisfies Record<ConnectedServiceCredentialKindRecovery, TranslationKeyNoParams>;
+
 const PRESENTATIONS = Object.freeze({
+    connected_service_credential_reconnect_required: {
+        titleKey: 'connectedServices.diagnostics.title.connected_service_credential_reconnect_required',
+        descriptionKey: 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required',
+    },
     model_not_granted: {
         titleKey: 'session.pendingMessages.admissionRejected.modelNotGranted',
         descriptionKey: 'settingsProviders.errors.actions.chooseModel',
+    },
+    model_selection_required: {
+        titleKey: 'newSession.selectModelTitle',
+        descriptionKey: 'newSession.selectModelDescription',
     },
     permission_mode_not_granted: {
         titleKey: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
@@ -39,8 +59,12 @@ const PRESENTATIONS = Object.freeze({
         descriptionKey: 'settingsProviders.errors.secretMissingDescription',
     },
     provider_secret_unavailable: {
-        titleKey: 'settingsProviders.errors.sourceUnavailableTitle',
-        descriptionKey: 'settingsProviders.errors.sourceUnavailableDescription',
+        titleKey: 'settingsProviders.errors.secretUnavailableTitle',
+        descriptionKey: 'settingsProviders.errors.secretUnavailableDescription',
+    },
+    provider_account_scope_required: {
+        titleKey: 'settingsProviders.errors.accountScopeRequiredTitle',
+        descriptionKey: 'settingsProviders.errors.accountScopeRequiredDescription',
     },
     provider_not_enabled_on_machine: {
         titleKey: 'settingsProviders.errors.notEnabledOnMachineTitle',
@@ -84,7 +108,7 @@ const PRESENTATIONS = Object.freeze({
     },
     provider_account_grant_stale: {
         titleKey: 'settingsProviders.errors.accessChangedTitle',
-        descriptionKey: 'settingsProviders.errors.accessChangedDescription',
+        descriptionKey: 'settingsProviders.accountAccessStale',
     },
     provider_machine_grant_stale: {
         titleKey: 'settingsProviders.errors.accessChangedTitle',
@@ -93,6 +117,10 @@ const PRESENTATIONS = Object.freeze({
     provider_incompatible_with_agent: {
         titleKey: 'settingsProviders.errors.incompatibleTitle',
         descriptionKey: 'settingsProviders.errors.incompatibleDescription',
+    },
+    model_context_window_required: {
+        titleKey: 'settingsProviders.models.contextWindow',
+        descriptionKey: 'settingsProviders.compatibility.reasons.modelContextWindowRequired',
     },
     provider_compatibility_unverified: {
         titleKey: 'settingsProviders.errors.unverifiedTitle',
@@ -107,8 +135,8 @@ const PRESENTATIONS = Object.freeze({
         descriptionKey: 'settingsProviders.errors.runCredentialRequiredDescription',
     },
     provider_endpoint_unavailable: {
-        titleKey: 'settingsProviders.errors.unreachableTitle',
-        descriptionKey: 'settingsProviders.errors.unreachableDescription',
+        titleKey: 'settingsProviders.errors.genericTitle',
+        descriptionKey: 'settingsProviders.errors.genericDescription',
     },
     provider_machine_unavailable: {
         titleKey: 'settingsProviders.errors.machineUnavailableTitle',
@@ -147,12 +175,16 @@ const PRESENTATIONS = Object.freeze({
         descriptionKey: 'settingsProviders.errors.mutationOutcomeUnknownDescription',
     },
     provider_probe_response_invalid: {
-        titleKey: 'settingsProviders.errors.connectionInvalidTitle',
-        descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
+        titleKey: 'settingsProviders.errors.probeResponseInvalidTitle',
+        descriptionKey: 'settingsProviders.errors.genericDescription',
     },
     provider_model_not_found: {
         titleKey: 'settingsProviders.errors.modelNotFoundTitle',
         descriptionKey: 'settingsProviders.errors.modelNotFoundDescription',
+    },
+    provider_model_config_option_unsupported: {
+        titleKey: 'settingsProviders.errors.effortUnsupportedTitle',
+        descriptionKey: 'settingsProviders.errors.effortUnsupportedDescription',
     },
     provider_model_unloaded: {
         titleKey: 'settingsProviders.errors.modelUnloadedTitle',
@@ -171,16 +203,20 @@ const PRESENTATIONS = Object.freeze({
         descriptionKey: 'settingsProviders.errors.restartRequiredDescription',
     },
     provider_agent_runtime_unsupported: {
-        titleKey: 'settingsProviders.errors.connectionInvalidTitle',
-        descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
+        titleKey: 'settingsProviders.errors.agentRuntimeUnsupportedTitle',
+        descriptionKey: 'settingsProviders.errors.incompatibleDescription',
+    },
+    runner_entrypoint_unavailable: {
+        titleKey: 'common.unavailable',
+        descriptionKey: 'settingsProviders.errors.runnerEntrypointUnavailableDescription',
     },
     provider_managed_requires_daemon: {
         titleKey: 'settingsProviders.errors.managedRequiresDaemonTitle',
         descriptionKey: 'settingsProviders.errors.managedRequiresDaemonDescription',
     },
     provider_materialization_failed: {
-        titleKey: 'settingsProviders.errors.connectionInvalidTitle',
-        descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
+        titleKey: 'settingsProviders.errors.materializationFailedTitle',
+        descriptionKey: 'settingsProviders.errors.genericDescription',
     },
     provider_probe_authorization_invalid: {
         titleKey: 'settingsProviders.errors.probeExpiredTitle',
@@ -195,7 +231,7 @@ const PRESENTATIONS = Object.freeze({
         descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
     },
     provider_connection_invalid: {
-        titleKey: 'settingsProviders.errors.connectionInvalidTitle',
+        titleKey: 'settingsProviders.errors.connectionConfigurationInvalidTitle',
         descriptionKey: 'settingsProviders.errors.connectionInvalidDescription',
     },
     provider_profile_migration_source_changed: {
@@ -217,6 +253,7 @@ const GENERIC: ProviderErrorPresentation = Object.freeze({
     descriptionKey: 'settingsProviders.errors.genericDescription',
     action: null,
     severity: 'danger',
+    scope: null,
     context: {},
 });
 
@@ -266,16 +303,42 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
     if (full.success) error = full.data;
     else if (code.success) error = createProviderErrorV1(code.data);
     else return GENERIC;
+    const needsManagedSetup = error.code === 'provider_connection_invalid'
+        && error.reason === 'managed_purpose_bindings_missing';
     const context = {
+        ...(error.requestId ? { requestId: error.requestId } : {}),
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}),
         ...(error.connectionId ? { connectionId: error.connectionId } : {}),
+        ...(error.connectedAccountTarget ? { connectedAccountTarget: error.connectedAccountTarget } : {}),
         ...(error.machineId ? { machineId: error.machineId } : {}),
         ...(error.sourceProfileId ? { sourceProfileId: error.sourceProfileId } : {}),
         ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
     };
     return {
         ...PRESENTATIONS[error.code],
+        ...(error.credentialKindRecovery ? {
+            titleKey: 'common.unavailable' as const,
+            descriptionKey: PROVIDER_CREDENTIAL_KIND_RECOVERY_DESCRIPTION_KEYS[error.credentialKindRecovery],
+        } : {}),
+        ...(needsManagedSetup ? {
+            titleKey: 'settingsProviders.local.configureManaged' as const,
+            descriptionKey: 'settingsProviders.local.configureManagedDescription' as const,
+        } : {}),
+        ...(error.code === 'provider_catalog_unavailable' && error.failureCause?.phase === 'providers.connections.save' ? {
+            titleKey: 'settingsProviders.errors.saveFailedTitle' as const,
+            descriptionKey: 'settingsProviders.errors.saveFailedDescription' as const,
+        } : {}),
+        ...(error.failureCause?.errorCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' ? {
+            titleKey: 'settingsProviders.errors.pluginRuntimeUnavailableTitle' as const,
+            descriptionKey: 'settingsProviders.errors.pluginRuntimeUnavailableDescription' as const,
+        } : {}),
+        // A typed transport cause that names the fix replaces the generic sentence (an unknown host: the Base URL).
+        ...(error.failureCause?.errorCode === 'ENOTFOUND' ? { descriptionKey: 'settingsProviders.errors.hostNotFoundDescription' as const } : {}),
+        ...(error.failureCause?.errorCode === 'machine_manage_required' ? { descriptionKey: 'toolView.actionOutcome.cause.machineManageRequired' as const } : {}),
         action: error.action,
-        severity: severityFor(error),
+        severity: needsManagedSetup ? 'neutral' : severityFor(error),
+        scope: error.action === 'review_account_grant' ? 'account'
+            : error.action === 'review_machine_grant' ? 'machine' : null,
         context,
     };
 }

@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import type { RuntimeDescriptorV1, SessionHandoffResumePlan } from '@happier-dev/protocol';
+import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
+import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
-  registerServerRoutedTransferResponder,
-  resolveServerRoutedTransferTimeoutMs,
+  registerServerRoutedTransferResponder, ServerRoutedAbortTransferError,
   type MachineTransferChannel,
-  ServerRoutedAbortTransferError,
 } from '../../../machines/transfer/serverRoutedTransport';
-import { createMachineTransferRouteCache } from '../../../machines/transfer/transferRouteCache';
 import {
   createFileTransferPayloadSource,
 } from '../../../machines/transfer/transferPayloadSource';
@@ -16,13 +18,19 @@ import {
 } from '../../../session/handoff/exportSessionHandoffState';
 import { importSessionHandoffAgentBundle, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
+import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
+import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
+import { requiresRequesterWorkspaceCapture } from '../machineRpcAuthorization';
 import { SessionHandoffExistingStateCheckRequestV3Schema, type SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffWorkspaceCaptureRequestV3Schema, SessionHandoffWorkspaceCaptureResultV3Schema,
+  type SessionHandoffWorkspaceCaptureRequestV3, type SessionHandoffWorkspaceCaptureResultV3 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import {
   resolveSessionHandoffExportMetadata,
   type SessionHandoffLocalMetadataSource,
 } from '../../../session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
-import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
+import { createSessionHandoffSourceExportStore, type SessionHandoffSourceExportRecord } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
   parseSessionHandoffAgentBundleTransferId,
   parseSessionHandoffWorkspaceSeedTransferId,
@@ -30,23 +38,21 @@ import {
 import {
   createSessionHandoffPrepareTargetJobStore,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import {
-  resolveSessionHandoffPrepareTargetJobLeaseTtlMs,
-} from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobLease';
 
 import type { RpcHandlerManager } from '../../rpc/RpcHandlerManager';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import {
-  createSessionLifecycleRpcActionExecutor,
   registerSessionLifecycleRpcHandlers,
   withSessionHandoffRequesterBootstrap,
   SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,
 } from '@/rpc/handlers/sessionLifecycle';
 import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import {
-  type SessionHandoffDirectPeerTransferHandle,
 } from './prepareTransport';
 import { createSessionHandoffStartActionHandler } from './start';
+import { prepareSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
+import type { MemberSessionHandoffRuntimeDeps } from '@/session/handoff/agentBundle/memberRuntime';
 import {
   prepareStartedState as prepareStartedStateCore,
   type PrepareStartedStateCallInput,
@@ -71,13 +77,12 @@ import {
   type SessionHandoffRuntimeConfig,
 } from './runtimeConfig';
 import {
-  projectReleasedSessionHandoffResponseForMethod,
-  projectReleasedSessionHandoffRequestForMethod,
-  registerSessionHandoffPredecessorCompatibilityHandlers,
-} from './predecessorCompatibility';
+  UNSUPPORTED_SESSION_HANDOFF_RPC_METHODS,
+  registerUnsupportedSessionHandoffRpcHandlers,
+} from './unsupportedVersions';
 import {
   createExternalSessionOperationExclusion,
-  type ExternalSessionOperationClaimMaintenance,
+  type ExternalSessionOperationClaim,
   type ExternalSessionOperationExclusionOwner,
 } from '@/session/external/operationExclusion';
 import type {
@@ -89,30 +94,33 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isRequesterSessionLifecycleCurrent } from '@/session/actions/lifecycle/requesterSessionLifecycle';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
-/** Default Home read shared by the handoff registrar and its source-admission boundary. */
-export async function loadSessionHandoffRemoteMetadata(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
-  if (!await isRequesterSessionLifecycleCurrent(sessionId, context)) return null;
+async function readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
   const read = async () => {
-  const [{ readStoredCredentials }, { fetchSessionById }, { tryDecryptSessionOwnerMetadataView },
-    { fetchAccountEncryptionCurrentness }] = await Promise.all([
-      import('../../../persistence'), import('@/session/transport/http/sessionsHttp'),
-      import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/connectedServiceCredentialApi'),
+    const [{ readStoredCredentials }, { fetchSessionById }, { tryDecryptSessionOwnerMetadataView },
+      { readAccountEncryptionCurrentnessForRead }] = await Promise.all([
+        import('../../../persistence'), import('@/session/transport/http/sessionsHttp'),
+        import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/accountEncryptionCurrentnessObservation'),
+      ]);
+    const credentials = context?.requesterSessionBootstrap?.credentials ?? await readStoredCredentials().catch(() => null);
+    if (!credentials) return null;
+    const [rawSession, accountEncryptionCurrentness] = await Promise.all([
+      fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
+      readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
     ]);
-  const credentials = context?.requesterSessionBootstrap?.credentials ?? await readStoredCredentials().catch(() => null);
-  if (!credentials) return null;
-  const [rawSession, accountEncryptionCurrentness] = await Promise.all([
-    fetchSessionById({ token: credentials.token, sessionId, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
-    fetchAccountEncryptionCurrentness({ token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
-  ]);
-  if (!rawSession || !accountEncryptionCurrentness || !await isRequesterSessionLifecycleCurrent(sessionId, context)) return null;
-  const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode });
-  return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
+    if (!rawSession || !accountEncryptionCurrentness || context?.signal?.aborted) return null;
+    const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,
+      accountEncryptionMode: accountEncryptionCurrentness.mode });
+    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
   };
   return context?.requesterSessionBootstrap ? await runWithServerHttpBaseUrl(context.requesterSessionBootstrap.serverHttpBaseUrl, read) : await read();
 }
 
-export type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
+/** Default Home read shared by the handoff registrar and its source-admission boundary. */
+export async function loadSessionHandoffRemoteMetadata(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
+  if (!await isRequesterSessionLifecycleCurrent(sessionId, context)) return null;
+  return await readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId, context);
+}
+
 
 type SessionHandoffExportBundleResult = Readonly<{
   agentBundle: SessionHandoffAgentBundle;
@@ -126,12 +134,19 @@ export type SessionHandoffRuntimeDependencies = Readonly<{
 
 export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerManager;
+  localMachineId?: string;
+  readHandoffTargetMachineMetadata?: () => MachineMetadataFieldReadV1;
+  prepareManagedDirectoryPlacement?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['prepareManagedDirectoryPlacement'];
+  prepareMemberImport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['prepareMemberImport'];
+  memberHandoffRuntime?: MemberSessionHandoffRuntimeDeps;
   requesterSessionRuntime?: NonNullable<Parameters<typeof registerSessionLifecycleRpcHandlers>[0]['requesterSessionRuntime']>;
   requesterBootstrapBoundary?: NonNullable<Parameters<typeof registerSessionLifecycleRpcHandlers>[0]['requesterBootstrapBoundary']>;
   sessionOperationExclusion?: ExternalSessionOperationExclusionOwner;
   loadLocalSessionMetadata?: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   loadSessionMetadata?: (sessionId: string, context?: RpcHandlerContext) => Promise<Record<string, unknown> | null>;
   admitExistingSessionState?: (peerMachineId: string, context?: RpcHandlerContext, checkRequest?: SessionHandoffExistingStateCheckRequestV3) => Promise<Readonly<{ ok: false; errorCode: string; error?: string }> | null>;
+  /** Workspace Sync's handoff TARGET capture owner. */
+  captureWorkspace?: (request: SessionHandoffWorkspaceCaptureRequestV3, context: RpcHandlerContext) => Promise<SessionHandoffWorkspaceCaptureResultV3>;
   stopSessionForHandoff?: (sessionId: string, options?: Readonly<{ expectedSpawnNonce: string }>) => Promise<'stopped' | 'already_inactive' | 'failed'>;
   spawnSessionForHandoff?: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   exportSessionBundle?: (metadata: Record<string, unknown>) => Promise<Readonly<{
@@ -145,7 +160,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     resume: SessionHandoffResumePlan;
   }>>;
   machineTransferChannel?: MachineTransferChannel;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
+  clearHandoffExport?: (transferId: string) => void;
+  acquirePayloadTransport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['acquirePayloadTransport'];
+  localInstallationId?: string;
   resolveServerFeaturesSnapshot?: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
   runtimeConfig?: SessionHandoffRuntimeConfig;
   runtimeDependencies?: Partial<SessionHandoffRuntimeDependencies>;
@@ -154,6 +171,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     operationId: string;
     actionInput: unknown;
     start: (privateActionInput: unknown) => Promise<import('@happier-dev/protocol/actions').ActionExecuteResult>;
+    settleSource: (effect: 'abort' | 'cleanup', request: Readonly<{ handoffId: string; reason?: string }>) => Promise<unknown>;
     signal: AbortSignal;
     publishOwnerUpdate: (update: import('@/daemon/actionOperations').ActionOperationOwnerUpdate) => void;
     context?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext;
@@ -177,138 +195,24 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       ownerId: `cli-daemon:${process.pid}:session-operations:${createUuid()}`,
     });
   const activeHandoffOperationClaims = new Map<string, Readonly<{
-    maintenance: ExternalSessionOperationClaimMaintenance;
+    claim: ExternalSessionOperationClaim;
   }>>();
   const retainSessionOperationClaim = (
     handoffId: string,
-    maintenance: ExternalSessionOperationClaimMaintenance,
+    claim: ExternalSessionOperationClaim,
   ): void => {
-    activeHandoffOperationClaims.set(handoffId, { maintenance });
+    activeHandoffOperationClaims.set(handoffId, { claim });
   };
   const releaseSessionOperationClaim = async (handoffId: string): Promise<void> => {
     const active = activeHandoffOperationClaims.get(handoffId);
     if (!active) return;
     activeHandoffOperationClaims.delete(handoffId);
-    active.maintenance.stop();
-    await active.maintenance.claim.release().catch(() => undefined);
+    await active.claim.release().catch(() => undefined);
   };
-  const prepareTargetJobLeaseTtlMs = resolveSessionHandoffPrepareTargetJobLeaseTtlMs();
   const { rpcHandlerManager } = params;
-  const NO_MACHINE_TRANSFER_CHANNEL_CACHE_KEY = '__no_machine_transfer_channel__';
-  const transferRouteCachesByServerId = new Map<string, ReturnType<typeof createMachineTransferRouteCache>>();
-  const getTransferRouteCache = (
-    machineTransferChannel: Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['machineTransferChannel'],
-  ): ReturnType<typeof createMachineTransferRouteCache> => {
-    if (!machineTransferChannel) {
-      const existingNoChannelCache = transferRouteCachesByServerId.get(NO_MACHINE_TRANSFER_CHANNEL_CACHE_KEY);
-      if (existingNoChannelCache) {
-        return existingNoChannelCache;
-      }
-      const createdNoChannelCache = createMachineTransferRouteCache({
-        serverId: NO_MACHINE_TRANSFER_CHANNEL_CACHE_KEY,
-      });
-      transferRouteCachesByServerId.set(NO_MACHINE_TRANSFER_CHANNEL_CACHE_KEY, createdNoChannelCache);
-      return createdNoChannelCache;
-    }
-    const rawServerId = typeof machineTransferChannel?.serverId === 'string'
-      ? machineTransferChannel.serverId.trim()
-      : '';
-    if (rawServerId.length === 0) {
-      // Some mixed-version or bridge-state channels do not expose a stable server id yet.
-      // In that case, avoid poisoning the active-server cache with a guess and keep the cache
-      // isolated to this handler invocation instead.
-      return createMachineTransferRouteCache({
-        serverId: `unknown:${process.pid}:${createUuid()}`,
-      });
-    }
-    const serverId = rawServerId;
-    const existingCache = transferRouteCachesByServerId.get(serverId);
-    if (existingCache) {
-      return existingCache;
-    }
-    const createdCache = createMachineTransferRouteCache({ serverId });
-    transferRouteCachesByServerId.set(serverId, createdCache);
-    return createdCache;
-  };
-  getTransferRouteCache(params.machineTransferChannel);
-  const invalidateDirectPeerRouteCacheForHandoffMachines = (machineIds: readonly (string | undefined)[]): void => {
-    for (const machineId of machineIds) {
-      const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
-      if (!normalizedMachineId) {
-        continue;
-      }
-      for (const transferRouteCache of transferRouteCachesByServerId.values()) {
-        transferRouteCache.invalidateDirectPeerRoutesForMachine(normalizedMachineId);
-      }
-    }
-  };
-		  const waitForPersistedSourceExport = async (
-		    handoffId: string,
-		    predicate: (record: NonNullable<Awaited<ReturnType<typeof sourceExportStore.load>>>) => boolean,
-		    transferTimeoutMsOverride?: number,
-		  ): Promise<Awaited<ReturnType<typeof sourceExportStore.load>> | null> => {
-	    const resolveTerminalAbortReason = (message?: string): string => {
-	      const trimmed = typeof message === 'string' ? message.trim() : '';
-	      const ineligibleMatch = /^Session is not eligible for handoff: ([a-z0-9_]+)$/u.exec(trimmed);
-	      if (ineligibleMatch) {
-	        return `handoff_ineligible:${ineligibleMatch[1]}`;
-	      }
-	      return 'handoff_source_export_failed';
-	    };
-
-	      // Waiting for a source-export record is not the same as "session TTL", but it *must* be long
-	      // enough to cover deferred export on large repos.
-	      //
-	      // Important: server-routed transfers have a per-transfer timeout for the open/ack/chunk
-	      // handshake. This wait budget must be derived from that timeout, not from unrelated
-	      // app↔daemon file-transfer TTLs, or deferred exports can abort with `transfer_not_found`
-	      // while still pending.
-		      const baseTransferTimeoutMs =
-		        typeof transferTimeoutMsOverride === 'number' && Number.isFinite(transferTimeoutMsOverride) && transferTimeoutMsOverride > 0
-		          ? transferTimeoutMsOverride
-		          : resolveServerRoutedTransferTimeoutMs();
-		      // Keep the wait budget within the transfer-level timeout so requesters still receive a
-		      // response (chunk or abort) before their own inactivity timer fires.
-		      const timeoutMs = Math.max(1, Math.floor(baseTransferTimeoutMs) - 100);
-		      const deadlineAtMs = Date.now() + timeoutMs;
-			    let delayMs = 25;
-	    while (Date.now() < deadlineAtMs) {
-	      const record = await sourceExportStore.load(handoffId);
-	      if (record && predicate(record)) {
-	        return record;
-	      }
-
-	      const prepareJob = await prepareJobStore.findByHandoffId(handoffId).catch(() => null);
-	      if (prepareJob && isTerminalHandoffStatus(prepareJob.status)) {
-	        throw new ServerRoutedAbortTransferError(resolveTerminalAbortReason(prepareJob.lastErrorMessage));
-	      }
-		      await new Promise<void>((resolve) => {
-		        setTimeout(resolve, delayMs);
-		      });
-		      delayMs = Math.min(2_000, Math.floor(delayMs * 1.5));
-		    }
-		    return null;
-		  };
-
-      const resolveServerRoutedTransferTimeoutMsOverrideFromOpenPayload = (openPayload: unknown): number | undefined => {
-        if (!openPayload || typeof openPayload !== 'object' || Array.isArray(openPayload)) {
-          return undefined;
-        }
-        const raw = (openPayload as Record<string, unknown>).timeoutMs;
-        if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-          return undefined;
-        }
-        const floored = Math.floor(raw);
-        if (floored <= 0) {
-          return undefined;
-        }
-        // Mirror the server-routed transport hard max to avoid hostile open payloads pinning the responder for too long.
-        return Math.min(floored, 30 * 60_000);
-      };
-
   const loadRemoteSessionMetadata =
     params.loadSessionMetadata ??
-    loadSessionHandoffRemoteMetadata;
+    readSessionHandoffRemoteMetadataAfterLifecycleCheck;
   const loadLocalSessionMetadata =
     params.loadLocalSessionMetadata ??
     (async (): Promise<SessionHandoffLocalMetadataSource | null> => null);
@@ -352,13 +256,18 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       callInput,
       exportSessionBundle,
       sourceExportStore,
-      directPeerTransfer: params.directPeerTransfer,
+        sourceInstallationId: params.localInstallationId,
       buildStartPendingStatus,
     });
   };
 
   const resolveExistingSessionState = async (request: SessionHandoffExistingStateCheckRequestV3, targetPath: string, context?: RpcHandlerContext) => {
     context?.signal.throwIfAborted();
+    if (context?.machineAdmission && requiresRequesterWorkspaceCapture(context.machineAdmission)) {
+      throw Object.assign(new Error('Turn on Transfer session data to hand off into your guest workspace'), {
+        code: 'existing_session_state_unavailable',
+      });
+    }
     if (!existingStateSupported) {
       throw Object.assign(new Error('handoff_existing_state_update_required'), { code: 'handoff_existing_state_update_required' });
     }
@@ -384,56 +293,78 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       return { ok: false, errorCode: code, error: error instanceof Error ? error.message : 'Existing native state could not be verified' } as const;
     }
   };
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3, async (raw: unknown, context?: RpcHandlerContext) =>
+    // The custodian and Manage keep native placement: no requester bootstrap is admitted for them.
+    context?.machineAdmission && !requiresRequesterWorkspaceCapture(context.machineAdmission)
+      ? { ok: true, capture: 'not_required' } : await withSessionHandoffRequesterBootstrap({
+    method: RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3, input: raw, context,
+    boundary: params.requesterBootstrapBoundary, handler: async (input, capturedContext) => {
+      const request = SessionHandoffWorkspaceCaptureRequestV3Schema.safeParse(input);
+      if (!request.success || !capturedContext) return invalidRequest();
+      if (!params.captureWorkspace) return { ok: false, errorCode: 'workspace_sync_unavailable', error: 'Workspace sync is unavailable' };
+      try {
+        return SessionHandoffWorkspaceCaptureResultV3Schema.parse(await params.captureWorkspace(request.data, capturedContext));
+      } catch (error) {
+        capturedContext.signal.throwIfAborted();
+        const failure = normalizeActionExecutorThrownError(error, 'session.handoff.workspace_capture');
+        const details = projectSessionHandoffFailureDetails(SESSION_HANDOFF_ACTION_ID_V1, failure);
+        if (details && 'kind' in details) {
+          return { ok: false, errorCode: failure.errorCode, error: failure.error, details,
+            failureCause: details.failureCause ?? failure.failureCause };
+        }
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'workspace_sync_prepare_failed';
+        return { ok: false, errorCode: code, error: error instanceof Error && error.message ? error.message : code };
+      }
+    },
+  }));
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, async (raw: unknown, context?: RpcHandlerContext) => await withSessionHandoffRequesterBootstrap({
     method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, input: raw, context,
     boundary: params.requesterBootstrapBoundary, handler: checkExistingState,
   }));
 
-	  if (params.machineTransferChannel) {
-	    registerServerRoutedTransferResponder({
-	      machineTransferChannel: params.machineTransferChannel,
-	      loadTransferPayloadSource: async (request) => {
-	        const workspaceSeedTransfer = parseSessionHandoffWorkspaceSeedTransferId(request.transferId);
-	        if (workspaceSeedTransfer) {
-	          const persisted = await sourceExportStore.load(workspaceSeedTransfer.handoffId);
-	          const files = persisted?.workspaceSeed?.files;
-	          const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
-	          return file ? createFileTransferPayloadSource(file) : null;
-	        }
-	        const agentBundleTransfer = parseSessionHandoffAgentBundleTransferId(request.transferId);
-	        if (!agentBundleTransfer) return null;
-        const transferTimeoutMsOverride =
-	          resolveServerRoutedTransferTimeoutMsOverrideFromOpenPayload(request.openPayload);
-        const persisted = await waitForPersistedSourceExport(
-	          agentBundleTransfer.handoffId,
-	          (record) => Boolean(record.agentBundle),
-	          transferTimeoutMsOverride,
-	        );
-        if (!persisted?.agentBundle) return null;
-        return createFileTransferPayloadSource({
-	          filePath: persisted.agentBundle.filePath,
-	          sizeBytes: persisted.agentBundle.sizeBytes,
-	          manifestHash: persisted.agentBundle.manifestHash,
-	        });
-	      },
-	    });
-	  }
+  if (params.machineTransferChannel) {
+    const handoffEnvelopeFormat = selectTransferEnvelopeFormat({ protectedWrite: true });
+    registerServerRoutedTransferResponder({
+      machineTransferChannel: params.machineTransferChannel,
+      loadTransferPayloadSource: async (request) => {
+        const workspaceSeedTransfer = parseSessionHandoffWorkspaceSeedTransferId(request.transferId);
+        const transfer = workspaceSeedTransfer ?? parseSessionHandoffAgentBundleTransferId(request.transferId);
+        if (!transfer) return null;
+        const persisted = await sourceExportStore.load(transfer.handoffId);
+        if (!persisted || !persisted.sessionId || !persisted.sourceMachineId
+          || (params.localMachineId !== undefined && params.localMachineId !== persisted.sourceMachineId)
+          || persisted.targetMachineId !== request.requesterMachineId) return null;
+        const root = persisted.acceptedHandoffAuthorization?.binding;
+        if (root && root.accountId !== root.custodianAccountId) return null;
+        if (handoffEnvelopeFormat !== 'chunk_envelope_v1') {
+          throw new ServerRoutedAbortTransferError('transport_unavailable');
+        }
+        if (workspaceSeedTransfer) {
+          const files = persisted.workspaceSeed?.files;
+          const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
+          return file ? createFileTransferPayloadSource(file) : null;
+        }
+        const bundle = persisted.agentBundle;
+        return bundle?.transferId === request.transferId ? createFileTransferPayloadSource(bundle) : null;
+      },
+    });
+  }
 
   const startHandler = createSessionHandoffStartActionHandler({
     activeServerDir: runtimeConfig.activeServerDir,
     createUuid,
     loadSessionMetadata,
-    machineTransferChannelPresent: params.machineTransferChannel !== undefined,
     ...(params.admitExistingSessionState ? { admitExistingSessionState: params.admitExistingSessionState } : {}),
-    directPeerTransfer: params.directPeerTransfer,
     ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
     stopSessionForHandoff: params.stopSessionForHandoff,
     prepareJobStore,
     sourceExportStore,
     prepareStartedState,
     exportSessionBundle,
-    waitForPersistedSourceExport,
-    invalidateDirectPeerRouteCacheForHandoffMachines,
+    prepareSessionBundleExport: params.exportSessionBundle
+      ? async metadata => async () => await exportSessionBundle(metadata)
+      : async (metadata, requester, context, sessionId) => await prepareSessionHandoffSourceExport({ metadata, requester, context, sessionId,
+        activeServerDir: runtimeConfig.activeServerDir, memberHandoffRuntime: params.memberHandoffRuntime }),
     buildStartPendingStatus,
     buildStartRecoveryStatus,
     buildPrepareJobRecord,
@@ -451,18 +382,19 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     sourceExportStore,
     activePrepareJobs,
     prepareTargetJobLeaseOwnerId,
-    prepareTargetJobLeaseTtlMs,
     runtimeConfig,
-    machineTransferChannel: params.machineTransferChannel,
-    directPeerTransfer: params.directPeerTransfer,
+    acquirePayloadTransport: params.acquirePayloadTransport,
     importSessionBundle,
     existingStateSupported,
+    ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.prepareManagedDirectoryPlacement } : {}),
+    prepareMemberImport: params.prepareMemberImport ?? (async context =>
+      (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context, {
+        ...params.memberHandoffRuntime, loadSessionMetadata: sessionId => loadRemoteSessionMetadata(sessionId, context),
+      })),
     resolveExistingSessionState: async (request, targetPath, context) => {
       if (!request.sessionId) throw Object.assign(new Error('Existing Session identity is missing'), { code: 'invalid_request' });
       return resolveExistingSessionState({ ...request, sessionId: request.sessionId }, targetPath, context);
     },
-    getTransferRouteCache,
-    invalidateDirectPeerRouteCacheForHandoffMachines,
   });
 
   const prepareTargetResumeHandler = createSessionHandoffPrepareTargetResumeActionHandler({
@@ -474,13 +406,12 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     activeServerDir: runtimeConfig.activeServerDir,
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer: params.directPeerTransfer,
+    clearHandoffExport: params.clearHandoffExport,
     stopSessionForHandoff: params.stopSessionForHandoff,
     readPersistedPrepareJob,
     buildPrepareJobRecord,
     buildStartPendingStatus,
     buildSourceExportOnlyPrepareJobId,
-    invalidateDirectPeerRouteCacheForHandoffMachines,
     invalidRequest,
   });
   const commitHandler = async (raw: unknown): Promise<unknown> => {
@@ -499,13 +430,12 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     activeServerDir: runtimeConfig.activeServerDir,
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer: params.directPeerTransfer,
+    clearHandoffExport: params.clearHandoffExport,
     stopSessionForHandoff: params.stopSessionForHandoff,
     readPersistedPrepareJob,
     buildPrepareJobRecord,
     buildStartPendingStatus,
     buildSourceExportOnlyPrepareJobId,
-    invalidateDirectPeerRouteCacheForHandoffMachines,
     invalidRequest,
   });
   const abortHandler = async (raw: unknown): Promise<unknown> => {
@@ -544,16 +474,60 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     'session.handoff.abort': abortHandler,
     'session.handoff.status.get': statusGetHandler,
   });
+  function matchesHandoffOwner(record: SessionHandoffSourceExportRecord,
+    handoff: Readonly<{ sessionId: string; sourceMachineId: string; targetMachineId: string }>, accountId: string): boolean {
+    const recordedAccountId = record.requesterSessionCredentialBinding?.attribution.accountId
+      ?? record.acceptedHandoffAuthorization?.binding.accountId;
+    return record.sessionId === handoff.sessionId && record.sourceMachineId === handoff.sourceMachineId
+      && record.targetMachineId === handoff.targetMachineId && (!recordedAccountId || recordedAccountId === accountId);
+  }
   registerSessionLifecycleRpcHandlers({
-    rpcHandlerManager,
+    rpcHandlerManager: {
+      registerHandler(method, handler) {
+        if (!UNSUPPORTED_SESSION_HANDOFF_RPC_METHODS.has(method)) {
+          rpcHandlerManager.registerHandler(method, async (input, context) => {
+            const admission = context?.machineAdmission;
+            const binding = context?.callerInputAuthorization?.binding;
+            if (admission && requiresRequesterWorkspaceCapture(admission)
+              && !(input && typeof input === 'object' && Reflect.get(input, 'kind') === 'requester_session_handoff_bootstrap_v1')) {
+              if (binding?.handoffContinuation) {
+                // Signed phases bind the local record to the Session and peers admitted by Home.
+                const record = await sourceExportStore.load(binding.handoffContinuation.handoffId);
+                if (!binding.handoffAdmission || !record
+                  || !matchesHandoffOwner(record, binding.handoffAdmission, admission.actorAccountId)) {
+                  return sessionControlUnavailable('session.handoff.requester.binding');
+                }
+              } else if (method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                // Start creates a record. Standalone follow-ups need positive requester ownership of an existing record.
+                const actionInput = readMachineTargetedActionRpcInputV1(input);
+                const handoffId = actionInput && typeof actionInput === 'object' ? Reflect.get(actionInput, 'handoffId') : undefined;
+                const record = typeof handoffId === 'string' ? await sourceExportStore.load(handoffId) : null;
+                if (record?.requesterSessionCredentialBinding?.attribution.accountId !== admission.actorAccountId) {
+                  return sessionControlUnavailable('session.handoff.requester.binding');
+                }
+              }
+            }
+            return handler(input, context);
+          });
+        }
+      },
+    },
     ...(params.requesterSessionRuntime ? { requesterSessionRuntime: params.requesterSessionRuntime } : {}),
+    readHandoffPrepareAuthorization: async handoffId =>
+      (await readPersistedPrepareJob({ handoffId, jobStore: prepareJobStore }))?.prepareTargetAuthorization,
     ...(params.requesterBootstrapBoundary ? { requesterBootstrapBoundary: { ...params.requesterBootstrapBoundary,
+      readActiveHandoffPrepareJob: jobId => activePrepareJobs.get(jobId),
       retainHandoffRequesterCustody: async (request, bootstrap) => {
         // Called only after exact target admission and same-Session credential binding.
         if (bootstrap.getBoundSessionId() !== request.sessionId || bootstrap.attribution.machineId !== request.targetMachineId
           || !await bootstrap.isCurrent()) throw new Error('Requester handoff custody unavailable');
-        await sourceExportStore.save({ handoffId: request.handoffId, sessionId: request.sessionId,
-          sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId, exportedAtMs: Date.now(),
+        const previous = await sourceExportStore.load(request.handoffId);
+        if (previous ? !matchesHandoffOwner(previous, request, bootstrap.attribution.accountId)
+          : await readPersistedPrepareJob({ handoffId: request.handoffId, jobStore: prepareJobStore })) {
+          throw Object.assign(new Error('Requester handoff custody unavailable'), { code: 'target_unavailable' });
+        }
+        await sourceExportStore.save({ ...previous, handoffId: request.handoffId, sessionId: request.sessionId,
+          sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId, exportedAtMs: previous?.exportedAtMs ?? Date.now(),
           requesterSessionCredentialBinding: { sessionId: request.sessionId, attribution: bootstrap.attribution } });
       },
     } } : {}),
@@ -574,6 +548,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
                 privateActionInput,
                 context,
               ),
+              settleSource: (effect, request) => effect === 'abort' ? abortHandler(request)
+                : commitHandler({ handoffId: request.handoffId, mode: 'source_cleanup' }),
               signal: context?.signal ?? new AbortController().signal,
               publishOwnerUpdate: (update) => {
                 context?.operationOwnerUpdate?.update(update);
@@ -583,31 +559,35 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
         }
       : lifecycleExecutor,
     scopes: SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,
-    mapResponseForMethod: ({ method, response }) =>
-      projectReleasedSessionHandoffResponseForMethod(method, response),
-    mapRequestForMethod: ({ method, input }) =>
-      projectReleasedSessionHandoffRequestForMethod(method, input),
+    ...(params.localMachineId ? { targetMachineId: params.localMachineId } : {}),
     ...(params.observeExecution ? { observeExecution: params.observeExecution } : {}),
   });
 
-  registerSessionHandoffPredecessorCompatibilityHandlers({
-    rpcHandlerManager,
-    prepareJobStore,
-    prepareTarget: prepareTargetHandler,
-    prepareTargetResultGet: prepareTargetResultGetHandler,
-    commit: commitHandler,
-    abort: abortHandler,
-    ...(params.spawnSessionForHandoff
-      ? { spawnSessionForHandoff: params.spawnSessionForHandoff }
-      : {}),
-    ...(params.stopSessionForHandoff
-      ? { stopSessionForHandoff: params.stopSessionForHandoff }
-      : {}),
-  });
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET, async (raw: unknown) => {
+  registerUnsupportedSessionHandoffRpcHandlers(rpcHandlerManager);
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET, async (raw: unknown, context?: RpcHandlerContext) => {
     const empty = raw && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0;
-    // Governed peer preflight binds the diagnostic to the exact handoff tuple.
-    if (!empty && !SessionHandoffExistingStateCheckRequestV3Schema.safeParse(raw).success) return invalidRequest();
+    const request = empty ? null : SessionHandoffExistingStateCheckRequestV3Schema.safeParse(raw);
+    if (request && !request.success) return invalidRequest();
+    const binding = context?.callerInputAuthorization?.binding;
+    const admission = context?.machineAdmission;
+    // Signed preflight binds both peers. Ordinary preflight uses the Home-stamped
+    // custodian's admission to this Machine and reads only its own isolation policy.
+    const handoff = binding?.handoffPreflight ? binding.handoffAdmission
+      : !binding && request?.success && admission && admission.machineId === params.localMachineId
+        && admission.actorAccountId === admission.custodianAccountId ? request.data : undefined;
+    if (handoff && handoff.sourceMachineId !== handoff.targetMachineId && handoff.targetMachineId === params.localMachineId) {
+      const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'The receiving machine’s isolation policy is unavailable.' };
+      const snapshot = params.readHandoffTargetMachineMetadata?.();
+      if (snapshot?.status !== 'ready') return unavailable;
+      try {
+        if (resolveSessionSpawnIsolation({}, snapshot.metadata)?.choice.kind === 'sandbox') {
+          return { ok: false, errorCode: 'handoff_target_requires_sandbox_preset',
+            error: 'This machine runs new sessions in a sandbox. Hand off to a sandbox preset.' };
+        }
+      } catch {
+        return unavailable;
+      }
+    }
     return {
       protocolVersion: 3,
       // The current handoff runner does not prove atomic launch acceptance or target cleanup.

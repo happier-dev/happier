@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentActivityStatusV1 } from '@happier-dev/protocol';
+import type { AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 vi.mock('@/text', async () => {
@@ -11,8 +11,70 @@ import { describeWorkflowInvocationLifecycle, describeWorkflowRunState } from '@
 import { describeWorkerUpdateState, resolveWorkStatusTone } from './resolveWorkStatusTone';
 import { t } from '@/text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 describe('resolveWorkStatusTone', () => {
+    it('keeps a failure or an interrupted outcome off the finished check glyph', () => {
+        // A failure the person has seen is quiet ink, but it is still drawn as a failure, never as a finished check.
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'failed', failureUnseen: false, word: 'Failed' } }))
+            .toMatchObject({ tone: 'neutral', glyph: 'failure' });
+        // Interrupted and an uncertain outcome ask for a look: they carry the alert mark, not a blank slot or a check.
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'interrupted', word: 'Interrupted' } }).glyph)
+            .toBe('failure');
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'outcome_uncertain', word: 'Outcome uncertain' } }).glyph)
+            .toBe('failure');
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: 'succeeded', word: 'Completed' } }).glyph)
+            .toBe('check');
+    });
+
+    it('names an opaque enrolled Machine during its submitted start without private launch data', () => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const managed = ManagedOpaquePresetMachineV1Schema.parse({
+            id: 'opaque-starting', homeId: 'home', custodianAccountId: 'owner', enrolledMachineId: 'guest', controller,
+            preset: { id: 'sealed-preset', revision: 1, contentEncryptionMode: 'e2ee' },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: 1, availability: 'present', power: 'stopped' },
+            submittedNativeEffect: { intent: 'start', intentRevision: 1, controller, requestId: 'start' },
+        });
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { online: false, machineId: 'guest', managedMachine: managed, nativeState: 'starting',
+            word: 'Offline', needsYouCount: 0, runningSessionCount: 0 } })).toMatchObject({
+            bucket: 'working', word: t('managedWake.starting', { machine: getMachineDisplayName({ id: 'guest' }) }),
+        });
+    });
+    it('keeps classified managed sleep and wake on nonterminal runs without hiding outcomes or attention', () => {
+        for (const nativeState of ['asleep', 'starting'] as const) {
+            const machineStatus = resolveWorkStatusTone({ kind: 'machine', facts: {
+                online: false, nativeState, word: 'Offline', machineName: 'Build box', needsYouCount: 0, runningSessionCount: 0,
+            } });
+            const facts = { state: 'running', word: 'Running', machineReachable: false, machineStatus } as const;
+            expect(resolveWorkStatusTone({ kind: 'workflow_run', facts })).toEqual(machineStatus);
+            expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, cancelRequested: true } })).toEqual(machineStatus);
+            expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, state: 'succeeded' } }))
+                .toMatchObject({ state: 'succeeded', bucket: 'finished' });
+            expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, inAttentionWindow: true } }))
+                .toMatchObject({ state: 'running', bucket: 'needs_you' });
+            expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, state: 'failed', failureUnseen: true } }))
+                .toMatchObject({ state: 'failed', tone: 'danger', bucket: 'finished' });
+        }
+    });
+    it('uses current authorized teammate work without treating unavailable or stale summaries as idle', () => {
+        const facts = { online: true, needsYouCount: 0, runningSessionCount: 0, word: 'Online' };
+        const summary = { kind: 'summary', summary: { kind: 'current', requesters: [
+            { accountId: 'bob', displayName: 'Bob', sessions: 1, tasks: 0, terminals: 0 },
+        ] } } as const;
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, workSummary: summary } }))
+            .toMatchObject({ bucket: 'working', tone: 'neutral' });
+        for (const workSummary of [{ ...summary, stale: 'unavailable' }, { kind: 'summary', summary: { kind: 'unavailable' } },
+            { kind: 'loading' }] as const) {
+            expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, workSummary } }))
+                .toMatchObject({ state: 'unknown', word: t('common.unknown') });
+        }
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, workSummary: { kind: 'denied' } } }).bucket).toBe('idle');
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts,
+            workSummary: { kind: 'summary', summary: { kind: 'current', requesters: [] } } } }).bucket).toBe('idle');
+    });
     it('keeps the unseen failure signal independent of an actionable request and Workflow acknowledgement', () => {
         const awareness = { runtime: 'offline', operational: { primary: 'permission_required', reasons: ['permission_required'] } } as const;
         const viewer = { attention: { needsAttention: true, reasons: ['failed', 'permission_required'], primary: 'failed', presentation: 'full' } } as const;
@@ -21,7 +83,9 @@ describe('resolveWorkStatusTone', () => {
         } })).toMatchObject({ state: 'failed', tone: 'danger', attentionType: 'approval' });
         const run = { state: 'failed', word: 'Failed', inAttentionWindow: true, invocationAttentionRequired: false } as const;
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...run, failureUnseen: true } }))
-            .toMatchObject({ state: 'failed', bucket: 'needs_you', tone: 'danger', attentionType: 'update' });
+            .toMatchObject({ state: 'failed', bucket: 'finished', tone: 'danger', attentionType: 'update' });
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...run, failureUnseen: true, invocationAttentionRequired: true } }))
+            .toMatchObject({ state: 'failed', bucket: 'needs_you', tone: 'danger', attentionType: 'decision' });
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...run, inAttentionWindow: false, failureUnseen: false } }))
             .toMatchObject({ state: 'failed', bucket: 'finished', tone: 'neutral', attentionType: null });
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...run, failureUnseen: false, invocationAttentionRequired: true } }))
@@ -61,23 +125,23 @@ describe('resolveWorkStatusTone', () => {
             allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
             resource: { contributionRef: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, value: { id: 'retained-native' } },
             retention: { kind: 'unused', afterMs: 3600000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained', daemon: 'disconnected' } };
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' } };
         const facts = { online: false, needsYouCount: 0, runningSessionCount: 0, word: 'Offline', machineId: 'guest', managedMachine: managed };
-        expect(resolveWorkStatusTone({ kind: 'machine', facts })).toMatchObject({ bucket: 'idle', tone: 'neutral', word: t('managedPower.asleep') });
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online: null } }))
+        const asleep = { ...facts, nativeState: 'asleep' as const };
+        expect(resolveWorkStatusTone({ kind: 'machine', facts }).bucket).toBe('offline');
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: asleep })).toMatchObject({ bucket: 'idle', tone: 'neutral', word: t('managedPower.asleep') });
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...asleep, online: null } }))
             .toMatchObject({ bucket: 'idle', tone: 'neutral', word: t('managedPower.asleep') });
         expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, machineId: 'other' } }).bucket).toBe('offline');
         expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, managedMachine: { ...managed, archivedAt: 20 } } }).bucket).toBe('offline');
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, revokedAt: 20 } }).bucket).toBe('offline');
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, managedMachine: { ...managed, observation: undefined } } }).word).not.toBe(t('managedPower.asleep'));
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, managedMachine: { ...managed, wakeOnAcceptedMessage: false } } }).word).toBe(t('managedMachines.detail.power.stopped'));
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, managedMachine: { ...managed, desired: 'delete' } } }).word).toBe(t('managedMachines.detail.power.stopped'));
-        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, managedMachine: { ...managed,
-            submittedNativeEffect: { intent: 'start', intentRevision: 2, controller: managed.controller, requestId: 'start-a' } } } })).toMatchObject({ bucket: 'working', word: t('managedWake.starting', { machine: 'Build box' }) });
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...asleep, revokedAt: 20 } }).bucket).toBe('offline');
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...asleep, managedMachine: { ...managed, wakeOnAcceptedMessage: false } } }).word).toBe(t('managedPower.asleep'));
+        expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, nativeState: 'starting' } }))
+            .toMatchObject({ bucket: 'working', word: t('managedWake.starting', { machine: 'Build box' }) });
         const stopping: ManagedMachineV1 = { ...managed, observation: { ...managed.observation!, power: 'running' },
             submittedNativeEffect: { intent: 'stop', intentRevision: 1, controller: managed.controller, requestId: 'stop-a' } };
         for (const online of [true, false]) {
-            expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online, managedMachine: stopping } }))
+            expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online, managedMachine: stopping, nativeState: 'stopping' } }))
                 .toMatchObject({ bucket: 'working', tone: 'neutral', word: t('managedPower.stopPending') });
             expect(resolveWorkStatusTone({ kind: 'machine', facts: { ...facts, online, managedMachine: {
                 ...stopping, submittedNativeEffect: undefined, cleanup: { disposition: 'unavailable', reason: 'native_refused' },
@@ -146,14 +210,14 @@ describe('resolveWorkStatusTone', () => {
         }
     });
 
-    it('presents unreachable Stop custody as offline and keeps header actions nonterminal', () => {
+    it('keeps canonical cancellation finished while unresolved custody keeps header actions nonterminal', () => {
         const facts = { state: 'cancelled' as const, workflowCustodyState: 'pending' as const,
             machineReachable: false, machineName: 'Build box', inAttentionWindow: true, word: 'Stopped' };
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts })).toMatchObject({
-            bucket: 'offline', tone: 'neutral', word: t('workflows.run.stopWhenMachineReconnects', { machine: 'Build box' }),
+            bucket: 'finished', tone: 'neutral', word: 'Stopped',
         });
         expect(describeWorkflowRunState(facts.state, facts)).toMatchObject({ terminal: false, variant: 'neutral',
-            label: t('workflows.run.stopWhenMachineReconnects', { machine: 'Build box' }) });
+            label: 'Stopped' });
         expect(resolveWorkStatusTone({ kind: 'workflow_step', facts: { lifecycle: 'cancel_requested',
             machineReachable: false, machineName: 'Build box', inAttentionWindow: true, word: 'Stopping' } }))
             .toMatchObject({ bucket: 'offline', tone: 'neutral', word: t('workflows.run.stopWhenMachineReconnects', { machine: 'Build box' }) });
@@ -169,6 +233,13 @@ describe('resolveWorkStatusTone', () => {
         expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: {
             state: 'cancelled', inAttentionWindow: false, machineReachable: false, word: 'Stopped',
         } })).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'Stopped' });
+    });
+
+    it.each(['waiting_for_review', 'interrupted'] as const)('keeps first-person attention for %s', (state) => {
+        const facts = { state, word: state === 'waiting_for_review' ? t('workStatus.buckets.needs_you') : t('workflows.runState.interrupted') };
+        const implicitOwner = resolveWorkStatusTone({ kind: 'workflow_run', facts });
+        expect(implicitOwner).toMatchObject({ tone: 'attention', word: facts.word });
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, viewerCanAct: true } })).toEqual(implicitOwner);
     });
 
     it('keeps exhausted reviews finished and neutral even when their machine is offline', () => {
@@ -261,7 +332,6 @@ describe('resolveWorkStatusTone', () => {
     it('keeps trouble in Finished unless the attention owner places it in Needs you', () => {
         for (const facts of [
             { state: 'cancel_requested' as const },
-            { state: 'cancelled' as const, workflowCustodyState: 'pending' as const },
             { state: 'running' as const, cancelRequested: true },
         ]) {
             expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: {
@@ -286,6 +356,20 @@ describe('resolveWorkStatusTone', () => {
         expect(resolveWorkStatusTone({ kind: 'session', facts: {
             awareness: { runtime: 'offline', operational: { primary: 'failed', reasons: ['failed', 'runtime_offline'] } }, word: 'Failed',
         } })).toMatchObject({ bucket: 'offline', tone: 'neutral', word: 'Failed' });
+    });
+
+    it('names who is waiting in a Discussion\u2019s attention word, and keeps the generic word when no one is known', () => {
+        const waiting = (attentionReason: 'draft_waiting' | 'approval_pending', agentName?: string | null) =>
+            resolveWorkStatusTone({ kind: 'discussion', facts: { attentionReason, attentionType: 'approval', agentName } });
+        for (const reason of ['draft_waiting', 'approval_pending'] as const) {
+            const generic = waiting(reason).word;
+            expect(generic).toBeTruthy();
+            expect(waiting(reason, 'Release bot').word).toContain('Release bot');
+            expect(waiting(reason, 'Release bot').word).not.toBe(generic);
+            expect(waiting(reason, '  ').word).toBe(generic);
+            expect(waiting(reason, null)).toMatchObject({ bucket: 'needs_you', tone: 'attention' });
+        }
+        expect(waiting('draft_waiting', 'Release bot').word).not.toBe(waiting('approval_pending', 'Release bot').word);
     });
 
     it('keeps admitted current requests independent from Session reachability', () => {

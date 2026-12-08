@@ -2,12 +2,14 @@ import * as React from 'react';
 
 import { getServerProfilesGeneration, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
 
-export function useServerProfilesGeneration(): number {
-    const [generation, setGeneration] = React.useState(() => getServerProfilesGeneration());
+const noopSubscribe = () => () => {};
+const getInactiveGeneration = () => 0;
 
-    React.useEffect(() => {
-        return subscribeServerProfiles(setGeneration);
-    }, []);
-
-    return generation;
+export function useServerProfilesGeneration(enabled = true): number {
+    const getSnapshot = enabled ? getServerProfilesGeneration : getInactiveGeneration;
+    return React.useSyncExternalStore(
+        enabled ? subscribeServerProfiles : noopSubscribe,
+        getSnapshot,
+        getSnapshot,
+    );
 }

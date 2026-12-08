@@ -82,7 +82,6 @@ const connection = (connectionId: string, providerPluginId: string, label: strin
     integrationPrincipalLabel: label,
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
         historyGap: null,
         pollFailure: null,
@@ -128,6 +127,8 @@ function createFixtureHostApi(context: SurfaceContext, state: FixtureState): Plu
         }),
         context: async () => context,
         widgetArea: unsupported,
+        actionControl: unsupported,
+        downloadFile: unsupported,
         watchContext: async () => ({ dispose() {} }),
         executeAction: (async () => {
             await new Promise((resolve) => setTimeout(resolve, 900));
@@ -140,6 +141,12 @@ function createFixtureHostApi(context: SurfaceContext, state: FixtureState): Plu
         updateEntityDragDrop: unsupported,
         watchEntityDragDrop: unsupported,
         openNewSession: unsupported,
+        openSideChat: unsupported,
+        openManagedMachineConfiguration: unsupported,
+        openDeployment: unsupported,
+        openAutomationEvent: unsupported,
+        revealSessionInput: unsupported,
+        pickWorkspaceFile: unsupported,
         openConnectedAccounts: unsupported,
         settleEphemeralInput: unsupported,
         readResource: readResource as PluginUiHostApi['readResource'],
@@ -147,6 +154,7 @@ function createFixtureHostApi(context: SurfaceContext, state: FixtureState): Plu
         readOpenableContent: async () => ({ status: 'unsupported' as const }),
         readStoredImage: unsupported,
         watchLiveStream: unsupported,
+        watchPresence: unsupported,
         watchResource: unsupported,
         activeComposer: unsupported,
         readComposer: unsupported,
@@ -160,18 +168,23 @@ function createFixtureHostApi(context: SurfaceContext, state: FixtureState): Plu
         inspectComposerContent: unsupported,
         releaseComposerContent: unsupported,
         readSession: async () => null,
+        readMachineDisplayName: async () => ({ status: 'unavailable' }),
         watchSession: unsupported,
         respondToSessionPermission: async () => ({ status: 'refused', reason: 'sessionUnavailable' }),
         publishCurrentUiContext: () => undefined,
         openSurface: async () => undefined,
+        openResource: unsupported,
         replacePageLocation: unsupported,
+        setPageNavigation: unsupported,
+        setUnsavedChanges: unsupported,
+        deviceState: unsupported,
         notify: async () => undefined,
         confirm: async () => false,
         diagnostic: () => undefined,
         readClipboard: async () => '',
         writeClipboard: async () => undefined,
         openExternalLink: async () => undefined,
-    } as PluginUiHostApi;
+    } satisfies PluginUiHostApi;
 }
 
 /** Triage's session links as the Account Collection returns them: two PRs and an issue, by path. */

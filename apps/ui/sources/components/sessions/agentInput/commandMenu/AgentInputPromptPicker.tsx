@@ -4,14 +4,16 @@ import { StyleSheet } from 'react-native-unistyles';
 import { renderPromptTemplateTextV1, type RenderedPromptTemplateTextV1 } from '@happier-dev/protocol/prompts/library/renderPromptTemplateTextV1';
 import type { PromptInvocationEntryV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import type { PromptLibraryListItem } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
+import { HAPPIER_PROMPT_PICKER_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
-import { useCommandMenuKeyboard, type CommandMenuAnchor, type CommandMenuItem } from '@/components/ui/commandMenu';
+import { useCommandMenuKeyboard } from '@/components/ui/commandMenu/useCommandMenuKeyboard';
+import type { CommandMenuAnchor, CommandMenuItem } from '@/components/ui/commandMenu';
 import { useUserMessageHistoryEntries, type UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
 import { BUILT_IN_PROMPTS } from '@/sync/domains/input/slashCommands/builtInPrompts';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
@@ -23,8 +25,11 @@ import { AgentInputCommandMenu } from './AgentInputCommandMenu';
 import { buildPromptPickerRows, type PromptPickerRow } from './promptPickerRows';
 import { usePromptPickerLibrary } from './usePromptPickerLibrary';
 import { resolvePromptPickerKeyAction } from './promptPickerKeyboard';
-import { PromptPickerFooter, PromptPickerNotice, PromptPickerPreview, PromptPickerRowContent, PromptPickerSaveRow, PromptPickerSkeletonRow } from './PromptPickerParts';
+import { SurfaceStateCard } from '@/components/ui/surfaces';
+import { PromptPickerFooter, PromptPickerPreview, PromptPickerRowContent, PromptPickerSaveRow, PromptPickerSkeletonRow } from './PromptPickerParts';
 import type { SaveMessageAsPromptSaved } from '@/components/sessions/transcript/messageActions/useSaveMessageAsPrompt';
+import type { PromptPickerActionPort } from './promptPickerActionPort';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 
 /** The library half of the picker, as the open leaf's data owner publishes it. */
 export type PromptPickerLibrarySnapshot = Readonly<{
@@ -44,13 +49,25 @@ export type AgentInputPromptPickerProps = Readonly<{
     anchor: CommandMenuAnchor;
     serverId: string;
     sessionId: string | null;
+    composerRef?: ComposerRefV1;
     onRequestClose: () => void;
-    onApply: (expand: () => Promise<RenderedPromptTemplateTextV1>, mode: 'insert' | 'send') => Promise<boolean>;
+    onApply: (expand: () => Promise<RenderedPromptTemplateTextV1>, mode: 'insert' | 'send', signal?: AbortSignal) => Promise<boolean>;
+    onActionPortChange?: (port: PromptPickerActionPort | null) => void;
     canSend: boolean;
 }>;
 
 /** The lab's picker heights: with the preview pane, and the single list (`fprompts` R1 / ST). */
 const PICKER_HEIGHT_WITH_PREVIEW = 430;
+/** Room for the list and the preview side by side: one prompt per line, its text legible. */
+const PICKER_WIDTH_WITH_PREVIEW = 880;
+/**
+ * Names on the left, the prompt's text on the right, about 2:3 until someone drags the divider (owner 11-08).
+ * The preview keeps its readable floor; the list keeps room for a short title beside its glyph and star.
+ */
+const PICKER_LIST_PREFERRED_RATIO = 0.4;
+const PICKER_LIST_MIN_WIDTH_PX = 240;
+/** The composer popover layout's edge padding on a wide window (`useAgentInputPopoverLayout`). */
+const PICKER_WINDOW_MARGIN_PX = 16;
 const PICKER_HEIGHT = 380;
 const EMPTY_FOLDERS: ReadonlyMap<string, string> = new Map();
 
@@ -69,7 +86,7 @@ export function AgentInputPromptPicker(props: AgentInputPromptPickerProps) {
 /** Names of the sessions the loaded history came from, read only while the picker is open. */
 function usePromptPickerSessionNames(entries: UserMessageHistoryEntriesSnapshot['entries']): ReadonlyMap<string, string> {
     const ids = React.useMemo(() => [...new Set(entries.map((entry) => entry.sessionId))], [entries]);
-    const names = getStorage()(useShallow((state) => ids.map((id) => {
+    const names = useStorage(useShallow((state) => ids.map((id) => {
         const session = state.sessions[id];
         return session ? getSessionName(session, session.serverId) : '';
     })));
@@ -93,7 +110,12 @@ export type PromptPickerViewProps = AgentInputPromptPickerProps & Readonly<{
 export function PromptPickerView(props: PromptPickerViewProps) {
     const { library, history } = props;
     const [query, setQuery] = React.useState(props.initialQuery ?? '');
-    const [selectedId, setSelectedId] = React.useState<string | null>(null);
+    const [selectedId, setSelectedIdState] = React.useState<string | null>(null);
+    const selectedIdRef = React.useRef<string | null>(null);
+    const setSelectedId = React.useCallback((id: string | null) => {
+        selectedIdRef.current = id;
+        setSelectedIdState(id);
+    }, []);
     const [applyError, setApplyError] = React.useState(false);
     const [inputFocused, setInputFocused] = React.useState(false);
     const [openedAtMs] = React.useState(() => props.nowMs ?? Date.now());
@@ -155,19 +177,51 @@ export function PromptPickerView(props: PromptPickerViewProps) {
         if (row.kind === 'doc') return library.read(row.document.artifactId, props.serverId);
         return row.kind === 'builtIn' ? row.prompt.body : row.entry.text;
     }, [library.read, props.serverId]);
-    const apply = React.useCallback(async (row: PromptPickerRow | undefined, mode: 'insert' | 'send') => {
+    const apply = React.useCallback(async (row: PromptPickerRow | undefined, mode: 'insert' | 'send', signal?: AbortSignal): Promise<boolean> => {
         // The row being named is a form, not a prompt to insert.
-        if (!row || row.id === saving?.id || (mode === 'send' && !props.canSend)) return;
+        if (!row || row.id === saving?.id || (mode === 'send' && !props.canSend) || signal?.aborted) return false;
         setApplyError(false);
         try {
             const accepted = await props.onApply(async () => {
                 const markdown = await readRow(row);
                 return row.kind === 'history' ? { text: markdown }
                     : renderPromptTemplateTextV1({ templateMarkdown: markdown, argsText: '' });
-            }, mode);
+            }, mode, signal);
             if (!accepted) setApplyError(true);
-        } catch { setApplyError(true); }
+            return accepted;
+        } catch { setApplyError(true); return false; }
     }, [props.onApply, props.canSend, readRow, saving?.id]);
+    const actionState = React.useRef({ rows, selected, apply, history, library });
+    actionState.current = { rows, selected, apply, history, library };
+    React.useLayoutEffect(() => {
+        if (!props.onActionPortChange) return;
+        props.onActionPortChange({
+            select(selection) {
+                const current = actionState.current;
+                const row = current.rows.find(candidate => selection.kind === 'doc'
+                    ? candidate.kind === 'doc' && candidate.document.artifactId === selection.artifactId
+                    : selection.kind === 'builtIn' ? candidate.kind === 'builtIn' && candidate.prompt.token === selection.token
+                    : candidate.kind === 'history' && candidate.entry.serverId === selection.serverId
+                        && candidate.entry.sessionId === selection.sessionId && candidate.entry.messageId === selection.messageId);
+                if (!row) return current.library.isLoading || current.history.isLoading ? 'notReady' : 'notFound';
+                setSelectedId(row.id);
+                return 'selected';
+            },
+            apply(mode, signal) {
+                const current = actionState.current;
+                const row = selectedIdRef.current
+                    ? current.rows.find(candidate => candidate.id === selectedIdRef.current) : current.selected;
+                return current.apply(row, mode, signal);
+            },
+            history: {
+                read: () => actionState.current.history,
+                page: signal => actionState.current.history.loadMore(signal),
+                retry: signal => actionState.current.history.retry(signal),
+                stop: () => actionState.current.history.stop(),
+            },
+        });
+        return () => props.onActionPortChange?.(null);
+    }, [props.onActionPortChange]);
     const toggleFavorite = React.useCallback(async (row: PromptPickerRow | undefined) => {
         if (row?.kind === 'history') { startSave(row); return; }
         if (row?.kind !== 'doc') return;
@@ -223,14 +277,16 @@ export function PromptPickerView(props: PromptPickerViewProps) {
         open anchor={props.anchor} query={query} items={items} selectedIndex={selected ? selectedIndex : -1}
         onMoveUp={() => move(-1)} onMoveDown={() => move(1)} onSelect={(_, index) => { void apply(rows[index], 'insert'); }}
         onRequestClose={props.onRequestClose} preserveHostFocus={false} maxWidth={width} placement="top" phoneSheetTitle={t('agentInput.promptPicker.title')}
-        matchAnchorWidth fillHeight maxHeight={wide ? PICKER_HEIGHT_WITH_PREVIEW : PICKER_HEIGHT}
+        // Where a preview stands beside the list, the picker takes the room both need, centred on the composer.
+        {...(wide ? { centerOnAnchorMaxWidth: Math.min(PICKER_WIDTH_WITH_PREVIEW, width - PICKER_WINDOW_MARGIN_PX * 2) } : { matchAnchorWidth: true })} fillHeight emptyStateAlign="start" maxHeight={wide ? PICKER_HEIGHT_WITH_PREVIEW : PICKER_HEIGHT}
         testID="agent-input-prompt-picker"
         leadingEmptyGroup={!query && !library.isLoading && !libraryUnavailable && !hasFavorites && rows.length > 0
             ? { title: groups.favorites, hint: t('agentInput.promptPicker.favoritesInvite') } : undefined}
         emptyState={library.isLoading && !rows.length ? <PromptPickerSkeletonRow testID="prompt-picker-loading" />
-            : <PromptPickerNotice testID="prompt-picker-empty" text={query
-                ? t('agentInput.promptPicker.noMatchesFor', { query: query.trim() })
-                : t('agentInput.promptPicker.empty')} action={query ? { label: t('agentInput.promptPicker.clear'), onPress: () => setQuery('') } : undefined} />}
+            // The list's own empty states: one quiet line on the rows' label edge, said as it changes.
+            : <SurfaceStateCard testID="prompt-picker-empty" size="line" lineDensity="menu" kind="empty" accessibilitySemantics="status"
+                title={query ? t('agentInput.promptPicker.noMatchesFor', { query: query.trim() }) : t('agentInput.promptPicker.empty')}
+                action={query ? { label: t('agentInput.promptPicker.clear'), onPress: () => setQuery(''), testID: 'prompt-picker-empty:action' } : undefined} />}
         header={<View>
             <SelectionListSearchHeader value={query} onChangeText={(value) => { setQuery(value); setSelectedId(null); }}
                 placeholder={t('agentInput.promptPicker.placeholder')} canPop={false} onKeyPress={onKeyPress}
@@ -241,13 +297,23 @@ export function PromptPickerView(props: PromptPickerViewProps) {
                 rightAdornment={isPhone ? undefined : hardwareKeyboard ? <KeyHint label="esc" />
                     : <IconButton iconName="x" accessibilityLabel={t('common.close')} variant="plain" onPress={props.onRequestClose} testID="prompt-picker-close" />}
                 style={styles.header} />
-            {libraryUnavailable ? <PromptPickerNotice testID="prompt-picker-library-error" tone="error" text={t('agentInput.promptPicker.libraryError')}
-                action={{ label: t('common.retry'), onPress: library.retry }} />
-                : library.coverage === 'partial' && !library.isLoading ? <PromptPickerNotice text={t('agentInput.promptPicker.partialLibrary')} />
+            {libraryUnavailable ? <SurfaceStateCard testID="prompt-picker-library-error" size="line" lineDensity="menu" kind="error"
+                accessibilitySemantics="alert" title={t('agentInput.promptPicker.libraryError')}
+                action={{ label: t('common.retry'), onPress: library.retry, testID: 'prompt-picker-library-error:action' }} />
+                : library.coverage === 'partial' && !library.isLoading ? <SurfaceStateCard testID="prompt-picker-library-partial" size="line"
+                    lineDensity="menu" kind="unavailable" accessibilitySemantics="status" title={t('agentInput.promptPicker.partialLibrary')} />
                 : null}
         </View>}
-        preview={wide && selected ? <PromptPickerPreview row={selected} read={readRow} nowMs={openedAtMs}
-            folderNames={props.folderNames} sessionNames={props.sessionNames} /> : null}
+        // The preview slot stays when the window narrows (no preview content then), so the list and a history row
+        // being named keep their place across 760 px instead of remounting (HUNT-UI-STATE C3).
+        preview={{
+            content: wide && selected ? <PromptPickerPreview row={selected} read={readRow} nowMs={openedAtMs}
+                folderNames={props.folderNames} sessionNames={props.sessionNames} /> : null,
+            resizeKey: 'promptPicker',
+            minListWidthPx: PICKER_LIST_MIN_WIDTH_PX,
+            minPreviewWidthPx: HAPPIER_PROMPT_PICKER_METRICS.previewWidthPx,
+            preferredListRatio: PICKER_LIST_PREFERRED_RATIO,
+        }}
         footer={<PromptPickerFooter history={history} hardwareKeyboard={hardwareKeyboard} wide={wide}
             canSend={props.canSend} applyError={applyError} libraryLoading={library.isLoading && rows.length > 0} />}
     />;
@@ -264,7 +330,6 @@ function focusOnMount(node: { focus?: () => void } | null) {
 
 const styles = StyleSheet.create((theme) => ({
     header: {
-        minHeight: 44,
         backgroundColor: 'transparent',
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.border.default,
