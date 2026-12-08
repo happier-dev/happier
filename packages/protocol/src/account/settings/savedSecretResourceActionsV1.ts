@@ -1,10 +1,18 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
-import { SavedSecretCatalogResultV1Schema } from './savedSecretCatalogV1.js';
-import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
+  type SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
+import { HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import {
+  ManagedMachinePresetRecipientsV1Schema,
+  ManagedMachinePresetStoredContentCarrierV1Schema,
+} from '../../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ProfileRecordIdV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowMutationV1Schema, ProfileRowRevisionV1Schema } from '../../profiles/profileRecordSchemaV1.js';
@@ -13,16 +21,16 @@ import { McpServerCatalogRowMutationV1Schema } from '../../mcp/servers/catalogSc
 import { AcpCatalogRowMutationV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
 import { ProviderConnectionsRowMutationV1Schema } from '../../providers/connections/catalogSchemasV1.js';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogKeyV1 } from '../../connect/connectedAccountCatalogSchemasV1.js';
-import { parseSavedSecretRefV1 } from './savedSecretReferenceV1.js';
+import { parseSavedSecretRefV1, SavedSecretResourceIdV1Schema as ResourceIdSchema } from './savedSecretReferenceV1.js';
 import { RemoteHostCatalogRowMutationV1Schema } from '../../remoteHosts/remoteHostSchemasV1.js';
 import { NotificationChannelCatalogMutationV1Schema } from './notificationChannelSchemasV1.js';
 import { PromptLibraryRowMutationV1Schema } from '../../prompts/library/promptLibrarySchemasV1.js';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '../../connect/qualifiedConnectedAccountCredentialMutationV4.js';
 
-import { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1 } from './savedSecretResourceActionIdsV1.js';
+import { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1, type SharedSavedSecretHomeActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export const SharedSavedSecretActionIdV1Schema = lazyZodSchema(() => z.enum(SHARED_SAVED_SECRET_ACTION_IDS_V1));
 
-const ResourceIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128)));
 const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const SharedResourceReferenceSchema = lazyZodSchema(() => z.string().check(z.refine(value => {
   try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
@@ -47,6 +55,86 @@ const SavedSecretNotificationChannelReferenceCensusV1Schema = lazyZodSchema(() =
   resourceRefs: z.array(SharedResourceReferenceSchema),
 }));
 
+/** Keyholding discovery may refuse deletion without asking Home to inspect sealed preset bodies. */
+export const SavedSecretOpaquePresetReferencesV1Schema = lazyZodSchema(() => z.strictObject({
+  presets: z.array(z.strictObject({ presetId: ResourceIdSchema })),
+  snapshots: z.array(z.strictObject({ managedId: ResourceIdSchema, presetId: ResourceIdSchema })),
+}).check(z.superRefine((value, context) => {
+  const presets = new Set<string>();
+  value.presets.forEach((reference, index) => {
+    if (presets.has(reference.presetId)) context.addIssue({ code: 'custom', path: ['presets', index, 'presetId'],
+      message: 'Duplicate opaque Preset reference' });
+    presets.add(reference.presetId);
+  });
+  const snapshots = new Set<string>();
+  value.snapshots.forEach((reference, index) => {
+    if (snapshots.has(reference.managedId)) context.addIssue({ code: 'custom', path: ['snapshots', index, 'managedId'],
+      message: 'Duplicate opaque Managed Machine reference' });
+    snapshots.add(reference.managedId);
+  });
+})));
+export type SavedSecretOpaquePresetReferencesV1 = z.infer<typeof SavedSecretOpaquePresetReferencesV1Schema>;
+
+const SavedSecretOpaquePresetSourceRewriteV1Schema = lazyZodSchema(() => z.strictObject({
+  presetId: ResourceIdSchema,
+  expectedRevision: z.number().check(z.int(), z.nonnegative()),
+  replacement: z.strictObject({
+    content: ManagedMachinePresetStoredContentCarrierV1Schema,
+    recipients: ManagedMachinePresetRecipientsV1Schema,
+  }),
+}));
+
+const SavedSecretOpaquePresetSnapshotRewriteV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: ResourceIdSchema,
+  presetId: ResourceIdSchema,
+  expectedContentEncryptionMode: z.enum(['plain', 'e2ee']),
+  expectedContent: ManagedMachinePresetStoredContentCarrierV1Schema,
+  expectedRecipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
+  replacementContent: ManagedMachinePresetStoredContentCarrierV1Schema,
+}).check(z.superRefine((value, context) => {
+  const expectedEncrypted = value.expectedContentEncryptionMode === 'e2ee';
+  if ((value.expectedContent.t === 'encrypted') !== expectedEncrypted) {
+    context.addIssue({ code: 'custom', path: ['expectedContent'],
+      message: 'Expected opaque snapshot content must match its persisted mode' });
+  }
+  if ((value.replacementContent.t === 'encrypted') !== expectedEncrypted) {
+    context.addIssue({ code: 'custom', path: ['replacementContent'],
+      message: 'Replacement opaque snapshot content must retain its persisted mode' });
+  }
+  if (expectedEncrypted && value.expectedRecipientEnvelope === null) {
+    context.addIssue({ code: 'custom', path: ['expectedRecipientEnvelope'],
+      message: 'Encrypted opaque snapshot content requires the captured recipient envelope' });
+  }
+  if (!expectedEncrypted && value.expectedRecipientEnvelope !== null) {
+    context.addIssue({ code: 'custom', path: ['expectedRecipientEnvelope'],
+      message: 'Plain opaque snapshot content cannot carry a recipient envelope' });
+  }
+})));
+
+/**
+ * Exact client-opened Preset/snapshot replacements consumed by the Saved Secret
+ * promotion transaction. The server validates authority/currentness/envelopes,
+ * but never parses the sealed body to discover or rewrite references.
+ */
+export const SavedSecretOpaquePresetRewritesV1Schema = lazyZodSchema(() => z.strictObject({
+  presets: z.array(SavedSecretOpaquePresetSourceRewriteV1Schema),
+  snapshots: z.array(SavedSecretOpaquePresetSnapshotRewriteV1Schema),
+}).check(z.superRefine((value, context) => {
+  const presets = new Set<string>();
+  value.presets.forEach((rewrite, index) => {
+    if (presets.has(rewrite.presetId)) context.addIssue({ code: 'custom', path: ['presets', index, 'presetId'],
+      message: 'Opaque Preset rewrites must be unique' });
+    presets.add(rewrite.presetId);
+  });
+  const snapshots = new Set<string>();
+  value.snapshots.forEach((rewrite, index) => {
+    if (snapshots.has(rewrite.managedId)) context.addIssue({ code: 'custom', path: ['snapshots', index, 'managedId'],
+      message: 'Opaque Managed Machine rewrites must be unique' });
+    snapshots.add(rewrite.managedId);
+  });
+})));
+export type SavedSecretOpaquePresetRewritesV1 = z.infer<typeof SavedSecretOpaquePresetRewritesV1Schema>;
+
 /** Complete opened Profile inventory; the guard covers concurrent new identities. */
 export const SavedSecretReferenceCensusV1Schema = lazyZodSchema(() => z.strictObject({
   accountMode: z.enum(['plain', 'e2ee']),
@@ -62,6 +150,7 @@ export const SavedSecretReferenceCensusV1Schema = lazyZodSchema(() => z.strictOb
   catalogs: z.optional(SavedSecretCatalogRevisionsV1Schema),
   remoteHosts: z.optional(SavedSecretRemoteHostReferenceCensusV1Schema),
   notificationChannels: z.optional(SavedSecretNotificationChannelReferenceCensusV1Schema),
+  opaquePresetReferences: z.optional(SavedSecretOpaquePresetReferencesV1Schema),
 }).check(z.superRefine((value, context) => {
   const ids = new Set<string>();
   value.profiles.rows.forEach((row, index) => {
@@ -121,9 +210,144 @@ export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema((
   recipientContentPublicKeyFingerprint: z.string().check(z.minLength(1)),
 }));
 
-export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+/**
+ * The Account-mode migration's reseal of every Saved Secret the Account owns
+ * with no grants to other people. Each item is the resource's current content
+ * resealed client-side to the target mode (the server never opens E2EE
+ * material); an E2EE item carries exactly the owner's envelope for the new
+ * data key. Shared resources keep their mode and are not listed.
+ */
+export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    resourceId: ResourceIdSchema,
+    expectedRevision: z.number().check(z.int(), z.nonnegative()),
+    storedContent: SavedSecretResourceStoredContentV1Schema,
+    ownerKeyEnvelope: z.optional(SavedSecretResourceRecipientEnvelopeInputV1Schema),
+  })),
+}).check(z.superRefine((value, context) => {
+  const seen = new Set<string>();
+  value.items.forEach((item, index) => {
+    if (seen.has(item.resourceId)) context.addIssue({ code: 'custom', path: ['items', index, 'resourceId'],
+      message: 'Account migration cannot reseal the same Saved Secret resource twice' });
+    seen.add(item.resourceId);
+    if ((item.storedContent.t === 'encrypted') !== (item.ownerKeyEnvelope !== undefined)) context.addIssue({ code: 'custom',
+      path: ['items', index, 'ownerKeyEnvelope'], message: 'Only an encrypted Saved Secret reseal carries the owner envelope' });
+  });
+})));
+export type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 = z.infer<typeof AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema>;
+
+export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  includeHostedWorkerConsents: z.optional(z.literal(true)),
+  sharedWithTeamId: z.optional(GrantIdSchema),
+  cursor: z.optional(ResourceIdSchema),
+  // This catalog has no existing page ceiling or default. The caller selects
+  // its page size; omission preserves the full-catalog operation.
+  limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
+}));
+export type SharedSavedSecretListInputV1 = z.infer<typeof SharedSavedSecretListInputV1Schema>;
+/** Value-free chooser for exact references and explicitly selected standalone grants. */
+export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: HostedWorkerSecretPurposeV1Schema,
+  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+}));
+export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  resources: z.array(z.strictObject({
+    resourceId: ResourceIdSchema,
+    revision: z.number().check(z.int(), z.minimum(1)),
+    displayName: z.string(),
+    source: z.enum(['standalone', 'qualified_connected_account']),
+  })),
+}));
+export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
+/** Person disclosure is client-owned; neither its input nor result can carry material. */
+export const SharedSavedSecretRevealInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: SharedResourceReferenceSchema,
+  expectedRevision: z.number().check(z.int(), z.positive()),
+}));
+export const SharedSavedSecretRevealOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['displayed', 'hidden', 'cancelled']),
+  historyEntryId: z.optional(z.string().check(z.minLength(1))),
+}));
+export type SharedSavedSecretRevealInputV1 = z.infer<typeof SharedSavedSecretRevealInputV1Schema>;
+export type SharedSavedSecretRevealOutputV1 = z.infer<typeof SharedSavedSecretRevealOutputV1Schema>;
+
+/** Exact material demand shares the incumbent loader; omitted selection retains catalog-use reads. */
+export const SavedSecretResourceMaterialSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  includeReferenceCensus: z.optional(z.pipe(z.union([z.literal('true'), z.literal(true)]), z.transform(() => true as const))),
+  resourceId: z.optional(ResourceIdSchema),
+  /** A finite operation's already selected batch; a repeated query value, so one id may arrive unwrapped. */
+  resourceIds: z.optional(z.pipe(z.union([ResourceIdSchema, z.array(ResourceIdSchema).check(z.minLength(1))]),
+    z.transform((value): string[] => (typeof value === 'string' ? [value] : value)))),
+  expectedRevision: z.optional(z.coerce.number().check(z.int(), z.positive())),
+  requireManage: z.optional(z.pipe(z.union([z.literal('true'), z.literal(true)]), z.transform(() => true as const))),
+}).check(z.superRefine((value, ctx) => {
+  if (value.resourceId && value.resourceIds) ctx.addIssue({ code: 'custom', message: 'Select one resource or a batch, not both' });
+  if ((value.expectedRevision !== undefined || value.requireManage) && !value.resourceId) ctx.addIssue({ code: 'custom', message: 'Exact resource identity required' });
+  if (value.requireManage && value.expectedRevision === undefined) ctx.addIssue({ code: 'custom', message: 'Exact revision required for disclosure' });
+})));
+export type SavedSecretResourceMaterialSelectionV1 = z.infer<typeof SavedSecretResourceMaterialSelectionV1Schema>;
+
+export const SavedSecretDisclosureOutcomeV1Schema = lazyZodSchema(() => z.enum(['requested', 'displayed', 'failed', 'cancelled', 'refused', 'outcome_unknown']));
+export const SavedSecretCopyOutcomeV1Schema = lazyZodSchema(() => z.enum(['requested', 'succeeded', 'refused', 'outcome_unknown']));
+export const SavedSecretDisclosureRecordV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: SharedResourceReferenceSchema, expectedRevision: z.number().check(z.int(), z.positive()),
+  deviceId: z.string().check(z.minLength(1)),
+  historyEntryId: z.optional(z.string().check(z.minLength(1))),
+  outcome: SavedSecretDisclosureOutcomeV1Schema,
+}));
+export const SavedSecretCopyRecordV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: SharedResourceReferenceSchema, expectedRevision: z.number().check(z.int(), z.positive()),
+  deviceId: z.string().check(z.minLength(1)), historyEntryId: z.string().check(z.minLength(1)),
+  outcome: SavedSecretCopyOutcomeV1Schema,
+}));
+export const SavedSecretDisclosureRecordResultV1Schema = lazyZodSchema(() => z.strictObject({ historyEntryId: z.string().check(z.minLength(1)) }));
+export const SavedSecretDisclosureHistoryV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    id: z.string(), ref: SharedResourceReferenceSchema, resourceRevision: z.number().check(z.int(), z.positive()),
+    actorDisplayName: z.nullable(z.string()), deviceId: z.string(), createdAt: z.string(),
+    // Viewer-relative presentation only. Older Homes omit this fact.
+    actorIsSelf: z.optional(z.boolean()),
+    outcome: SavedSecretDisclosureOutcomeV1Schema,
+    copyOutcome: z.nullable(SavedSecretCopyOutcomeV1Schema), copyRequestedAt: z.nullable(z.string()),
+  })),
+  nextCursor: z.nullable(z.string()),
+}));
+/** The owner's disclosure history page; the Home's activity reader keeps its own page size and cursor. */
+export const SharedSavedSecretDisclosuresListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: ResourceIdSchema,
+  cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
+}));
+export type SharedSavedSecretDisclosuresListInputV1 = z.infer<typeof SharedSavedSecretDisclosuresListInputV1Schema>;
+
+export const SharedSavedSecretRecipientsListInputV1Schema = lazyZodSchema(() => z.strictObject({ resourceId: ResourceIdSchema }));
+export type SharedSavedSecretRecipientsListInputV1 = z.infer<typeof SharedSavedSecretRecipientsListInputV1Schema>;
+/** The envelope census as the owner sees it, without recipient content keys or fingerprints. */
+export const SharedSavedSecretRecipientsListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: ResourceIdSchema,
+  revision: z.number().check(z.int(), z.positive()),
+  recipients: z.array(z.strictObject({
+    account: SavedSecretCatalogAccountSummaryV1Schema,
+    readiness: z.discriminatedUnion('status', [
+      z.strictObject({ status: z.literal('available') }),
+      z.strictObject({ status: z.literal('unavailable'), reason: AccountRecipientEnvelopeUnavailableReasonSchema }),
+    ]),
+    envelopeStatus: z.enum(['prepared', 'missing', 'stale', 'invalid']),
+  })),
+}));
+export type SharedSavedSecretRecipientsListOutputV1 = z.infer<typeof SharedSavedSecretRecipientsListOutputV1Schema>;
+
+export function projectSharedSavedSecretRecipientsV1(census: Readonly<{ resourceId: string; revision: number;
+  recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[] }>): SharedSavedSecretRecipientsListOutputV1 {
+  return { resourceId: census.resourceId, revision: census.revision, recipients: census.recipients.map(recipient => ({
+    account: recipient.account,
+    readiness: recipient.readiness.status === 'available' ? { status: 'available' } : recipient.readiness,
+    envelopeStatus: recipient.envelopeStatus,
+  })) };
+}
+
 export const SharedSavedSecretListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(SavedSecretCatalogResultV1Schema),
+  nextCursor: z.optional(z.nullable(ResourceIdSchema)),
 }));
 
 export const SharedSavedSecretCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -167,26 +391,32 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
   catalogMutations: z.optional(SavedSecretCatalogMutationsV1Schema),
   additionalSavedSecretResources: z.optional(z.array(SharedSavedSecretCreateInputV1Schema)),
   personalSecretPromotions: z.optional(SavedSecretPersonalPromotionsV1Schema),
+  opaquePresetRewrites: z.optional(SavedSecretOpaquePresetRewritesV1Schema),
   remoteHostMutation: z.optional(RemoteHostCatalogRowMutationV1Schema),
   notificationChannelMutation: z.optional(z.safeExtend(NotificationChannelCatalogMutationV1Schema, {
     // The outer resource transaction remains the sole paired Settings writer.
     settingsMutation: z.optional(z.never()),
   })),
+  /**
+   * A Connected Account credential that references the created resources.
+   * Its own expected credential revision is its currentness fence; the
+   * resources and the referencing credential commit or roll back together.
+   */
+  connectedAccountCredentialMutation: z.optional(QualifiedConnectedAccountCredentialMutationV4Schema),
 })).check(z.superRefine((value, context) => {
   const catalogOnly = 'scope' in value.referenceCensus;
   if (catalogOnly) {
     if (value.nextSettings !== null) context.addIssue({ code: 'custom', path: ['nextSettings'], message: 'Catalog-only promotion cannot write Settings' });
     if (value.profileMutations.length !== 0) context.addIssue({ code: 'custom', path: ['profileMutations'], message: 'Catalog-only promotion cannot mutate Profiles' });
     if (value.personalSecretPromotions?.length) context.addIssue({ code: 'custom', path: ['personalSecretPromotions'], message: 'Catalog-only promotion cannot rewrite personal source references' });
+    if (value.opaquePresetRewrites !== undefined) context.addIssue({ code: 'custom', path: ['opaquePresetRewrites'], message: 'Catalog-only promotion cannot rewrite opaque Preset references' });
   } else if (value.expectedSettingsVersion === undefined) {
     context.addIssue({ code: 'custom', path: ['expectedSettingsVersion'], message: 'Full reference census requires captured Settings currentness' });
   }
-  let mutationCount = 0;
   for (const key of ['mcp', 'acp', 'providerConnections', 'connectedConfigurations', 'connectedPurposes', 'registrySources'] as const) {
     const mutation = value.catalogMutations?.[key];
     const captured = value.referenceCensus.catalogs?.[key];
     if (mutation) {
-      mutationCount += 1;
       if (captured === undefined || captured !== mutation.expectedRevision) {
         context.addIssue({ code: 'custom', path: ['catalogMutations', key, 'expectedRevision'], message: 'Catalog mutation must match its captured revision' });
       }
@@ -199,7 +429,6 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
     }
   }
   if (value.remoteHostMutation) {
-    mutationCount += 1;
     if (value.referenceCensus.remoteHosts?.revision !== value.remoteHostMutation.expectedRevision
       && !(value.referenceCensus.remoteHosts === undefined && !catalogOnly && value.remoteHostMutation.expectedRevision === 'absent')) {
       context.addIssue({ code: 'custom', path: ['remoteHostMutation', 'expectedRevision'], message: 'Remote Host mutation must match its captured revision' });
@@ -208,7 +437,6 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
     context.addIssue({ code: 'custom', path: ['referenceCensus', 'remoteHosts'], message: 'Catalog-only census captures exactly the mutated catalogs' });
   }
   if (value.notificationChannelMutation) {
-    mutationCount += 1;
     if (value.referenceCensus.notificationChannels?.revision !== value.notificationChannelMutation.expectedRevision) {
       context.addIssue({ code: 'custom', path: ['notificationChannelMutation', 'expectedRevision'], message: 'Notification channel mutation must match its captured revision' });
     }
@@ -219,8 +447,11 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
   } else if (catalogOnly && value.referenceCensus.notificationChannels !== undefined) {
     context.addIssue({ code: 'custom', path: ['referenceCensus', 'notificationChannels'], message: 'Catalog-only census captures exactly the mutated catalogs' });
   }
-  if (catalogOnly && mutationCount === 0) {
-    context.addIssue({ code: 'custom', path: ['catalogMutations'], message: 'Catalog-only promotion requires a catalog mutation' });
+  if (value.connectedAccountCredentialMutation) {
+    if (!catalogOnly) context.addIssue({ code: 'custom', path: ['connectedAccountCredentialMutation'], message: 'A credential reference commits through a catalog-only promotion' });
+    if (!value.connectedAccountCredentialMutation.savedSecretResourceIds?.length) {
+      context.addIssue({ code: 'custom', path: ['connectedAccountCredentialMutation', 'savedSecretResourceIds'], message: 'A promoted credential declares its referenced resources' });
+    }
   }
   const resourceIds = new Set([value.resourceId]);
   value.additionalSavedSecretResources?.forEach((resource, index) => {
@@ -234,6 +465,15 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
       context.addIssue({ code: 'custom', path: ['personalSecretPromotions', index, 'resourceId'], message: 'Personal promotion destination must be a resource in this request' });
     }
   });
+  const hasPersonalSourcePromotions = (value.personalSecretPromotions?.length ?? 0) > 0;
+  if (hasPersonalSourcePromotions && value.opaquePresetRewrites === undefined) {
+    context.addIssue({ code: 'custom', path: ['opaquePresetRewrites'],
+      message: 'Personal source promotion requires its keyholding opaque Preset rewrite capture' });
+  }
+  if (!hasPersonalSourcePromotions && value.opaquePresetRewrites !== undefined) {
+    context.addIssue({ code: 'custom', path: ['opaquePresetRewrites'],
+      message: 'Opaque Preset rewrites require a personal source promotion' });
+  }
 })));
 export type SharedSavedSecretPromoteInputV1 = z.infer<typeof SharedSavedSecretPromoteInputV1Schema>;
 
@@ -247,11 +487,24 @@ export const SharedSavedSecretGrantsSetInputV1Schema = lazyZodSchema(() => z.str
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
 }));
 
-/** Internal owner repair after an audience/key change; this is not an Action. */
+/** Internal owner transport; explicit recovery exposes only resource identity/revision. */
 export const SavedSecretResourceEnvelopeRepairInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: ResourceIdSchema,
   expectedRevision: z.number().check(z.int(), z.positive()),
   keyEnvelopes: z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema).check(z.minLength(1)),
+}));
+
+export const SharedSavedSecretRepairInputV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: ResourceIdSchema,
+  expectedRevision: z.number().check(z.int(), z.positive()),
+}));
+export type SharedSavedSecretRepairInputV1 = z.infer<typeof SharedSavedSecretRepairInputV1Schema>;
+
+export const SharedSavedSecretRepairOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: ResourceIdSchema,
+  revision: z.number().check(z.int(), z.positive()),
+  /** Incomplete retains the existing recipient-readiness recovery path. */
+  status: z.enum(['complete', 'incomplete']),
 }));
 
 export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -277,6 +530,8 @@ export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strict
   expectedRevision: z.number().check(z.int()),
   expectedSettingsVersion: z.number().check(z.int(), z.nonnegative()),
   referenceCensus: SavedSecretReferenceCensusV1Schema,
+  /** Automatic cleanup preserves current grants and their potentially opaque recipient bindings. */
+  onlyIfUnshared: z.optional(z.literal(true)),
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 
@@ -291,16 +546,33 @@ export const SharedSavedSecretPromoteOutputV1Schema = lazyZodSchema(() => z.stri
   remoteHostRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
   notificationChannelRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
   catalogRevisions: z.optional(z.partial(SavedSecretCatalogRevisionsV1Schema)),
+  /** The same transaction's credential receipt; no readback after promotion. */
+  connectedAccountCredential: z.optional(z.omit(QualifiedConnectedAccountCredentialMutationSuccessV4Schema, { success: true })),
 }));
 export const SharedSavedSecretDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({ resourceId: z.string() }));
 
-export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  error: z.enum([
-    'invalid_resource', 'resource_not_found', 'forbidden', 'resource_changed',
-    'recipient_changed', 'recipient_key_unavailable', 'invalid_cursor',
-    'recipient_mode_unsupported', 'settings_conflict', 'settings_invalid', 'internal',
-    'references_conflict', 'references_invalid', 'resource_in_use',
-  ]),
+/** Replacement leaves the current revision intact until repository keys are migrated or legacy routing is refreshed. */
+export const SavedSecretBackupRekeyRequiredV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('backup_rekey_required'),
+  backups: z.array(z.strictObject({
+    environmentId: z.string().check(z.minLength(1)),
+    role: z.enum(['repositoryPassword', 'unknown']),
+  })),
+  // Preserve the existing global-use boolean; inaccessible Environment identities remain private.
+  hasOtherBackups: z.boolean(),
+}));
+export type SavedSecretBackupRekeyRequiredV1 = z.infer<typeof SavedSecretBackupRekeyRequiredV1Schema>;
+
+/** The resource routes' closed refusal codes; clients read `{ error }` through this to keep the Home's own code. */
+export const SavedSecretResourceActionErrorCodeV1Schema = lazyZodSchema(() => z.enum([
+  'invalid_resource', 'resource_not_found', 'forbidden', 'resource_changed',
+  'recipient_changed', 'recipient_key_unavailable', 'invalid_cursor',
+  'recipient_mode_unsupported', 'settings_conflict', 'settings_invalid', 'internal',
+  'references_conflict', 'references_invalid', 'resource_in_use', 'account_mode_mismatch',
+  'team_authentication_required', 'team_authentication_unavailable',
+]));
+export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([SavedSecretBackupRekeyRequiredV1Schema, z.strictObject({
+  error: SavedSecretResourceActionErrorCodeV1Schema,
 }), z.strictObject({
   error: z.literal('managed_resources_review_required'),
   resources: z.array(ManagedResourceDependencyV1Schema),
@@ -308,36 +580,48 @@ export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.unio
 
 export const SHARED_SAVED_SECRET_ACTION_PATHS_V1 = {
   'secrets.shared.list': '/v1/account/saved-secrets/resources',
+  'secrets.shared.hostedCredentials.list': '/v1/account/saved-secrets/resources/hosted-credentials',
   'secrets.shared.create': '/v1/account/saved-secrets/resources',
   'secrets.shared.promote': '/v1/account/saved-secrets/resources/promote',
   'secrets.shared.grants.set': '/v1/account/saved-secrets/resources/grants',
   'secrets.shared.update': '/v1/account/saved-secrets/resources/update',
   'secrets.shared.delete': '/v1/account/saved-secrets/resources/delete',
-} as const satisfies Readonly<Record<SharedSavedSecretActionIdV1, string>>;
+} as const satisfies Readonly<Record<SharedSavedSecretHomeActionIdV1, string>>;
 
 export const SHARED_SAVED_SECRET_ACTION_METHODS_V1 = {
   'secrets.shared.list': 'GET',
+  'secrets.shared.hostedCredentials.list': 'POST',
   'secrets.shared.create': 'POST',
   'secrets.shared.promote': 'POST',
   'secrets.shared.grants.set': 'POST',
   'secrets.shared.update': 'POST',
   'secrets.shared.delete': 'POST',
-} as const satisfies Readonly<Record<SharedSavedSecretActionIdV1, 'GET' | 'POST'>>;
+} as const satisfies Readonly<Record<SharedSavedSecretHomeActionIdV1, 'GET' | 'POST'>>;
 
 export const SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListInputV1Schema,
+  'secrets.shared.hostedCredentials.list': SharedHostedCredentialListInputV1Schema,
   'secrets.shared.create': SharedSavedSecretCreateInputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteInputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretGrantsSetInputV1Schema,
   'secrets.shared.update': SharedSavedSecretUpdateInputV1Schema,
   'secrets.shared.delete': SharedSavedSecretDeleteInputV1Schema,
+  'secrets.shared.reveal': SharedSavedSecretRevealInputV1Schema,
+  'secrets.shared.repair': SharedSavedSecretRepairInputV1Schema,
+  'secrets.shared.disclosures.list': SharedSavedSecretDisclosuresListInputV1Schema,
+  'secrets.shared.recipients.list': SharedSavedSecretRecipientsListInputV1Schema,
 } as const satisfies Readonly<Record<SharedSavedSecretActionIdV1, z.ZodMiniType>>;
 
 export const SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListOutputV1Schema,
+  'secrets.shared.hostedCredentials.list': SharedHostedCredentialListOutputV1Schema,
   'secrets.shared.create': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteOutputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.update': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.delete': SharedSavedSecretDeleteOutputV1Schema,
+  'secrets.shared.reveal': SharedSavedSecretRevealOutputV1Schema,
+  'secrets.shared.repair': SharedSavedSecretRepairOutputV1Schema,
+  'secrets.shared.disclosures.list': SavedSecretDisclosureHistoryV1Schema,
+  'secrets.shared.recipients.list': SharedSavedSecretRecipientsListOutputV1Schema,
 } as const satisfies Readonly<Record<SharedSavedSecretActionIdV1, z.ZodMiniType>>;

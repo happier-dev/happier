@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 
 import {
@@ -10,9 +11,14 @@ import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { beginProviderConnectionCheckRead, getProviderConnectionCheckSnapshot, providerConnectionCheckQueryKey,
-    subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
-import { registerProviderConnectionReader, type ProviderConnectionReadTarget } from './providerConnectionRefresh';
+import {
+    beginProviderConnectionCheckRead,
+    getProviderConnectionCheckSnapshot,
+    getReusableProviderConnectionCheckSnapshot,
+    isProviderConnectionCheckReadRequired,
+    providerConnectionCheckQueryKey,
+    subscribeProviderModelProjectionSnapshot,
+} from '@/sync/store/settings/providerCatalogSnapshot';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -21,7 +27,7 @@ import {
 export type ProviderConnectionMachineViewState =
     | Readonly<{ status: 'loading'; connection: DaemonProviderConnectionViewV1 | null }>
     | Readonly<{ status: 'success'; connection: DaemonProviderConnectionViewV1 | null }>
-    | Readonly<{ status: 'error'; error: ProviderErrorV1 }>;
+    | Readonly<{ status: 'error'; error: ProviderErrorV1; connection?: DaemonProviderConnectionViewV1 | null }>;
 
 type ProviderConnectionMachineViewsState = Readonly<{
     scopeKey: string | null;
@@ -44,8 +50,12 @@ const sameAccountScope = (left: ServerAccountScope | undefined, right: ServerAcc
 export function useProviderConnectionMachineViews(input: Readonly<{
     enabled: boolean;
     active?: boolean;
+    /** When a retained panel closes, its next logical open reads again. */
+    open?: boolean;
     connectionId: string;
     targets: readonly ProviderSettingsMachineRowV1[];
+    selectedTarget?: ProviderSettingsMachineRowV1['target'] | null;
+    detailTarget?: ProviderSettingsMachineRowV1['target'] | null;
 }>) {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProviderConnectionMachineViewsState>({
@@ -57,26 +67,31 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     });
     const generation = React.useRef(0);
     const latestReadByTarget = React.useRef(new Map<string, AbortController>());
-    const activeRef = React.useRef(input.active !== false);
-    activeRef.current = input.active !== false;
-    const targetsRef = React.useRef(input.targets);
-    targetsRef.current = input.targets;
+    const active = input.active !== false && input.open !== false;
+    const activeRef = React.useRef(active);
+    activeRef.current = active;
+    const detailTargetKey = input.detailTarget ? providerSettingsMachineRowKey(input.detailTarget) : null;
+    const selectedTargetKey = input.selectedTarget ? providerSettingsMachineRowKey(input.selectedTarget) : null;
+    const demandedTargets = input.selectedTarget === undefined ? input.targets
+        : input.targets.filter(row => providerSettingsMachineRowKey(row.target) === selectedTargetKey);
+    const targetsRef = React.useRef(demandedTargets);
+    targetsRef.current = demandedTargets;
     const targetsKey = JSON.stringify(
-        input.targets
+        demandedTargets
             .map((row) => [providerSettingsMachineRowKey(row.target), row.serverId] as const)
             .sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0)),
     );
-    const { describeProviderConnections, ready, pendingApproval, scopeStates: credentialStates, scopeKey: actionScopeKey } = useProviderActionClient(input.targets.map(row => row.serverId));
+    const { describeProviderConnections, ready, pendingApproval, scopeStates: credentialStates, scopeKey: actionScopeKey } = useProviderActionClient(demandedTargets.map(row => row.serverId));
     const scopeKey = JSON.stringify([input.enabled, input.connectionId, targetsKey, actionScopeKey]);
     const accountScopesByTargetKey = React.useMemo(() => {
         const scopes: Record<string, ServerAccountScope> = {};
-        for (const row of input.targets) {
+        for (const row of targetsRef.current) {
             const resolution = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.resolution;
             if (resolution?.kind === 'bound') scopes[providerSettingsMachineRowKey(row.target)] = resolution.scope;
         }
         return scopes;
     }, [credentialStates, targetsKey]);
-    const scopeEnabled = input.enabled && input.targets.length > 0;
+    const scopeEnabled = input.enabled && demandedTargets.length > 0;
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
     const stateMatchesPeerAccounts = Object.keys(state.byTargetKey).every(key => sameAccountScope(
@@ -105,7 +120,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         return cachedSnapshots.current;
     }, [accountLifetime, credentialStates, input.connectionId, scopeEnabled, targetsKey]);
     const subscribeSnapshots = React.useCallback((listener: () => void) => {
-        if (input.active === false || !scopeEnabled) return () => {};
+        if (!active || !scopeEnabled) return () => {};
         const releases = targetsRef.current.flatMap(row => {
             const binding = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.binding;
             return binding?.credentialKey && binding.isCurrent() ? [subscribeProviderModelProjectionSnapshot(
@@ -113,7 +128,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
             )] : [];
         });
         return () => { for (const release of releases) release(); };
-    }, [credentialStates, input.active, input.connectionId, scopeEnabled, targetsKey]);
+    }, [credentialStates, active, input.connectionId, scopeEnabled, targetsKey]);
     const snapshots = React.useSyncExternalStore(subscribeSnapshots, readSnapshots, readSnapshots);
     const byTargetKey = React.useMemo(() => {
         let projected: Record<string, ProviderConnectionMachineViewState> | null = null;
@@ -121,11 +136,14 @@ export function useProviderConnectionMachineViews(input: Readonly<{
             const key = providerSettingsMachineRowKey(row.target);
             const captured = capturedByTargetKey[key];
             const cached = snapshots[index];
-            // Mounted responses keep their captured peer basis; a new view paints
-            // the resource owner's last-known check while its own Action revalidates.
-            if (cached && (!captured || captured.status === 'loading' && captured.connection === null)) {
+            // Peer rows have no editor basis: their Machine facts belong to
+            // the subscribed check owner, including after this reader answered.
+            if (cached) {
                 projected ??= { ...capturedByTargetKey };
-                projected[key] = { status: 'loading', connection: cached.connections.find(connection => connection.connectionId === input.connectionId) ?? null };
+                projected[key] = captured?.status === 'error' ? { ...captured,
+                    connection: cached.connections.find(connection => connection.connectionId === input.connectionId) ?? null }
+                    : { status: captured?.status ?? 'loading',
+                        connection: cached.connections.find(connection => connection.connectionId === input.connectionId) ?? null };
             }
         });
         return projected ?? capturedByTargetKey;
@@ -144,7 +162,10 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         return () => registration?.dispose();
     }, [accountLifetime]);
 
-    const read = React.useCallback(async (requestedTargets?: readonly ProviderConnectionReadTarget[]) => {
+    const read = React.useCallback(async (
+        requestedTargetKeys?: ReadonlySet<string>,
+        { opening = false, interactive = false }: Readonly<{ opening?: boolean; interactive?: boolean }> = {},
+    ) => {
         if (!activeRef.current) return;
         const requestGeneration = generation.current;
         const requestStillCurrent = (): boolean => (
@@ -157,9 +178,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
             setState({ scopeKey, accountLifetime, byTargetKey: {}, accountScopesByTargetKey: {}, loading: false });
             return;
         }
-        const targets = requestedTargets
-            ? targetsRef.current.filter(row => requestedTargets.some(target =>
-                target.serverId === row.serverId && target.machineId === row.target.machineId))
+        const targets = requestedTargetKeys ? targetsRef.current.filter(row => requestedTargetKeys.has(providerSettingsMachineRowKey(row.target)))
             : targetsRef.current;
         if (targets.length === 0) return;
         if (!ready) return;
@@ -195,69 +214,84 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 loading: true,
             };
         });
-        const entries = await Promise.all(targets.map(async (row) => {
+        const settle = (key: string, entry: ProviderConnectionMachineViewState) => {
+            if (!requestStillCurrent() || latestReadByTarget.current.get(key) !== requestControllers.get(key)) return;
+            latestReadByTarget.current.delete(key);
+            setState(current => {
+                if (current.scopeKey !== scopeKey || current.accountLifetime !== accountLifetime) return current;
+                const byTargetKey = { ...current.byTargetKey, [key]: entry };
+                return { ...current, byTargetKey, loading: Object.values(byTargetKey).some(value => value.status === 'loading') };
+            });
+        };
+        await Promise.all(targets.map(async (row) => {
             const key = providerSettingsMachineRowKey(row.target);
             const machineId = row.target.machineId;
             const binding = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.binding;
             if (!binding || !binding.isCurrent()) {
-                return [key, { status: 'error', error: createProviderErrorV1('provider_authorization_changed', {
+                return settle(key, { status: 'error', error: createProviderErrorV1('provider_authorization_changed', {
                     connectionId: input.connectionId, machineId,
-                }) } satisfies ProviderConnectionMachineViewState] as const;
+                }) });
             }
             try {
-                const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey,
-                    providerConnectionCheckQueryKey(machineId, input.connectionId)) : null;
+                const queryKey = providerConnectionCheckQueryKey(machineId, input.connectionId);
+                if (opening && key === detailTargetKey && binding.credentialKey) {
+                    const current = getReusableProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, queryKey);
+                    if (current) return settle(key, {
+                        status: 'success',
+                        connection: current.connections.find(connection => connection.connectionId === input.connectionId) ?? null,
+                    });
+                }
+                const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, queryKey) : null;
                 const result = await describeProviderConnections({
                     machineId, serverId: row.serverId, connectionId: input.connectionId,
-                }, { signal: requestControllers.get(key)!.signal });
-                if (!binding.isCurrent()) return [key, { status: 'error',
+                }, {
+                    signal: requestControllers.get(key)!.signal,
+                    interactivePresentation: interactive ? undefined : 'unavailable',
+                });
+                if (!binding.isCurrent()) return settle(key, { status: 'error',
                     error: createProviderErrorV1('provider_authorization_changed', { connectionId: input.connectionId, machineId }),
-                } satisfies ProviderConnectionMachineViewState] as const;
+                });
                 if (result.status === 'success' && requestStillCurrent() && !requestControllers.get(key)!.signal.aborted) publish?.(result);
-                return [key, result.status === 'success'
-                    ? { status: 'success', connection: result.connections.find(connection => connection.connectionId === input.connectionId) ?? null } satisfies ProviderConnectionMachineViewState
-                    : { status: 'error', error: result.error } satisfies ProviderConnectionMachineViewState] as const;
+                return settle(key, result.status === 'success'
+                    ? { status: 'success', connection: result.connections.find(connection => connection.connectionId === input.connectionId) ?? null }
+                    : { status: 'error', error: result.error });
             } catch (caught) {
-                return [key, { status: 'error', error: providerErrorFromRpcFailure(caught, {
+                return settle(key, { status: 'error', error: providerErrorFromRpcFailure(caught, {
                     connectionId: input.connectionId, machineId,
-                }) } satisfies ProviderConnectionMachineViewState] as const;
+                }) });
             }
         }));
-        if (!requestStillCurrent()) return;
-        setState(current => {
-            if (current.scopeKey !== scopeKey || current.accountLifetime !== accountLifetime) return current;
-            const byTargetKey = { ...current.byTargetKey };
-            for (const [key, entry] of entries) {
-                if (latestReadByTarget.current.get(key) === requestControllers.get(key)) {
-                    byTargetKey[key] = entry;
-                }
-            }
-            return { ...current, byTargetKey, loading: Object.values(byTargetKey).some(entry => entry.status === 'loading') };
-        });
-    }, [accountLifetime, accountScopesByTargetKey, credentialStates, describeProviderConnections, input.connectionId, input.enabled, ready, scopeKey, targetsKey]);
+        return requestStillCurrent();
+    }, [accountLifetime, accountScopesByTargetKey, credentialStates, describeProviderConnections, detailTargetKey, input.connectionId, input.enabled, ready, scopeKey, targetsKey]);
 
     React.useEffect(() => {
-        const unregister = input.active !== false && scopeEnabled
-            ? registerProviderConnectionReader({
-                targets: targetsRef.current.map(row => ({ machineId: row.target.machineId, serverId: row.serverId })),
-                accountLifetime,
-                read,
-            })
-            : null;
-        void read();
-        return () => {
-            generation.current += 1;
-            for (const controller of latestReadByTarget.current.values()) controller.abort();
-            latestReadByTarget.current.clear();
-            unregister?.();
-        };
-    }, [accountLifetime, input.active, read, scopeEnabled, scopeKey]);
+        if (!active || !scopeEnabled) return;
+        const requestedTargetKeys = new Set(targetsRef.current.flatMap(row => {
+            const binding = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.binding;
+            return binding?.isCurrent() && binding.credentialKey && isProviderConnectionCheckReadRequired(binding.scope,
+                binding.credentialKey, providerConnectionCheckQueryKey(row.target.machineId, input.connectionId))
+                ? [providerSettingsMachineRowKey(row.target)] : [];
+        }));
+        if (requestedTargetKeys.size > 0) void read(requestedTargetKeys);
+    }, [credentialStates, active, input.connectionId, read, scopeEnabled, snapshots]);
 
-    const refresh = React.useCallback(async () => { await read(); }, [read]);
+    const readOnOpen = React.useCallback(async () => (await read(undefined, { opening: true })) === true, [read]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = latestReadByTarget.current.size > 0;
+        for (const controller of latestReadByTarget.current.values()) controller.abort();
+        latestReadByTarget.current.clear();
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
+
+    const refresh = React.useCallback(async (target?: ProviderSettingsMachineRowV1['target']) => {
+        await read(target ? new Set([providerSettingsMachineRowKey(target)]) : undefined, { interactive: true });
+    }, [read]);
 
     return {
         byTargetKey,
-        loading: input.active !== false && scopeEnabled && (!stateMatchesScope || !stateMatchesPeerAccounts || state.loading),
+        loading: active && scopeEnabled && (!stateMatchesScope || !stateMatchesPeerAccounts || state.loading),
         refresh,
         pendingApproval,
     };

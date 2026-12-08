@@ -6,6 +6,7 @@ import {
   buildExecutionRunResultContractPrompt,
   normalizeExecutionRunProfileResultContract,
   decodeExecutionRunResultObservation,
+  parseDecisionResult,
 } from './resultContract.js';
 
 describe('execution Run result contract codec', () => {
@@ -76,7 +77,8 @@ describe('execution Run result contract codec', () => {
     });
     expect(validateExecutionRunProfileResult({ 'a/b~c': [], extra: true }, contract)).toMatchObject({
       ok: false, reason: 'schema_mismatch',
-      issues: [{ pointer: '/extra', message: expect.any(String) }],
+      // The instance pointer names a key the producer wrote; the schema path and keyword are the contract's own words.
+      issues: [{ pointer: '/extra', schemaPath: '#/additionalProperties', keyword: 'additionalProperties', message: expect.any(String) }],
     });
     expect(validateExecutionRunProfileResult(42, { kind: 'text' })).toEqual({ ok: false, reason: 'not_text' });
     expect(validateExecutionRunProfileResult(NaN, contract)).toEqual({ ok: false, reason: 'not_strict_json' });
@@ -104,5 +106,18 @@ describe('execution Run result contract codec', () => {
     expect(buildExecutionRunResultContractPrompt(decision)?.split('\n').at(-1)).toBe(JSON.stringify(decision.decisions));
     expect(decodeExecutionRunProfileResult('"done"', decision)).toEqual({ ok: true, value: 'done' });
     expect(buildExecutionRunResultContractPrompt({ kind: 'text' })).toBeNull();
+  });
+
+  it('parses admitted decision shapes once and rejects malformed or extra-field objects', () => {
+    expect(parseDecisionResult('approve')).toEqual({ decision: 'approve', reason: null });
+    expect(parseDecisionResult({ decision: 'approve' })).toEqual({ decision: 'approve', reason: null });
+    expect(parseDecisionResult({ decision: 'reject', reason: '  ' })).toEqual({ decision: 'reject', reason: null });
+    expect(parseDecisionResult({ decision: 'reject', reason: 'missing tests' })).toEqual({
+      decision: 'reject',
+      reason: 'missing tests',
+    });
+    for (const invalid of [null, 42, ['approve'], {}, { decision: 1 }, { decision: 'ok', reason: 2 }, { decision: 'ok', extra: true }]) {
+      expect(parseDecisionResult(invalid)).toBeNull();
+    }
   });
 });

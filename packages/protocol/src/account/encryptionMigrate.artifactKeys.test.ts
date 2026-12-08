@@ -53,7 +53,7 @@ describe('Artifact encryption transition directive', () => {
   );
 
   it('carries a replacement recipient subset and exact source key while rejecting duplicate recipients', () => {
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: randomBytes(32),
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: randomBytes(32),
       recipientPublicKey: x25519.getPublicKey(randomBytes(32)), randomBytes }));
     const recipient = { recipientAccountId: 'member', encryptedDataKey: envelope,
       recipientContentPublicKeyFingerprint: 'content-public-key-sha256:' + 'a'.repeat(64) };

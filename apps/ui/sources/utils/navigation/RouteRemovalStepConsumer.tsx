@@ -1,15 +1,14 @@
 import * as React from 'react';
 import { NavigationContext, usePreventRemove } from '@react-navigation/native';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { isBackwardRouteRemovalAction } from './runGuardedNavigation';
 
 /**
  * The one owner of "this screen has an internal step; spend it before leaving".
  *
- * A screen that holds its own place — an embedded guest's history, a plugin app
- * page's declared page-internal Back location, an inline detail stacked over the
- * list it came from — needs the SAME thing from every way a user goes back, and
+ * An embedded guest holds its own document history, including the Forward
+ * entry left by its Back. It needs the SAME thing from every way a user goes back, and
  * those ways are not one mechanism:
  *
  * - Android dispatches a hardware Back to React Native's own listener stack;
@@ -58,12 +57,14 @@ export function RouteRemovalStepConsumer(props: Readonly<{
     );
 }
 
+const selectRegisterBackStep = (value: WorkspaceNavigationContextValue | null) => value?.registerBackStep;
+
 function HostedRouteRemovalStepConsumer(props: Readonly<{
     active: boolean;
     consume: () => boolean;
     tabId: string;
 }>): null {
-    const registerBackStep = useOptionalWorkspaceNavigation()?.registerBackStep;
+    const registerBackStep = useOptionalWorkspaceNavigation(selectRegisterBackStep);
     const consumeRef = React.useRef(props.consume);
     consumeRef.current = props.consume;
     React.useEffect(() => {

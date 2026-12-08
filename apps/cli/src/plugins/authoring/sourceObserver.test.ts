@@ -8,6 +8,7 @@ import {
   inspectPluginDevelopmentSource,
   startPluginDevelopmentSourceObserver,
   type PluginDevelopmentSourceObservationDelivery,
+  type PluginDevelopmentSourceObservation,
   type StartWatchingPluginDirectory,
 } from './sourceObserver';
 
@@ -24,7 +25,7 @@ async function writeProject(projectRoot: string): Promise<void> {
     id: 'acme.observer',
     version: '0.1.0',
     displayName: 'Observer',
-    engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+    engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
     entrypoints: { daemon: './dist/index.js', development: './src/index.ts' },
     contributes: {
       actions: [{
@@ -77,6 +78,56 @@ describe('plugin development source observation', () => {
       expect(observation.declaredDependencies).toEqual({ '@happier-dev/plugin-sdk': '0.1.0' });
       expect((globalThis as { __pluginObserverExecuted?: boolean }).__pluginObserverExecuted).toBeUndefined();
     } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves attributed Settings refusal on a watched descriptor refresh', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-source-settings-refresh-'));
+    const callbacks = new Map<string, () => void>();
+    let resolveRefresh!: (observation: PluginDevelopmentSourceObservation) => void;
+    const refreshed = new Promise<PluginDevelopmentSourceObservation>(resolve => { resolveRefresh = resolve; });
+    let handle: Awaited<ReturnType<typeof startPluginDevelopmentSourceObserver>> | undefined;
+    const authoredValue = 'private-refresh-default';
+    try {
+      await writeProject(projectRoot);
+      // Keep this a descriptor source rather than selecting conventional code.
+      await rename(join(projectRoot, 'src', 'index.ts'), join(projectRoot, 'src', 'plugin.ts'));
+      const manifestPath = join(projectRoot, '.happier-plugin', 'plugin.json');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+      manifest.entrypoints = { daemon: './dist/index.js', development: './src/plugin.ts' };
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const observations: PluginDevelopmentSourceObservation[] = [];
+      handle = await startPluginDevelopmentSourceObserver({
+        projectRoot,
+        startWatchingDirectory: (directoryPath, onChange) => {
+          callbacks.set(directoryPath, () => onChange(manifestPath));
+          return { ready: Promise.resolve(), stop() {} };
+        },
+        onObservation(observation) {
+          observations.push(observation);
+          if (!observation.ok) resolveRefresh(observation);
+          return observation.ok ? 'adopted' : 'retained';
+        },
+      });
+      expect(observations).toMatchObject([{ ok: true }]);
+      manifest.contributes = {
+        settings: [{ id: 'preferences', title: 'Preferences', scope: 'daemon', target: { kind: 'plugin' },
+          fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: authoredValue }] }],
+      };
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const notify = callbacks.get(join(await realpath(projectRoot), '.happier-plugin'));
+      expect(notify).toBeTypeOf('function');
+      notify!();
+
+      const observation = await refreshed;
+      expect(observation).toMatchObject({ ok: false, diagnostics: [{
+        code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
+        message: expect.stringMatching(/acme\.observer.*preferences.*enabled/u),
+      }] });
+      expect(JSON.stringify(observation)).not.toContain(authoredValue);
+    } finally {
+      handle?.stop();
       await rm(projectRoot, { recursive: true, force: true });
     }
   });
@@ -440,6 +491,70 @@ describe('plugin development source observation', () => {
       expect(dependencyPreparationAttempts).toBe(2);
       handle.stop();
     } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('adopts no unchanged-byte settle cycles and exactly one real source change', async () => {
+    vi.useFakeTimers();
+    const projectRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-settled-bytes-'));
+    const callbacks = new Map<string, (changedPath: string) => void>();
+    let inspections = 0;
+    const adopted: Array<readonly string[] | undefined> = [];
+    let handle: Awaited<ReturnType<typeof startPluginDevelopmentSourceObserver>> | undefined;
+    try {
+      await writeProject(projectRoot);
+      const canonicalRoot = await realpath(projectRoot);
+      const messagePath = join(canonicalRoot, 'src', 'nested', 'message.ts');
+      const original = await readFile(messagePath, 'utf8');
+      handle = await startPluginDevelopmentSourceObserver({
+        projectRoot,
+        debounceMs: 10,
+        startWatchingDirectory: (directoryPath, onChange) => {
+          callbacks.set(directoryPath, onChange);
+          return {
+            get ready() {
+              if (directoryPath === canonicalRoot) inspections += 1;
+              return Promise.resolve();
+            },
+            stop() {},
+          };
+        },
+        onObservation: (observation) => {
+          if (observation.ok) adopted.push(observation.request.changedPaths);
+          return 'adopted';
+        },
+      });
+      expect(adopted).toEqual([undefined]);
+      const settle = async () => {
+        const previousInspections = inspections;
+        callbacks.get(canonicalRoot)!(messagePath);
+        await vi.advanceTimersByTimeAsync(10);
+        await vi.waitFor(() => expect(inspections).toBeGreaterThan(previousInspections));
+      };
+
+      for (let cycle = 0; cycle < 4; cycle += 1) {
+        if (cycle % 2 === 0) {
+          await utimes(messagePath, new Date(0), new Date(1_000 + cycle));
+        } else {
+          const replacementPath = `${messagePath}.replacement`;
+          await writeFile(replacementPath, original);
+          await rename(replacementPath, messagePath);
+        }
+        await settle();
+      }
+      expect(adopted).toEqual([undefined]);
+
+      const metadata = await lstat(messagePath);
+      await writeFile(messagePath, original.replace('one', 'two'));
+      await utimes(messagePath, metadata.atime, metadata.mtime);
+      await settle();
+      await vi.waitFor(() => expect(adopted).toEqual([undefined, ['src/nested/message.ts']]));
+      await settle();
+      expect(adopted).toHaveLength(2);
+    } finally {
+      handle?.stop();
+      vi.useRealTimers();
       await rm(projectRoot, { recursive: true, force: true });
     }
   });

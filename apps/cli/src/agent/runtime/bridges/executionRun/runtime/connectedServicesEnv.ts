@@ -1,5 +1,7 @@
+import { CONNECTED_SERVICE_BINDING_UNSUPPORTED, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import {
     releaseExecutionRunConnectedServices,
@@ -14,12 +16,15 @@ import {
     createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
     resolveSessionSpawnConnectedServicesDefaultsPayload,
 } from '@/session/services/spawnConnectedServicesDefaults';
-import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import type { AgentCatalogEntry } from '@/agent/catalog/types';
+import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { logger } from '@/ui/logger';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES, type ExecutionRunConnectedServicesRegistrationV1 } from '@/daemon/connectedServices/runs/materializeContract';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import { createExecutionRunCodedError } from '../errors';
+import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 
@@ -54,18 +59,23 @@ export class ExecutionRunConnectedServicesError extends Error {
     readonly errorCode: string;
     readonly executionRunErrorCode: string;
 
-    constructor(message: string, errorCode?: string) {
+    readonly details?: Readonly<{ failureCause: NonNullable<SessionRuntimeIssueV1["failureCause"]> }>;
+
+    constructor(message: string, errorCode?: string, readonly uxDiagnostic?: ConnectedServiceUxDiagnosticV1, failureCause?: SessionRuntimeIssueV1["failureCause"]) {
         super(message);
         this.name = 'ExecutionRunConnectedServicesError';
         this.errorCode = errorCode ?? 'connected_service_run_materialization_failed';
         this.code = this.errorCode === CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable
             ? 'AGENT_RESUME_PROVIDER_STATE_MISSING' : 'execution_run_connected_services_failed';
-        this.executionRunErrorCode = this.errorCode;
+        this.executionRunErrorCode = failureCause?.code ?? uxDiagnostic?.code ?? this.errorCode;
+        if (failureCause) this.details = { failureCause };
     }
 }
 
 type ResolveSessionSpawnDefaults = (params: Readonly<{
     agentId: string;
+    catalogEntry: AgentCatalogEntry | null;
+    contributions?: AgentSpawnPurposeContributions;
     credentials: StoredCredentials;
     signal?: AbortSignal;
 }>) => Promise<Readonly<{ connectedServices: ConnectedServiceBindingsV2 }> | null>;
@@ -84,6 +94,7 @@ type MaterializationDeps = Readonly<{
 
 export type ResolvedExecutionRunConnectedServicesEnv = Readonly<{
     env: Readonly<Record<string, string>>;
+    producedConnectedAccountPurposes?: readonly string[];
     unsetEnvKeys?: readonly string[];
     connectedServicesBindings: unknown;
     registration: ExecutionRunConnectedServicesRegistrationV1;
@@ -104,25 +115,6 @@ export type ResolvedExecutionRunConnectedServicesSelection = Readonly<{
 export function hasConnectedExecutionRunBinding(bindings: ConnectedServiceBindingsV2): boolean {
     return Object.values(bindings.bindingsByServiceId)
         .some((binding) => binding.source === 'connected' || binding.source === 'team_resource');
-}
-
-function resolveExecutionRunDeclaredConnectedServiceIds(params: Readonly<{
-    backendId: string;
-    backendSourceKind: 'built_in' | 'configured' | (string & {});
-}>): readonly string[] {
-    return resolveCatalogAgentConnectedAccountServiceIds(params.backendId);
-}
-
-function hasUndeclaredConnectedExecutionRunBinding(
-    bindings: ConnectedServiceBindingsV2,
-    declaredServiceIds: readonly string[],
-): boolean {
-    return Object.entries(bindings.bindingsByServiceId).some(
-        ([serviceId, binding]) => (
-            (binding.source === 'connected' || binding.source === 'team_resource')
-            && !declaredServiceIds.includes(serviceId)
-        ),
-    );
 }
 
 function defaultDeps(): MaterializationDeps {
@@ -152,43 +144,42 @@ function defaultDeps(): MaterializationDeps {
  * policy can suppress competing native bindings before any credential side effect.
  */
 export async function resolveExecutionRunConnectedServicesSelection(params: Readonly<{
+    runId?: string;
     backendId: string;
     backendSourceKind: 'built_in' | 'configured' | (string & {});
+    agentCatalogEntry: AgentCatalogEntry | null;
+    contributions?: AgentSpawnPurposeContributions;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     connectedServicesDefaultServiceIds?: readonly string[];
     signal?: AbortSignal;
     deps?: Pick<MaterializationDeps, 'readCredentials' | 'resolveSessionSpawnDefaults'>;
 }>): Promise<ResolvedExecutionRunConnectedServicesSelection | null> {
     const backendId = params.backendId.trim();
-    const declaredServiceIds = resolveExecutionRunDeclaredConnectedServiceIds({
-        backendId,
-        backendSourceKind: params.backendSourceKind,
-    });
+    const declaredServiceIds = readDeclaredCatalogConnectedAccountServiceIds(params.agentCatalogEntry);
     const supportsCatalogConnectedServices = declaredServiceIds.length > 0;
     const deps = params.deps ?? defaultDeps();
 
     if (params.connectedServices === null) return null;
 
-    if (
-        params.connectedServices !== undefined
-        && hasConnectedExecutionRunBinding(params.connectedServices)
-        && (
-            !supportsCatalogConnectedServices
-            || hasUndeclaredConnectedExecutionRunBinding(
-                params.connectedServices,
-                declaredServiceIds,
-            )
-        )
-    ) {
-        throw new ExecutionRunConnectedServicesError(
-            `Connected services selection is not supported for backend '${backendId}'`,
-        );
-    }
-
     const explicitBindingsByServiceId: Record<string, ConnectedServiceBindingSelectionV2> =
         params.connectedServices !== undefined
             ? { ...params.connectedServices.bindingsByServiceId }
             : {};
+    const unsupported = Object.entries(explicitBindingsByServiceId).find(([serviceId, binding]) =>
+        (binding.source === 'connected' || binding.source === 'team_resource')
+        && !declaredServiceIds.includes(serviceId));
+    if (unsupported) {
+        const [serviceId] = unsupported;
+        const code = CONNECTED_SERVICE_BINDING_UNSUPPORTED;
+        const message = `Backend '${backendId}' does not support Connected Service '${serviceId}'. Remove that binding or select a backend that supports it.`;
+        logger.warn('[EXECUTION RUN] Connected Services selection refused', {
+            code, stage: 'connected_services_selection', runId: params.runId,
+        });
+        throw new ExecutionRunConnectedServicesError(message, code, undefined, {
+            code, phase: 'client_start', failureReason: 'session_configuration_invalid',
+            retryable: false, providerErrorMessage: message,
+        });
+    }
     const hadExplicit = Object.keys(explicitBindingsByServiceId).length > 0;
     const defaultServiceIdsToResolve = (params.connectedServicesDefaultServiceIds ?? []).filter(
         (serviceId) => !Object.prototype.hasOwnProperty.call(explicitBindingsByServiceId, serviceId),
@@ -206,7 +197,8 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
         }
         const credentials = await deps.readCredentials();
         const resolvedDefaults = credentials
-            ? await deps.resolveSessionSpawnDefaults({ agentId: backendId, credentials, signal: params.signal })
+            ? await deps.resolveSessionSpawnDefaults({ agentId: backendId, catalogEntry: params.agentCatalogEntry,
+                contributions: params.contributions, credentials, signal: params.signal })
             : null;
         const merged: Record<string, ConnectedServiceBindingSelectionV2> = {
             ...explicitBindingsByServiceId,
@@ -246,6 +238,8 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     if (!credentials) return null;
     const resolved = await deps.resolveSessionSpawnDefaults({
         agentId: backendId,
+        catalogEntry: params.agentCatalogEntry,
+        contributions: params.contributions,
         credentials,
         signal: params.signal,
     });
@@ -261,8 +255,11 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
 export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     signal?: AbortSignal;
     runId: string;
+    controllerOccurrenceId?: string;
     backendId: string;
     backendSourceKind: 'built_in' | 'configured' | (string & {});
+    agentCatalogEntry: AgentCatalogEntry | null;
+    contributions?: AgentSpawnPurposeContributions;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     /**
      * Bare per-service default tokens (RO-F5): serviceIds asking for their STORED account default,
@@ -281,10 +278,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     params.signal?.throwIfAborted();
     const backendId = params.backendId.trim();
     const supportsCatalogConnectedServices =
-        resolveExecutionRunDeclaredConnectedServiceIds({
-            backendId,
-            backendSourceKind: params.backendSourceKind,
-        }).length > 0;
+        readDeclaredCatalogConnectedAccountServiceIds(params.agentCatalogEntry).length > 0;
     const deps = params.deps ?? defaultDeps();
 
     if (params.connectedServices === null && params.resolvedSelection === undefined) return null;
@@ -292,8 +286,11 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     const selection = params.resolvedSelection !== undefined
         ? params.resolvedSelection
         : await resolveExecutionRunConnectedServicesSelection({
+            runId: params.runId,
             backendId,
             backendSourceKind: params.backendSourceKind,
+            agentCatalogEntry: params.agentCatalogEntry,
+            contributions: params.contributions,
             signal: params.signal,
             ...(params.connectedServices !== undefined
                 ? { connectedServices: params.connectedServices }
@@ -314,6 +311,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             logger.info('[EXECUTION RUN] connected services: no selection resolved; proceeding native', {
                 runId: params.runId,
                 agentId: backendId,
+                reason: 'no_connected_selection',
             });
         }
         return null;
@@ -323,6 +321,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     const response = await deps.requestMaterialization({
         runId: params.runId,
         runnerPid: deps.runnerPid,
+        ...(params.controllerOccurrenceId ? { controllerOccurrenceId: params.controllerOccurrenceId } : {}),
         agentId: backendId,
         connectedServices: selection.bindings,
         cwd: params.cwd,
@@ -346,13 +345,19 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             source: selection.source,
             ...(errorCode ? { errorCode } : {}),
         });
-        throw new ExecutionRunConnectedServicesError(errorMessage, errorCode);
+        throw new ExecutionRunConnectedServicesError(errorMessage, errorCode,
+            response && 'uxDiagnostic' in response ? response.uxDiagnostic : undefined,
+            response && 'failureCause' in response ? response.failureCause : undefined);
     }
 
+    // The credential collector's secret set for these materializations: kept out of what this Run's
+    // Agent writes, in the Run's own scope (a detached Run's in the daemon, else the hosted Session's).
+    const releaseTranscriptSecrets = (response.result.secretValues ?? []).map(registerSessionTranscriptSecret);
     let cleanupPromise: Promise<void> | null = null;
     const cleanup = async (): Promise<void> => {
         if (cleanupPromise) return await cleanupPromise;
         const attempt = (async () => {
+            for (const releaseSecret of releaseTranscriptSecrets) releaseSecret();
             const result = await deps.release({
                 runId: params.runId,
                 runnerPid: deps.runnerPid,
@@ -389,6 +394,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
 
     return {
         env: { ...response.result.env },
+        producedConnectedAccountPurposes: response.result.producedConnectedAccountPurposes,
         ...(response.result.unsetEnvKeys?.length ? { unsetEnvKeys: response.result.unsetEnvKeys } : {}),
         connectedServicesBindings: response.result.connectedServicesBindings,
         registration: response.result.registration,
@@ -397,7 +403,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             if (cleanupPromise) return;
             await deps.completeRuntimeTurn?.({ runId: params.runId, runnerPid: deps.runnerPid, activationId: response.result.activationId });
         },
-        async recoverRuntimeFailure({ diagnostic, providerSessionId, interruptedOriginId, signal }) {
+        async recoverRuntimeFailure({ diagnostic, providerSessionId, interruptedOriginId, signal, onRecoveryWaiting }) {
             if (cleanupPromise || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'connected_service_run_materialization_unavailable' };
             return await deps.recoverRuntimeFailure({
                 runId: params.runId,
@@ -406,7 +412,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
                 nativeResumeId: providerSessionId,
                 interruptedOriginId,
                 diagnostic,
-            }, { signal });
+            }, { signal, onRecoveryWaiting });
         },
         async rematerializeForRecovery(nativeResumeId) {
             const replaced = await resolveExecutionRunConnectedServicesEnv({

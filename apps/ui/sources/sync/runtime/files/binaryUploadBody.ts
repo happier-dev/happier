@@ -40,13 +40,15 @@ export async function createBinaryUploadBody(frame: AsyncIterable<Uint8Array>,
             throw error;
         }
     }
-    // Blob owns each finite chunk immediately, rather than retaining every leaf's
-    // ArrayBuffer until the complete folder has been prepared. A Blob body also
-    // preserves HTTP/1 upload support; browser request streams cannot guarantee it.
-    const parts: Blob[] = [];
+    // A Blob body preserves HTTP/1 upload support (browser request streams cannot guarantee it).
+    // Reuse ArrayBuffer-backed chunks zero-copy as BlobParts instead of copying every chunk into
+    // a throwaway Uint8Array + per-chunk intermediate Blob wrapper.
+    const parts: BlobPart[] = [];
     for await (const chunk of frame) {
         assertCurrent();
-        parts.push(new Blob([new Uint8Array(chunk)]));
+        parts.push(chunk.buffer instanceof ArrayBuffer
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : new Uint8Array(chunk));
     }
     assertCurrent();
     return { body: new Blob(parts), dispose: async () => {} };

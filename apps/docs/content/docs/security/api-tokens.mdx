@@ -41,6 +41,19 @@ secret later. Choose full access or a limited grant covering the Actions,
 sessions and computers it needs. A limited grant can also restrict models,
 permission modes and websites. Content access is a separate choice.
 
+If a token's grant names specific Environments, Usage queries, accounting exports
+and private recaps default to the app sources in those Environments. When you
+select sources for a query, accounting export or private recap, Happier includes
+only the sources in the grant. In the development preview, a Usage grant can
+read App calls in those Environments when it also includes the collector Machine.
+The query omits quota,
+connected-account pools, Work, and Session or Activity evidence even when
+requested. Selections that contain only sources outside the grant return
+`credential_scope_denied` with reason `environment_not_granted`. Actions that
+cannot use app sources, including Usage history and quota calendar exports,
+return the same error. In the development preview, an Account-wide Usage
+token can select App calls from any Environment its Account can read.
+
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's
@@ -53,6 +66,30 @@ configured Home while it relays them. Only the embedded bearer is sent for authe
 Keep the complete compound credential in your secret manager: it grants access
 to Account-encrypted content, and revocation cannot make already opened keys or
 data unknown again.
+
+## Deploy from CI
+
+In the development preview, a deployment token can be limited to one Environment,
+with only `deployments.deploy` and `action.operations.get`. Keep approval access
+off and leave Session, computer and creation grants empty. The token can deploy
+an exact commit and read its own operation; it does not grant general computer
+access. Before each deploy it reads which computer currently runs that
+Environment, and nothing else about it.
+
+If your Account uses end-to-end encryption, create the token with **Encryption
+access** and store the complete `hapc_v1` credential as `HAPPIER_TOKEN`. A token
+without encryption access is refused with `client_required` and a note naming
+the missing encryption access.
+
+Choose **Automatic** when authoring the token to save consent for those deploys.
+The corresponding grant field is `deployApproval: 'automatic'`. Saving that
+choice requires the signed-in person or the person deciding the token request;
+an automation credential cannot grant it to itself. **Ask** uses your ordinary
+Action approval settings.
+
+Environment edits, including changing protection to Production, preserve a saved
+Automatic choice. An explicit **Ask first** setting still requires approval.
+Revoke or edit the token when its saved access should change.
 
 ## Use a token from the CLI
 
@@ -71,10 +108,11 @@ HAPPIER_TOKEN='hap_v1_…' hdev list
 The flag takes precedence over `HAPPIER_TOKEN`. Neither form saves the token in
 your CLI profile; use your normal secret-management mechanism to provide it.
 
-The normal CLI can use an ordinary `hap_v1` token across its one-shot tmux
-continuation. It refuses a compound `hapc_v1` credential before starting a child
-process, so the local wrapping secret is never copied into a child environment.
-Use `hapc_v1` with the in-process Happier SDK instead.
+CLI Action commands can use a compound `hapc_v1` credential through their
+in-process SDK transport. An ordinary `hap_v1` token can also cross the CLI's
+one-shot tmux continuation. A compound credential is refused before a
+child-session continuation, so its local wrapping secret is never copied into
+that child environment.
 
 ## Choose what automation and plugins may do
 
@@ -154,24 +192,18 @@ an already allowed selection.
 
 ## CLI and daemon approvals
 
-In 0.3 development, an Agent or MCP call can ask you to create, edit or revoke an
-API token (including an embed configuration), or change CLI/daemon approval policy.
+In 0.3 development, an Agent or MCP call can ask you to edit or revoke an
+API token (including an embed configuration).
 These calls always create an Ask-first request; they never apply automatically.
 Approving any present-user change requires your signed-in present-user authority.
 An Approve-scoped token can reject the request, but cannot approve its own or another
 agent's security change. Direct token/security mutations from an API token stay refused.
 Agents can read non-secret token summaries and Account security state normally.
-When you approve an Agent or MCP token-creation request, the waiting caller
-receives the new bearer once. Keep that request connected until you decide.
-The approving app and approval history receive only the non-secret summary.
-Review its label, expiry and complete grant, including Actions and Automation IDs,
-before approving. **Settings → Actions** can disable the request; waiving its
-prompt never gives an agent present-user authority.
-
-Encryption access for agent-requested creation remains unavailable in this
-development flow: `encryption` returns `api_token_encryption_not_ready` before
-creation. Create an encryption-capable token from the trusted signed-in app or
-interactive CLI, which owns the wrapping material.
+Creating a PAT remains a human-only UI action in 0.3. Agent/MCP requests,
+including Session-origin requests, return `action_disabled` before an approval
+or effect. Create the token from the trusted signed-in app; its live invocation
+shows the bearer once, and storage retains only its digest. Approval history and
+observers retain only the non-secret summary.
 
 The generic CLI also accepts `hdev actions invoke account.apiTokens.create`
 and `account.apiTokens.update` with `--input-json`. Creation needs a fresh UUID
@@ -179,23 +211,18 @@ in `tokenId` and a `label`; add the exact `grant` and `expiresAt` you want revie
 For interactive creation that prepares encryption access, use
 `hdev auth api-tokens create --label <label> --encryption`.
 
-CLI and daemon approvals and account changes are allowed by default for a
-stored interactive login. Read or change the Account choice with:
+To renew unattended Team access in this development flow, a signed-in person
+can invoke `account.apiTokens.update` with `tokenId` and
+`authorizeUnattendedTeamAccess: true`. Happier verifies that person's current
+sign-in evidence and renews only the selected credential, preserving its bearer
+and grant. Existing children need their own renewal; renewing a parent does not
+authorize them. A child's renewal cannot change its label, grant or appearance.
+Unavailable or no-longer-valid sign-in evidence refuses the renewal.
 
-```bash
-hdev auth cli-approvals get --json
-hdev auth cli-approvals set disallowed --yes --json
-```
-
-Changing the policy briefly reconnects the Account's CLI/daemon sockets. Set
-`HAPPIER_CLI_PRESENT_USER=disallowed` on a computer to opt out independently;
-an Account `allowed` value cannot override that machine choice. With the
-policy disallowed, restore it from the signed-in app, which retains
-present-user authority.
-
-The environment accepts only `allowed` or `disallowed`; leaving it unset uses
-the Account choice. An invalid value refuses CLI/daemon startup rather than
-silently restoring approval authority.
+A stored interactive CLI login is your own tool: commands you run can approve
+requests and change account settings, like the signed-in app. Requests that
+agents, MCP clients or plugins make through the CLI or daemon are marked as
+theirs and follow your per-Action approval settings in **Settings → Actions**.
 
 During this development migration, the CLI may ask you to sign in again when
 its stored bearer is an app Account credential rather than a terminal
@@ -203,19 +230,28 @@ credential. It clears only that Home's bearer, preserving local Account
 material and your other Home profiles.
 
 This prevents supported automation paths from raising their own authority.
-A process running as your OS user can still read local credentials; when
-CLI/daemon approvals are allowed, a local process able to run the CLI or reach
-the daemon control route can approve.
+It does not isolate processes running as your OS user: such a process can read
+local credentials, and a local process able to run the CLI or reach the daemon
+control route can approve.
 
 ## Revoke access
+
+In **unreleased 0.3 development source**, the API token and embed lists support
+multiple selection. Focus a row and press **x** or **Space**; **Shift+Arrow**
+extends the selection, **Cmd/Ctrl+A** selects eligible rows, and **Escape**
+clears it. Choose **Revoke** in the selection bar and confirm the count.
+Each token keeps its normal authorization checks. If only some revocations
+succeed, inspect the failure shown for each remaining row before retrying.
 
 Use the token's overflow menu to revoke one token, or **Revoke all API tokens**
 when you need to remove every automation credential. Revocation takes effect on
 the server's next verification.
 
-**Sign out everywhere** is different: it invalidates signed sessions but leaves
-API tokens active. Revoke the token separately if the automation credential may
-be exposed.
+**Sign out everywhere** ends signed sessions and keeps API tokens active by
+default. In 0.3 development, select **Also revoke all API tokens** on the
+Security confirmation to revoke them in the same operation. Scripts and
+integrations that use those tokens stop working. Devices keep the data they
+already downloaded and the recovery key stays the same.
 
 The daemon-local Action API has a bounded positive validation cache. After a
 token is revoked, a daemon that already validated it can accept it for up to

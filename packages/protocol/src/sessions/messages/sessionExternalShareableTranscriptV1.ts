@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { SessionTurnV1Schema, type SessionTurnV1 } from '../turns/sessionTurnV1.js';
@@ -101,6 +101,10 @@ export const ExternalShareableTranscriptItemV1Schema = lazyZodSchema(() => z.dis
     localId: z.string().check(z.minLength(1)),
     text: ExternalShareableTextV1Schema,
     origin: ExternalShareableOriginV1Schema,
+    completedWithoutReply: z.optional(z.strictObject({
+      turnId: z.string().check(z.minLength(1)),
+      toolsRan: z.boolean(),
+    })),
   }),
   z.strictObject({
     kind: z.literal('assistantText'),
@@ -447,7 +451,12 @@ export async function projectOpenedExternalShareableTranscriptPageV1(params: Rea
         : false;
       if (turn?.status === 'completed' && finalAnchorWasSettled && !isRolledBack(turn)) {
         if (turn.transcriptAnchors?.userMessageSeqs?.includes(seq)) {
-          candidate = await resolveUserFact(seq);
+          const userFact = resolveUserFact(seq);
+          const anchors = turn.transcriptAnchors;
+          candidate = userFact?.origin.sourceAuthority !== undefined && anchors.userMessageSeqs?.length === 1
+            && anchors.finalAssistantMessageSeq === null && anchors.toolsRan !== undefined
+            ? { ...userFact, completedWithoutReply: { turnId: turn.turnId, toolsRan: anchors.toolsRan } }
+            : userFact;
         } else if (turn.transcriptAnchors?.finalAssistantMessageSeq === seq) {
           const assistant = deriveAssistantText({ row });
           const userSeqs = turn.transcriptAnchors.userMessageSeqs;

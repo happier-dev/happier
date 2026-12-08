@@ -1,30 +1,33 @@
-import type { ProviderBrokerApplicationBindingV1 } from '../brokerRouteGrantV1.js';
+import type { ProviderBrokerApplicationBindingV1, ProviderBrokerSourceApplicationBindingV1 } from '../brokerRouteGrantV1.js';
 import type { ProviderWireProtocol } from '../capabilities/v1.js';
-import type { ProviderContributionV1, ProviderEndpointTemplateV1 } from '../contributions/v1.js';
+import { resolveProviderConnectedAccountDeclarationsV1, type ProviderContributionV1, type ProviderEndpointTemplateV1 } from '../contributions/v1.js';
 
 /** Projects only an admitted declaration's endpoint and managed-runtime membership. */
-export function projectApplicationEndpoint(input: Readonly<{
+type ApplicationEndpointInput = Readonly<{
   implementationIdentity: ProviderBrokerApplicationBindingV1['implementationIdentity'];
-  agentTargetKey: string;
+  agentTargetKey?: string;
   protocol: ProviderWireProtocol;
   endpointTemplates: readonly ProviderEndpointTemplateV1[];
   managedEndpointTemplateIds?: readonly string[];
   endpointTemplateId?: string;
-}>): ProviderBrokerApplicationBindingV1 | null {
+}>;
+export function projectApplicationEndpoint(input: ApplicationEndpointInput & { agentTargetKey: string }): ProviderBrokerApplicationBindingV1 | null;
+export function projectApplicationEndpoint(input: ApplicationEndpointInput): ProviderBrokerSourceApplicationBindingV1 | null;
+export function projectApplicationEndpoint(input: ApplicationEndpointInput): ProviderBrokerSourceApplicationBindingV1 | null {
   const endpoint = input.endpointTemplates.find(candidate => (
     candidate.protocol === input.protocol
     && (input.endpointTemplateId === undefined || candidate.id === input.endpointTemplateId)
     && (input.managedEndpointTemplateIds === undefined || input.managedEndpointTemplateIds.includes(candidate.id))
   ));
   return endpoint ? {
-    agentTargetKey: input.agentTargetKey,
+    ...(input.agentTargetKey === undefined ? {} : { agentTargetKey: input.agentTargetKey }),
     implementationIdentity: input.implementationIdentity,
     endpointTemplateId: endpoint.id,
     protocol: endpoint.protocol,
   } : null;
 }
 
-/** Declaration-only composition; the caller supplies its admitted Provider authority. */
+/** Declaration-only Team application demand. Exact source admission is owned by the broker. */
 export function projectAgentProviderBrokerApplications(input: Readonly<{
   providers: readonly Readonly<{
     identity: ProviderBrokerApplicationBindingV1['implementationIdentity'];
@@ -35,18 +38,32 @@ export function projectAgentProviderBrokerApplications(input: Readonly<{
 }>): readonly ProviderBrokerApplicationBindingV1[] {
   return input.providers.flatMap(provider => {
     const managedRuntime = provider.definition.managedRuntime;
-    if (!managedRuntime) return [];
+    const endpointIds = managedRuntime?.endpointTemplateIds
+      ?? projectProviderRequestAuthBrokerPurposes(provider).flatMap(family => family.endpointTemplateIds ?? []);
     return provider.definition.endpointTemplates.flatMap(endpoint => {
-        if (!input.acceptedProtocols.includes(endpoint.protocol)) return [];
-        const application = projectApplicationEndpoint({
-          agentTargetKey: input.agentTargetKey,
-          protocol: endpoint.protocol,
-          endpointTemplateId: endpoint.id,
-          implementationIdentity: provider.identity,
-          endpointTemplates: provider.definition.endpointTemplates,
-          managedEndpointTemplateIds: managedRuntime.endpointTemplateIds,
-        });
-        return application ? [application] : [];
-      });
+      if (!input.acceptedProtocols.includes(endpoint.protocol)) return [];
+      const directCandidate = !managedRuntime && provider.definition.credential?.transports.some(transport =>
+        transport.uses.includes('runtime') && transport.protocols.includes(endpoint.protocol)
+        && transport.destination.kind === 'httpHeader' && !transport.additionalCredentials?.length);
+      if (!endpointIds.includes(endpoint.id) && !directCandidate) return [];
+      return [{
+        agentTargetKey: input.agentTargetKey,
+        implementationIdentity: provider.identity,
+        endpointTemplateId: endpoint.id,
+        protocol: endpoint.protocol,
+      }];
+    });
   });
+}
+
+/** A request-auth purpose with a declared broker endpoint can offer a qualified Account source. */
+export function projectProviderRequestAuthBrokerPurposes(provider: Readonly<{
+  identity: ProviderBrokerApplicationBindingV1['implementationIdentity'];
+  definition: ProviderContributionV1;
+}>) {
+  if (provider.definition.managedRuntime) return [];
+  const declarations = resolveProviderConnectedAccountDeclarationsV1(provider);
+  const requestAuthPurposes = new Set(declarations.requestAuthUses.map(use => use.purpose));
+  return declarations.connectedAccounts.filter(family =>
+    family.endpointTemplateIds?.length && requestAuthPurposes.has(family.purpose));
 }

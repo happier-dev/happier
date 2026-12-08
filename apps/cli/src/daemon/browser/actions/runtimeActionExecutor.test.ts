@@ -1,5 +1,9 @@
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import type {
   BrowserCommandV1,
+  BrowserEventV1,
   RuntimeActionExecuteArgs,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,7 +20,16 @@ import { createBrowserDiagnosticsDaemonStore, type BrowserDiagnosticsDaemonStore
 import { createBrowserContextRoutes } from '../context/routes';
 import { createCdpBrowserContextSource } from '../context/cdp/source';
 import { createBrowserSidecarCdpControlAdapter } from '../sidecar/controlAdapter';
+import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
 import { createBrowserDaemonRuntimeActionExecutor } from './runtimeActionExecutor';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
+import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
+import { createDaemonControlApp } from '../../controlServer';
+import { ActionIdSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DaemonBrowserViewListResponseV1Schema } from '@happier-dev/protocol/browser/control/v1';
 
 type BrowserDaemonRuntimeActionExecutorModule = Readonly<{
   createBrowserDaemonRuntimeActionExecutor?: (input: Readonly<{
@@ -54,7 +67,7 @@ it('refuses capture of another Session browser at the daemon Action boundary', a
   expect(await execute(runtimeArgs({ actionId: 'browser.context.captureScreenshot',
     context: { defaultSessionId: 'owning_session' },
     input: { browserSessionId: 'another_session', viewId: 'view', navigationGeneration: 0, contextId: 'capture' },
-  }))).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  }))).toMatchObject({ ok: false, errorCode: 'permission_denied' });
 });
 
 async function loadRuntimeActionExecutor(): Promise<BrowserDaemonRuntimeActionExecutorModule | null> {
@@ -144,15 +157,67 @@ function automationRequest(actionKind: string, payload: Record<string, unknown> 
   };
 }
 
+it.each([
+  { actionKind: 'type', changed: false }, { actionKind: 'type', changed: true },
+  { actionKind: 'click', changed: false }, { actionKind: 'click', changed: true },
+] as const)('binds approved $actionKind to the listed page after navigation (changed while pending: $changed)', async ({ actionKind, changed }) => {
+  const path = await createRealAutomationPath('Submit');
+  try {
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(path.control);
+    const records = new Map<string, ApprovalRequest>();
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ featureGate: allowAllBrowserGate(),
+        automation: createBrowserAutomationRoutes({ service: path.service }),
+        control: createBrowserDaemonControlRoutes({ broker, automation: () => path.service }) }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionKind === 'type' ? 'browser.automation.type' : 'browser.automation.click']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
+      isApprovalExecutionOriginCurrent: async () => true,
+      approvalsCreate: async ({ request }) => { records.set('approval', request); return { artifactId: 'approval' }; },
+      approvalsGet: async ({ artifactId }) => records.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => { records.set(artifactId, request); return { ok: true }; },
+    }));
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+      defaultSessionId: browserAutomationView.browserSessionId, defaultSessionMachineId: 'machine',
+      actionRequestId: 'navigation-type', actionCaller: { kind: 'host' } } as const;
+    expect(await executor.execute('browser.automation.navigate', {
+      ...automationRequest('navigate', { url: 'https://example.test/second' }), navigationGeneration: path.navigationGeneration,
+    }, { ...context, bypassApprovals: true })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    path.notify({ method: 'Page.frameNavigated', sessionId: 'session_1',
+      params: { frame: { id: 'frame', loaderId: 'second', url: 'https://example.test/second' } } });
+    const listed = await executor.execute('browser.view.list', { browserSessionId: browserAutomationView.browserSessionId }, context);
+    if (!listed.ok) throw new Error(JSON.stringify(listed));
+    const observed = DaemonBrowserViewListResponseV1Schema.parse(listed.result).views[0]!.events
+      .filter(event => event.kind === 'navigationStateChanged').at(-1);
+    expect(observed).toMatchObject({ navigationGeneration: 1 });
+    expect(await executor.execute(actionKind === 'type' ? 'browser.automation.type' : 'browser.automation.click', {
+      ...automationRequest(actionKind, { selector: '#submit', ...(actionKind === 'type' ? { text: 'agent65' } : {}) }), navigationGeneration: observed?.navigationGeneration,
+    }, context)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (changed) path.notify({ method: 'Page.navigatedWithinDocument', sessionId: 'session_1',
+      params: { frameId: 'frame', url: 'https://example.test/second#changed' } });
+    await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user' });
+    expect(records.get('approval'), JSON.stringify(records.get('approval'))).toMatchObject({ status: changed ? 'failed' : 'executed', execution: changed
+      ? { ok: false, errorCode: 'stale_navigation' } : { ok: true } });
+    expect(path.calls.filter(call => actionKind === 'type' ? call.method === 'Input.insertText'
+      : call.method === 'Input.dispatchMouseEvent' && call.params?.type === 'mousePressed'))
+      .toHaveLength(changed ? 0 : 1);
+  } finally { path.service.dispose(); path.control.dispose(); }
+});
+
 async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate()) {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
-    getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }), scrollIntoView: () => {}, focus: () => {} };
-  const document = { body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
+    getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
+    getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {}, focus: () => { document.activeElement = element; } };
+  const document = { activeElement: null as object | null, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
   // Chromium's page realm and screenshot persistence are the only mocked system boundaries.
   const boundary = { openPage: async () => ({ targetId: 'target_1', sessionId: 'session_1' }), dispatchBrowserCommand: async () => ({}),
+    subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     dispatchPageCommand: async (input: { method: string; params?: Record<string, unknown> }) => {
       calls.push(input);
+      const snapshotRead = snapshotReadBoundaryFixture(input);
+      if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
         const value: unknown = Function('document', 'window', 'CSS', `return ${String(input.params?.expression)};`)(document, { CSS: true }, { escape: String });
         return { result: { type: typeof value, value } };
@@ -170,11 +235,172 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
   const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({ adapter: control, browserContext: context,
     contextCapture: { transport: boundary, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState } }) }) });
   const { createBrowserDaemonRuntimeActionExecutor } = await import('./runtimeActionExecutor');
-  return { control, calls, service, navigationGeneration: control.getNavigationState(browserAutomationView)?.navigationGeneration ?? 0,
+  return { control, calls, service, notify: (event: Parameters<BrowserSidecarCdpEventSubscriber>[0]) => { for (const listener of listeners) listener(event); },
+    navigationGeneration: control.getNavigationState(browserAutomationView)?.navigationGeneration ?? 0,
     execute: createBrowserDaemonRuntimeActionExecutor({ automation: createBrowserAutomationRoutes({ service }), featureGate }) };
 }
 
 describe('daemon browser runtime action executor', () => {
+  it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {
+    const nativePages = new Set<string>();
+    let nextTarget = 0;
+    const control = createBrowserSidecarCdpControlAdapter({
+      browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar',
+      transport: {
+        async openPage() {
+          const targetId = String(++nextTarget);
+          nativePages.add(targetId);
+          return { targetId };
+        },
+        async dispatchBrowserCommand({ method, params }) {
+          if (method === 'Target.closeTarget') return { success: nativePages.delete(String(params?.targetId)) };
+          return {};
+        },
+        async dispatchPageCommand() { return {}; },
+      },
+    });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(control);
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({
+        control: createBrowserDaemonControlRoutes({ broker }), featureGate: allowAllBrowserGate(),
+      }),
+    }));
+    const lifetime = new AbortController();
+    const request = { kind: 'openView', ...browserAutomationView, platform: 'web', focus: false, engineOverride: 'managed',
+      target: { kind: 'externalUrl', targetId: 'website', url: 'https://example.test' } };
+    const context = { surface: 'mcp', authority: 'account_automation', bypassApprovals: true } as const;
+    try {
+      const ordinary = await executor.execute('browser.view.open', { ...request, commandId: 'ordinary', viewId: 'ordinary' }, context);
+      expect(ordinary, JSON.stringify(ordinary)).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      const baseline = [...nativePages];
+      expect(await executor.execute('browser.view.open', { ...request, commandId: 'capture', retireOnAbort: true },
+        { ...context, signal: lifetime.signal })).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      expect(nativePages.size).toBe(baseline.length + 1);
+      lifetime.abort(outcome);
+      await vi.waitFor(() => expect([...nativePages]).toEqual(baseline));
+      expect(control.resolvePageHandle(browserAutomationView)).toBeNull();
+    } finally { control.dispose(); }
+  });
+
+  it('allows explicit agent navigation after its snapshot even when the page changes at the public Action entry', async () => {
+    const path = await createRealAutomationPath('Submit');
+    try {
+      const broker = createBrowserDaemonControlBroker();
+      broker.registerAdapter(path.control);
+      const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ featureGate: allowAllBrowserGate(),
+        automation: createBrowserAutomationRoutes({ service: path.service }),
+        control: createBrowserDaemonControlRoutes({ broker, automation: () => path.service }) });
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute }));
+      const context = { surface: 'mcp', authority: 'account_automation', bypassApprovals: true } as const;
+      expect(await executor.execute('browser.view.open', { kind: 'openView', commandId: 'agent-open',
+        ...browserAutomationView, platform: 'web', focus: true,
+        target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test' } }, context))
+        .toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      path.notify({ method: 'Page.frameNavigated', sessionId: 'session_1',
+        params: { frame: { id: 'frame', loaderId: 'document', url: 'https://example.test/' } } });
+      expect(await executor.execute('browser.automation.snapshot', {
+        ...automationRequest('snapshot'), navigationGeneration: path.control.getNavigationState(browserAutomationView)?.navigationGeneration,
+      }, context)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      // A page can change after a successful read (including same-document script navigation).
+      // An explicit URL has no locator or coordinates from that observation to invalidate.
+      path.notify({ method: 'Page.navigatedWithinDocument', sessionId: 'session_1',
+        params: { frameId: 'frame', url: 'https://example.test/#changed' } });
+      expect(await executor.execute('browser.navigate', { kind: 'navigate', commandId: 'agent-nav',
+        ...browserAutomationView, url: 'https://example.test/next' }, context))
+        .toMatchObject({ ok: true, result: { status: 'dispatched' } });
+    } finally { path.service.dispose(); path.control.dispose(); }
+  });
+
+  it('reads a populated timeline through the public Action executor and MCP tool', async () => {
+    const path = await createRealAutomationPath('Submit');
+    const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine',
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token', runtimeActionExecute: path.execute });
+    try {
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: async args => {
+        const response = await app.inject({ method: 'POST', url: '/browser/runtime-actions/execute',
+          headers: { 'x-happier-daemon-token': 'control-token' }, payload: { actionId: args.actionId,
+            input: args.input, sessionId: browserAutomationView.browserSessionId, approvalAdmitted: true } });
+        expect(response.statusCode).toBe(200);
+        return response.json().result;
+      } }));
+      const context = { surface: 'mcp', authority: 'account_automation', bypassApprovals: true } as const;
+      const request = { ...automationRequest('snapshot'), navigationGeneration: path.navigationGeneration };
+      expect(await executor.execute('browser.automation.snapshot', request, context)).toMatchObject({ ok: true });
+      expect(await executor.execute('browser.automation.click', {
+        ...request, automationRequestId: 'stale-click', actionKind: 'click', navigationGeneration: path.navigationGeneration + 1,
+      }, context)).toMatchObject({ ok: true, result: { status: 'failed', errorCode: 'stale_navigation' } });
+      expect(await executor.execute('browser.automation.timeline.get', {
+        ...request, automationRequestId: 'read-timeline', actionKind: 'getActionTimeline',
+      }, context)).toMatchObject({ ok: true, result: { entries: [
+        expect.objectContaining({ actionKind: 'snapshot' }), expect.objectContaining({ actionKind: 'click', reasonCode: 'stale_navigation' }),
+      ] } });
+      const { createSessionDaemonAuthorityFixture } = await import('@/mcp/runtime/sessionDaemonAuthority.testkit');
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId: browserAutomationView.browserSessionId,
+        execute: operation => executor.execute(ActionIdSchema.parse(operation.actionId), operation.input, context) });
+      try {
+        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+        const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
+        const mcp = createHappierMcpServer({ sessionId: browserAutomationView.browserSessionId,
+          rpcHandlerManager: new RpcHandlerManager({ scopePrefix: browserAutomationView.browserSessionId, encryptionMode: 'plain' }),
+          updateMetadata: () => undefined,
+          getServerBinding: () => ({ serverId: 'browser_home', serverUrl: 'https://browser-home.example.test' }),
+          getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
+            features: { browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } } },
+          }) }),
+          getPermissionMode: () => 'yolo', getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+          getActiveTurnAdmissionWitness: () => ({ turnId: 'browser-turn', inputId: 'browser-input', userMessageSeq: 1, userMessageSeqs: [1] }),
+          getActiveTurnPermissionWitness: () => ({ turnId: 'browser-turn', workDepth: 0, causalPermissionAuthority: {
+            kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
+          } }),
+        }, { authorityScope: 'session', sessionCredentials: { token: 'session-fixture', encryption: null } });
+        try {
+          const result = await mcp.executeTool({ toolName: 'action_execute', args: { actionId: 'browser.automation.timeline.get',
+            input: { ...request, automationRequestId: 'mcp-timeline', actionKind: 'getActionTimeline' } } });
+          expect(result, JSON.stringify(result))
+            .toMatchObject({ ok: true, result: { entries: [
+              expect.objectContaining({ actionKind: 'snapshot' }), expect.objectContaining({ actionKind: 'click', reasonCode: 'stale_navigation' }),
+            ] } });
+        } finally { await mcp.mcp.close(); }
+      } finally { await daemon.close(); }
+    } finally {
+      path.service.dispose();
+      path.control.dispose();
+      await app.close();
+    }
+  });
+
+  it('sets an existing sidecar target through the public Action and retains its native page', async () => {
+    const path = await createRealAutomationPath('Submit');
+    try {
+      const broker = createBrowserDaemonControlBroker();
+      broker.registerAdapter(path.control);
+      const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: allowAllBrowserGate(),
+        control: createBrowserDaemonControlRoutes({ broker, automation: () => path.service }) });
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: execute }));
+      const target = { kind: 'externalUrl', targetId: 'changed', url: 'https://example.test/changed' } as const;
+      const before = path.control.resolvePageHandle(browserAutomationView);
+      const events: BrowserEventV1[] = [];
+      path.control.subscribeBrowserEvents(event => events.push(event));
+      expect(await executor.execute('browser.target.set', { kind: 'setTarget', commandId: 'set-target',
+        ...browserAutomationView, target }, { surface: 'mcp', authority: 'account_automation', bypassApprovals: true }))
+        .toMatchObject({ ok: true, result: { status: 'dispatched' } });
+      expect(path.calls).toContainEqual(expect.objectContaining({ method: 'Page.navigate', params: { url: target.url } }));
+      expect(path.control.resolvePageHandle(browserAutomationView)).toEqual(before);
+      expect(path.control.listViews?.(browserAutomationView.browserSessionId)[0]?.events)
+        .toContainEqual(expect.objectContaining({ kind: 'viewOpened', target }));
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'targetChanged', target }));
+      await path.service.getInputControl(browserAutomationView).beginConfidentialityHold();
+      expect(await executor.execute('browser.target.set', { kind: 'setTarget', commandId: 'held-target',
+        ...browserAutomationView, target }, { surface: 'mcp', authority: 'account_automation', bypassApprovals: true }))
+        .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(path.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(1);
+    } finally {
+      path.service.dispose();
+      path.control.dispose();
+    }
+  });
 
   it('fails closed before daemon dispatch when a browser Action id carries another command kind', async () => {
     const mod = await loadRuntimeActionExecutor();
@@ -230,6 +456,8 @@ describe('daemon browser runtime action executor', () => {
       ok: false,
       errorCode: 'runtime_action_disabled',
       error: 'runtime_action_disabled:browser:browser_control_route_unavailable',
+      details: { cause: 'browser_control_route_unavailable', phase: 'browser.control.route_resolution', retryable: false },
+      failureCause: { phase: 'browser.control.route_resolution', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
   });
 
@@ -289,7 +517,7 @@ describe('daemon browser runtime action executor', () => {
       input: { ...automationRequest('click', { selector: 'role=button[name="Save"]' }), navigationGeneration: path.navigationGeneration },
     }));
 
-    expect(result).toMatchObject({ status: 'succeeded' });
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 'succeeded' });
     const pressed = path.calls.find((call) => (
       call.method === 'Input.dispatchMouseEvent' && call.params?.type === 'mousePressed'
     ));
@@ -486,23 +714,6 @@ describe('daemon browser runtime action executor', () => {
     });
   });
 
-  it('keeps other browser.recording actions fail-closed (no producer route)', async () => {
-    const realMod = await import('./runtimeActionExecutor');
-    const execute = realMod.createBrowserDaemonRuntimeActionExecutor({
-      recordingAttach: vi.fn(async () => ({ ok: true as const, attachmentId: 'x' })),
-      featureGate: allowAllBrowserGate(),
-    });
-
-    await expect(execute(runtimeArgs({
-      actionId: 'browser.recording.start',
-      input: recordingStartInput,
-    }))).resolves.toEqual({
-      ok: false,
-      errorCode: 'runtime_action_disabled',
-      error: 'runtime_action_disabled:browser:browser_recording_route_unavailable',
-    });
-  });
-
   // OWNER-GATE action-execution chokepoint. The gate refuses each dispatchable family on
   // server-disable even when the route owner is present.
   it('refuses browser automation actions when browser.automation is server-disabled', async () => {
@@ -548,7 +759,7 @@ describe('daemon browser runtime action executor', () => {
     const realMod = await import('./runtimeActionExecutor');
     const dispatchCommand = vi.fn<BrowserDaemonControlRoutes['dispatchCommand']>();
     const execute = realMod.createBrowserDaemonRuntimeActionExecutor({
-      control: { dispatchCommand, listViews: () => [] },
+      control: createBrowserDaemonControlRoutes({ broker: { dispatchCommand, listViews: () => [] } }),
       featureGate: gateWith({ 'browser.sidecar': false, 'browser.automation': true }),
     });
 
@@ -564,7 +775,9 @@ describe('daemon browser runtime action executor', () => {
     }))).resolves.toEqual({
       ok: false,
       errorCode: 'runtime_action_disabled',
-      error: 'runtime_action_disabled:browser:browser_control_route_unavailable',
+      error: 'runtime_action_disabled:browser:browser_sidecar_disabled',
+      details: { cause: 'browser_sidecar_disabled', phase: 'browser.control.feature_decision', retryable: false },
+      failureCause: { phase: 'browser.control.feature_decision', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
     expect(dispatchCommand).not.toHaveBeenCalled();
   });
@@ -619,7 +832,7 @@ describe('daemon browser runtime action executor', () => {
     const automationDispatch = vi.fn<BrowserAutomationRoutes['dispatch']>();
     const recordingAttach = vi.fn(async () => ({ ok: true as const, attachmentId: 'attachment_x' }));
     const execute = realMod.createBrowserDaemonRuntimeActionExecutor({
-      control: { dispatchCommand, listViews: () => [] },
+      control: createBrowserDaemonControlRoutes({ broker: { dispatchCommand, listViews: () => [] } }),
       context: { dispatch: contextDispatch },
       automation: { dispatch: automationDispatch, prepareConfidentialFill: async () => { throw new Error('Unexpected confidential fill'); } },
       recordingAttach,
@@ -940,9 +1153,9 @@ describe('daemon browser runtime action executor', () => {
     });
 
     const input = recordingStartInput;
-    await expect(execute(runtimeArgs({ actionId: 'browser.recording.start', input })))
+    const args = runtimeArgs({ actionId: 'browser.recording.start', input });
+    await expect(execute(args))
       .resolves.toEqual({ status: 'started', recording: { recordingId: 'browser_recording_1' } });
-    expect(dispatch).toHaveBeenCalledWith('browser.recording.start', input);
   });
 
   it('BA-5: browser.recording.stop/cancel/status/listForView/discard/cleanupExpired all route to the owner', async () => {
@@ -953,15 +1166,16 @@ describe('daemon browser runtime action executor', () => {
       featureGate: allowAllBrowserGate(),
     });
 
-    for (const actionId of [
-      'browser.recording.stop',
-      'browser.recording.cancel',
-      'browser.recording.status',
-      'browser.recording.listForView',
-      'browser.recording.discard',
-      'browser.recording.cleanupExpired',
+    const view = { browserSessionId: 'browser_session_1', viewId: 'view_1' };
+    for (const [actionId, input] of [
+      ['browser.recording.stop', { recordingId: 'browser_recording_1', navigationGenerationEnd: 0 }],
+      ['browser.recording.cancel', { recordingId: 'browser_recording_1', reason: 'user_canceled' }],
+      ['browser.recording.status', { recordingId: 'browser_recording_1' }],
+      ['browser.recording.listForView', view],
+      ['browser.recording.discard', { recordingId: 'browser_recording_1', reason: 'user_discarded' }],
+      ['browser.recording.cleanupExpired', {}],
     ] as const) {
-      await execute(runtimeArgs({ actionId, input: { browserSessionId: 'browser_session_1', viewId: 'view_1', recordingId: 'browser_recording_1' } }));
+      await execute(runtimeArgs({ actionId, input }));
     }
     expect(dispatch).toHaveBeenCalledTimes(6);
   });

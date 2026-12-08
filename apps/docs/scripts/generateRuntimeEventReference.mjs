@@ -42,6 +42,11 @@ const FAMILIES = [
     kinds: ['turn-start', 'turn-progress', 'turn-agent-id-observed', 'turn-complete', 'turn-failed', 'turn-cancelled', 'turn-rollback-boundary', 'provider-session-id', 'runtime-ended'],
   },
   {
+    title: 'Background continuation correlation',
+    lede: 'Native task evidence connects a continuation to its originating tool call. The host retains the original turn authority and releases it when the observer no longer needs it.',
+    kinds: ['provider-continuation-registered', 'provider-continuation-released', 'provider-tool-contexts-released'],
+  },
+  {
     title: 'Output',
     lede: 'What the agent produced, as it produces it.',
     kinds: ['message-delta', 'tool-call', 'tool-progress', 'tool-result', 'transcript-message-committed', 'file-edit', 'usage-observed', 'mcp-tool-usage', 'skill-usage'],
@@ -52,9 +57,9 @@ const FAMILIES = [
     kinds: ['runtime-activity-snapshot'],
   },
   {
-    title: 'Available commands',
-    lede: 'The commands the current agent runtime can accept. This lets the host refresh command discovery without treating that catalog as transcript output.',
-    kinds: ['available-commands'],
+    title: 'Session observations',
+    lede: 'The commands and configuration options the current Agent runtime advertises, the connected-account identity observed in its native session, and changes to its native skills catalog. The host projects these observations into Session state rather than transcript output.',
+    kinds: ['available-commands', 'config-options', 'connected-account-identity-observed', 'catalog-changed'],
   },
 ];
 

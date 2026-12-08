@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 import {
+  API_SURFACE_REALMS,
   apiSurfaceEntrypointBrowserRuntimeTarget,
   apiSurfaceEntrypointBrowserSourceModule,
   createApiSurfaceGenerationPlan,
@@ -36,10 +37,18 @@ import {
   assertInventoryMatchesPreparedDeclarationSurface,
   projectPreparedDeclarationSurface,
 } from '../../../scripts/api-governance/emittedDeclarationSurface.mjs';
-import { assertVendoredWorkspaceDeclarationsAreCurrent, findRepoRoot } from './vendoredWorkspaceDeclarations.mjs';
+import {
+  assertVendoredWorkspaceDeclarationsAreCurrent,
+  captureVendoredWorkspaceDeclarationIdentity,
+  findRepoRoot,
+  VENDORED_WORKSPACE_DECLARATION_IDENTITY_ENV_VAR,
+} from './vendoredWorkspaceDeclarations.mjs';
 import { renderDeclarationDiffSample, summarizeDeclarationDiff } from '../../../scripts/api-governance/declarationDiff.mjs';
 import { planGovernanceOutputs } from '../../../scripts/api-governance/apiGovernance.mjs';
 import { parseStructuredDeprecationTags } from '../../../scripts/api-governance/structuredDeprecation.mjs';
+import { callerHoldsWorkspaceBundleLock, withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
+import { readPublicationSpecExports } from './publicationSpecExports.mjs';
+import { SdkGeneratedOutputDriftError } from './generatedOutputDrift.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_PACKAGE_ROOT = resolve(dirname(SCRIPT_PATH), '..');
@@ -90,6 +99,7 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   let check = false;
   let json = false;
   let materializeSource = false;
+  let checkSourceProjections = false;
   let publishedVersion;
   let previousPublishedInventoryPath;
 
@@ -111,6 +121,10 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
       materializeSource = true;
       continue;
     }
+    if (argument === '--check-source-projections') {
+      checkSourceProjections = true;
+      continue;
+    }
     if (argument === '--package-root') {
       packageRoot = resolve(cwd, readArgumentValue(args, index, argument));
       index += 1;
@@ -130,12 +144,17 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   }
 
   if (write && check) throw new Error('--write and --check are mutually exclusive');
+  if (checkSourceProjections && (write || check || json || materializeSource || publishedVersion !== undefined
+    || previousPublishedInventoryPath !== undefined)) {
+    throw new Error('--check-source-projections only accepts --package-root');
+  }
   const parsed = Object.freeze({
     packageRoot,
     write,
     check,
     json,
     materializeSource,
+    checkSourceProjections,
     publishedVersion,
     previousPublishedInventoryPath,
   });
@@ -1122,8 +1141,6 @@ function assertDeclaredRealm(realm, sourceModule) {
   return realm;
 }
 
-const API_SURFACE_REALMS = new Set(['any', 'browser', 'react-native', 'client', 'daemon', 'build']);
-
 /**
  * Projects what every canonical source module exports — the export names, their
  * type/value kinds and their declared realms. This is the package-source input
@@ -1581,9 +1598,79 @@ function namedImportTypeSymbol(checker, node) {
     : null;
 }
 
-function collectTypeNodeNamedTypes(checker, node, referencedTypes) {
-  if (!node) return;
-  if (ts.isTypeReferenceNode(node)) {
+function hasExplicitSignatureType(declaration) {
+  return (ts.isVariableDeclaration(declaration) || ts.isFunctionDeclaration(declaration))
+    && declaration.type !== undefined;
+}
+
+function isHostTypeDeclaration(declaration, metadata = declarationPackageMetadata(declaration.getSourceFile())) {
+  return Boolean(metadata && /^(?:src|dist)\/host\//u.test(
+    relativeOutputPath(metadata.root, declaration.getSourceFile().fileName),
+  ));
+}
+
+function indexedSignatureMemberDeclarations(checker, node) {
+  if (!ts.isIndexedAccessTypeNode(node) || !ts.isLiteralTypeNode(node.indexType)) return null;
+  const index = node.indexType.literal;
+  if (!ts.isStringLiteral(index) && !ts.isNumericLiteral(index)) return null;
+  const ownerNode = node.objectType;
+  if (ownerNode.typeArguments?.length) return null;
+  const owner = ts.isTypeReferenceNode(ownerNode)
+    ? checker.getSymbolAtLocation(ownerNode.typeName)
+    : ts.isImportTypeNode(ownerNode) ? namedImportTypeSymbol(checker, ownerNode) : null;
+  if (!owner || resolvedSymbol(checker, owner).declarations?.some((declaration) => (
+    isHostTypeDeclaration(declaration)
+  ))) return null;
+  const member = checker.getPropertyOfType(checker.getTypeFromTypeNode(ownerNode), index.text);
+  const declarations = member?.declarations;
+  if (!declarations?.length) return null;
+  for (const declaration of declarations) {
+    if (isHostTypeDeclaration(declaration)) return null;
+    if ((!ts.isPropertySignature(declaration) && !ts.isPropertyDeclaration(declaration)) || !declaration.type) {
+      return null;
+    }
+    // A generic declaration's annotation still needs substitution. Retain the
+    // existing full traversal for those and for unresolved member projections.
+    for (let parent = declaration; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+      if (parent.typeParameters?.length) return null;
+    }
+  }
+  return declarations;
+}
+
+function collectTypeNodeNamedTypes(checker, node, referencedTypes, seenNodes = new Set()) {
+  if (!node || seenNodes.has(node)) return;
+  seenNodes.add(node);
+  const indexedMembers = indexedSignatureMemberDeclarations(checker, node);
+  if (indexedMembers) {
+    // Context['member'] exposes that annotated member, not the owner's other
+    // members and their potentially recursive host implementation graph.
+    for (const declaration of indexedMembers) {
+      collectDeclarationSignatureTypeNodes(checker, declaration, referencedTypes, seenNodes);
+    }
+    return;
+  }
+  if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) {
+    const name = ts.isTypeQueryNode(node) ? node.exprName : node.qualifier;
+    const queried = name && checker.getSymbolAtLocation(name);
+    const symbol = queried && resolvedSymbol(checker, queried);
+    const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+    if (symbol && declaration) {
+      // The checker can erase an annotated private alias to Readonly<T>.
+      // A typeof declaration still carries that annotation to consumers.
+      const declarations = symbol.declarations ?? [declaration];
+      for (const signatureDeclaration of declarations) {
+        collectDeclarationSignatureTypeNodes(checker, signatureDeclaration, referencedTypes, seenNodes);
+      }
+      // Explicit signatures are finite syntax graphs. Instantiating them as
+      // well can expand recursive generics into a new type at every step.
+      const hasExplicitSignature = declarations.every(hasExplicitSignatureType);
+      if (!hasExplicitSignature) {
+        collectNamedSignatureTypes(checker,
+          checker.getTypeOfSymbolAtLocation(symbol, declaration), referencedTypes, new Set());
+      }
+    }
+  } else if (ts.isTypeReferenceNode(node)) {
     const symbol = checker.getSymbolAtLocation(node.typeName);
     const referencedType = symbol ? resolvedSymbol(checker, symbol) : null;
     if (referencedType && !(referencedType.flags & ts.SymbolFlags.TypeParameter)) {
@@ -1601,10 +1688,10 @@ function collectTypeNodeNamedTypes(checker, node, referencedTypes) {
       referencedTypes.set(referencedType, node.qualifier.getText());
     }
   }
-  ts.forEachChild(node, (child) => collectTypeNodeNamedTypes(checker, child, referencedTypes));
+  ts.forEachChild(node, (child) => collectTypeNodeNamedTypes(checker, child, referencedTypes, seenNodes));
 }
 
-function collectDeclarationSignatureTypeNodes(checker, declaration, referencedTypes) {
+function collectDeclarationSignatureTypeNodes(checker, declaration, referencedTypes, seenNodes = new Set()) {
   if (
     ts.isFunctionDeclaration(declaration)
     || ts.isMethodDeclaration(declaration)
@@ -1616,38 +1703,38 @@ function collectDeclarationSignatureTypeNodes(checker, declaration, referencedTy
     || ts.isIndexSignatureDeclaration(declaration)
   ) {
     for (const typeParameter of declaration.typeParameters ?? []) {
-      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes);
-      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes);
+      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes, seenNodes);
+      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes, seenNodes);
     }
     for (const parameter of declaration.parameters) {
-      collectTypeNodeNamedTypes(checker, parameter.type, referencedTypes);
+      collectTypeNodeNamedTypes(checker, parameter.type, referencedTypes, seenNodes);
     }
-    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes);
+    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes, seenNodes);
     return;
   }
   if (ts.isVariableDeclaration(declaration)) {
-    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes);
+    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes, seenNodes);
     return;
   }
   if (ts.isPropertyDeclaration(declaration) || ts.isPropertySignature(declaration)) {
-    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes);
+    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes, seenNodes);
     return;
   }
   if (ts.isTypeAliasDeclaration(declaration)) {
     for (const typeParameter of declaration.typeParameters ?? []) {
-      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes);
-      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes);
+      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes, seenNodes);
+      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes, seenNodes);
     }
-    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes);
+    collectTypeNodeNamedTypes(checker, declaration.type, referencedTypes, seenNodes);
     return;
   }
   if (ts.isInterfaceDeclaration(declaration) || ts.isClassDeclaration(declaration)) {
     for (const typeParameter of declaration.typeParameters ?? []) {
-      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes);
-      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes);
+      collectTypeNodeNamedTypes(checker, typeParameter.constraint, referencedTypes, seenNodes);
+      collectTypeNodeNamedTypes(checker, typeParameter.default, referencedTypes, seenNodes);
     }
     for (const heritageClause of declaration.heritageClauses ?? []) {
-      collectTypeNodeNamedTypes(checker, heritageClause, referencedTypes);
+      collectTypeNodeNamedTypes(checker, heritageClause, referencedTypes, seenNodes);
     }
     for (const member of declaration.members) {
       if (ts.canHaveModifiers(member)) {
@@ -1657,7 +1744,7 @@ function collectDeclarationSignatureTypeNodes(checker, declaration, referencedTy
           || modifier.kind === ts.SyntaxKind.ProtectedKeyword
         ))) continue;
       }
-      collectTypeNodeNamedTypes(checker, member, referencedTypes);
+      collectTypeNodeNamedTypes(checker, member, referencedTypes, seenNodes);
     }
   }
 }
@@ -1725,16 +1812,13 @@ function publishedPackageTypeIdentities(program, packageMetadata, containingFile
   });
   const publicChecker = publicProgram.getTypeChecker();
   const identities = new Set();
-  for (const rootName of rootNames) {
-    const sourceFile = publicProgram.getSourceFile(rootName)
-      ?? publicProgram.getSourceFiles().find((candidate) => (
-        resolve(candidate.fileName) === resolve(rootName)
-      ));
-    if (!sourceFile) continue;
-    const moduleSymbol = publicChecker.getSymbolAtLocation(sourceFile);
-    if (!moduleSymbol) continue;
+  const visited = new Set();
+  function visitPublicExports(moduleSymbol) {
+    if (visited.has(moduleSymbol)) return;
+    visited.add(moduleSymbol);
     for (const exported of publicChecker.getExportsOfModule(moduleSymbol)) {
       const symbol = resolvedSymbol(publicChecker, exported);
+      if (symbol.flags & ts.SymbolFlags.Module) visitPublicExports(symbol);
       if (!(symbol.flags & ts.SymbolFlags.Type)) continue;
       const identity = symbolDeclarationIdentity(symbol);
       if (identity) identities.add(identity);
@@ -1742,6 +1826,15 @@ function publishedPackageTypeIdentities(program, packageMetadata, containingFile
       const targetIdentity = directAliasTarget && symbolDeclarationIdentity(directAliasTarget);
       if (targetIdentity) identities.add(targetIdentity);
     }
+  }
+  for (const rootName of rootNames) {
+    const sourceFile = publicProgram.getSourceFile(rootName)
+      ?? publicProgram.getSourceFiles().find((candidate) => (
+        resolve(candidate.fileName) === resolve(rootName)
+      ));
+    if (!sourceFile) continue;
+    const moduleSymbol = publicChecker.getSymbolAtLocation(sourceFile);
+    if (moduleSymbol) visitPublicExports(moduleSymbol);
   }
   PUBLISHED_PACKAGE_TYPE_IDENTITIES_CACHE.set(packageMetadata.root, identities);
   return identities;
@@ -1773,6 +1866,18 @@ function isPublishedThirdPartyType(program, referencedType) {
   ).has(identity);
 }
 
+// A compact empty interface can name the same third-party validator surface
+// its base already publishes. Signature traversal still checks its type edges.
+function isTransparentPublishedValidatorAdapter(program, checker, declarations) {
+  if (declarations.length !== 1) return false;
+  const [declaration] = declarations;
+  if (!ts.isInterfaceDeclaration(declaration) || declaration.members.length !== 0) return false;
+  const bases = declaration.heritageClauses?.[0]?.types;
+  if (bases?.length !== 1) return false;
+  const base = checker.getSymbolAtLocation(bases[0].expression);
+  return Boolean(base && isPublishedThirdPartyType(program, resolvedSymbol(checker, base)));
+}
+
 function directTypeAliasTargetSymbol(checker, symbol) {
   for (const declaration of symbol.declarations ?? []) {
     if (!ts.isTypeAliasDeclaration(declaration)) continue;
@@ -1787,7 +1892,7 @@ function directTypeAliasTargetSymbol(checker, symbol) {
   return null;
 }
 
-function assertAuthorSignatureTypeClosure({ program, inventory, sources }) {
+function assertAuthorSignatureTypeClosure({ program, inventory, sources, packageRoot, bundledDependencies }) {
   const checker = program.getTypeChecker();
   const sourceByModule = new Map(sources.map((source) => [source.sourceModule, source]));
   const sourceFileByModule = new Map(
@@ -1888,29 +1993,22 @@ function assertAuthorSignatureTypeClosure({ program, inventory, sources }) {
         }
       }
       const referencedTypes = new Map(directReferencedTypes);
-      const hasExplicitVariableType = (symbol.declarations ?? []).some((symbolDeclaration) => (
-        ts.isVariableDeclaration(symbolDeclaration) && symbolDeclaration.type !== undefined
-      ));
-      const hasExplicitFunctionReturnType = (symbol.declarations ?? []).some((symbolDeclaration) => (
-        ts.isFunctionDeclaration(symbolDeclaration) && symbolDeclaration.type !== undefined
-      ));
+      const hasExplicitSignature = (symbol.declarations ?? []).some(hasExplicitSignatureType);
       if (
         valueType
         && !schemaProjection
-        && !hasExplicitVariableType
-        && !hasExplicitFunctionReturnType
+        && !hasExplicitSignature
       ) {
         const namedValueType = namedSignatureTypeSymbol(checker, valueType);
+        collectNamedSignatureTypes(checker, valueType, referencedTypes, seenTypes);
         if (
-          namedValueType
-          && (
+          !namedValueType
+          || !(
             reachableAuthorTypes.has(namedValueType)
             || isTypeScriptPlatformType(program, namedValueType)
             || isPublishedThirdPartyType(program, namedValueType)
           )
         ) {
-          collectNamedSignatureTypes(checker, valueType, referencedTypes, seenTypes);
-        } else {
           collectPublicTypeMembers(
             checker,
             valueType,
@@ -1921,10 +2019,53 @@ function assertAuthorSignatureTypeClosure({ program, inventory, sources }) {
         }
       }
       for (const [referencedType, name] of referencedTypes) {
+        // A declaration can name a private structural helper without making it
+        // an author export. Follow its edges instead; only public specs choose
+        // the inventory. The same applies inside the shipped bundled closure.
+        const localDeclarations = referencedType.declarations ?? [];
+        const declarationOwners = localDeclarations.map((declaration) => ({
+          declaration, metadata: declarationPackageMetadata(declaration.getSourceFile()),
+        }));
+        const reachesHostDeclaration = declarationOwners.some(({ declaration, metadata }) => (
+          isHostTypeDeclaration(declaration, metadata)
+        ));
+        if (!reachesHostDeclaration && reachableAuthorTypes.has(referencedType)) continue;
+        const inDeclarationClosure = declarationOwners.length > 0 && declarationOwners.every(({ metadata }) => (
+          metadata?.root === resolve(packageRoot) || bundledDependencies.includes(metadata?.name)
+        ));
+        const bundledType = declarationOwners.some(({ metadata }) => (
+          bundledDependencies.includes(metadata?.name)
+        )) ? checker.getDeclaredTypeOfSymbol(referencedType) : null;
+        const isBundledSchema = bundledType !== null
+          && hasCallSurface(checker, propertyType(checker, bundledType, 'parse'), 1)
+          && hasCallSurface(checker, propertyType(checker, bundledType, 'safeParse'), 1);
+        const neutralSchemaSymbol = canonicalAuthorSchemaProjectionTypes.protocolComposableSchema;
+        const isNeutralSchema = isBundledSchema && neutralSchemaSymbol !== null
+          && hasCanonicalProtocolComposableSchemaSurface(
+            checker, bundledType, canonicalAuthorSchemaProjectionTypes.pluginJsonSchema,
+          )
+          && checker.getPropertiesOfType(bundledType).every((property) => (
+            checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(neutralSchemaSymbol), property.name)
+              !== undefined
+          ));
+        // A bundled native validator with its own API still needs a neutral
+        // projection. A transparent adapter contributes only its existing base
+        // and type-argument references to the signature traversal.
+        if (!reachesHostDeclaration && inDeclarationClosure && (
+          !isBundledSchema || isNeutralSchema
+          || isTransparentPublishedValidatorAdapter(program, checker, localDeclarations)
+        )) {
+          for (const declaration of localDeclarations) {
+            collectDeclarationSignatureTypeNodes(checker, declaration, referencedTypes);
+          }
+          continue;
+        }
         if (
-          !isTypeScriptPlatformType(program, referencedType)
-          && !isPublishedThirdPartyType(program, referencedType)
-          && !reachableAuthorTypes.has(referencedType)
+          reachesHostDeclaration || (
+            !isTypeScriptPlatformType(program, referencedType)
+            && !isPublishedThirdPartyType(program, referencedType)
+            && !reachableAuthorTypes.has(referencedType)
+          )
         ) {
           failures.push(
             `API surface author ${row.kind} ${row.sourceModule}#${row.sourceExport} public signature references author type ${name}, which is absent from the author inventory (declarations: ${referencedTypeDeclarationBasis(program, referencedType)})`,
@@ -2032,56 +2173,6 @@ function assertSourceHasNoRetiredPerSymbolPosture(source) {
       `API surface source ${source.sourceModule} must not use publisher-owned @since metadata`,
     );
   }
-}
-
-/**
- * Reads what one author-owned named-reexport publication spec publishes. The
- * generated entrypoint barrel is never an input, so this spec — not prior
- * generated bytes or the inventory — decides which symbols an entrypoint
- * carries.
- */
-function collectPublicationSpecPublications(publicationSpec) {
-  const sourceFile = ts.createSourceFile(
-    publicationSpec.sourceModule,
-    publicationSpec.contents,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const publications = [];
-  for (const statement of sourceFile.statements) {
-    if (
-      !ts.isExportDeclaration(statement)
-      || !statement.moduleSpecifier
-      || !ts.isStringLiteralLike(statement.moduleSpecifier)
-      || !statement.exportClause
-      || !ts.isNamedExports(statement.exportClause)
-    ) {
-      throw new Error(
-        `API surface publication spec ${publicationSpec.sourceModule} must contain only named re-export declarations`,
-      );
-    }
-    const moduleSpecifier = statement.moduleSpecifier.text;
-    if (!moduleSpecifier.startsWith('./') && !moduleSpecifier.startsWith('../')) {
-      throw new Error(
-        `API surface publication spec ${publicationSpec.sourceModule} must re-export package-local modules, not ${moduleSpecifier}`,
-      );
-    }
-    const deprecation = publicationSpecDeprecation(statement, publicationSpec.sourceModule);
-    for (const element of statement.exportClause.elements) {
-      publications.push(Object.freeze({
-        ...deprecation,
-        exportName: element.name.text,
-        sourceExport: (element.propertyName ?? element.name).text,
-        kind: statement.isTypeOnly || element.isTypeOnly ? 'type' : 'value',
-        moduleSpecifier,
-      }));
-    }
-  }
-  if (publications.length === 0) {
-    throw new Error(`API surface publication spec ${publicationSpec.sourceModule} publishes no symbols`);
-  }
-  return publications;
 }
 
 async function resolvePublicationSpecSourceModule(
@@ -2223,21 +2314,29 @@ async function discoverPublicationSpecs({ packageRoot, physicalPackageRoot }) {
 async function readPublishedApiSurfaceSource({ packageRoot, physicalPackageRoot }) {
   const entrypoints = [];
   const sourceModules = new Set();
+  const sourceReads = new Map();
+  const resolveSource = async (publicationSpec, moduleSpecifier) => {
+    const sourceModule = await resolvePublicationSpecSourceModule(
+      packageRoot, physicalPackageRoot, publicationSpec, moduleSpecifier,
+    );
+    if (!sourceReads.has(sourceModule)) {
+      sourceReads.set(sourceModule, preflightSourceModule(packageRoot, physicalPackageRoot, sourceModule));
+    }
+    const source = await sourceReads.get(sourceModule);
+    assertSourceHasNoRetiredPerSymbolPosture(source);
+    return source;
+  };
   for (const { specifier, publicationSpec } of await discoverPublicationSpecs({
     packageRoot,
     physicalPackageRoot,
   })) {
-    const symbols = await Promise.all(
-      collectPublicationSpecPublications(publicationSpec).map(async (publication) => {
-        const sourceModule = await resolvePublicationSpecSourceModule(
-          packageRoot,
-          physicalPackageRoot,
-          publicationSpec,
-          publication.moduleSpecifier,
-        );
-        return Object.freeze({ ...publication, sourceModule });
-      }),
-    );
+    const symbols = await readPublicationSpecExports(publicationSpec, {
+      resolveSource,
+      readDeprecation: publicationSpecDeprecation,
+    });
+    if (symbols.length === 0) {
+      throw new Error(`API surface publication spec ${publicationSpec.sourceModule} publishes no symbols`);
+    }
     for (const symbol of symbols) sourceModules.add(symbol.sourceModule);
     const browserSourceModule = apiSurfaceEntrypointBrowserSourceModule(specifier);
     const browserSource = await optionalLstat(resolve(packageRoot, browserSourceModule));
@@ -2258,7 +2357,7 @@ async function readPublishedApiSurfaceSource({ packageRoot, physicalPackageRoot 
   }
   return Object.freeze({
     entrypoints: Object.freeze(entrypoints),
-    sourceModules: Object.freeze([...sourceModules].sort()),
+    sources: Object.freeze(await Promise.all([...sourceModules].sort().map(sourceModule => sourceReads.get(sourceModule)))),
   });
 }
 
@@ -2277,15 +2376,17 @@ async function prepareApiSurfaceMaterialization(
   }
   const physicalPackageRoot = await realpath(packageRoot);
 
-  // Every production materializer phase answers type questions through whatever
-  // `@happier-dev/*` copy this package resolves. Prove that copy is the current
-  // workspace build before reading a single type, or the whole run reports on
-  // a previous one. The source-only test harness below intentionally omits
-  // this publisher-output freshness gate; it cannot write and is not reachable
-  // from the production CLI.
+  // Publication answers type questions through the `@happier-dev/*` copy this
+  // package resolves. Publishers require the current workspace build, with
+  // an exact captured copy retained for prepared writers. Read-only source
+  // projections can compare generated bytes without answering type questions.
   if (requireVendoredWorkspaceDeclarations) {
     reportProgress(options, 'vendored-declarations');
-    await assertVendoredWorkspaceDeclarationsAreCurrent({ packageRoot });
+    await assertVendoredWorkspaceDeclarationsAreCurrent({
+      packageRoot,
+      env: options.env ?? process.env,
+      allowCapturedPublication: options.write === true && options.check !== true,
+    });
   }
 
   const inventoryPath = join(packageRoot, 'api-surface.json');
@@ -2296,14 +2397,7 @@ async function prepareApiSurfaceMaterialization(
     packageRoot,
     physicalPackageRoot,
   });
-  const preflightedSourceModules = await Promise.all(
-    published.sourceModules.map((sourceModule) => (
-      preflightSourceModule(packageRoot, physicalPackageRoot, sourceModule)
-    )),
-  );
-  for (const sourceModule of preflightedSourceModules) {
-    assertSourceHasNoRetiredPerSymbolPosture(sourceModule);
-  }
+  const preflightedSourceModules = published.sources;
   reportProgress(options, 'inventory');
   const canonicalSourceExports = projectCanonicalSourceExports(preflightedSourceModules);
   const sourceInventory = projectApiSurfaceInventory({
@@ -2416,6 +2510,22 @@ function buildApiSurfaceOutputs(prepared, additionalOutputs) {
   ];
 }
 
+async function checkTrackedSourceProjections(options) {
+  // The committed census and root browser barrel are pure source projections.
+  // Declaration and realm validation still runs in the full publisher.
+  const prepared = await prepareApiSurfaceMaterialization(options, { requireVendoredWorkspaceDeclarations: false });
+  const outputs = buildApiSurfaceOutputs(prepared, []);
+  const paths = ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')];
+  const checked = await Promise.all(paths.map(async path => {
+    const output = outputs.find(output => output.relativePath === path);
+    if (!output) return path;
+    const state = await preflightOutput(prepared.packageRoot, prepared.physicalPackageRoot, output);
+    return state.changed ? path : null;
+  }));
+  const drift = checked.filter(Boolean).map(path => `packages/plugin-sdk/${path}`);
+  if (drift.length > 0) throw new SdkGeneratedOutputDriftError(drift);
+}
+
 async function finalizeApiSurfaceMaterialization(
   prepared,
   options,
@@ -2452,6 +2562,8 @@ async function finalizeApiSurfaceMaterialization(
     program: prepared.publicSurfaceProgram(),
     inventory,
     sources: preflightedSourceModules,
+    packageRoot,
+    bundledDependencies: packageJson.bundledDependencies ?? [],
   });
   reportProgress(options, 'realm-closure');
   await assertInventoryValueRealmClosures({
@@ -2509,9 +2621,43 @@ async function finalizeApiSurfaceMaterialization(
  * the caller compiles after this phase, then runs the full publisher below.
  */
 export async function runApiSurfaceMaterializer(options) {
-  const prepared = await prepareApiSurfaceMaterialization(options);
-  return finalizeApiSurfaceMaterialization(prepared, options, {
-    materializedPlanOutputs: API_SURFACE_MATERIALIZED_PLAN_OUTPUTS,
+  return withPreparedApiSurfaceWorkspace(options, async (preparedOptions) => {
+    const prepared = await prepareApiSurfaceMaterialization(preparedOptions);
+    return finalizeApiSurfaceMaterialization(prepared, preparedOptions, {
+      materializedPlanOutputs: API_SURFACE_MATERIALIZED_PLAN_OUTPUTS,
+    });
+  });
+}
+
+async function withPreparedApiSurfaceWorkspace(options, operation) {
+  const { preparePluginSdkWorkspaceDeclarations, resolvePluginSdkWorkspaceBundleLockPath } = await import('./bundleWorkspaceDeps.mjs');
+  const repoRoot = findRepoRoot(options.packageRoot);
+  const env = options.env ?? process.env;
+  const lockPath = resolvePluginSdkWorkspaceBundleLockPath({ repoRoot: repoRoot ?? options.packageRoot, env });
+  // A prepared writer already owns an exact admitted copy for this publication.
+  // Preserve it if another package publishes newer workspace output meanwhile.
+  const capturedWriter = options.write === true && options.check !== true
+    && callerHoldsWorkspaceBundleLock(lockPath, env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD)
+    && env[VENDORED_WORKSPACE_DECLARATION_IDENTITY_ENV_VAR]
+      === await captureVendoredWorkspaceDeclarationIdentity({ packageRoot: options.packageRoot });
+  if (repoRoot && !capturedWriter) {
+    let report;
+    await preparePluginSdkWorkspaceDeclarations({
+      repoRoot,
+      pluginSdkDir: resolve(options.packageRoot),
+      env,
+      lockPath,
+      consumePreparedWorkspace: async ({ preparedWorkspaceEnv }) => {
+        report = await operation({ ...options, env: preparedWorkspaceEnv });
+      },
+    });
+    return report;
+  }
+  if (!options.write) return operation(options);
+  return withWorkspaceBundleLock(() => operation(options), {
+    lockPath,
+    env,
+    errorLabel: 'Plugin SDK API publication',
   });
 }
 
@@ -2549,41 +2695,43 @@ export async function runApiSurfaceSourceHarnessForTests({ packageRoot, onProgre
  * source graph.
  */
 export async function runApiSurfaceCli(options) {
-  const prepared = await prepareApiSurfaceMaterialization(options);
-  const { createCapabilityMatrixOutput } = await import('./capabilityMatrixCli.mjs');
-  const capabilityMatrixOutput = await createCapabilityMatrixOutput({
-    packageRoot: prepared.packageRoot,
-    apiInventory: prepared.inventory,
-  });
-  reportProgress(options, 'declaration-report');
-  const emittedDeclarationSurface = projectPreparedDeclarationSurface({
-    packageRoot: prepared.packageRoot,
-    packageJson: prepared.packageJson,
-    title: PUBLIC_DECLARATION_REPORT_TITLE,
-    bundledDependencies: prepared.packageJson.bundledDependencies ?? [],
-  });
-  assertInventoryMatchesPreparedDeclarationSurface({
-    inventory: prepared.inventory,
-    entrypoints: emittedDeclarationSurface.entrypoints,
-    rows: emittedDeclarationSurface.rows,
-  });
-  return finalizeApiSurfaceMaterialization(prepared, options, {
-    additionalOutputs: [
-      Object.freeze({
-        owner: capabilityMatrixOutput.owner,
-        absolutePath: join(prepared.packageRoot, capabilityMatrixOutput.relativePath),
-        relativePath: capabilityMatrixOutput.relativePath,
-        contents: capabilityMatrixOutput.contents,
-      }),
-      Object.freeze({
-        owner: 'publicDeclarationReport',
-        absolutePath: join(prepared.packageRoot, PUBLIC_DECLARATION_REPORT_PATH),
-        relativePath: PUBLIC_DECLARATION_REPORT_PATH,
-        contents: emittedDeclarationSurface.declarationReport,
-        generated: true,
-      }),
-    ],
-    materializedPlanOutputs: MATERIALIZED_PLAN_OUTPUTS,
+  return withPreparedApiSurfaceWorkspace(options, async (preparedOptions) => {
+    const prepared = await prepareApiSurfaceMaterialization(preparedOptions);
+    const { createCapabilityMatrixOutput } = await import('./capabilityMatrixCli.mjs');
+    const capabilityMatrixOutput = await createCapabilityMatrixOutput({
+      packageRoot: prepared.packageRoot,
+      apiInventory: prepared.inventory,
+    });
+    reportProgress(options, 'declaration-report');
+    const emittedDeclarationSurface = projectPreparedDeclarationSurface({
+      packageRoot: prepared.packageRoot,
+      packageJson: prepared.packageJson,
+      title: PUBLIC_DECLARATION_REPORT_TITLE,
+      bundledDependencies: prepared.packageJson.bundledDependencies ?? [],
+    });
+    assertInventoryMatchesPreparedDeclarationSurface({
+      inventory: prepared.inventory,
+      entrypoints: emittedDeclarationSurface.entrypoints,
+      rows: emittedDeclarationSurface.rows,
+    });
+    return finalizeApiSurfaceMaterialization(prepared, preparedOptions, {
+      additionalOutputs: [
+        Object.freeze({
+          owner: capabilityMatrixOutput.owner,
+          absolutePath: join(prepared.packageRoot, capabilityMatrixOutput.relativePath),
+          relativePath: capabilityMatrixOutput.relativePath,
+          contents: capabilityMatrixOutput.contents,
+        }),
+        Object.freeze({
+          owner: 'publicDeclarationReport',
+          absolutePath: join(prepared.packageRoot, PUBLIC_DECLARATION_REPORT_PATH),
+          relativePath: PUBLIC_DECLARATION_REPORT_PATH,
+          contents: emittedDeclarationSurface.declarationReport,
+          generated: true,
+        }),
+      ],
+      materializedPlanOutputs: MATERIALIZED_PLAN_OUTPUTS,
+    });
   });
 }
 
@@ -2604,6 +2752,7 @@ export function createApiSurfaceProgressReporter({
 
 export async function main(args = process.argv.slice(2)) {
   const options = parseApiSurfaceCliArgs(args);
+  if (options.checkSourceProjections) return checkTrackedSourceProjections(options);
   const onProgress = createApiSurfaceProgressReporter();
   const report = options.materializeSource
     ? await runApiSurfaceMaterializer({ ...options, onProgress })
@@ -2618,7 +2767,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     await main();
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    const message = error instanceof SdkGeneratedOutputDriftError ? String(error)
+      : error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${message}\n`);
     process.exitCode = 1;
   }
 }

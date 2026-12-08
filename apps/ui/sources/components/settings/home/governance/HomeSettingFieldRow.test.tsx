@@ -8,7 +8,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
-installSettingsViewCommonModuleMocks();
+installSettingsViewCommonModuleMocks({ storage: 'real' });
 
 afterEach(() => standardCleanup());
 
@@ -101,7 +101,7 @@ describe('HomeSettingFieldRow', { timeout: 180_000 }, () => {
       />,
     );
     // Storage uses decimal units through the shared formatter (memory alone is binary).
-    expect(readOnly.getTextContent()).toContain('105 MB');
+    expect(readOnly.getTextContent()).toContain('105\u00A0MB');
     expect(readOnly.getTextContent()).not.toContain('104857600');
   });
   it('says a refused list entry under that entry only, not again on the first entry', async () => {

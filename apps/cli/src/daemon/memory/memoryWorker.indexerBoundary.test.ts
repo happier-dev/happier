@@ -38,6 +38,9 @@ describe('Memory daemon/indexer boundary', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: readInventory(new URL(String(url))) };
+      // Fixture Sessions hold an indexed (user) row unless a test models an empty one.
+      if (/^\/v1\/sessions\/[^/]+\/messages$/.test(path)) return { status: 200, data: { hasMore: false,
+        messages: [{ id: 'm1', seq: 1, messageRole: 'user', content: { t: 'encrypted', c: 'AAAA' }, createdAt: 1 }] } };
       throw new Error(`Unexpected boundary fixture HTTP path: ${path}`);
     });
   });
@@ -77,7 +80,7 @@ describe('Memory daemon/indexer boundary', () => {
       deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [], connectIndexer } });
     workers.push(worker);
     return { worker, requests, publish, readExternalSources: (signal: AbortSignal) => host.readExternalSources(false, signal),
-      observeSessions: (ids: readonly string[]) => host.observeSessions(ids), enable: async (changes: Partial<MemorySettingsV1> = {}) => {
+      observeSessions: (ids: readonly string[]) => host.observeSessions(ids), settled: () => host.settled?.(), enable: async (changes: Partial<MemorySettingsV1> = {}) => {
       await writeMemorySettingsToDisk({ ...saved, ...changes, enabled: true });
       await worker.reloadSettings();
     } };
@@ -120,6 +123,45 @@ describe('Memory daemon/indexer boundary', () => {
     expect(worker.getWorkerStatus()).toMatchObject({ lastTickAtMs: 200, lastInventoryAtMs: 90 });
   });
 
+  it('re-indexes transcript revisions of an admitted Session without re-reading its Session or Account currentness', async () => {
+    const { createMemoryIndexer } = await import('./memoryIndexer');
+    const { normalizeMemorySettings } = await import('@happier-dev/protocol/memory/memorySettings');
+    const signal = new AbortController().signal;
+    const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const session = createSessionRecordFixture({ id: 'revised', seq: 1, createdAt: Date.now(), updatedAt: Date.now(),
+      encryptionMode: 'plain', share: null, metadata: JSON.stringify({ machineId: 'machine_1', path: '/workspace' }) });
+    const reads = { session: 0, currentness: 0 };
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') { reads.currentness++; return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }; }
+      if (path === '/v2/sessions/revised') { reads.session++; return { status: 200, data: { session } }; }
+      if (path === '/v1/sessions/revised/messages') return { status: 200, data: { hasMore: false, messages: [
+        { id: 'm1', seq: 1, messageRole: 'user', createdAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'revised row' } } } }] } };
+      throw new Error(`Unexpected boundary fixture HTTP path: ${path}`);
+    });
+    const engine = await createMemoryIndexer({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1',
+      host: { publish() {}, failed(error) { throw error; }, observeSessions: async ids => ids,
+        runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {},
+        readExternalSources: async () => ({ changes: [], configuredSourceKeys: [], sources: [] }) },
+      // No external native sources are configured; the reader is never asked for a transport.
+      resolveExternalReader: async () => { throw new Error('Unexpected external reader'); } });
+    try {
+      await engine.applySettings(normalizeMemorySettings({ v: 1, enabled: true, indexMode: 'deep', hints: { enabled: false } }), signal);
+      // The worker admitted this Session (its own read or pushed locality proof).
+      await engine.inventory(signal, [{ sessionId: 'revised', eligibility: { sessionId: 'revised', observedSeq: 1, allowInitialBackfill: true } }]);
+      await engine.runUntilSettled(signal);
+      const admitted = { ...reads };
+      for (let revision = 0; revision < 3; revision++) {
+        await engine.noteSessionTranscriptRevised({ sessionId: 'revised', seq: 1, messageId: 'm1' });
+        await engine.runUntilSettled(signal);
+      }
+      expect({ session: reads.session - admitted.session, currentness: reads.currentness - admitted.currentness })
+        .toEqual({ session: 0, currentness: 0 });
+    } finally { await engine.stop(); }
+  });
+
   it('drains finite native pages and admits zero further ticks without another source change', async () => {
     const { createMemoryIndexer } = await import('./memoryIndexer');
     const { normalizeMemorySettings } = await import('@happier-dev/protocol/memory/memorySettings');
@@ -135,7 +177,7 @@ describe('Memory daemon/indexer boundary', () => {
       // Only the external native transcript transport is replaced. The engine,
       // inventory, scheduler, traversal, frontiers and SQLite are real.
       resolveExternalReader: async () => ({
-        async listCandidates() { return { ok: true, value: { candidates: Array.from({ length: 3 }, (_, index) => ({ remoteSessionId: `native-${index}` })), nextCursor: null } }; },
+        async listCandidates() { return { ok: true, value: { candidates: Array.from({ length: 3 }, (_, index) => ({ remoteSessionId: `native-${index}`, updatedAtMs: 0 })), nextCursor: null } }; },
         async resolveLinkIdentity({ source, remoteSessionId }) { return { ok: true, value: { source, remoteSessionId, linkData: {} } }; },
         async pageTranscript({ cursor }) {
           pageReads++;
@@ -172,11 +214,21 @@ describe('Memory daemon/indexer boundary', () => {
     const sessions = new Map(Array.from({ length: 1_024 }, (_, index) => [`session-${index}`, session(`session-${index}`, 'machine_1')]));
     let pages = 0;
     const exactReads: string[] = [];
+    // Sessions holding a row Memory indexes (user/agent); every other row (events) is never indexed.
+    const indexable = new Set(['new-local']);
+    const probes: string[] = [];
     const axios = (await import('axios')).default;
     vi.mocked(axios.get).mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+      const parsed = new URL(String(url));
+      const path = parsed.pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
       if (path === '/v2/sessions') { pages++; return { status: 200, data: { sessions: [...sessions.values()], hasNext: false, nextCursor: null } }; }
+      if (path.endsWith('/messages')) {
+        const id = decodeURIComponent(path.split('/')[3]!);
+        probes.push(`${id}:${parsed.searchParams.get('roles')}`);
+        return { status: 200, data: { hasMore: false, messages: indexable.has(id)
+          ? [{ id: 'm1', seq: 1, messageRole: 'user', content: { t: 'encrypted', c: 'AAAA' }, createdAt: 1 }] : [] } };
+      }
       const id = decodeURIComponent(path.slice('/v2/sessions/'.length));
       exactReads.push(id);
       return sessions.has(id) ? { status: 200, data: { session: sessions.get(id) } } : { status: 404, data: { error: 'Session not found' } };
@@ -218,6 +270,20 @@ describe('Memory daemon/indexer boundary', () => {
       expect(admitted.at(-1)).toEqual([{ sessionId: 'new-local', eligibility: null }]);
       expect(pages).toBe(0);
       expect(opens).toHaveBeenCalledTimes(4);
+      // A brand-new local Session wakes no indexer child until it holds a row Memory indexes.
+      const before = admitted.length;
+      sessions.set('empty-local', session('empty-local', 'machine_1', 0));
+      await worker.noteSessionChanged?.({ sessionId: 'empty-local' });
+      sessions.set('event-only', session('event-only', 'machine_1', 1));
+      await worker.noteSessionChanged?.({ sessionId: 'event-only' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).toHaveLength(before);
+      indexable.add('event-only');
+      sessions.set('event-only', session('event-only', 'machine_1', 2));
+      await worker.noteSessionChanged?.({ sessionId: 'event-only' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted.at(-1)).toEqual([{ sessionId: 'event-only', eligibility: expect.objectContaining({ sessionId: 'event-only', observedSeq: 2 }) }]);
+      expect(probes.filter(probe => probe.startsWith('event-only'))).toEqual(['event-only:user,agent', 'event-only:user,agent']);
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
   });
 
@@ -556,6 +622,42 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
   });
 
+  it('opens and prepares no SQLite readers for 1000 never-indexed transcript appends while retaining real revision work', async () => {
+    await seedSession('retained');
+    await seedSession('unrelated-deep', 'chunk');
+    const revisions: string[] = [];
+    const { worker, requests, enable } = await setup({ revise: async change => { revisions.push(change.sessionId); } });
+    const sqlite = await import('@/daemon/persistence/sqliteSync');
+    const openReader = sqlite.openProtectedSqliteDatabaseReaderSync;
+    let prepares = 0;
+    const readers = vi.spyOn(sqlite, 'openProtectedSqliteDatabaseReaderSync').mockImplementation(path => {
+      const db = openReader(path);
+      const prepare = db.prepare.bind(db);
+      vi.spyOn(db, 'prepare').mockImplementation(sql => { prepares++; return prepare(sql); });
+      return db;
+    });
+    for (let index = 0; index < 1000; index++) await worker.noteSessionTranscriptRevised!({ sessionId: `never-${index}`, seq: 1 });
+    expect({ opens: readers.mock.calls.length, prepares }).toEqual({ opens: 0, prepares: 0 });
+    expect(requests).toEqual([]);
+    await worker.noteSessionTranscriptRevised!({ sessionId: 'retained', seq: 2 });
+    const { configuration } = await import('@/configuration');
+    const previous = configuration.isDaemonProcess;
+    Object.assign(configuration, { isDaemonProcess: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await enable();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revisions).toEqual(['retained']);
+      readers.mockClear(); prepares = 0;
+      for (let index = 0; index < 1000; index++) await worker.noteSessionTranscriptRevised!({ sessionId: `never-${index}`, seq: 2 });
+      expect({ opens: readers.mock.calls.length, prepares }).toEqual({ opens: 0, prepares: 0 });
+      await worker.removeSessions(['retained']);
+      await worker.noteSessionTranscriptRevised!({ sessionId: 'retained', seq: 3 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revisions).toEqual(['retained']);
+    } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
+  });
+
   it('makes zero indexer demands for 1000 never-indexed Session removals, including beside unrelated work', async () => {
     const { worker, requests, enable, publish } = await setup();
     for (let index = 0; index < 1000; index++) await worker.removeSessions([`never-${index}`]);
@@ -603,6 +705,28 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
       await worker.removeSessions(['never-indexed', 'writing', 'writing']);
       expect(purges).toEqual([['writing']]);
     } finally { release.resolve(); await refreshing; }
+  });
+
+  it('revalidates a retained Session on first sight only when a revision may not have been applied', async () => {
+    await seedSession('retained', 'chunk');
+    await seedSession('revised', 'chunk');
+    const firstSightRevalidations: string[][] = [];
+    const run = async (during?: (worker: Awaited<ReturnType<typeof setup>>['worker']) => Promise<void>) => {
+      const started = await setup();
+      await started.enable({ backfillPolicy: 'all_history' });
+      started.publish('idle', true, [], { candidateSessionIds: [] });
+      firstSightRevalidations.push([...await started.observeSessions(['retained', 'revised'])]);
+      started.settled();
+      await during?.(started.worker);
+      await workers.splice(workers.indexOf(started.worker), 1)[0]!.stop();
+    };
+    // No earlier record of applied revisions: every retained Session revalidates once.
+    await run();
+    // Nothing was revised since: a restarted daemon rereads nothing.
+    await run(async worker => { await worker.noteSessionTranscriptRevised!({ sessionId: 'revised', seq: 1 }); });
+    // That revision was received but never applied before the stop: only its Session revalidates.
+    await run();
+    expect(firstSightRevalidations).toEqual([['retained', 'revised'], [], ['revised']]);
   });
 
   it('purges only Sessions held by pending observations, admitted projections or published writers in one mixed batch', async () => {
@@ -724,6 +848,7 @@ export function activate(api) { api.agents.register('fixture', createFixtureAgen
   });
 
   it('re-admits retained snapshot validation after an observed refresh is cancelled', async () => {
+    await seedSession('retained', 'chunk');
     const entered = deferred();
     const seen: (readonly string[])[] = [];
     let observe!: (ids: readonly string[]) => Promise<readonly string[]>;

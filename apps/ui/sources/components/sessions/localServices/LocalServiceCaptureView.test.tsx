@@ -1,0 +1,651 @@
+import { Profiler } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+const router = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
+);
+vi.mock('expo-router', () => router.module);
+vi.mock('@/utils/web/radixCjs', async () =>
+  (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock(),
+);
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+    maxHeight: 640, maxWidth: 280, placement: 'bottom',
+  }),
+);
+const modal = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    renderCustomModals: true,
+  }),
+);
+vi.mock('@/modal', () => modal.module);
+afterEach(standardCleanup);
+
+const { LocalServiceCaptureView } = await import('./LocalServiceCaptureView');
+const { TelemetryCaptureFixtureProvider, createTelemetryCaptureFixtureTransport } =
+  await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+const { ModalProvider } = await import('@/modal');
+const { AppPresentationPlatformProvider } =
+  await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+
+const lifetime = {
+  scope: { serverId: 'home', accountId: 'owner' },
+  isCurrent: () => true,
+  onRetire: () => ({ dispose() {} }),
+};
+const worktree = {
+  machineId: 'laptop',
+  projectId: 'billing-api',
+  workspaceId: 'checkout-main',
+};
+const source = {
+  kind: 'worktree',
+  serverId: 'home',
+  machineId: 'laptop',
+  projectId: 'billing-api',
+  workspaceId: 'checkout-main',
+};
+const coverage = { lostObservations: 0, reason: null };
+
+type Call = Readonly<{
+  collectorMachineId: string;
+  actionId: string;
+  input: unknown;
+}>;
+function machine(answer: (call: Call) => unknown) {
+  const calls: Call[] = [];
+  const invoke = vi.fn(
+    async (call: Call & { signal?: AbortSignal; scope?: unknown }) => {
+      const { signal: _signal, scope: _scope, ...recorded } = call;
+      calls.push(recorded);
+      return answer(recorded);
+    },
+  );
+  return { invoke, calls };
+}
+
+async function settle() {
+  for (let tick = 0; tick < 5; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+function view(
+  invoke: ReturnType<typeof machine>['invoke'],
+  which: 'endpoints' | 'traces' | 'logs' = 'endpoints',
+  transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
+  active = true,
+  restartSelectedService?: { name: string; run: () => Promise<unknown> },
+) {
+  return (
+    <AppPresentationPlatformProvider>
+      <ModalProvider>
+        <TelemetryCaptureFixtureProvider invoke={invoke} transport={transport}>
+          <LocalServiceCaptureView
+            lifetime={lifetime}
+            worktree={worktree}
+            view={which}
+            active={active}
+            machineName="MacBook Pro"
+            onShowServers={() => {}}
+            {...(restartSelectedService ? { restartSelectedService } : {})}
+            testID="capture"
+          />
+        </TelemetryCaptureFixtureProvider>
+      </ModalProvider>
+    </AppPresentationPlatformProvider>
+  );
+}
+
+describe('LocalServiceCaptureView', () => {
+  it.each(['status', 'list'] as const)('keeps a %s refusal in the unavailable disclosure', async operation => {
+    const { ActionExecuteFailureSchema, createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
+      requestId: 'capture-read-refusal', effectAttempted: false,
+      failureCause: { phase: 'capture.read', errorClass: 'HttpStatusError', errorCode: 'capture_denied', httpStatus: 403 } });
+    const { invoke } = machine(call => {
+      if (operation === 'status') return failure;
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      throw createActionExecuteFailureError(failure);
+    });
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('capture-unavailable-details-toggle');
+      const text = screen.getTextContent();
+      expect(text).toContain(failure.errorCode);
+      expect(text).toContain(failure.requestId);
+      expect(text).toContain(failure.failureCause!.phase);
+      expect(text).toContain(failure.failureCause!.errorCode);
+      expect(text).toContain('Effect attempted: false');
+    } finally { screen.unmount(); }
+  });
+  it.each(['returned', 'thrown'] as const)('keeps a %s Action refusal in the capture alert technical details', async delivery => {
+    const { ActionExecuteFailureSchema, createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
+      requestId: 'capture-refusal', effectAttempted: false,
+      failureCause: { phase: 'capture.configure', errorClass: 'HttpStatusError', errorCode: 'capture_denied', httpStatus: 403 } });
+    const { invoke } = machine(call => {
+      if (call.actionId.endsWith('/capture/configure')) {
+        if (delivery === 'thrown') throw createActionExecuteFailureError(failure);
+        return failure;
+      }
+      return { ok: true, source, coverage, enabled: false };
+    });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      const details = alert.mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+      expect(details).toBeDefined();
+      details?.onPress?.();
+      const text = alert.mock.calls[1]?.[1];
+      expect(text).toContain(failure.errorCode);
+      expect(text).toContain(failure.requestId);
+      expect(text).toContain(failure.failureCause!.phase);
+      expect(text).toContain(failure.failureCause!.errorCode);
+      expect(text).toContain('Effect attempted: false');
+    } finally {
+      screen.unmount();
+      alert.mockRestore();
+    }
+  });
+  it('shows loss and recovery pushed after the status read, without another status request', async () => {
+    const finite = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [] });
+    const capture = machine(() => ({ ok: true, source, items: [] }));
+    let current: { lostObservations: number; reason: string | null } = coverage;
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke, () => current);
+    const commits = vi.fn();
+    const screen = await renderScreen(<Profiler id="Dev servers capture" onRender={commits}>
+      {view(finite.invoke, 'logs', transport)}
+    </Profiler>);
+    const statusReads = () => finite.calls.filter(call => call.actionId.endsWith('/capture/status')).length;
+    try {
+      await settle();
+      expect(statusReads()).toBe(1);
+      expect(finite.calls).toHaveLength(1);
+      expect(capture.calls).toHaveLength(1);
+      expect(transport.watchers).toBe(1);
+      expect(screen.findByTestId('capture-gaps')).toBeNull();
+      commits.mockClear();
+      vi.useFakeTimers();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      vi.useRealTimers();
+      expect(finite.calls).toHaveLength(1);
+      expect(capture.calls).toHaveLength(1);
+      expect(commits).not.toHaveBeenCalled();
+      current = { lostObservations: 1, reason: 'store_busy' };
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('capture-gaps')).not.toBeNull();
+      expect(commits).toHaveBeenCalledTimes(1);
+      commits.mockClear();
+      current = coverage;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('capture-gaps')).toBeNull();
+      expect(statusReads()).toBe(1);
+      expect(capture.calls).toHaveLength(3);
+      expect(commits).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await screen.unmount();
+    }
+  });
+
+  it('does not use finite first-page reads while following collector capture', async () => {
+    const finite = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [] });
+    let route = '/invoices/:id';
+    const capture = machine(() => ({ ok: true, source, items: [{
+      serviceName: 'web', method: 'GET', route, requestCount: 1, errorCount: 0,
+      errorRate: 0, totalDurationMs: 50, databaseTimeMs: 20,
+    }] }));
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const screen = await renderScreen(view(finite.invoke, 'endpoints', transport));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+      expect(capture.calls).toEqual([expect.objectContaining({ collectorMachineId: 'laptop', input: expect.objectContaining({ source }) })]);
+      expect(transport.watchers).toBe(1);
+      route = '/payments';
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /payments')).not.toBeNull();
+      expect(capture.calls).toHaveLength(2);
+
+      await settle();
+      expect(capture.calls).toHaveLength(2);
+      await screen.update(view(finite.invoke, 'endpoints', transport, false));
+      expect(transport.watchers).toBe(0);
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(capture.calls).toHaveLength(2);
+      expect(finite.calls.filter(call => call.actionId.endsWith('/capture/endpoints/list'))).toHaveLength(0);
+    } finally { await screen.unmount(); }
+  });
+
+  it('keeps the settled empty Logs view while pushed reads overlap, then shows the new log', async () => {
+    const finite = machine(() => ({ ok: true, source, coverage, enabled: true }));
+    const refresh = createDeferred<unknown>();
+    const log = {
+      id: 'log-arrived', worktree: 'checkout-main', kind: 'log', source: 'otlp',
+      at: Date.now(), serviceName: 'dev', bodyPrefix: 'checkout completed', bodyPrefixTruncated: false,
+    };
+    let reads = 0;
+    const capture = machine(() => {
+      reads += 1;
+      if (reads === 1) return { ok: true, source, items: [] };
+      if (reads === 2) return refresh.promise;
+      return { ok: true, source, items: [log] };
+    });
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const screen = await renderScreen(view(finite.invoke, 'logs', transport));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-waiting')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
+      expect(capture.calls).toHaveLength(1);
+
+      await act(async () => transport.invalidate());
+      await act(async () => transport.invalidate());
+      expect(capture.calls).toHaveLength(2);
+      expect(screen.findByTestId('capture-waiting')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
+
+      await act(async () => refresh.resolve({ ok: true, source, items: [log] }));
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.logs.card')).not.toBeNull();
+      expect(screen.findByTestId('capture-waiting')).toBeNull();
+      expect(finite.calls).toHaveLength(1);
+      expect(capture.calls).toHaveLength(3);
+    } finally { await screen.unmount(); }
+  });
+
+  it('reads this checkout on its own Machine and shows its endpoints', async () => {
+    const { invoke, calls } = machine((call) =>
+      call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage, enabled: true }
+        : {
+            ok: true,
+            source,
+            items: [
+              {
+                serviceName: 'web',
+                method: 'GET',
+                route: '/invoices/:id',
+                requestCount: 52,
+                errorCount: 0,
+                errorRate: 0,
+                totalDurationMs: 52 * 231,
+                databaseTimeMs: 52 * 74,
+              },
+            ],
+          },
+    );
+    const screen = await renderScreen(view(invoke));
+    await settle();
+    try {
+      expect(
+        calls.map((call) => [call.collectorMachineId, call.actionId]),
+      ).toEqual([
+        ['laptop', 'happier.telemetry/actions/capture/status'],
+        ['laptop', 'happier.telemetry/actions/capture/endpoints/list'],
+      ]);
+      expect(calls[1]!.input).toEqual(expect.objectContaining({ source }));
+      await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
+      expect(
+        screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id'),
+      ).not.toBeNull();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it('says what capture would show while it is off, and its one action turns the Project switch on', async () => {
+    let enabled = false;
+    const { invoke, calls } = machine((call) => {
+      if (call.actionId.endsWith('/capture/configure')) {
+        enabled = true;
+        return { ok: true, enabled: true };
+      }
+      if (call.actionId.endsWith('/capture/status'))
+        return { ok: true, source, coverage, enabled };
+      return { ok: true, source, items: [] };
+    });
+    const run = vi.fn(async () => ({ status: 'succeeded' }));
+    const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }));
+    await settle();
+    try {
+      expect(screen.findByTestId('capture-off')).not.toBeNull();
+      expect(screen.findByTestId('capture-menu')).toBeNull();
+      expect(
+        calls.some((call) => call.actionId.endsWith('/capture/logs/list')),
+      ).toBe(false);
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(
+        calls.find((call) => call.actionId.endsWith('/capture/configure'))
+          ?.input,
+      ).toEqual({
+        project: {
+          serverId: 'home',
+          machineId: 'laptop',
+          projectId: 'billing-api',
+        },
+        enabled: true,
+      });
+      expect(screen.findByTestId('capture-off')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      await screen.pressByTestIdAsync('capture-menu.restart');
+      await act(async () => { await vi.waitFor(() => expect(run).toHaveBeenCalledOnce()); });
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it('is the one place that turns capture off and clears it: its menu turns the Project switch off and clears this checkout (Retry stays on the gaps line)', async () => {
+    let enabled = true;
+    const { invoke, calls } = machine((call) => {
+      if (call.actionId.endsWith('/capture/configure')) {
+        enabled = (call.input as { enabled: boolean }).enabled;
+        return { ok: true, enabled };
+      }
+      if (call.actionId.endsWith('/capture/clear')) return { ok: true, source };
+      if (call.actionId.endsWith('/capture/status'))
+        return { ok: true, source, coverage: { lostObservations: 3, reason: 'store_busy' }, enabled };
+      return { ok: true, source, items: [] };
+    });
+    const screen = await renderScreen(view(invoke, 'logs'));
+    await settle();
+    try {
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      // The gaps line carries Retry; the menu does not repeat it.
+      expect(screen.findByTestId('capture-menu.retry')).toBeNull();
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      await screen.pressByTestIdAsync('capture-menu.clear');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+      await settle();
+      expect(calls.find((call) => call.actionId.endsWith('/capture/clear'))?.input).toEqual({ source });
+
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+      await screen.pressByTestIdAsync('capture-menu.turn-off');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+      await settle();
+      const project = { serverId: 'home', machineId: 'laptop', projectId: 'billing-api' };
+      expect(calls.filter((call) => call.actionId.endsWith('/capture/configure')).map((call) => call.input)).toEqual([
+        { project, enabled: false },
+      ]);
+      // Off again: the view says what capture would show and offers its one switch; no menu while off.
+      expect(screen.findByTestId('capture-off')).not.toBeNull();
+      expect(screen.findByTestId('capture-menu')).toBeNull();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it('shows Turn on capture waiting for approval, not a failure, when the policy holds it', async () => {
+    const { invoke } = machine((call) => {
+      if (call.actionId.endsWith('/capture/configure'))
+        return {
+          kind: 'approval_request_created',
+          artifactId: 'approval-capture-1',
+          actionId: 'happier.telemetry/actions/capture/configure',
+        };
+      if (call.actionId.endsWith('/capture/status'))
+        return { ok: true, source, coverage, enabled: false };
+      return { ok: true, source, items: [] };
+    });
+    modal.spies.alert.mockClear();
+    const screen = await renderScreen(view(invoke, 'logs'));
+    await settle();
+    try {
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(modal.spies.alert).not.toHaveBeenCalled();
+      expect(screen.findByTestId('capture-approval')).not.toBeNull();
+      // Nothing changed yet: the Project switch is still off until the approval runs.
+      expect(screen.findByTestId('capture-off')).not.toBeNull();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  // DBW review R4 #2: a wide Traces list always has a selection, the first request shown beside it until one is picked.
+  it('shows the newest request beside the Traces list without a press, and the list keeps following capture', async () => {
+    const at = Date.now();
+    const request = (id: string, route: string, offset: number) => ({
+      id, worktree: 'checkout-main', kind: 'span', source: 'otlp', at: at - offset, traceId: `trace-${id}`, spanId: id,
+      durationMs: 40, serviceName: 'web', endpointMethod: 'GET', endpointRoute: route, httpStatusCode: 200,
+    });
+    const { invoke, calls } = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      if (call.actionId.endsWith('/capture/trace/get'))
+        return { ok: true, source, traceId: 'trace-t1', summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return { ok: true, source, items: [request('t1', '/invoices/:id', 0), request('t2', '/login', 1000)] };
+    });
+    const screen = await renderScreen(view(invoke, 'traces'));
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces', { width: 1000, height: 800 });
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.trace.t1')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      expect(calls.find((call) => call.actionId.endsWith('/capture/trace/get'))?.input)
+        .toEqual(expect.objectContaining({ traceId: 'trace-t1' }));
+      // The detail is the Collection's: no second way back of its own.
+      expect(screen.findByTestId('project-deployments.telemetry.request.back')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  // Live R5 finding: the request shown beside the list stays while newer requests arrive above it.
+  it('keeps the request it showed beside Traces when a newer request arrives', async () => {
+    const at = Date.now();
+    const request = (id: string, route: string, offset: number) => ({
+      id, worktree: 'checkout-main', kind: 'span', source: 'otlp', at: at - offset, traceId: `trace-${id}`, spanId: id,
+      durationMs: 40, serviceName: 'web', endpointMethod: 'GET', endpointRoute: route, httpStatusCode: 200,
+    });
+    const finite = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      if (call.actionId.endsWith('/capture/trace/get'))
+        return { ok: true, source, traceId: (call.input as { traceId: string }).traceId, summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return { ok: true, source, items: [] };
+    });
+    let items = [request('t1', '/invoices/:id', 1000)];
+    const capture = machine(() => ({ ok: true, source, items }));
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const screen = await renderScreen(view(finite.invoke, 'traces', transport));
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces', { width: 1000, height: 800 });
+      await settle();
+      items = [request('t0', '/login', 0), ...items];
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.trace.t0')).not.toBeNull();
+      expect(finite.calls.filter((call) => call.actionId.endsWith('/capture/trace/get')).map((call) => (call.input as { traceId: string }).traceId))
+        .toEqual(['trace-t1']);
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R5 M2: the time window stands over the list, never over one request pushed on a phone.
+  it('keeps the time window over the Traces list and drops it over a request pushed on a phone', async () => {
+    const at = Date.now();
+    const item = { id: 't1', worktree: 'checkout-main', kind: 'span', source: 'otlp', at, traceId: 'trace-t1', spanId: 't1',
+      durationMs: 40, serviceName: 'web', endpointMethod: 'GET', endpointRoute: '/invoices/:id', httpStatusCode: 200 };
+    const { invoke } = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      if (call.actionId.endsWith('/capture/trace/get'))
+        return { ok: true, source, traceId: 'trace-t1', summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return { ok: true, source, items: [item] };
+    });
+    const screen = await renderScreen(view(invoke, 'traces'));
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces', { width: 358, height: 800 });
+      await settle();
+      expect(screen.findByTestId('capture-window:hour')).not.toBeNull();
+      await screen.pressByTestIdAsync('telemetry.capture.trace.t1');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      expect(screen.findByTestId('capture-window:hour')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW R6 (specimen finding): a needed restart says what to do, not only why.
+  it('says to restart the dev servers when capture changed while they ran', async () => {
+    const { invoke } = machine((call) => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true, restartRequired: true }
+      : { ok: true, source, items: [] });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-restart')).not.toBeNull();
+      expect(screen.getTextContent()).toMatch(/Restart the dev servers to capture their requests\..*Capture changed while they were running/);
+    } finally { await screen.unmount(); }
+  });
+
+  it('offers Restart from the selected service capture', async () => {
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true, restartRequired: true }
+      : { ok: true, source, items: [] });
+    const run = vi.fn(async () => ({ status: 'succeeded' }));
+    const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-restart-action')?.props.accessibilityLabel).toBe('Restart');
+      await screen.pressByTestIdAsync('capture-restart-action');
+      expect(run).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R6 N1: the time window stands over a list; a capture that did not answer has none to apply it to.
+  it('offers no time window over a capture that did not answer', async () => {
+    const { invoke } = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      throw Object.assign(new Error('unavailable'), { code: 'telemetry_unavailable' });
+    });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-unavailable')).not.toBeNull();
+      expect(screen.findByTestId('capture-window:hour')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R6 N2: a stale view says its state once, on its line, not "Capture on" beside "isn't answering".
+  it('says a stale capture once: the line, and no "Capture on" beside it', async () => {
+    let fail = false;
+    const finite = machine((call) => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true } : { ok: true, source, items: [] });
+    const capture = machine(() => {
+      if (fail) throw Object.assign(new Error('unavailable'), { code: 'telemetry_unavailable' });
+      return { ok: true, source, items: [{
+        serviceName: 'web', method: 'GET', route: '/invoices/:id', requestCount: 3, errorCount: 0,
+        errorRate: 0, totalDurationMs: 600, databaseTimeMs: 400,
+      }] };
+    });
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const screen = await renderScreen(view(finite.invoke, 'endpoints', transport));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+      fail = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('capture-stale')).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+      expect(screen.getTextContent()).not.toMatch(/Capture on/);
+      expect(screen.getTextContent().match(/last read/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R4 #7: gaps are said once, in the person's terms, with Retry beside them.
+  it('says capture has gaps once, without the store code, and retries from that line', async () => {
+    const { invoke, calls } = machine((call) => {
+      if (call.actionId.endsWith('/capture/configure')) return { ok: true, enabled: true };
+      if (call.actionId.endsWith('/capture/status'))
+        return { ok: true, source, coverage: { lostObservations: 5791, reason: 'store_busy' }, enabled: true };
+      return { ok: true, source, items: [] };
+    });
+    const screen = await renderScreen(view(invoke, 'logs'));
+    try {
+      await settle();
+      const line = screen.findByTestId('capture-gaps');
+      expect(line).not.toBeNull();
+      expect(screen.getTextContent()).not.toMatch(/store.busy/);
+      expect(screen.findByTestId('capture-status')?.props.children ?? null).toBeNull();
+      const requestCount = calls.length;
+      await screen.pressByTestIdAsync('capture-gaps-action');
+      await settle();
+      const retried = calls.slice(requestCount);
+      expect(retried.some(call => call.actionId.endsWith('/capture/status'))).toBe(true);
+      expect(retried.some(call => call.actionId.endsWith('/capture/configure'))).toBe(false);
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R4 #7: an unanswered read is said in the body alone, in capture's own words.
+  it('does not say "Capture on" above a capture that did not answer', async () => {
+    const { invoke } = machine((call) => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      throw Object.assign(new Error('unavailable'), { code: 'telemetry_unavailable' });
+    });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-unavailable')).not.toBeNull();
+      expect(screen.findByTestId('capture-status')?.props.children ?? null).toBeNull();
+      expect(screen.getTextContent()).not.toMatch(/Telemetry/);
+    } finally { await screen.unmount(); }
+  });
+
+  // DBW review R4 #6: a phone row says the figures the table's columns hold, the failure in its tone.
+  it('recomposes an Endpoints row on a phone to its route and its figures', async () => {
+    const { invoke } = machine((call) => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [{
+          serviceName: 'web', method: 'GET', route: '/api/invoices', requestCount: 38, errorCount: 9,
+          errorRate: 9 / 38, totalDurationMs: 38 * 22, databaseTimeMs: 38 * 5,
+        }, {
+          serviceName: 'web', method: 'GET', route: '/invoices/:id', requestCount: 1, errorCount: 0,
+          errorRate: 0, totalDurationMs: 198, databaseTimeMs: 150,
+        }] });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.endpoints', { width: 358, height: 800 });
+      await settle();
+      const text = screen.getTextContent();
+      // DBW review R6 N3: the failed count leads the line on its own (the only part in the failure tone); the figures stay quiet.
+      expect(text).toMatch(/9 failed\s*·\s*38 requests · 22\s?ms · 23% in database/);
+      // DBW review R5 M6: one request is "1 request".
+      expect(text).toMatch(/(^|[^0-9])1 request · /);
+      expect(text).not.toMatch(/(^|[^0-9])1 requests/);
+    } finally { await screen.unmount(); }
+  });
+});

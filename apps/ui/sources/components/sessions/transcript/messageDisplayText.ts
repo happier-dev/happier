@@ -1,6 +1,10 @@
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
+import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
+import { t } from '@/text';
 import {
     readUnsupportedContentMeta,
     resolveUnsupportedContentPresentation,
@@ -11,8 +15,16 @@ import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta } from './struc
 export { readTranscriptAttachmentsMeta } from './structured/happierMetaEnvelope';
 import { resolveUnsupportedContentLabel } from '@/sync/domains/messages/resolveUnsupportedContentLabel';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { readAgentStartupFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { resolveInlineMessageReference, resolveMessageStructuredReferences, type MessageStructuredReferences } from './references/messageStructuredReferences';
+import { readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
+import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
+import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
+import { formatSessionFailureLine, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
+import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
+import { readApprovalResultReceiptText } from './references/approvalResultInput';
 
 export type TranscriptMessageDisplayOptions = Readonly<{
     debugInformationEnabled?: boolean;
@@ -49,15 +61,71 @@ export function resolveTranscriptMessageDisplayText(
     return { text, unsupportedContentText, isVoiceAgentTurn };
 }
 
+function unexplainedRuntimeIssueSummary(issue: SessionRuntimeIssueV1): string | null {
+    const presented = presentSessionRuntimeIssue(issue);
+    return presented.unexplained ? presented.summary : null;
+}
+
+/** The host's failure line ends in the bare code when the Agent gave no words (`runtimeFailureTranscript`). */
+function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean {
+    const line = text.trim();
+    return line === issue.code || line.endsWith(`: ${issue.code}`);
+}
+
 /** Body preprocessing is shared with copy selection, which has its own eligibility contract. */
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
     options: Pick<TranscriptMessageDisplayOptions, 'hasAttachmentBlockToStrip' | 'preserveInlineReferences'> = {},
 ): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn'> {
-    const isVoiceAgentTurn = parseHappierMetaEnvelope(message.meta)?.kind === 'voice_agent_turn.v1';
+    const isLegacyVoiceAgentTurn = parseHappierMetaEnvelope(message.meta)?.kind === 'voice_agent_turn.v1';
+    const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
+    const isVoiceAgentTurn = isLegacyVoiceAgentTurn
+        || origin?.modality === 'voice'
+        || (message.kind === 'user-text' && readSessionMessageProvenance(message.meta, 'stored')?.kind === 'voice');
+    const hostOnboarding = message.kind === 'user-text' ? readHostOnboardingDisplayText(message.meta) : null;
+    if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
+    // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
+    const approvalReceipt = message.kind === 'user-text' ? readApprovalResultReceiptText(message) : null;
+    if (approvalReceipt !== null) return { text: approvalReceipt, isVoiceAgentTurn };
+    const runtimeIssue = message.kind === 'agent-text' && !message.isThinking
+        ? readRuntimeIssueMessageMeta(message.meta) : null;
+    const teamDenial = message.kind === 'agent-text' && !message.isThinking
+        ? presentSessionTeamCredentialDenial({ issue: runtimeIssue,
+            // History has no catalog-name projection; do not infer one from
+            // owner-private metadata or fetch a catalog per failure row.
+            resolveResourceDisplayName: () => null })
+        : null;
+    const agentAuth = message.kind === 'agent-text' && !message.isThinking
+        ? presentSessionAgentAuthRequired(runtimeIssue)
+        : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue) : null;
+    const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
+    // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
+    const runtimeFailure = presentedIssue?.recoveryAction === 'choose_model'
+        ? formatSessionFailureLine([presentedIssue.summary])
+        : usageLimitIssue
+        // Worded like the usage card's cause; the card owns the recovery action.
+        ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
+        : runtimeIssue?.code === 'provider_model_not_found' || readAgentStartupFailureCode(runtimeIssue?.code) !== null
+        ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
+        // A refused model change reads as its status; the Agent's own words wait in the row's Details.
+        : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null
+            ? presentedIssue?.message
+        // Other closed startup causes (preparation) read exactly as the Session's start-failure banner.
+        : runtimeIssue && Object.hasOwn(SESSION_PREPARATION_FAILURE_PREVIEWS, runtimeIssue.code)
+            ? formatSessionFailureLine([resolveSessionStartFailureNotice({ issue: runtimeIssue, sessionActive: false })?.message])
+        // A failure no known cause explains reads as the plain line; the Agent's own text (SDK output, paths)
+        // waits in Details. Rows with a known cause keep the words written for them, unless the Agent gave none and
+        // the row would only repeat its code ("Codex turn failed: codex_continuation_unreachable").
+        : runtimeIssue ? (rowSaysOnlyTheCode(runtimeIssue, message.text)
+            ? formatSessionFailureLine([presentedIssue?.summary])
+            : unexplainedRuntimeIssueSummary(runtimeIssue)) : null;
     let text: string | null;
-    if (message.kind === 'user-text' && message.displayText !== undefined) text = message.displayText;
-    else if (isVoiceAgentTurn) text = normalizeVoiceAgentTurnTranscriptText(message.text);
+    if (teamDenial) text = formatSessionFailureLine([teamDenial.title, teamDenial.body]);
+    else if (agentAuth) text = formatSessionFailureLine([agentAuth.title, agentAuth.message]);
+    else if (runtimeFailure) text = runtimeFailure;
+    else if (message.kind === 'user-text' && message.displayText !== undefined) text = message.displayText;
+    else if (isLegacyVoiceAgentTurn) text = normalizeVoiceAgentTurnTranscriptText(message.text);
     else if (message.kind === 'user-text' && (options.hasAttachmentBlockToStrip ?? readTranscriptAttachmentsMeta(message.meta) !== null)) {
         text = stripLegacyAttachmentsBlock(message.text);
     } else text = message.text;
@@ -70,8 +138,20 @@ export function prepareTranscriptMessageBody(
 
 /** Human readers never disclose token syntax; only typed message records supply markers. */
 export function readableMessageText(text: string, meta?: unknown): string {
+    const hostOnboarding = readHostOnboardingDisplayText(meta);
+    if (hostOnboarding !== null) return hostOnboarding;
     if (meta == null) return projectInlineReferenceLabelsV1(text);
     return readableMessageTextWithReferences(text, resolveMessageStructuredReferences({ text, meta }).inline);
+}
+
+function readHostOnboardingDisplayText(meta: unknown): string | null {
+    const provenance = readSessionMessageProvenance(meta, 'stored');
+    if (provenance?.kind !== 'host' || provenance.producer !== 'hostOnboarding') return null;
+    const facts = readSessionHostOnboardingPresentationV1(meta);
+    return facts
+        ? `${facts.authorDisplayName ? t('botTemplates.firstRunFromAuthor', { name: facts.authorDisplayName })
+            : t('botTemplates.firstRunFromTemplate', { name: facts.templateName })} · v${facts.templateVersion}`
+        : t('message.provenanceFrom', { source: 'Happier' });
 }
 
 /** Resource adapters supply typed bindings, never pretend their files are Session paths. */

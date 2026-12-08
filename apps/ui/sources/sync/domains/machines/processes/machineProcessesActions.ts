@@ -3,7 +3,7 @@ import type { MachineProcessesActionId, MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS }
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { selectMachineProcessesLeftBehind } from './selectMachineProcessesLeftBehind';
 import { MachineProcessesStartAgainResultV1Schema, type MachineProcessesStartAgainInputV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
-import { executeLocalServiceLauncherStartWithReview, type LocalServiceLauncherStartReviewContext } from '@/components/sessions/localServices/launcherStartAction';
+import { executeLocalServiceLauncherStartWithReview, readSuccessfulLocalServiceLauncherStartSnapshot, type LocalServiceLauncherStartReviewContext } from '@/components/sessions/localServices/launcherStartAction';
 import { isLocalServiceActionAdmissionCurrent } from '@/components/sessions/localServices/localServiceActionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
@@ -50,5 +50,9 @@ export async function executeMachineProcessesStartAgainV1(input: MachineProcesse
     }
     const serviceStartResponse = await executeLocalServiceLauncherStartWithReview({ request, target, initialResponse: response, context,
         ...(request.sessionId ? { defaultSessionId: request.sessionId } : {}) });
-    return { processAction, serviceStartResponse };
+    const started = readSuccessfulLocalServiceLauncherStartSnapshot(serviceStartResponse, request) !== null;
+    return {
+        processAction: started ? { ...processAction, result: { status: 'started' } } : processAction,
+        serviceStartResponse,
+    };
 }

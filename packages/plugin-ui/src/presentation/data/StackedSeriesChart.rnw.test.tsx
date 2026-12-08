@@ -2,14 +2,17 @@ import { act, Profiler, type ReactNode } from 'react';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContextFixture, SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
-import { StackedSeriesChart, type StackedSeriesChartProps } from './StackedSeriesChart.js';
+import type { StackedSeriesChartProps } from './StackedSeriesChart.js';
 import { HappierUiEnvironmentProvider, HappierUiPlatformProvider } from '../../environment/context.js';
 import { projectHappierUiEnvironment } from '../../environment/projectEnvironment.js';
 import { View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
-import { BurnUpChart } from '@happier-dev/plugin-ui/presentation';
+import { BurnUpChart, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 import { HappierDataChart } from './Chart.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
+import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
+import { ChartInteractionProvider } from './ChartDatum.js';
 
 // RNW selects its instant AnimatedMock in NODE_ENV=test. Exercise its actual JS animation driver.
 vi.hoisted(() => { process.env.NODE_ENV = 'development'; });
@@ -27,6 +30,132 @@ function animates(element: Element): boolean {
 }
 
 describe('neutral series dataset', () => {
+  it.each([
+    {
+      label: 'Daily usage · Cost by agent · Nov 23, 2026 – Nov 29, 2026',
+      measuredCaptionWidth: 386,
+      costs: [{ agent: 'Codex', value: 11.4067 }],
+    },
+    {
+      label: 'Daily usage · Cost by agent · Last 7 days',
+      measuredCaptionWidth: 271,
+      costs: [{ agent: 'Claude', value: 1.5 }, { agent: 'Codex', value: 12 }],
+    },
+  ])('keeps every cost series visible at phone width for $label', ({ label, measuredCaptionWidth, costs }) => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label={label}
+      width={324} variant="bar" size="full" valuesLabel="Show all" testID="cost-details"
+      formattedReadings={value => formatUsageCost(value, 'USD', 'en-US')} valueFormatter={value => `$${Math.round(value)}`}
+      series={costs.map(({ agent, value }) => ({
+        id: agent, label: agent, points: [{ id: 'nov-25', x: 'Nov 25', y: value }, { id: 'nov-27', x: 'Nov 27', y: null }],
+      }))} />);
+    try {
+      act(() => find(mount.container, 'cost-details-values-toggle').click());
+      const table = find(mount.container, 'cost-details-values');
+      const measure = (node: Element, width: number) => {
+        const element = node as HTMLElement & { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+        element.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } });
+      };
+      act(() => {
+        measure(table, 324);
+        const headers = [...table.firstElementChild!.children];
+        measure(headers[0]!, headers[0]!.textContent === label ? measuredCaptionWidth : 36);
+        for (const header of headers.slice(1)) measure(header, 45);
+      });
+      expect(table.getAttribute('aria-label')).toBe(label);
+      const rows = [...table.querySelectorAll('[role="row"]')];
+      const cells = (row: Element) => [...row.querySelectorAll('[role="cell"]')].map((cell) => cell.textContent);
+      const headings = [...rows[0]!.querySelectorAll('[role="columnheader"]')].map((cell) => cell.textContent);
+      expect(headings.slice(1)).toEqual(costs.map(({ agent }) => agent));
+      expect(headings[0]).toBeTruthy();
+      expect(cells(rows[1]!)).toEqual(['Nov 25', ...costs.map(({ value }) => formatUsageCost(value, 'USD', 'en-US'))]);
+      expect(cells(rows[2]!)).toEqual(['Nov 27', ...costs.map(() => '—')]);
+    } finally { mount.unmount(); }
+  });
+
+  it('reads independently sampled numeric histories in plot order', () => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Greenhouse readings" width={360}
+      variant="line" size="full" testID="greenhouse" series={[
+        { id: 'inside', label: 'Inside', points: [{ id: 'morning', x: 8, y: 17 }, { id: 'evening', x: 18, y: 23 }] },
+        { id: 'outside', label: 'Outside', points: [{ id: 'noon', x: 12, y: 16 }] },
+      ]} />);
+    try {
+      act(() => find(mount.container, 'greenhouse-bucket-morning').focus());
+      act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+      expect(document.activeElement).toBe(find(mount.container, 'greenhouse-bucket-noon'));
+      act(() => find(mount.container, 'greenhouse-values-toggle').click());
+      expect(find(mount.container, 'greenhouse-values-row-1').getAttribute('aria-label')).toContain('Outside: 16');
+    } finally { mount.unmount(); }
+  });
+
+  it.each(['line', 'bar'] as const)('keeps short %s chart controls outside image semantics', variant => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Observed" width={320}
+      series={series} variant={variant} size="tile" threshold={{ value: 3, label: 'Warning' }} testID="short" />);
+    try {
+      expect(find(mount.container, 'short').getAttribute('role')).toBe('group');
+      const controls = mount.container.querySelectorAll('[role="button"]');
+      expect(controls.length).toBeGreaterThan(0);
+      for (const control of controls) expect(control.closest('[role="img"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+  it('uses the pointer position for dense history datum precision instead of the first sample', () => {
+    const drawInk = vi.fn((visual: ReactNode) => visual);
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
+      <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{renderTrigger ? renderTrigger({
+        onHoverChange() {}, onFocusChange() {}, onPress() {},
+      }) : visual}</span>}>
+      <StackedSeriesChart theme={theme} label="Observed" testID="dense-hover" width={2} viewportHeight={24} variant="line" size="inline"
+        renderInk={drawInk}
+        series={[{ id: 'used', label: 'Used', points: [{ id: 'a', x: 'A', y: 10 }, { id: 'b', x: 'B', y: 20 }, { id: 'c', x: 'C', y: 30 }] }]} />
+    </ChartInteractionProvider>);
+    try {
+      const control = find(mount.container, 'dense-hover-history-control');
+      drawInk.mockClear();
+      act(() => control.dispatchEvent(new MouseEvent('pointermove', { clientX: 1, bubbles: true })));
+      expect(find(mount.container, 'dense-hover-history-datum')?.title).toContain('B: Used: 20');
+      expect(mount.container.querySelectorAll('[data-testid="dense-hover-history-control"]')).toHaveLength(1);
+      expect(drawInk).not.toHaveBeenCalled();
+      act(() => control.focus());
+      expect(find(mount.container, 'dense-hover-history-datum')?.title).toContain('A: Used: 10');
+      act(() => control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+      act(() => control.dispatchEvent(new MouseEvent('pointermove', { clientX: 1, bubbles: true })));
+      expect(find(mount.container, 'dense-hover-history-datum')?.title).toContain('B: Used: 20');
+      act(() => control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })));
+      expect(find(mount.container, 'dense-hover-history-datum')?.title).toContain('A: Used: 10');
+    } finally { mount.unmount(); }
+  });
+  it.each([320, 2])('keeps an incumbent plot overlay authoritative at width %s', width => {
+    const selected = vi.fn();
+    const datums = vi.fn((_datum, visual) => visual);
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={datums}>
+      <StackedSeriesChart theme={theme} label="Observed" testID="adapted" width={width} viewportHeight={24} variant="line" size="inline"
+        renderPlotOverlay={() => <View testID="incumbent-lens" />} onSelect={selected}
+        series={[{ id: 'used', label: 'Used', points: [{ id: 'a', x: 'A', y: 10 }, { id: 'b', x: 'B', y: 20 }, { id: 'c', x: 'C', y: 30 }] }]} />
+    </ChartInteractionProvider>);
+    try {
+      expect(find(mount.container, 'incumbent-lens')).toBeTruthy();
+      expect(datums).not.toHaveBeenCalled();
+      act(() => find(mount.container, width === 2 ? 'adapted-history-control' : 'adapted-bucket-a').click());
+      expect(selected).toHaveBeenCalledExactlyOnceWith('a');
+      expect(datums).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
+  });
+  it('binds an unadapted series bucket to the host datum while retaining its selection control', () => {
+    const selected = vi.fn();
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
+      <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{renderTrigger ? renderTrigger({
+        onHoverChange() {}, onFocusChange() {}, onPress() {},
+      }) : visual}</span>}>
+      <BurnUpChart theme={theme} label="Allowance" testID="hover-burn" width={320} size="full" onSelect={selected}
+        series={[{ id: 'used', label: 'Used', points: [{ id: 'mon', x: 'Mon', y: 12.345 }, { id: 'tue', x: 'Tue', y: 25 }] }]}
+        valueFormatter={value => `${Math.round(value)}%`} />
+    </ChartInteractionProvider>);
+    try {
+      expect(find(mount.container, 'hover-burn-bucket-mon-datum')?.title).toContain('12.345');
+      act(() => find(mount.container, 'hover-burn-bucket-mon').click());
+      expect(selected).toHaveBeenCalledExactlyOnceWith('mon');
+      expect(find(mount.container, 'hover-burn-readout').textContent).toContain('12%');
+    } finally { mount.unmount(); }
+  });
   it.each(['web', 'android'] as const)('lets the caller control exact-value Details on %s without a competing disclosure state', async platform => {
     const onValuesExpandedChange = vi.fn();
     const render = (valuesExpanded: boolean) => <HappierUiPlatformProvider platform={{ platform, colorScheme: 'light' }}>
@@ -105,7 +234,7 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'dense-readout').textContent).toContain('Used · 0');
     } finally { mount.unmount(); }
   }, 180_000);
-  it('names one dense history image by its range, its latest reading in the caller\'s units and its threshold', () => {
+  it('names one dense history group by its range, its latest reading in the caller\'s units and its threshold', () => {
     // A range that has only begun: its start is a gap, and the newest sample is before its trailing gap.
     const points = Array.from({ length: 400 }, (_, x) => ({ id: `p${x}`, x, y: x === 0 || x === 399 ? null : x === 398 ? 41.5 : x / 10 }));
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Memory used" width={160}
@@ -113,7 +242,7 @@ describe('neutral series dataset', () => {
       threshold={{ value: 60, label: 'Critical', tone: 'error' }} variant="line" size="tile" testID="named" />);
     try {
       const image = find(mount.container, 'named');
-      expect(image.getAttribute('role')).toBe('img');
+      expect(image.getAttribute('role')).toBe('group');
       const name = image.getAttribute('aria-label')!;
       expect(name).toContain('time 0');
       expect(name).toContain('time 399');
@@ -123,6 +252,9 @@ describe('neutral series dataset', () => {
       expect(name).not.toContain('Used —');
       // The plot control keeps the exact sample it reads.
       const control = find(mount.container, 'named-history-control');
+      expect(control.closest('[role="img"]')).toBeNull();
+      expect(control.hasAttribute('aria-posinset')).toBe(false);
+      expect(control.hasAttribute('aria-setsize')).toBe(false);
       act(() => control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
       expect(control.getAttribute('aria-label')).toContain('Used —');
       expect(image.getAttribute('aria-label')).toBe(name);
@@ -132,12 +264,12 @@ describe('neutral series dataset', () => {
       expect(control.getAttribute('aria-label')).toContain('Used 41.5 GB');
     } finally { mount.unmount(); }
   });
-  it('names a dense history image without a threshold as an image too', () => {
+  it('names a dense history group without a threshold', () => {
     const points = Array.from({ length: 400 }, (_, x) => ({ id: `p${x}`, x, y: x % 7 }));
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="CPU busy" width={160}
       series={[{ id: 'mean', label: 'Mean', points }]} valueFormatter={value => `${value}%`} variant="area" size="tile" testID="plain" />);
     try {
-      expect(find(mount.container, 'plain').getAttribute('role')).toBe('img');
+      expect(find(mount.container, 'plain').getAttribute('role')).toBe('group');
       expect(find(mount.container, 'plain').getAttribute('aria-label')).toContain(`Mean ${399 % 7}%`);
     } finally { mount.unmount(); }
   });
@@ -176,7 +308,7 @@ describe('neutral series dataset', () => {
       // A stacked exact-value row is drawn as a row, and its hit area stays on it.
       expect(last.style.minHeight).toBe('');
       expect(last.querySelector(':scope > [data-happier-hit-area="true"]')).toBeNull();
-      expect(last.getAttribute('aria-label')).toContain('Used 399');
+      expect(last.getAttribute('aria-label')).toMatch(/\bUsed\b[ :]+399\b/);
     } finally { mount.unmount(); }
   });
   it('keeps keyboard focus on the selected exact sample when resizing between dense and separate hit targets', async () => {
@@ -217,9 +349,45 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'peaks-bucket-0').getAttribute('aria-label')).toContain('Maximum 95');
     } finally { mount.unmount(); }
   });
-  it('draws declared bucket shading and a reference box without converting unknown buckets to zero', () => {
-    const input = [{ id: 'rain', label: 'Rainfall', points: [10, null, 0, 2].map((y, x) => ({ id: String(x), x, y })) }];
-    const appearance = { bucketShading: [{ bucketId: '1' }, { bucketId: '3' }],
+  it.each([
+    { selection: 'absent', ids: undefined, hatched: true },
+    { selection: 'explicitly empty', ids: [], hatched: false },
+  ])('uses the public bar hatch fallback when bucket IDs are $selection', ({ ids, hatched }) => {
+    const input = [{ id: 'visits', label: 'Visits', points: [10, null, 0].map((y, x) => ({ id: String(x), x, y })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Observations" series={input}
+      width={200} viewportHeight={100} variant="bar" size="full" testID="observed" showLegend gapLabel="Unavailable"
+      {...(ids === undefined ? {} : { gapBucketIds: ids })} />);
+    try {
+      expect({
+        hatch: Boolean(find(mount.container, 'observed-gap-1')),
+        legend: find(mount.container, 'observed-gap-key')?.textContent ?? null,
+      }).toEqual({ hatch: hatched, legend: hatched ? 'Unavailable' : null });
+      expect(find(mount.container, 'observed-gap-2')).toBeNull();
+      expect(find(mount.container, 'observed-bar-2-0')).toBeTruthy();
+    } finally { mount.unmount(); }
+  });
+  it('draws a partial bucket with the paper hatch on every segment and names it in the key (78 N1)', () => {
+    const input = [
+      { id: 'a', label: 'Alpha', points: [4, 9, 2].map((y, x) => ({ id: String(x), x, y })) },
+      { id: 'b', label: 'Beta', points: [1, 3, null].map((y, x) => ({ id: String(x), x, y })) },
+    ];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Spend" series={input} width={200} viewportHeight={100}
+      variant="bar" size="full" testID="spend" showLegend partialBucketIds={['1', '2']} partialLabel="Partial" />);
+    try {
+      const hatched = (id: string) => Boolean(find(mount.container, id).querySelector('pattern'));
+      expect([hatched('spend-bar-0-0'), hatched('spend-bar-0-1'), hatched('spend-bar-1-0'), hatched('spend-bar-1-1'), hatched('spend-bar-2-0')])
+        .toEqual([false, false, true, true, true]);
+      expect(find(mount.container, 'spend-partial-key').textContent).toBe('Partial');
+    } finally { mount.unmount(); }
+    const complete = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Spend" series={input} width={200} viewportHeight={100}
+      variant="bar" size="full" testID="spend" showLegend partialBucketIds={[]} partialLabel="Partial" />);
+    try {
+      expect(complete.container.querySelector('[data-testid="spend-partial-key"]')).toBeNull();
+    } finally { complete.unmount(); }
+  });
+  it('draws declared hatches, shading and a reference box while preserving bucket readings', () => {
+    const input = [{ id: 'rain', label: 'Rainfall', points: [10, null, 0, 2, null].map((y, x) => ({ id: String(x), x, y })) }];
+    const appearance = { gapBucketIds: ['1', '3'], bucketShading: [{ bucketId: '1' }, { bucketId: '3' }],
       barRanges: [{ bucketId: '3', lower: 2, upper: 6, label: 'Typical active day' }] };
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Rainfall" series={input}
       width={200} viewportHeight={100} variant="bar" size="full" testID="rain" reference={{ value: 6, label: 'Average' }} {...appearance} />);
@@ -232,6 +400,9 @@ describe('neutral series dataset', () => {
       expect(mount.container.querySelector('[data-testid="rain-bar-1-0"]')).toBeNull();
       expect(mount.container.querySelector('[data-testid="rain-gap-2"]')).toBeNull();
       expect(find(mount.container, 'rain-bar-2-0')).toBeTruthy();
+      expect(find(mount.container, 'rain-gap-3')).toBeTruthy();
+      expect(find(mount.container, 'rain-bar-3-0')).toBeTruthy();
+      expect(mount.container.querySelector('[data-testid="rain-gap-4"]')).toBeNull();
       expect(find(mount.container, 'rain').getAttribute('aria-label')).toContain('Typical active day 2–6');
       expect(find(mount.container, 'rain').getAttribute('aria-label')).toContain('Average 6');
       act(() => find(mount.container, 'rain-values-toggle').click());
@@ -255,6 +426,52 @@ describe('neutral series dataset', () => {
       expect(find(clear.container, 'rain-scale-1')).toBeTruthy();
     } finally { clear.unmount(); }
   });
+  it('labels the top of the scale as well as its middle and baseline', () => {
+    // USAGE-ACCEPT 1121 #16: Daily usage and Usage flow labelled only "$1.94" on the midline, so the top value was unknown.
+    const input = [{ id: 'rain', label: 'Rainfall', points: [100, 1, 0, 2].map((y, x) => ({ id: String(x), x, y })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Rainfall" series={input} width={240} viewportHeight={100}
+      variant="bar" size="full" testID="rain" showScaleValues scaleGutter={44} />);
+    try {
+      expect(['rain-scale-0', 'rain-scale-1', 'rain-scale-2'].map((id) => find(mount.container, id).textContent)).toEqual(['0', '50', '100']);
+    } finally { mount.unmount(); }
+  });
+  it('reads round values on the scale, not the exact peak (82F N8: "$15.31 · $30.62")', () => {
+    const input = [{ id: 'cost', label: 'Cost', points: [30.62, 4, 0, 12].map((y, x) => ({ id: String(x), x, y })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost" series={input} width={240} viewportHeight={100}
+      variant="bar" size="full" testID="cost" showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} />);
+    try {
+      expect(['cost-scale-0', 'cost-scale-1', 'cost-scale-2'].map((id) => find(mount.container, id).textContent)).toEqual(['$0.00', '$15.00', '$30.00']);
+    } finally { mount.unmount(); }
+  });
+  it('never prints the same scale value twice: a middle value that rounds to an end is left out (USAGE-DESIGN-PASS-57 #22)', () => {
+    const input = [{ id: 'cost', label: 'Cost', points: [0.00012, 0, 0.00005].map((y, x) => ({ id: String(x), x, y })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost" series={input} width={240} viewportHeight={100}
+      variant="bar" size="full" testID="cost" showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(4)}`} />);
+    try {
+      const labels = ['cost-scale-0', 'cost-scale-1', 'cost-scale-2']
+        .map((id) => mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)?.textContent).filter(Boolean);
+      expect(labels.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(labels).size).toBe(labels.length);
+    } finally { mount.unmount(); }
+  });
+  it.each([
+    { name: 'labels rounded endpoints once', values: [0, 0.00004],
+      mirrored: false, reference: undefined, labels: ['$0.00', undefined, undefined] },
+    { name: 'keeps a midpoint clear of the reference', values: [0, 0.00012],
+      mirrored: false, reference: { value: 0.00012, label: 'Average' }, labels: ['$0.00', '$0.0001', undefined] },
+    { name: 'keeps mirrored pairs', values: [-0.00012, 0.00012],
+      mirrored: true, reference: undefined, labels: ['$0.0001', '$0.00', '$0.0001'] },
+  ])('$name', ({ values, mirrored, reference, labels }) => {
+    const input = [{ id: 'cost', label: 'Cost', points: values.map((y, x) => ({ id: String(x), x, y })) }];
+    const valueFormatter = vi.fn((value: number) => formatUsageCost(value, 'USD', 'en-US'));
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost" series={input} width={240} viewportHeight={100}
+      variant="bar" size="full" testID="cost" showScaleValues scaleGutter={44} mirrored={mirrored} reference={reference}
+      valueFormatter={valueFormatter} />);
+    try {
+      expect([0, 1, 2].map(index => mount.container.querySelector(`[data-testid="cost-scale-${index}"]`)?.textContent)).toEqual(labels);
+      expect(valueFormatter).toHaveBeenCalledTimes(reference ? 2 : 3);
+    } finally { mount.unmount(); }
+  });
   it('sits the peak figure on its bar, and keeps the first bucket\'s figure inside the plot', () => {
     // Live (Usage daily): a 7M peak under a 10M scale floated far above its bar, and the first
     // column's figure was cut at the card's left edge ("7M").
@@ -267,6 +484,26 @@ describe('neutral series dataset', () => {
       expect(Number.parseFloat(label.style.bottom)).toBeGreaterThanOrEqual(70);
       expect(Number.parseFloat(label.style.bottom)).toBeLessThan(80);
       expect(label.style.alignSelf).toBe('flex-start');
+    } finally { mount.unmount(); }
+  });
+  it('omits the peak label when the tallest drawn bar is ineligible', () => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" variant="bar" size="full" testID="peak"
+      width={300} viewportHeight={100} showPeakValue peakEligibleBucketIds={['small']}
+      series={[{ id: 'tokens', label: 'Tokens', points: [{ id: 'small', x: 'D1', y: 7 }, { id: 'tall', x: 'D2', y: 10 }] }]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="peak-peak"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+  it('says a peak that is also the scale\'s top once, on its bar', () => {
+    // Live (cut 81, one Session's 30 days): the only bar was the peak, so its figure stood beside the scale's
+    // identical top and read "106.7K106.7K" (R7).
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" variant="bar" size="full" testID="peak"
+      width={300} viewportHeight={100} showPeakValue showScaleValues scaleGutter={44}
+      series={[{ id: 'tokens', label: 'Tokens', points: [0, 0, 0, 0, 8].map((y, x) => ({ id: String(x), x: `D${x}`, y })) }]} />);
+    try {
+      expect(find(mount.container, 'peak-peak').textContent).toBe('8');
+      expect(mount.container.querySelector('[data-testid="peak-scale-2"]')).toBeNull();
+      expect(find(mount.container, 'peak-scale-0').textContent).toBe('0');
     } finally { mount.unmount(); }
   });
   it('keeps the N=1 adapter on identical geometry and accessible values for bars and lines', () => {
@@ -305,6 +542,54 @@ describe('neutral series dataset', () => {
       expect([...gappy.container.querySelectorAll('path')].some((path) => /^M200 [\d.]+ L200 /.test(path.getAttribute('d') ?? ''))).toBe(false);
     } finally { gappy.unmount(); }
   });
+  it('draws a line chart lone sample between gaps as a dot in its threshold ink, never a dash a few pixels wide', () => {
+    // DBW-FINAL-VISUAL cut 74: a check's p95 bursts between no-traffic gaps read as specks at the chart's top edge.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: [2, null, 8, null, null, 3].map((y, x) => ({ id: String(x), x, y })) }]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} threshold={{ value: 5, label: 'Limit', tone: 'error' }}
+      variant="line" size="tile" testID="burst" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="burst-lone-"]')];
+      expect(dots).toHaveLength(3);
+      // The sample above the limit takes the limit's ink, as a line's stretch above it does.
+      expect(dots[1]!.getAttribute('fill')).toBe(theme.colors.danger);
+      expect(dots[0]!.getAttribute('fill')).toBe(dots[2]!.getAttribute('fill'));
+      expect(dots[0]!.getAttribute('fill')).not.toBe(theme.colors.danger);
+    } finally { view.unmount(); }
+  });
+  it('keeps a lone sample at the plot maximum and at the x-domain ends whole inside the plot', () => {
+    // DBW-75-VISUAL cut 75: p95 bursts at the window's first and last bucket, at the chart's maximum, drew as clipped slivers.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: [9, null, null, null, 9].map((y, x) => ({ id: String(x), x, y })) }]}
+      width={200} viewportHeight={100} variant="line" size="tile" testID="edge" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="edge-lone-"]')];
+      expect(dots).toHaveLength(2);
+      for (const dot of dots) {
+        const r = Number(dot.getAttribute('r'));
+        const cx = Number(dot.getAttribute('cx'));
+        const cy = Number(dot.getAttribute('cy'));
+        expect(cx - r).toBeGreaterThanOrEqual(0);
+        expect(cx + r).toBeLessThanOrEqual(200);
+        expect(cy - r).toBeGreaterThanOrEqual(0);
+        expect(cy + r).toBeLessThanOrEqual(100);
+      }
+    } finally { view.unmount(); }
+  });
+  it('draws a run bunched inside one dot as that dot, whole, never a sub-pixel speck at the plot edge', () => {
+    // DBW-75-VISUAL cut 75 live: a 24-hour p95 drew a burst of three samples seconds apart as `M0 1 L0 1 L0.12 1`.
+    const points = [{ x: 0, y: 9 }, { x: 1, y: 9 }, { x: 2, y: 9 }, { x: 500, y: null }, { x: 1000, y: 1 }];
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="p95 request time"
+      series={[{ id: 'p95', label: 'p95', points: points.map((point, index) => ({ id: String(index), ...point })) }]}
+      width={200} viewportHeight={100} variant="line" size="tile" testID="bunch" />);
+    try {
+      const dots = [...view.container.querySelectorAll('[data-testid^="bunch-lone-"]')];
+      expect(dots).toHaveLength(2);
+      const first = dots[0]!;
+      expect(Number(first.getAttribute('cx')) - Number(first.getAttribute('r'))).toBeGreaterThanOrEqual(0);
+      expect(Number(first.getAttribute('cy')) - Number(first.getAttribute('r'))).toBeGreaterThanOrEqual(0);
+    } finally { view.unmount(); }
+  });
   it('draws a run too short to read as a solid area as a line only, with no mark between runs', () => {
     const draw = (values: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Memory, last hour"
       series={[{ id: 'memory', label: 'Memory', points: values.map((y, x) => ({ id: String(x), x, y })) }]}
@@ -321,6 +606,118 @@ describe('neutral series dataset', () => {
       expect(lines.length).toBeGreaterThanOrEqual(2);
       expect(mixed.container.querySelectorAll('line')).toHaveLength(0);
     } finally { mixed.unmount(); long.unmount(); }
+  });
+  it('keeps a short run that is stacked on other series as its filled ribbon, never a floating stroke', () => {
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: [5, 6, 5, 6, 5, 6].map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: [null, null, 2, 3, null, null].map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} variant="area" size="tile" testID="layered" />);
+    try {
+      expect(view.container.querySelectorAll('[data-testid^="layered-short-run-1-"]')).toHaveLength(0);
+      const filled = [...view.container.querySelectorAll('path')].filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none');
+      expect(filled).toHaveLength(2);
+    } finally { view.unmount(); }
+  });
+  it('keeps every layer of a short stacked run filled beside an unread gap, so the base never drops out under a floating ribbon (82 #1)', () => {
+    // USAGE-VISUAL-82 #1: the base of a two-day run beside an unread day drew as a bare stroke while the layer on it kept
+    // its ribbon, so the Flow chart showed Codex absent and Claude as a wedge floating over the baseline.
+    const make = (id: string, values: readonly (number | null)[]) => ({ id, label: id, points: values.map((y, x) => ({ id: String(x), x, y })) });
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Usage" size="full" testID="flow"
+      series={[make('codex', [5, 6, null, 5, 6, 6, 5]), make('claude', [10, 12, null, 10, 12, 12, 10])]}
+      width={320} viewportHeight={100} variant="area" gapBucketIds={['2']} />);
+    try {
+      expect(view.container.querySelectorAll('[data-testid^="flow-short-run-"]')).toHaveLength(0);
+      const filled = [...view.container.querySelectorAll('path')].filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none'
+        && !(path.getAttribute('fill') ?? '').startsWith('url('));
+      // Both layers, on both sides of the gap.
+      expect(filled).toHaveLength(4);
+    } finally { view.unmount(); }
+  });
+  it('breaks a stacked area only at the buckets the bars mark not recorded, never at one unread series in a recorded bucket', () => {
+    // USAGE-LAB-FIDELITY 1202 D1: a Codex-only day split the Claude band into a dot and a stroke beside the daily bars.
+    const filled = (container: HTMLElement) => [...container.querySelectorAll('path')]
+      .filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none');
+    const draw = (base: (number | null)[], top: (number | null)[]) => mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: base.map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: top.map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} variant="area" size="tile" testID="day" />);
+    const recorded = draw([5, null, 5, 5, 5, 5], [2, 3, 2, 2, 2, 2]);
+    const unrecorded = draw([5, 5, 5, 5, null, 5, 5, 5, 5], [2, 2, 2, 2, null, 2, 2, 2, 2]);
+    try {
+      expect(recorded.container.querySelectorAll('circle')).toHaveLength(0);
+      expect(recorded.container.querySelectorAll('[data-testid^="day-short-run-"]')).toHaveLength(0);
+      expect(filled(recorded.container)).toHaveLength(2);
+      expect(filled(unrecorded.container)).toHaveLength(4);
+      // The break reads as not recorded: the bars' baseline hatch marks its slot and the key names it (78 N10).
+      expect(find(unrecorded.container, 'day-gap-4')).not.toBeNull();
+      expect(recorded.container.querySelector('[data-testid^="day-gap-"]')).toBeNull();
+      // The exact reading still names the unread series as unknown, not zero.
+      expect(find(recorded.container, 'day-bucket-1').getAttribute('aria-label')).not.toMatch(/Base 0\b/u);
+    } finally { recorded.unmount(); unrecorded.unmount(); }
+  });
+  it('never lets a stacked band\'s upper edge dip under the band beneath it between samples (acceptance 78 N10)', () => {
+    // 78 N10: on 30 daily samples the Usage flow's Claude crest poked through the Codex band where Codex thinned out.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: [0, 2, 5, 9, 9, 9].map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: [6, 4, 0, 4, 4, 4].map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={20} variant="area" size="tile" testID="cross" />);
+    try {
+      const bands = [...view.container.querySelectorAll('path')].filter((path) => /Z$/u.test(path.getAttribute('d') ?? '') && path.getAttribute('fill') !== 'none')
+        .map((path) => path.getAttribute('d')!);
+      expect(bands).toHaveLength(2);
+      // Each band is its upper edge left to right, then its lower edge back: sample both cubic edges segment by segment.
+      const edges = (d: string) => {
+        const [upper, lower] = d.replace(/ Z$/u, '').split(' L');
+        const curve = (part: string) => {
+          const numbers = part.replace(/^M/u, '').match(/-?\d+(?:\.\d+)?/gu)!.map(Number);
+          const start = [numbers[0]!, numbers[1]!];
+          const segments: number[][] = [];
+          for (let i = 2; i + 5 < numbers.length + 1; i += 6) segments.push(numbers.slice(i, i + 6));
+          return { start, segments };
+        };
+        return { upper: curve(upper!), lower: curve(lower!) };
+      };
+      const at = (edge: ReturnType<typeof edges>['upper'], x: number) => {
+        let from = edge.start;
+        for (const [c1x, c1y, c2x, c2y, tx, ty] of edge.segments as [number, number, number, number, number, number][]) {
+          const [lo, hi] = [Math.min(from[0]!, tx), Math.max(from[0]!, tx)];
+          if (x >= lo && x <= hi) {
+            const t = hi === lo ? 0 : Math.abs(x - from[0]!) / (hi - lo);
+            const b = (p0: number, p1: number, p2: number, p3: number) => (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3;
+            void c1x; void c2x;
+            return b(from[1]!, c1y, c2y, ty);
+          }
+          from = [tx, ty];
+        }
+        return null;
+      };
+      const top = edges(bands[1]!);
+      for (let x = 0; x <= 200; x += 2) {
+        const upper = at(top.upper, x);
+        const lower = at(top.lower, x);
+        if (upper === null || lower === null) continue;
+        expect(upper, `x=${x}`).toBeLessThanOrEqual(lower + 0.01);
+      }
+    } finally { view.unmount(); }
+  });
+  it('keeps a lone sample stacked on other series in the stack, never a speck floating above it', () => {
+    // USAGE-ACCEPT 1121 #11: Usage flow's lone "Other" days were grey specks hovering over the curve.
+    const view = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens"
+      series={[
+        { id: 'base', label: 'Base', points: [5, 6, 5, 6, 5, 6].map((y, x) => ({ id: String(x), x, y })) },
+        { id: 'top', label: 'Top', points: [null, null, 0.1, null, null, null].map((y, x) => ({ id: String(x), x, y })) },
+      ]}
+      width={200} viewportHeight={100} plotInset={0} minimumMaximum={10} variant="area" size="tile" testID="speck" />);
+    try {
+      expect(view.container.querySelectorAll('[data-testid^="speck-lone-"]')).toHaveLength(0);
+      expect(view.container.querySelectorAll('circle')).toHaveLength(0);
+    } finally { view.unmount(); }
   });
   it('tones only geometry above the threshold and keeps missing samples as separate paths', () => {
     const input = [{ id: 'memory', label: 'Memory', points: [2, 8, null, 9, 3].map((y, x) => ({ id: String(x), x, y })) }];
@@ -395,7 +792,7 @@ describe('neutral series dataset', () => {
       reducedMotion={reducedMotion} {...{ liveMotion: { sampleKey, stepPx: 10, durationMs: 100, active } }} />;
     const mount = mountThroughReactNativeWeb(render(1, false));
     try {
-      expect(find(mount.container, 'live').getAttribute('role')).toBe('img');
+      expect(find(mount.container, 'live').getAttribute('role')).toBe('group');
       expect(find(mount.container, 'live').getAttribute('aria-label')).toContain('CPU 40');
       expect(find(mount.container, 'live').getAttribute('aria-label')).not.toContain('CPU 20');
       await mount.render(render(2, false));
@@ -471,7 +868,8 @@ describe('neutral series dataset', () => {
       // Appearance does not become another series, sum, or approximate accessible value.
       expect(find(mount.container, 'temperature').getAttribute('aria-label')).toContain('Low temperature 2.3456789');
       act(() => find(mount.container, 'temperature-values-toggle').click());
-      expect(find(mount.container, 'temperature-values-row-0').getAttribute('aria-label')).toContain('Low temperature: 2.3456789');
+      const exactRowLabel = find(mount.container, 'temperature-values-row-0').getAttribute('aria-label');
+      expect(exactRowLabel).toMatch(/Low temperature: [^·]*2\.3456789/);
       act(() => find(mount.container, 'temperature-bucket-a').click());
       expect(find(mount.container, 'temperature-readout').textContent).toContain('High temperature');
     } finally { mount.unmount(); }
@@ -799,6 +1197,18 @@ describe('few-bucket bar columns', () => {
       expect(axis(6).parentElement!.children).toHaveLength(24);
     } finally { mount.unmount(); }
   });
+  it('centres an edge bar tick under its bar when the slot is wide, so a two-bar chart names each bar', () => {
+    const input = [{ id: 'a', label: 'QA A', points: [{ id: 'q1', x: 0, y: 3, label: 'QA 1' }, { id: 'q2', x: 1, y: 2, label: 'QA 2' }] }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Two" series={input}
+      width={480} viewportHeight={60} variant="bar" size="tile" testID="two" />);
+    try {
+      const label = (index: number) => find(mount.container, `two-axis-${index}`).firstElementChild as HTMLElement;
+      expect(label(0).textContent).toBe('QA 1');
+      expect(label(1).textContent).toBe('QA 2');
+      expect([label(0).style.textAlign, label(1).style.textAlign]).toEqual(['center', 'center']);
+      expect([label(0).style.left, label(0).style.right]).toEqual(['0px', '0px']);
+    } finally { mount.unmount(); }
+  });
   it('places plain string ticks on buckets (first on the first, last on the last), never between bars', () => {
     const input = [{ id: 'days', label: 'Days', points: Array.from({ length: 7 }, (_, day) => ({ id: `d${day}`, x: day, y: day + 1 })) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" series={input}
@@ -862,4 +1272,167 @@ describe('default series colour', () => {
       probe.remove();
     } finally { mount.unmount(); }
   });
+});
+
+describe('the value scale beside the plot', () => {
+  // D309-3: on a phone the top label was pushed down to the plot's edge while the others stood above their lines, so
+  // "$5.00 → $2.50" read 17 px and "$2.50 → $0.00" 30 px for the same step.
+  it('keeps its labels on their gridlines, one step apart for one step of value', () => {
+    const series = [{ id: 'cost', label: 'Cost', points: [{ id: 'a', x: 0, y: 0.4 }, { id: 'b', x: 1, y: 4.6 }] }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost over time" width={326} viewportHeight={90}
+      size="tile" variant="line" series={series} showGrid showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} testID="cost" />);
+    try {
+      const labels = [0, 1, 2].map(index => find(mount.container, `cost-scale-${index}`));
+      const lineHeight = resolveHappierTypeRoleStyle('micro', theme, null).lineHeight ?? theme.typography.caption.lineHeight;
+      const centers = labels.map(label => parseFloat(label.style.top) + lineHeight / 2);
+      const grid = [...mount.container.querySelectorAll<HTMLElement>('div')].filter(node => node.style.borderTopWidth === '1px');
+      expect(grid.map(line => parseFloat(line.style.top))).toEqual(centers.map(center => expect.closeTo(center, 3)));
+      expect(Math.abs((centers[0]! - centers[1]!) - (centers[1]! - centers[2]!))).toBeLessThanOrEqual(1);
+    } finally { mount.unmount(); }
+  });
+});
+
+describe('keyboard focus on a line', () => {
+  // C93-8: the focused datum showed as the browser outline of its 3 px hit column on the plot's left edge.
+  it('rings the focused point and draws no outline on its hit column', async () => {
+    const series = [{ id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 40 }, { id: 't2', x: 100, y: 64 }] }];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={300} viewportHeight={150} size="full"
+      series={series} minimumMaximum={100} testID="burn" />);
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      const control = find(mount.container, 'burn-bucket-t1');
+      expect(control.style.outlineStyle).toBe('none');
+      await act(async () => { control.focus(); });
+      const ring = mount.container.querySelector('[data-testid="burn-focus-ring"] circle');
+      expect(ring).not.toBeNull();
+      await act(async () => { control.blur(); });
+      expect(mount.container.querySelector('[data-testid="burn-focus-ring"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+});
+
+describe('labelled points inside a line chart', () => {
+  it('draws each mark as a dot on its series with its label inside the plot, and no mark for an absent point', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 64 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 50, y: 64 }, { id: 't2', x: 100, y: 97 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={300} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 't1', label: '64% now' },
+        { seriesId: 'pace', bucketId: 't2', label: '~97% at reset', hollow: true },
+        { seriesId: 'used', bucketId: 'missing', label: 'nowhere' },
+      ]} />);
+    try {
+      const now = find(mount.container, 'burn-mark-used-t1');
+      const reset = find(mount.container, 'burn-mark-pace-t2');
+      expect(now.textContent).toBe('64% now');
+      expect(reset.textContent).toBe('~97% at reset');
+      expect(mount.container.querySelector('[data-testid="burn-mark-used-missing"]')).toBeNull();
+      // Inside the plot: the label never runs past the plot's right edge at the reset end.
+      const plotRight = find(mount.container, 'burn').getBoundingClientRect().left + 300;
+      expect(reset.getBoundingClientRect().right).toBeLessThanOrEqual(plotRight + 0.5);
+      expect(mount.container.querySelectorAll('[data-testid^="burn-mark-dot-"]')).toHaveLength(2);
+    } finally { mount.unmount(); }
+  });
+
+  it('ends a rising end\'s label at its dot on a phone\'s narrow plot too (C93-12 at 390)', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 45, y: 75 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 45, y: 75 }, { id: 't2', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={280} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'used', bucketId: 't1', label: '75% now' }]} />);
+    try {
+      expect(find(mount.container, 'burn-mark-used-t1').style.textAlign).toBe('right');
+    } finally { mount.unmount(); }
+  });
+
+  it('never prints one mark over another, and draws a mark on the limit whole (D308-2)', () => {
+    // The run-out point sits on the plot's top a little right of "75% now": its label, set below its dot and centred,
+    // printed over the other mark's.
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 40, y: 75 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const,
+        points: [{ id: 't1', x: 40, y: 75 }, { id: 't2', x: 50, y: 100 }, { id: 't3', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={600} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 't1', label: '75% now' },
+        { seriesId: 'pace', bucketId: 't2', label: 'runs out Tue 3:34 AM', hollow: true },
+      ]} />);
+    try {
+      const now = find(mount.container, 'burn-mark-used-t1');
+      const runsOut = find(mount.container, 'burn-mark-pace-t2');
+      const dot = find(mount.container, 'burn-mark-dot-pace-t2');
+      // The later label starts at its own dot, past the end of the earlier one.
+      expect(runsOut.style.textAlign).toBe('left');
+      expect(parseFloat(runsOut.style.left)).toBeGreaterThanOrEqual(parseFloat(now.style.left) + parseFloat(now.style.width));
+      // A dot on the plot's top edge keeps its whole circle inside the drawing.
+      expect(Number(dot.getAttribute('cy'))).toBeGreaterThanOrEqual(Number(dot.getAttribute('r')));
+    } finally { mount.unmount(); }
+  });
+
+  it('stands a mark at the rising end of its series above-left of its dot, clear of the line that continues from it (C93-12)', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 30 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 50, y: 30 }, { id: 't2', x: 100, y: 60 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={600} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'used', bucketId: 't1', label: '30% now' }]} />);
+    try {
+      const dotX = Number(find(mount.container, 'burn-mark-dot-used-t1').getAttribute('cx'));
+      const label = find(mount.container, 'burn-mark-used-t1');
+      expect(dotX).toBeGreaterThan(0);
+      // The projection rises to the right of the dot, so the label's ink ends at the dot instead of straddling it.
+      expect(label.style.textAlign).toBe('right');
+      expect(parseFloat(label.style.left) + parseFloat(label.style.width)).toBeLessThanOrEqual(dotX + 0.5);
+    } finally { mount.unmount(); }
+  });
+});
+
+
+it('rings the actual first measured point and gives a focused missing point the control focus treatment', () => {
+  const series = [{ id: 'used', label: 'Used', points: [{ id: 'a', x: 0, y: 10 },
+    { id: 'missing', x: 1, y: null }, { id: 'b', x: 2, y: 20 }] }];
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Usage" width={300} viewportHeight={64}
+    variant="line" size="full" series={series} testID="endpoint" />);
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    act(() => find(mount.container, 'endpoint-bucket-a').focus());
+    const ring = mount.container.querySelector('[data-testid="endpoint-focus-ring"] circle');
+    expect(ring).not.toBeNull();
+    expect(Number(ring!.getAttribute('cx'))).toBe(0);
+    const missing = find(mount.container, 'endpoint-bucket-missing');
+    act(() => missing.focus());
+    expect(mount.container.querySelector('[data-testid="endpoint-focus-ring"]')).toBeNull();
+    expect(missing.style.outlineStyle).not.toBe('none');
+  } finally { mount.unmount(); }
+});
+
+it('moves the measured focus ring when one dense history control navigates', () => {
+  const points = Array.from({ length: 60 }, (_, x) => ({ id: String(x), x, y: x }));
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="History" width={40} viewportHeight={64}
+    variant="line" size="full" series={[{ id: 'used', label: 'Used', points }]} testID="dense-focus" />);
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    const control = find(mount.container, 'dense-focus-history-control');
+    act(() => control.focus());
+    const center = () => mount.container.querySelector('[data-testid="dense-focus-focus-ring"] circle')?.getAttribute('cx');
+    expect(center()).toBe('0');
+    act(() => control.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+    expect(center()).toBe('40');
+    expect(document.activeElement).toBe(control);
+  } finally { mount.unmount(); }
+});
+
+it('uses the caller coordinate heading in the opened exact table', () => {
+  const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" width={300} viewportHeight={64}
+    variant="bar" size="full" valuesCoordinateLabel="Day" series={[{ id: 'daily', label: 'Tokens',
+      points: [{ id: 'a', x: 'Dec 7', y: 13 }] }]} testID="daily-heading" />);
+  try {
+    act(() => find(mount.container, 'daily-heading-values-toggle').click());
+    const headings = [...mount.container.querySelectorAll('[role="columnheader"], th')].map(node => node.textContent);
+    expect(headings).toEqual(['Day', 'Tokens']);
+  } finally { mount.unmount(); }
 });

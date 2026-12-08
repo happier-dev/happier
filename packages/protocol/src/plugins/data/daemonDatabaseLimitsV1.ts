@@ -21,3 +21,11 @@ export const PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 = Object.freeze({
 
 export const PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1 =
   PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumDatabaseBytes;
+
+/** Measured 1M product analytics events ≈ 390 MB in SQLite WAL; separate from the 128 MiB capture default. */
+export const PLUGIN_DAEMON_DATABASE_ANALYTICS_MAXIMUM_BYTES_V1 = 512 * 1024 * 1024;
+
+export function resolveAnalyticsRetentionDays(value: string | number | undefined): number {
+  const days = Number(value);
+  return Number.isSafeInteger(days) && days > 0 && Number.isSafeInteger(days * 86_400_000) ? days : 365;
+}

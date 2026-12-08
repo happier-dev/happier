@@ -1,3 +1,5 @@
+import type { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
+
 export type KeepForeverRetentionPolicy = Readonly<{
     mode: 'keep_forever';
 }>;
@@ -7,22 +9,23 @@ export type DeleteOlderThanRetentionPolicy = Readonly<{
     days: number;
 }>;
 
-export type DeleteInactiveRetentionPolicy = Readonly<{
-    mode: 'delete_inactive';
+export type InactiveSessionRetentionPolicy = Readonly<{
+    mode: typeof INACTIVE_SESSION_RETENTION_MODES[number];
     inactivityDays: number;
 }>;
 
 export type RetentionAgePolicy = KeepForeverRetentionPolicy | DeleteOlderThanRetentionPolicy;
-export type SessionRetentionPolicy = KeepForeverRetentionPolicy | DeleteInactiveRetentionPolicy;
+export type SessionRetentionPolicy = KeepForeverRetentionPolicy | InactiveSessionRetentionPolicy;
 
 export type RetentionDomainPolicies = Readonly<{
     sessions: SessionRetentionPolicy;
     sessionSidechainMessages: RetentionAgePolicy;
+    toolOutputs: RetentionAgePolicy;
     accountChanges: RetentionAgePolicy;
     usageEvents: RetentionAgePolicy;
+    providerAccountUsageHistory: RetentionAgePolicy;
     voiceSessionLeases: RetentionAgePolicy;
     userFeedItems: RetentionAgePolicy;
-    sessionShareAccessLogs: RetentionAgePolicy;
     publicShareAccessLogs: RetentionAgePolicy;
     terminalAuthRequests: RetentionAgePolicy;
     accountAuthRequests: RetentionAgePolicy;
@@ -32,6 +35,7 @@ export type RetentionDomainPolicies = Readonly<{
     automationRuns: RetentionAgePolicy;
     automationRunEvents: RetentionAgePolicy;
     homeAdministrationEvents: RetentionAgePolicy;
+    reviews: RetentionAgePolicy;
 }>;
 
 export type RetentionPolicy = Readonly<{
@@ -39,6 +43,8 @@ export type RetentionPolicy = Readonly<{
     intervalMs: number;
     batchSize: number;
     dryRun: boolean;
+    startsAt?: number;
+    noticeDays?: number;
     maxDeletesPerRulePerRun: number;
     sweepTimeBudgetMs?: number;
     maxCandidatesPerRulePerRun?: number;

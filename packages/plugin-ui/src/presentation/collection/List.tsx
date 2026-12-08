@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import { hasHappierPrecisePointer } from '../interaction/precisePointer.js';
-import { Platform, View, type TextStyle, type ViewStyle } from 'react-native';
+import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
+import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
+import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'react-native';
 
 import {
   resolveHappierUiPalette,
-  useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -16,19 +16,20 @@ import type {
   HappierStyleProp,
 } from '../portableTypes.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
-import { happierFocusRingStyle } from '../interaction/focusVisible.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
-import { HAPPIER_PRESS_FEEDBACK_V1, happierPressTransitionStyle } from '../interaction/pressFeedback.js';
-import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
+import { HappierTextActionEdgeContext } from '../interaction/textActionEdge.js';
+import { HAPPIER_PRESS_FEEDBACK_V1, happierInteractionTransitionStyle } from '../interaction/pressFeedback.js';
 import { HappierDivider } from '../content/Foundation.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowAccessoryStacked, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
+import { resolveHappierViewportClass } from '../layout/viewportClass.js';
 import type { HappierPageRowMetrics } from '../layout/pageRowMetrics.js';
 import { HappierPageRowFieldLayoutContext } from '../layout/pageRowField.js';
 import { resolveHappierPageRowDetailLayout } from '../layout/pageRowDetail.js';
 import { HAPPIER_FIELD_BOX_METRICS } from '../form/FieldBox.js';
 import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
-import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
+import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../text/middleEllipsis.js';
 import { HAPPIER_META_COLUMN_STYLE } from '../text/metaColumn.js';
@@ -39,20 +40,31 @@ import {
   type HappierRovingCollectionItem,
 } from './semantics.js';
 import { useHappierItemGroupItemBehavior } from './ItemGroup.js';
-import { HappierRowActionRevealSlot } from './RowActionRevealSlot.js';
+import { ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
+export { HappierRowActionsReveal } from './ListItemFrame.js';
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
+  type HappierCollectionRowRole,
   HAPPIER_COLLECTION_LIST_TEXT,
   HappierListRowOpenContext,
+  HappierListRowPrecedesSelectedContext,
   HappierCardSelectionRingContext,
+  HappierCardFillsCellContext,
   HappierCardActionsCornerContext,
   resolveHappierCollectionListRowPadding,
   useHappierCollectionListRow,
   useHappierCollectionTableRow,
+  HappierCollectionRowActionsAtRestContext,
   HappierCollectionTreeRowContext,
+  HappierListRowFollowedContext,
+  HappierListRowRule,
+  HappierListRowTrailingCellContext,
+  resolveHappierCollectionRowTextStartPx,
+  resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
+import { ListGridRow } from './ListGridRow.js';
 
 /**
  * The portable list semantics shared by Happier core, executable Plugin UI and
@@ -65,6 +77,14 @@ import { useHappierMaterialColorResolver } from '../layout/Surface.js';
  * their callers. Letting either a plugin or the core reimplement the row
  * semantics would create a second owner.
  */
+/** The web List row supplies membership for arbitrary authored content. */
+export const HappierListItemMembershipContext = createContext(false);
+/**
+ * A table row whose selected cell draws the focus (the Collection's cell cursor): the row keeps its keyboard focus
+ * but not its own ring, so one ring says where the keys act.
+ */
+export const HappierListRowFocusDelegatedContext = createContext(false);
+
 export type HappierListProps = Readonly<{
   children?: ReactNode;
   /** Names the collection when its visible surrounding heading is insufficient. */
@@ -79,8 +99,8 @@ export type HappierListSectionProps = Readonly<{
   title: string;
   /** Decorated glyphs; the immutable string remains the semantic group name. */
   titleContent?: ReactNode;
-  /** A quiet, tabular count beside the title. */
-  count?: number;
+  /** A quiet, tabular count beside the title, or a section's quiet fact ("3 environments"). */
+  count?: number | string;
   /** What the group's rows share, quiet at the header's end. */
   description?: string;
   /**
@@ -88,8 +108,24 @@ export type HappierListSectionProps = Readonly<{
    * section (a page-scrolling list's groups) takes the page's section title.
    */
   titleRole?: 'label' | 'micro' | 'group' | 'section';
+  /**
+   * `middle` keeps a one-line heading's end and gives up its middle (`splitForWebMiddleEllipsis`): a
+   * "<Source> · <Environment>" sub-heading shrinks its shared Source first and keeps the part that tells
+   * it apart from its siblings. Omitted, the heading ends in a tail ellipsis.
+   */
+  titleEllipsizeMode?: 'middle';
+  /**
+   * A narrow band: the name keeps line 1; what the rows share and the action stand on line 2 (DESIGN "Phones
+   * recompose"). Wide bands keep them on one line.
+   */
+  stacked?: boolean;
   /** One control at the header's end ("See all"), beside — never inside — the heading's name. */
   action?: ReactNode;
+  /**
+   * Names the rows' end column ("CPU  Memory  Disk" over a machine's meters) at the end of the name's line, over that
+   * column: it stays on line 1 when the band stacks, and gives way to an `action`.
+   */
+  columnCaption?: ReactNode;
   /**
    * @internal The role of the collection whose scroller hosts this section's
    * rows as the header's SIBLINGS rather than its descendants.
@@ -121,13 +157,24 @@ export type HappierListSectionProps = Readonly<{
  * inherits `none` down the tree, so a control opts back in with `auto`; native skips a `none` subtree entirely, so
  * there the content is `box-none` and its leaves that are not controls are `none` (the Collection's cells).
  */
+/** An item row's drawn floor per density; a row's hit area is the whole row, never a taller drawn row. */
+export const HAPPIER_ITEM_DENSITY_ROW_HEIGHT = Object.freeze({
+  comfortable: 44,
+  cozy: 42,
+  compact: 38,
+  tight: 36,
+} satisfies Record<HappierItemDensity, number>);
 export const HAPPIER_ROW_CONTENT_POINTER_EVENTS = Platform.OS === 'web' ? 'none' : 'box-none';
 /** A layered row's control: its own press target over the row's. */
 export const HAPPIER_ROW_CONTROL_POINTER_EVENTS = 'auto';
 const ROW_LAYER_STYLE: ViewStyle = { width: '100%', minWidth: 0 };
+/** A web grid card's layers take its stretched cell's height: in flow, and across a row's cross axis. */
+const CELL_FILL_STYLE: ViewStyle = { height: '100%' };
+const CELL_FILL_CROSS_STYLE: ViewStyle = { alignSelf: 'stretch' };
 const ROW_LAYER_TARGET_STYLE: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, minHeight: 0 };
 
 export type HappierListItemProps = Readonly<{
+  rowRole?: HappierCollectionRowRole;
   /**
    * The row's own content. Alone it owns the whole row structurally; beside a
    * semantic title/subtitle it is the row body, rendered after them in the
@@ -208,7 +255,7 @@ export type HappierListItemProps = Readonly<{
   /** @internal The accessory's menu is open: hover-revealed row actions stay shown while it is. */
   accessoryHeld?: boolean;
   /** @internal The accessory is only the row's actions trigger (no other control beside it). */
-  accessoryIsRowActions?: boolean;
+  overflow?: ReactNode;
   tone?: HappierTone;
   /**
    * Colour for the trailing detail when it is the row's one loud fact (an
@@ -274,6 +321,16 @@ export type HappierListItemProps = Readonly<{
 }>;
 
 const NAVIGATION_ROW_FOCUS_RING_WIDTH = 1;
+/**
+ * A plain list row's transparent focus-ring band. Its text stands this far plus `spacing.medium` in from the list's
+ * edge, which is the edge a plain List's header, bands and end content share (`resolveHappierPlainListTextInset`).
+ */
+const PLAIN_ROW_FOCUS_BAND_PX = 1;
+
+/** Where a plain list row's text starts, from the list's edge: the one inset its header, bands and footer stand on. */
+export function resolveHappierPlainListTextInset(spacingMedium: number): number {
+  return PLAIN_ROW_FOCUS_BAND_PX + spacingMedium;
+}
 /** The least air above and below a navigation row's text when it wraps past the row's height. */
 const NAVIGATION_ROW_TEXT_FLOOR_PX = 4;
 
@@ -298,10 +355,16 @@ const sectionStyle: ViewStyle = {
 const sectionHeadingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 };
 // The band's name and count keep their width; what the rows share is what gives way on a narrow band.
 const sectionHeadingTitleStyle: HappierPortableStyle = { flexShrink: 0 };
+// Beside an action the title gives way (ending in an ellipsis) so the action stays on its line.
+const sectionHeadingTitleBesideActionStyle: HappierPortableStyle = { flexShrink: 1 };
 // What the group's rows share follows its count (lab `rp` L: "Left behind 3 · their sessions ended…"); its one action ends the band.
 const sectionHeadingDescriptionStyle: HappierPortableStyle = { flexShrink: 1 };
 const sectionHeadingActionStyle: HappierPortableStyle = { marginLeft: 'auto' };
-const sectionHeadingTrailingStyle: HappierPortableStyle = { marginLeft: 'auto', textAlign: 'right' };
+const sectionHeadingStackStyle: ViewStyle = { minWidth: 0 };
+// A stacked band's action follows what its rows share on line 2, not at the far end.
+const sectionHeadingStackedActionStyle: ViewStyle = { flexShrink: 0 };
+// The page section description's step below its title (PageSection's default text).
+const sectionDescriptionBelowStyle: HappierPortableStyle = { marginTop: 2 };
 
 const itemStyle: ViewStyle = {
   width: '100%',
@@ -333,33 +396,19 @@ export function HappierList({
       testID={testID}
       style={[listStyle, style]}
     >
-      {children}
+      <HappierListItemMembershipContext.Provider value={false}>{children}</HappierListItemMembershipContext.Provider>
     </View>
   );
 }
 
-/** Whether a hover-revealing row's actions are drawn now; `null` outside such a row (always drawn). */
-const HappierRowActionsRevealContext = createContext<boolean | null>(null);
-
-/** Wraps a row's overflow control so a precise pointer reveals it with the row; it stays laid out and named. */
-export function HappierRowActionsReveal(props: Readonly<{ children: ReactNode }>): ReactElement {
-  const revealed = useContext(HappierRowActionsRevealContext);
-  if (revealed === null) return <>{props.children}</>;
-  return <HappierRowActionRevealSlot revealed={revealed}>{props.children}</HappierRowActionRevealSlot>;
-}
-
-/** A card corner's actions fade (a positioned overlay). */
-const CARD_ACTIONS_REVEAL_TRANSITION = {
-  transitionProperty: 'opacity',
-  transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
-  transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
-} as ViewStyle;
-
-const COLLECTION_ROW_FILL_TRANSITION = {
-  transitionProperty: 'background-color',
-  transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
-  transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
-} as ViewStyle;
+/** A catalog row beside a detail: its fill inset from the list's edges, at the catalog row radius (lab m:mcp). */
+const CATALOG_INSET_FILL_STYLE: ViewStyle = {
+  // The row gives up its full-bleed width so both ends sit rowInset in.
+  width: 'auto',
+  alignSelf: 'stretch',
+  marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+  borderRadius: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.radius,
+};
 
 function collectionPalette(theme: HappierUiTheme, palette: ReturnType<typeof useOptionalHappierUiPalette>) {
   return palette ?? resolveHappierUiPalette(theme);
@@ -373,7 +422,10 @@ export function HappierListSection({
   count,
   description,
   titleRole = 'label',
-  action,
+  titleEllipsizeMode,
+  stacked,
+  action: actionProp,
+  columnCaption,
   virtualizedCollectionRole,
   accessibilityRowIndex,
   accessibilityRowCount,
@@ -401,21 +453,73 @@ export function HappierListSection({
         : textStyle(theme, hostTypography, titleRole, theme.colors.mutedText)
     : undefined;
   // The visible heading: the title, its count and what its rows share. Only the title is the group's name.
-  const hasAction = action !== undefined && action !== null && action !== false;
-  // A dense band's end holds its one trailing fact: its action when it has one ("Left behind 3 · …" then "Clean
-  // up"), otherwise what its rows share ("Needs you 5 … You act next", lab `.grp`).
-  const trailingDescription = (titleRole === 'micro' || titleRole === 'group') && !hasAction;
-  const heading = count === undefined && description === undefined && !hasAction
+  const hasActionProp = actionProp !== undefined && actionProp !== null && actionProp !== false;
+  const hasCaption = !hasActionProp && columnCaption !== undefined && columnCaption !== null && columnCaption !== false;
+  // A column caption stands where an action would, but stays on the name's line when the band stacks.
+  const action = hasActionProp ? actionProp : hasCaption ? columnCaption : undefined;
+  const hasAction = hasActionProp || hasCaption;
+  // What a group's rows share follows its count ("Needs you 2 · You act next"); only its action stands at the band's
+  // end (owner 2026-12-01, lab polish-1130 D12).
+  // A page section's description is its own line under the title, as every page section's is (PageSection).
+  const descriptionBelow = titleRole === 'section' && description !== undefined;
+  const pageDescriptionStyle = theme && descriptionBelow
+    ? [resolveHappierPageTextStyle('sectionDescription', hostTypography), sectionDescriptionBelowStyle, { color: theme.colors.secondaryText }]
+    : undefined;
+  // A middle ellipsis on the web is two runs (the web draws only a tail one); native uses the platform's mode.
+  const titleMiddleRequested = titleEllipsizeMode === 'middle' && titleContent === undefined;
+  const titleMiddle = titleMiddleRequested && Platform.OS === 'web' ? splitForWebMiddleEllipsis(title) : null;
+  const headingTitle = (
+    <HappierText accessible={false} numberOfLines={titleMiddle === null ? 1 : undefined}
+      {...(titleMiddleRequested && titleMiddle === null ? { ellipsizeMode: 'middle' as const } : {})}
+      {...(titleMiddle === null ? {} : { baseStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.row })}
+      style={[titleStyle, hasAction || titleMiddle !== null ? sectionHeadingTitleBesideActionStyle : sectionHeadingTitleStyle]}>
+      {titleMiddle === null ? titleContent ?? title : (
+        <>
+          <HappierText style={titleMiddle.headStyle} numberOfLines={1}>{titleMiddle.head}</HappierText>
+          <HappierText style={titleMiddle.tailStyle} numberOfLines={1}>{titleMiddle.tail}</HappierText>
+        </>
+      )}
+    </HappierText>
+  );
+  const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
+  const heading = stackedLine ? (
+    <View style={sectionHeadingStackStyle}>
+      <View style={sectionHeadingStyle}>
+        {headingTitle}
+        {count === undefined ? null : (
+          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
+        )}
+        {hasCaption ? <View style={sectionHeadingActionStyle}>{columnCaption}</View> : null}
+      </View>
+      <View style={sectionHeadingStyle}>
+        {description === undefined ? null : (
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>{description}</HappierText>
+        )}
+        {hasActionProp ? <View style={sectionHeadingStackedActionStyle}>{actionProp}</View> : null}
+      </View>
+    </View>
+  ) : descriptionBelow ? (
+    <View style={sectionHeadingStackStyle}>
+      <View style={sectionHeadingStyle}>
+        {headingTitle}
+        {count === undefined ? null : (
+          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
+        )}
+        {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
+      </View>
+      <HappierText accessible={false} style={pageDescriptionStyle}>{description}</HappierText>
+    </View>
+  ) : count === undefined && description === undefined && !hasAction && titleEllipsizeMode === undefined
     ? <HappierText accessible={false} style={titleStyle}>{titleContent ?? title}</HappierText>
     : (
       <View style={sectionHeadingStyle}>
-        <HappierText accessible={false} numberOfLines={1} style={[titleStyle, sectionHeadingTitleStyle]}>{titleContent ?? title}</HappierText>
+        {headingTitle}
         {count === undefined ? null : (
           <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
         )}
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle, trailingDescription ? sectionHeadingTrailingStyle : null]}>
-            {count === undefined || trailingDescription ? description : `· ${description}`}
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
+            {count === undefined ? description : `· ${description}`}
           </HappierText>
         )}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
@@ -486,10 +590,14 @@ export function HappierListSection({
 }
 
 /**
- * A field in a narrow row takes the space its row leaves beside the label, on a phone as on a pane;
- * it stacks beneath only when that space is below the field's narrowest trigger. The label keeps the
+ * A field in a narrow pane column takes the space its row leaves beside the label; it stacks beneath
+ * only when that space is below the field's narrowest trigger. On a phone it always stacks: DESIGN's
+ * phone rule lets only a switch, a short value or a chevron sit beside a label, and a select field is
+ * wider (the window is read here, once per row measure, so no row subscribes to it). The label keeps the
  * smaller of the shared column and what it really needs: the measured natural width of a short name,
- * plus its title accessory (a marker) and that accessory's gap. A short-named row is not held to 200px.
+ * plus its title accessory (a marker) and that accessory's gap. A short-named row is not held to 200px,
+ * unless a description sits under the name: the description shares the label's column, so the shared
+ * column holds and the field moves beneath before it would squeeze the description.
  *
  * Every row adapter (core `Item`, the public plugin `Item`) supplies the same measured facts; the label
  * column is decided only here.
@@ -499,6 +607,8 @@ export function resolveHappierPageRowFieldMaxWidth(input: Readonly<{
   rowInsetPx?: number;
   /** The name's measured natural width; null while unmeasured or when the title is not plain text. */
   titleNaturalWidthPx?: number | null;
+  /** A description sits under the name, in the label's column. */
+  described?: boolean;
   /** A title accessory beside the name: its measured width, null while unmeasured. Omit when there is none. */
   titleAccessoryWidthPx?: number | null;
   /** The gap between the name and its title accessory. */
@@ -513,12 +623,14 @@ export function resolveHappierPageRowFieldMaxWidth(input: Readonly<{
 }>): number | null {
   const width = input.rowWidthPx;
   if (!isHappierPageRowNarrow(width) || width === null) return null;
+  const window = Dimensions?.get?.('window');
+  if (window && resolveHappierViewportClass(window) === 'compact') return null;
   const naturalLabelPx = input.titleNaturalWidthPx == null || input.titleAccessoryWidthPx === null
     ? null
     : input.titleNaturalWidthPx + (input.titleAccessoryWidthPx === undefined
       ? 0
       : (input.titleAccessoryGapPx ?? 0) + input.titleAccessoryWidthPx);
-  const labelColumnPx = naturalLabelPx === null
+  const labelColumnPx = naturalLabelPx === null || input.described === true
     ? HAPPIER_PAGE_METRICS.sectionTextMinWidthPx
     : Math.min(HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, naturalLabelPx);
   const available = width - 2 * (input.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx)
@@ -536,6 +648,7 @@ export function resolveHappierPageRowFieldMaxWidth(input: Readonly<{
  * semantic label first, then the children as its body.
  */
 export function HappierListItem({
+  rowRole,
   children,
   title,
   subtitle,
@@ -548,7 +661,7 @@ export function HappierListItem({
   detailNumberOfLines,
   titleEllipsizeMode,
   icon,
-  accessory,
+  accessory: authoredAccessory,
   accessoryWraps,
   accessoryBelow,
   fieldAccessory,
@@ -556,7 +669,7 @@ export function HappierListItem({
   accessoryOutsidePressable,
   contentBesidePressable,
   accessoryHeld,
-  accessoryIsRowActions,
+  overflow,
   tone = 'neutral',
   detailTone,
   onPress,
@@ -585,6 +698,8 @@ export function HappierListItem({
   accessibilityRowIndex,
   accessibilityRowCount,
 }: HappierListItemProps) {
+  const parentOwnsMembership = useContext(HappierListItemMembershipContext);
+  const focusDelegated = useContext(HappierListRowFocusDelegatedContext);
   // A middle ellipsis on the web is two runs (the web draws only a tail one); native uses the platform's mode.
   const titleMiddleRequested = titleEllipsizeMode === 'middle' && typeof title === 'string' && titleContent === undefined;
   const titleMiddle = titleMiddleRequested && Platform.OS === 'web' ? splitForWebMiddleEllipsis(title) : null;
@@ -603,23 +718,49 @@ export function HappierListItem({
   // Inside a page section's sheet a row takes the page row anatomy: the page
   // row insets and height, the page title/description steps, and a full-width
   // hairline to the next row.
-  const pageSection = useHappierPageSection();
+  const pageSectionContext = useHappierPageSection();
+  const catalogRow = rowRole === 'catalogRow';
+  const pageSection = catalogRow || rowRole === 'menu' ? null : pageSectionContext;
   // Inside a navigation column (a `HappierCollectionList`) a row takes the navigation anatomy: flat
   // on the plane, inset by the shared gutter, the plane's selected chip and a heavier open title.
   const navigationRow = useHappierCollectionListRow() && pageSection === null;
+  // A catalog row keeps the catalog geometry (mark box, floor, air) on a page; in a column it is a described
+  // navigation row on the column's glyph column, so the column's marks share one axis and its titles one edge.
+  const pageCatalogRow = catalogRow && !navigationRow;
+  // A list row in a widget body stands on the body's edge: the frame's inset is the only one, so its glyph sits
+  // under the frame's mark (the host's `Item` follows the same context).
+  const bodyEdgeRow = useContext(HappierBodyEdgeContext) && rowRole !== 'menu';
   const navigationPalette = useOptionalHappierUiPalette(theme ?? environmentTheme);
   // Inside a Collection's table or list a row takes the dense collection anatomy (full bleed, hairline,
   // whole-row hover and open fills, the open row's leading edge); see `HappierCollectionTableRowContext`.
   const collectionItem = useHappierCollectionTableRow();
+  // The Collection shows its rows' actions at rest: they stay in the row's own cell, drawn, on every pointer.
+  const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && collectionItem !== null;
   const treeRow = useContext(HappierCollectionTreeRowContext);
   const collectionRow = collectionItem !== null && pageSection === null && !navigationRow;
+  const precisePointer = useHappierPrecisePointer();
+  const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
+  const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
+    && !precisePointer;
+  const endCellContent = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
+    : authoredAccessory == null ? overflow
+      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
+  // A table row's ⋯ at rest stands in the row's flow, so its cells end before the header's: the cell reports its width
+  // and holds the table's widest, and the Collection keeps that slot after its last title (Settings › Storage, cut 92).
+  const restingEndCell = rowActionsAtRest && overflow != null ? collectionItem?.restingEndCell : undefined;
+  const accessory = restingEndCell === undefined ? endCellContent : (
+    <View style={{ minWidth: restingEndCell.slotPx, alignItems: 'flex-end' }}
+      onLayout={(event) => { restingEndCell.report(event.nativeEvent.layout.width); }}>
+      {endCellContent}
+    </View>
+  );
   // The open row (its detail is showing) carries the edge; a row in the bulk set is filled without one.
   const openRow = useContext(HappierListRowOpenContext);
+  const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
   const cardRing = useContext(HappierCardSelectionRingContext);
+  const cardFillsCell = useContext(HappierCardFillsCellContext);
   const cardCorner = useContext(HappierCardActionsCornerContext);
-  const [collectionRowHovered, setCollectionRowHovered] = useState(false);
-  const [cardActionsShown, setCardActionsShown] = useState({ hovered: false, focused: false });
-  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
+  const [actionsFocused, setActionsFocused] = useState(false);
   // Page and Collection rows with wrapping controls share the existing narrow
   // row measurement: controls move below rather than squeezing the label.
   const measuresPageRow = (pageSection !== null || collectionItem !== null) && accessoryWraps === true
@@ -629,10 +770,13 @@ export function HappierListItem({
   const [detailWidthPx, setDetailWidthPx] = useState<number | null>(null);
   const [titleNaturalWidthPx, setTitleNaturalWidthPx] = useState<number | null>(null);
   const [leadingWidthPx, setLeadingWidthPx] = useState<number | null>(null);
+  const pageLeadingWidth = icon ? leadingWidthPx ?? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 0;
+  const pageTextInset = icon ? pageLeadingWidth + HAPPIER_PAGE_METRICS.rowLeadingGapPx : 0;
   // The hairline under a page row starts at its text: past the measured leading glyph column and its gap.
   const pageRowDividerInset = pageSection === null ? null : happierPageRowDividerInset({
     rowInsetPx: pageSection.rowInsetPx,
-    leadingPx: icon ? (leadingWidthPx ?? HAPPIER_PAGE_METRICS.rowLeadingColumnPx) + HAPPIER_PAGE_METRICS.rowLeadingGapPx : 0,
+    leadingPx: pageTextInset,
+    framed: pageSection.framed,
   });
   const measuresDetail = pageSection !== null && Boolean(detail) && isHappierPageRowNarrow(pageRowWidthPx);
   // A field beside a short name needs only that name's room (see `resolveHappierPageRowFieldMaxWidth`).
@@ -643,15 +787,18 @@ export function HappierListItem({
   const handleFieldSaturated = useCallback((maxWidthPx: number) => {
     setFieldSaturatedAtPx((current) => (current !== null && current >= maxWidthPx ? current : maxWidthPx));
   }, []);
+  // A description under the name shares the label's column (see `resolveHappierPageRowFieldMaxWidth`).
+  const described = Boolean(subtitle) || subtitleContent != null;
   const fieldMaxWidthPx = useMemo(() => (pageRowInsetPx !== undefined && fieldAccessory === true
     ? resolveHappierPageRowFieldMaxWidth({
       rowWidthPx: pageRowWidthPx,
       rowInsetPx: pageRowInsetPx,
       titleNaturalWidthPx: measuresFieldLabel ? titleNaturalWidthPx : null,
+      described,
       ...(fieldAccessorySiblingPx === undefined ? {} : { siblingPx: fieldAccessorySiblingPx }),
       fieldSaturatedAtPx,
     })
-    : null), [fieldAccessory, fieldAccessorySiblingPx, fieldSaturatedAtPx, measuresFieldLabel, pageRowInsetPx, pageRowWidthPx, titleNaturalWidthPx]);
+    : null), [fieldAccessory, fieldAccessorySiblingPx, fieldSaturatedAtPx, measuresFieldLabel, pageRowInsetPx, pageRowWidthPx, described, titleNaturalWidthPx]);
   // A page row's trailing value summary reads at the row title's size in the regular face, as core page rows draw it.
   const pageDetailTextStyle = { ...resolveHappierTextStepStyle({ ...HAPPIER_PAGE_TEXT.rowTitle, weight: 'regular' }, hostTypography), ...pageRowMetrics?.title };
   const handleDetailLayout = useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
@@ -685,15 +832,17 @@ export function HappierListItem({
     detailWidthPx,
     titleNaturalWidthPx,
     rowInsetPx: pageRowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
-    leadingColumnWidthPx: icon ? leadingWidthPx ?? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 0,
+    leadingColumnWidthPx: pageLeadingWidth,
     trailingWidthPx: resolvedTheme ? resolvedTheme.spacing.small + (hasAccessory ? pageAccessoryWidthPx ?? 0 : 0) : 0,
     detailGapPx: resolvedTheme?.spacing.small ?? 0,
+    described,
   });
   const stackPageAccessory = (accessoryBelow === true && hasAccessory)
     || (pageSection !== null && hasAccessory && fieldMaxWidthPx === null && isHappierPageRowAccessoryStacked({
       kind: accessoryWraps === true ? 'adaptive' : 'operation',
       rowWidthPx: pageRowWidthPx,
       accessoryWidthPx: pageAccessoryWidthPx,
+      body: children != null && children !== false && (Boolean(title) || Boolean(subtitle)),
     }))
     || (pageSection === null && measuresPageRow && fieldMaxWidthPx === null && isHappierPageRowNarrow(pageRowWidthPx));
   // Only the inline position reports the control's natural width; a stacked control spans the row.
@@ -709,8 +858,13 @@ export function HappierListItem({
     stacked: stackPageAccessory,
     onFieldSaturated: handleFieldSaturated,
   }), [fieldMaxWidthPx, handleFieldSaturated, stackPageAccessory]);
+  // An operation (a button) moved beneath its label or body keeps its own width on the text edge, a plain one with
+  // its label on that edge as the back control does; a wrapping control or content placed beneath by design spans.
+  const stackedOperation = stackPageAccessory && accessoryWraps !== true && accessoryBelow !== true;
   const pageAccessory = pageSection !== null
-    ? <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{accessory}</HappierPageRowFieldLayoutContext.Provider>
+    ? <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{stackedOperation
+      ? <HappierTextActionEdgeContext.Provider value="start">{accessory}</HappierTextActionEdgeContext.Provider>
+      : accessory}</HappierPageRowFieldLayoutContext.Provider>
     : accessory;
   const hasSemanticContent = title !== undefined
     || subtitle !== undefined
@@ -759,20 +913,20 @@ export function HappierListItem({
     hasSecondaryActions,
     hasAccessory: accessory !== undefined && accessory !== null,
     accessoryOutsidePressable,
-    showDivider,
+    showDivider: catalogRow ? false : showDivider,
+    // A sheet row is ruled only when it has two or more lines (the one list-row rule).
+    multiline: described,
   });
   const isInteractive = behavior.interactive;
-  const requestedRowHeight = minimumTouchTarget ?? ({
-    comfortable: 44,
-    cozy: 42,
-    compact: 38,
-    tight: 36,
-  } satisfies Record<HappierItemDensity, number>)[behavior.density];
+  const requestedRowHeight = minimumTouchTarget ?? HAPPIER_ITEM_DENSITY_ROW_HEIGHT[behavior.density];
   // A row draws at its design height under every pointer. A full-width row is its own hit area and rows
   // stack flush, so a finger's target never grows the row or reaches into its neighbours (DESIGN.md →
   // touch targets are hit areas, not drawn sizes).
-  const rowHeight = navigationRow ? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight
-    : pageSection && pageRowMetrics ? pageRowMetrics.minHeightPx : requestedRowHeight;
+  const rowHeight = pageCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight
+    : navigationRow ? (catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight)
+    : pageSection && pageRowMetrics ? pageRowMetrics.minHeightPx
+    // A Collection plans each row's exact height from the shared row pitches; a density floor would grow it past them.
+    : collectionRow ? 0 : requestedRowHeight;
 
   const renderSemanticContent = (isBusy: boolean, includeAccessory: boolean) => {
     if (!resolvedTheme) return customContent;
@@ -786,26 +940,28 @@ export function HappierListItem({
       />
     ) : null;
     if (!hasSemanticContent) return (
-      <View style={{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }}>
+      <View style={[{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }, fillCell ? CELL_FILL_STYLE : null]}>
         {/* This slot stays mounted when pending changes; custom row state belongs to its author. */}
-        <View style={{ flex: 1, minWidth: 0 }}>{customContent}</View>
+        <View style={[{ flex: 1, minWidth: 0 }, fillCell ? CELL_FILL_CROSS_STYLE : null]}>{customContent}</View>
         {busyIndicator}
       </View>
     );
 
-    const titleColor = resolvedTheme.colors[HAPPIER_TONE_COLOR_TOKEN[tone]];
+    const titleColor = resolveHappierToneTextColor(resolvedTheme, tone);
     const pageCompact = behavior.density === 'compact' || behavior.density === 'tight';
     return (
       <View
-        style={navigationRow ? {
+        style={navigationRow || catalogRow ? {
           flexDirection: 'row',
           alignItems: 'center',
-          columnGap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
+          columnGap: pageCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap : HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
           // The row's design height; a wrapped title grows it, never the glyph.
           minHeight: rowHeight - 2 * NAVIGATION_ROW_FOCUS_RING_WIDTH,
           paddingLeft: resolveHappierCollectionListRowPadding(0).paddingLeft - NAVIGATION_ROW_FOCUS_RING_WIDTH,
           paddingRight: resolveHappierCollectionListRowPadding(0).paddingRight - NAVIGATION_ROW_FOCUS_RING_WIDTH,
-          paddingVertical: NAVIGATION_ROW_TEXT_FLOOR_PX,
+          paddingVertical: pageCatalogRow
+            ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.paddingVertical - NAVIGATION_ROW_FOCUS_RING_WIDTH
+            : NAVIGATION_ROW_TEXT_FLOOR_PX,
         } : pageSection ? {
           // A stacked control moves beneath the row's text. With a leading glyph the glyph and the text stay
           // together on the first line and the control wraps to its own, so the glyph is never alone above them.
@@ -828,18 +984,22 @@ export function HappierListItem({
           flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
           gap: resolvedTheme.spacing.small,
           minHeight: rowHeight,
-          paddingHorizontal: resolvedTheme.spacing.medium,
+          paddingHorizontal: bodyEdgeRow ? 0 : resolvedTheme.spacing.medium,
           paddingVertical: resolvedTheme.spacing.small,
         }}
       >
         {icon ? (
           <View
-            onLayout={pageSection !== null && detail ? handleLeadingLayout : undefined}
+            onLayout={pageSection !== null && (detail || stackPageAccessory) ? handleLeadingLayout : undefined}
             accessible={false}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={navigationRow
-              ? { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
+            style={navigationRow || catalogRow
+              ? pageCatalogRow
+                ? { width: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox, alignItems: 'center', justifyContent: 'center' }
+                // A column's catalog row fits its mark from the text edge (an avatar widens it); glyphs keep the box.
+                : catalogRow ? { minWidth: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
+                : { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
               : pageSection
               ? { minWidth: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, alignItems: 'center', justifyContent: 'center' }
               : { alignItems: 'center', justifyContent: 'center' }}
@@ -847,10 +1007,11 @@ export function HappierListItem({
             {icon}
           </View>
         ) : null}
+        <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small}>
         <View
           style={pageSection ? {
             // A page row decides placement by measurement, not by wrapping.
-            ...(stackPageAccessory && includeAccessory && !icon ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }),
+            ...(stackPageAccessory && includeAccessory && !icon && !stackedTitleLine ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }),
             minWidth: 0,
             gap: 0,
           } : {
@@ -879,12 +1040,14 @@ export function HappierListItem({
                 : pageSection
                 ? { ...resolveHappierPageTextStyle('rowTitle', hostTypography), ...pageRowMetrics?.title, color: titleColor }
                 : textStyle(resolvedTheme, hostTypography, 'label', titleColor)}
-              {...(titleMiddle === null ? {} : { baseStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.row })}
+              // The two runs are flex items, which a browser's accessible name joins with a space ("src /a.ts");
+              // the whole title names them as one word.
+              {...(titleMiddle === null ? {} : { baseStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.row, accessibilityLabel: title })}
             >
               {titleMiddle === null ? titleContent ?? title : (
                 <>
-                  <HappierText style={HAPPIER_MIDDLE_ELLIPSIS_STYLE.head} numberOfLines={1}>{titleMiddle.head}</HappierText>
-                  <HappierText style={HAPPIER_MIDDLE_ELLIPSIS_STYLE.tail} numberOfLines={1}>{titleMiddle.tail}</HappierText>
+                  <HappierText style={titleMiddle.headStyle} numberOfLines={1}>{titleMiddle.head}</HappierText>
+                  <HappierText style={titleMiddle.tailStyle} numberOfLines={1}>{titleMiddle.tail}</HappierText>
                 </>
               )}
             </HappierText>
@@ -892,7 +1055,7 @@ export function HappierListItem({
           {detailBeneath && detail ? <HappierText
             textScale={textScale}
             style={{ ...resolveHappierPageTextStyle('rowDescription', hostTypography), ...pageRowMetrics?.subtitle,
-              color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolvedTheme.colors[HAPPIER_TONE_COLOR_TOKEN[detailTone]] }}
+              color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }}
           >{detailContent ?? detail}</HappierText> : null}
           {subtitle ? (
             <HappierText
@@ -917,14 +1080,14 @@ export function HappierListItem({
               // core page rows draw it; elsewhere it is the collection's quiet meta.
               pageSection
                 ? { ...pageDetailTextStyle,
-                    color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolvedTheme.colors[HAPPIER_TONE_COLOR_TOKEN[detailTone]] }
+                    color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }
                 : textStyle(
                 resolvedTheme,
                 hostTypography,
                 'micro',
                 detailTone === undefined
                   ? resolvedTheme.colors.secondaryText
-                  : resolvedTheme.colors[HAPPIER_TONE_COLOR_TOKEN[detailTone]],
+                  : resolveHappierToneTextColor(resolvedTheme, detailTone),
               ),
               // The trailing column is quiet metadata: it may never take the
               // title's width, and changing counts or ages must not jitter.
@@ -935,6 +1098,7 @@ export function HappierListItem({
             {detailContent ?? detail}
           </HappierText>
         ) : null}
+        </StackedTitleLine>
         {includeAccessory
           ? (pageSection && accessory !== undefined && accessory !== null
             ? <View
@@ -942,9 +1106,9 @@ export function HappierListItem({
               style={stackPageAccessory
                 ? {
                   alignSelf: 'stretch',
-                  alignItems: 'stretch',
+                  alignItems: stackedOperation ? 'flex-start' : 'stretch',
                   // Beneath the text, on its edge: past the glyph column and the gap after it.
-                  ...(icon ? { flexBasis: '100%', paddingLeft: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx } : {}),
+                  ...(icon ? { flexBasis: '100%', paddingStart: pageTextInset } : {}),
                 }
                 : null}
             >{pageAccessory}</View>
@@ -967,41 +1131,37 @@ export function HappierListItem({
   };
 
   const includeAccessory = behavior.accessoryPlacement === 'inside';
+  // A control stacked beneath the text keeps the row's trailing value on the title line, at its end, rather than on
+  // a line of its own across the row (a database value's type beside its name, over its formatted value).
+  const stackedTitleLine = pageSection !== null && stackPageAccessory && includeAccessory && !icon
+    && Boolean(detail) && !detailBeneath;
   const isGridRow = suppressListItemRole === true && accessibilityRole === 'button';
   // A grid card's actions sit at its title line's end; a precise pointer reveals them, touch always shows them.
   const cardCornerAccessory = isGridRow && cardCorner !== null && behavior.accessoryPlacement === 'outside' && accessory
     ? cardCorner : null;
-  const cardActionsVisible = cardCornerAccessory === null || !hasHappierPrecisePointer()
-    || cardActionsShown.hovered || cardActionsShown.focused || accessoryHeld === true;
-  // A touch row, and every row of a resting list (a phone, a narrow page), keeps its actions out of the
-  // row's flow: rows run to the page's margin and the age keeps the trailing edge (lab phone list). A `•••`
-  // on every row of a long list is noise, so touch reaches them by long press (the platform's context
-  // menu) and a precise pointer sees them over the row's end while the row is the pointer's. The trigger
-  // stays mounted and announced, so the menu anchors to the row's end, focus reveals it and assistive
-  // technology reaches it; it shows while its menu is open.
-  const precisePointer = hasHappierPrecisePointer();
-  const overlayRowActions = collectionRow && hasSecondaryActions && accessoryIsRowActions === true && cardCornerAccessory === null
-    && behavior.accessoryPlacement === 'outside'
-    && (!precisePointer || collectionItem?.hairline === false);
-  // A mouse or trackpad shows a collection row's actions when the row is the pointer's, has focus inside, is
-  // selected or is open: a `•••` on every row is noise (the lab's rows carry only the chevron). The cell stays
-  // laid out and announced, so the age keeps its place and assistive technology and Tab still reach it. The
-  // overflow itself reads this through `HappierRowActionsReveal`, whatever else shares the row's accessory.
-  const hoverRevealRowActions = collectionRow && hasSecondaryActions && cardCornerAccessory === null
-    && behavior.accessoryPlacement === 'outside' && !overlayRowActions && precisePointer;
-  const rowActionsRevealed = collectionRowHovered || cardActionsShown.focused || selected === true || openRow || accessoryHeld === true;
+  const revealsCardActions = cardCornerAccessory !== null && precisePointer;
+  const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
+    && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
+  const trailingActionsRevealed = actionsFocused || accessoryHeld === true;
+  const rowActionsRevealed = trailingActionsRevealed || selected === true || openRow;
   const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
+  const fillCell = cardFillsCell && Platform.OS === 'web';
   const withRowLayer = (style: HappierPortableStyle): HappierPortableStyle => layered ? { ...style, ...ROW_LAYER_TARGET_STYLE } : style;
+  const pressRole = accessibilityRole ?? 'button';
+  // Grid rows, options and radios already expose selection through their own roles.
+  const current = !isGridRow && pressRole === 'button' && selected === true
+    ? (navigationRow ? 'page' : true)
+    : undefined;
   const pressTarget = isInteractive && resolvedTheme ? (
     <HappierPressable
       testID={testID}
-      accessibilityRole={accessibilityRole ?? 'button'}
+      accessibilityRole={pressRole}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
       describedById={rowDescriptionId}
       checked={accessibilityRole === 'radio' ? selected === true : undefined}
       selected={accessibilityRole === 'option' ? selected : undefined}
-      current={navigationRow && selected === true ? 'page' : undefined}
+      current={current}
       expanded={accessibilityExpanded}
       accessibilityPositionInSet={accessibilityPositionInSet}
       accessibilitySetSize={accessibilitySetSize}
@@ -1012,7 +1172,7 @@ export function HappierListItem({
       onKeyDown={roving?.onKeyDown}
       onFocusChange={focused => {
         if (focused) roving?.onFocus?.();
-        if (hoverRevealRowActions) setCardActionsShown(state => state.focused === focused ? state : { ...state, focused });
+        if (hoverRevealRowActions || replaceTrailingValue || revealsCardActions) setActionsFocused(focused);
       }}
       onContextMenu={onContextMenu}
       onLongPress={Platform.OS === 'web' ? undefined : onContextMenu}
@@ -1023,20 +1183,20 @@ export function HappierListItem({
         minWidth: 0,
         minHeight: rowHeight,
         marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset,
-        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
+        borderRadius: catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.radius : HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
         // The transparent border is the inset ring's band; the content padding subtracts its
         // width, so the glyph still lands on the shared text edge.
         borderWidth: NAVIGATION_ROW_FOCUS_RING_WIDTH,
         borderColor: 'transparent',
         // Inset, like every list row: rows stack flush in a scrolling column that clips outside them.
-        ...happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' }),
+        ...(focusDelegated ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' })),
         backgroundColor: selected === true
           ? paintColor(navigationPalette?.navigationSelected ?? resolvedTheme.colors.elevatedSurface)
           : state.hovered && !state.disabled ? paintColor(navigationPalette?.navigationHover ?? 'transparent') : 'transparent',
         opacity: state.disabled && !state.busy
-          ? 0.5
+          ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }) : collectionRow ? ({
         width: '100%',
         minWidth: 0,
@@ -1045,20 +1205,20 @@ export function HappierListItem({
         // Inset: the row spans its group, which clips anything drawn outside it.
         borderWidth: 1,
         borderColor: 'transparent',
-        ...happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' }),
+        ...(focusDelegated ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' })),
         opacity: state.disabled && !state.busy
-          ? 0.5
+          ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }) : ({
         width: '100%',
         minWidth: 0,
         minHeight: rowHeight,
-        borderWidth: 1,
+        borderWidth: PLAIN_ROW_FOCUS_BAND_PX,
         borderColor: 'transparent',
         // Inset: the row spans its list, which clips anything drawn outside it.
-        ...happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' }),
-        borderRadius: resolvedTheme.radii.control,
+        ...(focusDelegated ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' })),
+        borderRadius: catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.radius : resolvedTheme.radii.control,
         // Selection paints a soft control fill (never an accent bar); focus
         // paints only the ring above. They are separate axes, so a focused row
         // is never mistaken for the open one and the open one stays visible on
@@ -1066,9 +1226,9 @@ export function HappierListItem({
         backgroundColor: selected === true && !cardRing ? paintColor(resolvedTheme.colors.control) : 'transparent',
         // Rows are high-frequency and text-led: the gentle dip, never a scale.
         opacity: state.disabled && !state.busy
-          ? 0.5
+          ? catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity : 0.5
           : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
-        ...happierPressTransitionStyle(state.pressed, ['opacity']),
+        ...happierInteractionTransitionStyle(state, ['opacity']),
       }))}
     >
       {(state) => layered ? null : renderSemanticContent(state.busy, includeAccessory)}
@@ -1076,52 +1236,61 @@ export function HappierListItem({
   ) : renderSemanticContent(busy === true, includeAccessory);
   // The press target fills the row under its content; the content lies over it and lets presses through.
   const row = layered ? (
-    <View style={ROW_LAYER_STYLE}>
+    <View style={fillCell ? [ROW_LAYER_STYLE, CELL_FILL_STYLE] : ROW_LAYER_STYLE}>
       {pressTarget}
-      <View pointerEvents={HAPPIER_ROW_CONTENT_POINTER_EVENTS} style={{ minHeight: rowHeight, borderWidth: 1, borderColor: 'transparent' }}>
+      <View pointerEvents={HAPPIER_ROW_CONTENT_POINTER_EVENTS} style={[{ minHeight: rowHeight, borderWidth: 1, borderColor: 'transparent' }, fillCell ? CELL_FILL_STYLE : null]}>
         {renderSemanticContent(busy === true, includeAccessory)}
       </View>
     </View>
   ) : pressTarget;
 
   // Out of the row's flow, so the age keeps the row's trailing edge (lab A1p); it overlays that edge while shown.
-  const overlaidRowActions = overlayRowActions && accessory ? (
+  const overlaidRowActions = replaceTrailingValue || overlayTouchActions ? (
     <View
       // @ts-expect-error React Native's role union omits RNW's standard gridcell role (a grid row's cell).
-      role={isGridRow ? 'gridcell' : undefined}
+      role={isGridRow && !replaceTrailingValue ? 'gridcell' : undefined}
       pointerEvents="box-none"
       // On the row's trailing inset, where an accessory cell would hold the trigger; a resting list's rows end on
       // the page's edge, and so does the trigger.
-      style={{ position: 'absolute', end: collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0, top: 0, bottom: 0, justifyContent: 'center' }}>
-      <HappierRowActionRevealSlot revealed={accessoryHeld === true || (precisePointer && collectionRowHovered)}>
-        {accessory}
-      </HappierRowActionRevealSlot>
+      style={{ position: 'absolute', end: collectionItem?.trailingInsetPx ?? (replaceTrailingValue ? 0
+        : collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0), top: 0, bottom: 0, justifyContent: 'center' }}>
+      {replaceTrailingValue ? (
+        <View onFocus={() => setActionsFocused(true)} onBlur={() => setActionsFocused(false)}>
+          {overflow}
+        </View>
+      ) : (
+        <ListItemOverlayActions held={accessoryHeld === true} precisePointer={precisePointer}>
+          {overflow}
+        </ListItemOverlayActions>
+      )}
     </View>
   ) : null;
-  const rowAccessory = overlaidRowActions ?? accessory;
-  const rowContent = isGridRow && cardCornerAccessory !== null ? (
-    <>
-      {/* @ts-expect-error React Native's role union omits RNW's standard gridcell role. */}
-      <View role="gridcell" style={{ flex: 1, minWidth: 0, alignSelf: 'stretch' }}>{row}</View>
-      {/* @ts-expect-error React Native's role union omits RNW's standard gridcell role. */}
-      <View role="gridcell" style={[{
-        position: 'absolute', top: cardCornerAccessory.top, end: cardCornerAccessory.end, height: cardCornerAccessory.height,
-        justifyContent: 'center', opacity: cardActionsVisible ? 1 : 0,
-      }, reducedMotion ? null : CARD_ACTIONS_REVEAL_TRANSITION]}>{accessory}</View>
-    </>
-  ) : isGridRow ? (
-    behavior.accessoryPlacement === 'outside' ? (
-      <>
-        {/* @ts-expect-error React Native's role union omits RNW's standard gridcell role. */}
-        <View role="gridcell" style={stackPageAccessory ? { width: '100%', minWidth: 0 } : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>{row}</View>
-        {/* The control keeps the row's trailing inset, as its text keeps the leading one (and a selected row's fill shows it). */}
-        {/* @ts-expect-error React Native's role union omits RNW's standard gridcell role. */}
-        {overlaidRowActions ?? (accessory ? <View role="gridcell" style={stackPageAccessory ? null : { paddingEnd: resolvedTheme?.spacing.medium ?? 0 }}>{accessory}</View> : null)}
-      </>
-    ) : (
-      // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
-      <View role="gridcell" style={{ flex: 1, minWidth: 0 }}>{row}</View>
-    )
+  const rowAccessory = accessory;
+  const outsideAccessory = behavior.accessoryPlacement === 'outside';
+  // A grid row's trailing cell laid out beside its content (not overlaid, wrapped, stacked or in a card corner): a page
+  // sheet's row as well as a resting list's.
+  const trailingCellBeside = isGridRow && Boolean(accessory) && outsideAccessory
+    && cardCornerAccessory === null && !stackPageAccessory && !accessoryWraps;
+  const rowContent = isGridRow ? (
+    <ListGridRow
+      primaryStyle={cardCornerAccessory !== null ? { flex: 1, minWidth: 0, alignSelf: 'stretch' }
+        : outsideAccessory && stackPageAccessory ? { width: '100%', minWidth: 0 }
+        : { flex: 1, minWidth: outsideAccessory && accessoryWraps ? '50%' : 0, ...(fillCell ? { alignSelf: 'stretch' as const } : {}) }}
+      accessory={cardCornerAccessory !== null ? (
+        // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
+        <View role="gridcell" pointerEvents="box-none" style={{
+          position: 'absolute', top: cardCornerAccessory.top, end: cardCornerAccessory.end, height: cardCornerAccessory.height,
+          justifyContent: 'center',
+        }}>{accessory}</View>
+      ) : outsideAccessory ? (accessory ? (
+        // The control keeps the row's trailing inset, as its text keeps the leading one.
+        // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
+        <View role="gridcell" style={stackPageAccessory ? null : { paddingEnd: resolvedTheme?.spacing.medium ?? 0 }}>{accessory}</View>
+      ) : null) : null}
+    >
+      {row}
+      {replaceTrailingValue ? overlaidRowActions : null}
+    </ListGridRow>
   ) : behavior.accessoryPlacement === 'outside' && pageSection ? (
     // A page row keeps its control on the row's inset: beside the label with
     // the trailing inset, or — on a narrow row with a wide control — beneath
@@ -1137,9 +1306,9 @@ export function HappierListItem({
           ? {
               alignSelf: 'stretch',
               // Like core's stacked page controls: a field spans the row; a bounded control keeps its own width.
-              alignItems: 'stretch',
-              paddingLeft: pageSection.rowInsetPx,
-              paddingRight: pageSection.rowInsetPx,
+              alignItems: stackedOperation ? 'flex-start' : 'stretch',
+              paddingStart: pageSection.rowInsetPx + pageTextInset,
+              paddingEnd: pageSection.rowInsetPx,
               paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
               marginTop: -4,
             }
@@ -1158,16 +1327,33 @@ export function HappierListItem({
       flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
       minWidth: 0,
       // The control keeps the row's trailing inset, as its text keeps the leading one.
-      ...(accessory && !overlayRowActions && !stackPageAccessory ? { paddingEnd: resolvedTheme?.spacing.medium ?? 0 } : {}),
+      ...(accessory && !stackPageAccessory ? { paddingEnd: resolvedTheme?.spacing.medium ?? 0 } : {}),
     }}>
-      <View style={includeAccessory || stackPageAccessory ? null : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>{row}</View>
-      {includeAccessory ? null : rowAccessory}
+      <View style={includeAccessory || stackPageAccessory ? null : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>
+        {row}
+        {replaceTrailingValue ? overlaidRowActions : null}
+      </View>
+      {includeAccessory ? null : accessoryWraps && accessory ? (
+        // A wrapped control starts on the text's leading inset, under the title rather than left of it.
+        <View style={{ paddingStart: resolvedTheme?.spacing.medium ?? 0 }}>{rowAccessory}</View>
+      ) : rowAccessory}
     </View>
   ) : row;
 
   return (
-    <HappierRowActionsRevealContext.Provider value={hoverRevealRowActions ? rowActionsRevealed : null}>
-    <View
+    <ListItemFrame
+      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
+      hoverFill={collectionRow && resolvedTheme && isInteractive && disabled !== true && selected !== true && !openRow
+        ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover) : undefined}
+      restingFill={collectionRow && resolvedTheme
+        ? selected === true || openRow
+          ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationSelected)
+          : 'transparent'
+        : undefined}
+      actionsRevealed={replaceTrailingValue || revealsCardActions ? trailingActionsRevealed
+        : hoverRevealRowActions ? rowActionsRevealed : null}
+      replaceTrailingValue={replaceTrailingValue || revealsCardActions}
+      overrideStyle={style}
       {...(suppressListItemRole ? (isGridRow ? {
         role: 'row',
         'aria-selected': selected === true ? true : false,
@@ -1184,7 +1370,7 @@ export function HappierListItem({
               columnSpan: 1,
               heading: false,
             },
-      } : {}) : { role: 'listitem' })}
+      } : {}) : parentOwnsMembership ? {} : { role: 'listitem' })}
       {...(suppressListItemRole && isGridRow && treeRow !== null ? {
         'aria-level': treeRow.level,
         ...(treeRow.expanded === undefined ? {} : { 'aria-expanded': treeRow.expanded }),
@@ -1193,7 +1379,11 @@ export function HappierListItem({
         : isInteractive ? undefined : accessibilityPositionInSet}
       aria-setsize={suppressListItemRole && isGridRow && treeRow !== null ? treeRow.setSize
         : isInteractive ? undefined : accessibilitySetSize}
-      {...(!isInteractive && accessibilityLabel ? { 'aria-label': accessibilityLabel, accessibilityLabel } : {})}
+      {...(!isInteractive && accessibilityLabel ? {
+        ...(parentOwnsMembership && !suppressListItemRole ? { role: 'group' as const } : {}),
+        'aria-label': accessibilityLabel,
+        accessibilityLabel,
+      } : {})}
       {...(!isInteractive && accessibilityHint ? { accessibilityHint } : {})}
       {...(!isInteractive && rowDescriptionId ? { 'aria-describedby': rowDescriptionId } : {})}
       {...(!isInteractive && (disabled === true || busy === true)
@@ -1205,15 +1395,9 @@ export function HappierListItem({
       testID={isInteractive ? undefined : testID}
       // RNW observes only at mount, so retain the measurement when a compound accessory arrives later.
       onLayout={pageSection !== null || collectionItem !== null ? handlePageRowLayout : undefined}
-      {...(collectionRow && isInteractive ? {
-        onMouseEnter: () => { setCollectionRowHovered(true); },
-        onMouseLeave: () => { setCollectionRowHovered(false); },
-      } : {})}
-      {...(cardCornerAccessory !== null && hasHappierPrecisePointer() ? {
-        onMouseEnter: () => { setCardActionsShown(state => state.hovered ? state : { ...state, hovered: true }); },
-        onMouseLeave: () => { setCardActionsShown(state => state.hovered ? { ...state, hovered: false } : state); },
-        onFocus: () => { setCardActionsShown(state => state.focused ? state : { ...state, focused: true }); },
-        onBlur: () => { setCardActionsShown(state => state.focused ? { ...state, focused: false } : state); },
+      {...(revealsCardActions ? {
+        onFocus: () => setActionsFocused(true),
+        onBlur: () => setActionsFocused(false),
       } : {})}
       style={[itemStyle, isGridRow ? {
         flexDirection: stackPageAccessory ? 'column' : 'row',
@@ -1221,30 +1405,42 @@ export function HappierListItem({
         flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
         minWidth: 0,
       } : undefined, collectionRow && resolvedTheme ? {
-        // The pointer's fill eases in at the fast step (web); selection lands at once.
-        ...(reducedMotion ? {} : COLLECTION_ROW_FILL_TRANSITION),
-        backgroundColor: selected === true || openRow
-          ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationSelected)
-          : collectionRowHovered && isInteractive && disabled !== true
-            ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover)
-            : 'transparent',
-      } : undefined, style]}
+        // A filled surface takes the one radius base, as the group band above the rows does (owner 2026-11-10).
+        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
+        ...(collectionItem?.insetFill === true ? CATALOG_INSET_FILL_STYLE : null),
+        ...(collectionItem?.insetFill === true && collectionItem.fillInsetPx !== undefined
+          ? { marginHorizontal: collectionItem.fillInsetPx } : null),
+      } : undefined]}
     >
-      {rowContent}
+      <HappierListRowTrailingCellContext.Provider value={trailingCellBeside}>{rowContent}</HappierListRowTrailingCellContext.Provider>
+      {!replaceTrailingValue || (!isGridRow && pageSection !== null) ? overlaidRowActions : null}
       {collectionRow && resolvedTheme ? (
         <>
-          {/* Overlays, never layout: the row keeps the exact height its Collection planned. */}
-          {collectionItem?.hairline === false ? null : (
+          {/* Overlays, never layout: the row keeps the exact height its Collection planned. A selected row's fill
+              parts it from its neighbours and a group's band parts it from the next group: no line there. */}
+          {collectionItem?.hairline === false || collectionItem?.insetFill === true || collectionItem?.beforeBand === true
+            || collectionItem?.listRule === true
+            || selected === true || openRow || precedesSelected ? null : (
             <View
               pointerEvents="none"
               style={{
-                position: 'absolute', left: 0, right: 0, bottom: 0,
-                height: happierPageRowDividerWidth(),
+                position: 'absolute',
+                ...(collectionItem?.ruleStartPx === undefined ? { left: 0 } : { start: collectionItem.ruleStartPx }),
+                end: collectionItem?.ruleEndPx ?? 0, bottom: 0, height: happierPageRowDividerWidth(),
                 backgroundColor: collectionPalette(resolvedTheme, navigationPalette).rowDivider,
               }}
             />
           )}
         </>
+      ) : null}
+      {navigationRow && resolvedTheme ? (
+        // A column's rows are parted by the one list-row rule, from the row's text column (owner 2026-11-15).
+        <NavigationRowRule
+          startPx={resolveHappierCollectionRowTextStartPx({ glyph: icon !== undefined && icon !== null })}
+          color={collectionPalette(resolvedTheme, navigationPalette).listRowRule ?? collectionPalette(resolvedTheme, navigationPalette).rowDivider}
+          multiline={described}
+          selected={selected === true}
+        />
       ) : null}
       {rowDescriptionId ? (
         // Referenced only. `display: none` keeps it out of the row's visible
@@ -1257,13 +1453,27 @@ export function HappierListItem({
       {behavior.dividerVisible && pageSection ? (
         // A grid row lays its cells out in a row, so its hairline is an overlay on the row's foot rather than
         // a third flex cell (which collapsed to no width and left Collection page sheets undivided).
-        <HappierDivider color={pageSection.rowDividerColor} style={isGridRow
+        <HappierDivider decorative color={pageSection.rowDividerColor} style={isGridRow
           ? { height: happierPageRowDividerWidth(), position: 'absolute', left: 0, right: 0, bottom: 0, ...pageRowDividerInset }
           : { height: happierPageRowDividerWidth(), ...pageRowDividerInset }} />
       ) : behavior.dividerVisible && resolvedTheme ? (
-        <HappierDivider color={resolvedTheme.colors.border} />
+        <HappierDivider decorative color={resolvedTheme.colors.border} />
       ) : null}
-    </View>
-    </HappierRowActionsRevealContext.Provider>
+    </ListItemFrame>
   );
+}
+
+/** A navigation row's rule: drawn while its list says another row follows and neither it nor the next row is filled. */
+function NavigationRowRule(props: Readonly<{ startPx: number; color: string; multiline: boolean; selected: boolean }>) {
+  const followed = useContext(HappierListRowFollowedContext);
+  const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
+  const hovered = useHappierListRowHovered();
+  return resolveHappierListRowRuleShown({ followed, multiline: props.multiline, selected: props.selected, precedesSelected, hovered })
+    ? <HappierListRowRule startPx={props.startPx} color={props.color} /> : null;
+}
+
+/** The title block and its trailing value on one line, when the row's control stacks beneath them. */
+function StackedTitleLine(props: Readonly<{ wrap: boolean; gapPx: number; children: ReactNode }>): ReactElement {
+  if (!props.wrap) return <>{props.children}</>;
+  return <View style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', gap: props.gapPx, minWidth: 0 }}>{props.children}</View>;
 }

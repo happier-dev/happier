@@ -4,11 +4,72 @@ Use one state composition for a page, pane, details area or compact list line. A
 
 This page describes **0.3 development source**, not completed platform or live-fidelity certification.
 
+## Inline flow prerequisites
+
+`HappierInlineStateRow` is exported by `@happier-dev/plugin-ui` and its
+`/presentation` entry. It presents a title, a secondary subtitle, an optional
+small primary or secondary action, and an optional text action continuing the
+subtitle. A leading mark is opt-in. The containing list owns borders and insets;
+inside a choice row's detail the state starts on that row's text edge without
+another card. Callers supply localized words and bind the existing Actions;
+the row acquires no data or lifecycle state. `/dev/flow-parts` shows both forms.
+
+## Startup storage recovery
+
+Browser record storage owns IndexedDB connection failures and drops a failed open
+from its connection cache. When startup cannot open the store for saved drafts,
+the recovery screen asks desktop users to quit Happier completely and reopen it.
+Browser users can reload the page. Startup preserves the stored drafts and waits
+for a successful open before mounting draft editors. On macOS, a full quit
+and reopen gives WebKit a fresh storage context.
+
+## Managed Project recovery (0.3 development)
+
+Files and Git use the admitted workspace's typed `managed_power_required`
+outcome to offer **Start**. The existing managed power Action submits the start
+intent. Observed running allows the panes' shared recovery path to read again.
+Controller **Offline** comes from Machine presence and keeps the last successful
+content visible when available. **Reconnecting** represents pending recovery
+work after reachability returns. The Files tree and Git consume the shared
+workspace recovery facts as the replacement watch and reads settle.
+
+A dropped holder ends its watch. The next admitted demand can open a new holder
+channel and refresh from the guest. Recovery follows current presence,
+controller readiness, power observations, and watch delivery through the
+[workspace source](cli-architecture.md#workspace-source-03-development).
+
 ## Retained workspace destinations (0.3 development)
 
+A destination moved into a desktop window keeps its source layout entry while that
+entry and body are hidden by presentation placement. The recipient uses the real
+Session surface, its ordinary loading/error/offline states and existing draft
+repository. It reports ready before native reveal. A failed hidden presentation
+returns ownership to the source; it does not leave a second writable composer.
+Pane and file tabs use their scoped persisted state on move and Return; their
+parent and siblings remain mounted at the source. Unpersisted authoring forms
+use the existing departure decision before moving. A dirty persisted file moves
+without saving, while an explicit tab Close still uses its normal save/discard
+decision.
+
+See [destination windows](app-shell-panes.md#destination-windows-03-development) for the
+lifecycle and current validation limits.
+
+A full secondary window uses the whole existing shell and its retained layout,
+including a blank Home target. It can change Home independently from main.
+Missing saved credentials use the ordinary Connect surface; local loading,
+offline, dirty-page and Action-settlement states remain owned by that realm.
+Closing it checks its own editors; Quit preserves its restore record.
+New Window opens on the invoking shell's Home. Empty full shells remain
+discoverable through the existing workspace list; activation by window id
+preserves selection. An addressed tab Close retains the shell, while the opaque
+current-UI Close window command requests its normal native Close and guard.
+
 The Account's `workspace:tabs:v1` record shares intentional open-tab membership,
-order, pins and split membership. The local `workspaceLayoutV1` owner retains
+order, pins and split membership. The keyed device `workspaceLayoutsState` owner retains
 window/device layout, active tab/group, MRU, maximize and destination presentation.
+It stores each layout in parts (a small head with focus and active tabs, a frame with
+membership, order and splits, and one entry per tab with its MRU rank), so a tab switch
+writes only the head and the activated tab's entry, not the whole layout.
 Receiving a shared record is not a navigation command: an already-open tab keeps
 its destination target and instance, including an unsaved editor. A newly arriving
 singleton cannot replace an existing local instance merely because the peer used
@@ -44,11 +105,19 @@ The app consumes [`SurfaceStateCard`](../apps/ui/sources/components/ui/surfaces/
 
 [`SurfaceStateSizeProvider`](../apps/ui/sources/components/ui/surfaces/surfaceStateSize.tsx) sets `pane`, `details`, `page` or `phone` once at the container, or `line` for a narrow column whose states are one line under their header (the widget frame sets `line` in the Companion and other columns and `pane` on Home and Boards). `useSurfaceStateSize` still reports only the sized steps, so a line column hands plugin surfaces no size. A card's explicit size wins; outside a provider the existing unsized composition remains. `size="line"` is the compact in-list composition. Shared size/type/line metrics come from [`presentation/state/InfoState.tsx`](../packages/plugin-ui/src/presentation/state/InfoState.tsx); change that owner rather than hand-sizing a consumer.
 
-The composition itself (which parts appear, their reading order, action layout, the compact line's inline recovery, where the live region sits and when a diagnostic becomes a disclosure) has one owner: [`HappierSurfaceState`](../packages/plugin-ui/src/presentation/state/SurfaceState.tsx). `SurfaceStateCard` is core's adapter over it: it binds core typography, `RoundButton`, glyphs and the `EmptyState` tile, and keeps the content-replacement report, the iOS announcer, the "Still waiting" clock and translations private. A diagnostic disclosure stays outside the live region, so expanding Details announces nothing new.
+The composition itself (which parts appear, their reading order, action layout, the compact line's inline recovery, where the live region sits and when a diagnostic becomes a disclosure) has one owner: [`HappierSurfaceState`](../packages/plugin-ui/src/presentation/state/SurfaceState.tsx). `SurfaceStateCard` is core's adapter over it: it binds core typography, `RoundButton`, glyphs and the `EmptyState` tile, and keeps the content-replacement report, the iOS announcer, the "Still waiting" clock and translations private. A diagnostic disclosure stays outside the live region, so expanding Details announces nothing new. Both card and line compositions retain the caller's sanitized `diagnosticDetail` alongside `diagnosticCode` inside that collapsed disclosure. Its toggle is the one in-place disclosure control, [`HappierDisclosureToggle`](../packages/plugin-ui/src/presentation/collection/DisclosureToggle.tsx): a caret on the shared `HappierDisclosureTurn` rule and a quiet meta label in one button that owns the name and expanded state. Adapters bind its compact caret (`renderDetailsCaret`; plugin `State` uses `HappierDisclosureCaret`, which resolves the host's caret via `renderDisclosureCaret({ expanded, density })`) and the `details` text role. The optional `renderDetailsToggle` binding receives that toggle's existing intent and presentation props while the shared composition retains the open state. Core uses it to expose the same Details command to visible controls and agents in the mounted current context. Core's failed-Service "Review output" (`ServiceOutputDisclosure`) uses the same toggle, so the two read as one control.
+
+**The kit, one owner per state** (lab `.happier/design-lab/empty-states`, concept `es-kit`):
+
+- **Loading, shape unknown:** `SurfaceStateCard kind="loading"` (`PaneLoadingFallback` binds it), plugin `LoadingState`. A ring over its words as one quiet body line; `HappierSurfaceState` passes `quietTitle` to the tile, because a wait is not an event and never takes a heading's weight.
+- **Loading, shape known:** `SkeletonRows` / `ItemLoadStateRows`, plugin `LoadingState rows`, over `HappierSkeletonRows`. A domain placeholder (a chart, code lines) composes `HappierSkeletonBlock`; nothing draws its own pulse.
+- **Loading, a lazy destination:** `DestinationBodyLoading` is the one Suspense fallback for every lazy destination, beside a column too. It draws `PageLoadingRows` with `PageHeaderPlaceholder`: the header's room and rows in the page's column, never a page spinner, with no knowledge of the destination. A page's own first read reuses `PageLoadingRows`, so the rows hold across the hand-off (the Run page).
+- **Empty:** `EmptyState` with a `scene`. `layout="page"` under a page header, `layout="centered"` in a detail with no header, `layout="line"` among rows. An empty state's art is a scene, never a live surface.
+- **Out of reach:** `HomeReachabilityGate`, the one owner of "this Home does not answer". `variant="pane"` replaces a surface; `variant="line"` is the one offline line, drawn by `SurfaceFreshnessLine`, and a page keeps it mounted with no children above content that waits on the Home (Usage, Home). A read that failed for the same cause defers to it (`useActiveHomeUnavailable`, `useFailureExplainedByUnreachableHome`). Plugins use `FreshnessLine icon="unavailable"`.
 
 Plugins use the public Plugin UI state components. Public `SurfaceState` is the plugin adapter over the same composition, and `LoadingState` and `ErrorState` (with `onRetry`) render through it; both adapters also consume the shared state frame, compact line and diagnostic disclosure renderers in `InfoState.tsx`; placement and disclosure are not consumer-owned copies. App-specific `SurfaceStateCard` is a host composition, not permission to import app internals into a plugin or claim all its props exist on each public component. Exact public props are package-owned. Public `ErrorState` distinguishes error, unavailable and denied states and supports compact lines. Static failure states stay silent by default; a caller can explicitly request an announcement for a lifecycle transition, without announcing the diagnostic disclosure again.
 
-In a grouped half-width widget, a whole-body empty state uses compact body room and a line composition. Host bodies declare this with `SurfaceStateCard.replacesContent`; supplemental missing-data notes leave it unset. Native `WidgetFrame` empty bodies declare it automatically. The frame consumes the group layout owner's content projection without changing the saved size, the body's semantic size or the group's packing topology. Loading, retained content and standalone frames keep their existing sizing.
+On Home and Boards, a whole-body empty or unavailable state uses a Daybreak scene, including in a grouped half-width card. Host bodies declare replacement with `SurfaceStateCard.replacesContent`; public centered plugin states report it through the same frame context. Native `WidgetFrame` empty bodies declare it automatically. The frame uses compact body room for grouped half-width states through the group layout owner's projection. Supplemental notices use line composition alongside usable content. The narrow Companion keeps its line treatment.
 
 ### Empty-state scenes
 
@@ -60,7 +129,7 @@ In 0.3 development source, the state's mark slot can draw a Daybreak scene (widg
 - 51 single-stroke props, each placed with `x`, `ground`, `scale` and `flip`;
 - 6 sky marks.
 
-The registry enforces the composition rules per size: 3, 2 and 1 props and 2, 1 and 0 sky marks at page, pane and thumb, with detail dropped at thumb, and one accent. The 37 built-in scenes (`HAPPIER_SCENE_IDS`) are compositions of these parts. Plugins compose theirs through the same public API (`defineHappierScene`, `defineHappierSceneProp`). `resolveHappierSceneArtSize` decides which states draw a scene: centred or page states with room. Line and inline states keep their glyph.
+The registry enforces the composition rules per size: 3, 2 and 1 props and 2, 1 and 0 sky marks at page, pane and thumb, with detail dropped at thumb, and one accent. The 37 built-in scenes (`HAPPIER_SCENE_IDS`) are compositions of these parts. Plugins compose theirs through the same public API (`defineHappierScene`, `defineHappierSceneProp`). `resolveHappierSceneArtSize` decides which states draw a scene: centred or page states with room. Line and inline states keep their glyph. A failure (`error` or `unavailable`) that fills a sized surface (page, pane, details or phone step) draws the shared failure scene defined in the registry (the ridge at dusk with the planet `failed`) unless its caller names a scene; an unsized, line or inline failure is local and keeps its glyph. A failed line draws the failure glyph (`warning-circle`) in rose and a warning line draws the warning triangle in amber; denied, unavailable and empty lines stay muted. Core `SurfaceStateCard` lines and plugin `ErrorState`/`SurfaceState` lines take that tint from one owner, `resolveHappierStateLineGlyphTone` (plugin-ui `InfoState.tsx`); the words stay in secondary ink. Page routes that loaded nothing declare the page step through `usePageSurfaceStateSize` (`page`, or `phone` on a phone).
 
 `planetAt` uses the same 160 × 64 scene coordinates for `x`, `y` and radius `r`, with `rise` placing the planet above the ground when `y` is omitted. Its optional `style: 'airy' | 'balanced' | 'rich'`, `fullness` and `digits` choices are rendered by SceneArt through PlanetCanvas's Brand scene core, including explicit `false` and `0`. The canvas covers the scene so the digit field can extend beyond the limb, while the scene retains its ground clipping and one-shot rise. Omitting all look fields preserves the existing mark calibration; both paths use the same host canvas.
 
@@ -84,13 +153,28 @@ labelled status rows. The default notice is a polite status region; the explicit
 announcements. Triage cells consume that variant while retaining their domain
 state classification and the row's complete accessible description.
 
+Public `RowStatusLine` and shared `HappierRowStatusLine` own compact status
+metadata under a row title in 0.3 development source. Agent and Computer Use
+rows bind their existing host primitives to that shared composition. Quiet
+states show words; warning/failure states add a coloured dot and words. Busy
+work may show its spinner alongside the trouble indicator and one inline
+recovery link. A finite run's row leads the line with its command (`lead`, mono,
+shortened first so the outcome stays whole) and passes `marked`, because its run
+glyph already shows the state; Project Scripts rows use this, and the run output
+page's larger status line takes its trouble inks from the same owner
+(`rowStatusToneColors`). Domain state, copy and operation lifecycle remain caller-owned.
+This compact variant preserves its truncation and independent action rather
+than becoming an announcing notice.
+
 Permission requests in Session chat and Triage share
 [`HappierApprovalPromptChrome`](../packages/plugin-ui/src/presentation/interaction/ApprovalPromptChrome.tsx).
 The host adapter and public `ApprovalPrompt` bind their themes; callers retain
 preview facts, answer controls, admission and decision lifecycle. Presentation
 does not acquire permission authority.
 
-Tinted status labels share `HappierBadge`: core's `StatusPill` and public Plugin UI `Badge` read the theme's `state.<status>.textForeground` role for their words and counts. Markers and icons retain `state.<status>.foreground`; plain and outlined labels retain their existing ink. The public theme snapshot projects the text role as optional `statusText`, so older snapshots keep their existing badge colour. Default light/dark text is AA on the tinted status surfaces. Appearance profiles remain unclamped: an existing foreground override also supplies the text ink unless the profile explicitly overrides the text role, and explicit component foregrounds remain exact.
+Status labels share `HappierBadge`: core's `StatusPill` and public Plugin UI `Badge` read the theme's `state.<status>.textForeground` role for words and counts, including plain and outlined labels. Inline status words and Work status words use the same text roles. Markers and icons retain `state.<status>.foreground` and its 3:1 non-text contrast guidance; text roles retain 4.5:1 guidance. The active state also has an independent text role for selected labels and counts. The public theme snapshot projects text roles as optional `statusText`, so older snapshots and explicit single-hue Work themes keep their existing colour. Default light/dark text is AA on the tinted status surfaces. Appearance profiles remain unclamped: an existing foreground override also supplies the text ink unless the profile explicitly overrides the text role, and explicit component foregrounds remain exact. These roles describe unreleased 0.3 source.
+
+Native composer spans and chip labels also receive text ink. The native theme carrier keeps `warning`/`success` as marker ink for iOS dotted underlines and supplies separate `warningText`/`successText` for Android text spans and warning chip labels. A removed or unavailable Android chip receives separate warning glyph ink, so changing its readable label does not recolour its marker; older payloads keep the existing warning fallback. Native review citation labels carry text ink separately from their severity marks.
 
 Progress and capacity bars share `HappierProgress` in the same presentation module. The app's `MeterBar` supplies the domain's fill and colours; a capacity meter stays silent while named progress reports its value. Numbered setup and checklist markers share [`HappierStep`](../packages/plugin-ui/src/presentation/content/Step.tsx) and its marker renderer. Adapters retain their own step decisions, labels, actions and details.
 
@@ -143,7 +227,7 @@ reach every channel, removing the lift when that permits a thinner feasible coat
 the authored fill; custom material tables remain exact. At the 0 anchor, glass never takes a neutral lift: when its 1% hair cannot
 reach the paint, the coat thickens and the brightness is re-derived at that coat, so k stays exact.
 The preferred compression k = (1 − α)·s comes from the same `glassTint.ts` anchors: dark 1 over an ordinary page for
-Subtle and Medium (the page shows through, as in monocode); Subtle stays at 1 over a picture too (monocode's blur:
+Subtle and Medium (the page shows through); Subtle stays at 1 over a picture too (blur alone, no dim or wash:
 inside luminance within ±5% of the blurred backdrop in light, moved only by the paint step in dark); over a picture
 Medium .45 and Strong .35 (primary ink keeps 4.5:1 over the balloons' bright sky); Strong .7 over a page; light .43
 (.3 Strong), hung from white, and every light k is at most 1 − α so the backdrop is never brightened.
@@ -157,9 +241,14 @@ their heavy coat over a `brightness(.65)` tone in dark. Panels pass `floatingRol
 (`ModalCardFrame` for dialogs and phone sheets; `FloatingOverlay role="panel"` for large anchored panels such as
 Add widget, the widget flows, Workflow run inputs and Board settings; menus keep the default `menu` role and its
 hair, owner 2026-10-16): the protocol tint anchors give panel coats .55/.7/.85 at 0/50/100
-(default .61), painted
+(default .586); a dark menu's coat is the page colour itself (owner 2026-12-03), while a dark panel keeps the solved
+coat below (owner 2026-12-06). Under the default glass every light floating surface, menus included, takes the .85 coat
+(`resolveGlassPanelCoatOpacity`; owner 2026-11-22, light glass veil), so its k is at most .15. Each coat is painted
 as a fixed `color-mix` coat with k ≤ 1 − α and the coat solved so a plain page lands on
-`edge.floatingFill`. Faint ink: a translucent Elements or floating `GlassSurface` with a band,
+`edge.floatingFill`. The light translucent panel publishes the section tint and strong hairline
+and lip for shared sheets within it. Page sections and table frames pick up those paints from
+the containing material. Dark and solid panels keep the page sheet paint.
+Faint ink: a translucent Elements or floating `GlassSurface` with a band,
 wallpaper or live desktop behind it redefines `--colors-text-secondary` for its subtree as
 `color-mix(in srgb, <text.primary> 70%, transparent)`, so every stylesheet consumer of secondary ink
 follows; nothing is set on ordinary pages or unbacked glass. Components that read the theme colour in
@@ -185,8 +274,8 @@ material variables. The public theme does not serialize another glass table. Emb
 use the same Elements role under the root `GlassMaterialRuntime`; `embedStyleTheme` applies their
 theme and finish through the existing theme runtime without introducing a material policy.
 An atmosphere behind the working page is a runtime input, `atmosphereBehind: none | band | wallpaper`.
-The glass paint owner clears the content plane and its inherited page background whenever a planet
-or picture is shown, under every glass setting. Background and glass are independent: Wallpaper
+The glass paint owner clears inherited page backgrounds whenever a planet or picture is shown.
+The shared main-area plane uses the reading coat described below over a picture. Background and glass are independent: Wallpaper
 keeps its full-window layout under Solid, Auto on web, inactive windows, Custom and Reduce
 Transparency. Functional surfaces retain the resolved material: title bar, sidebar, cards, widgets
 and composer stay opaque under Solid and Reduce Transparency. The atmosphere layer supplies the
@@ -194,13 +283,34 @@ page colour outside its artwork. Cards, widgets and composer consume Elements fr
 atmosphere supplies the backing input without adding a separate material decision.
 Wallpaper chrome and sidebar blur on inert sibling layers when their material allows it, using the same radius and tone
 owners; their content ancestors never acquire a backdrop filter that cuts off nested popovers.
-Session transcripts remain opaque by default even while another visible pane carries the atmosphere.
-With the atmosphere's Behind sessions option, the content owner instead supplies a sibling reading
-coat: the existing content blur and 56% light / 66% dark opacity for named translucent materials.
-Custom opacity and blur, Solid, inactive-window and Reduce Transparency resolution remain authoritative.
+In unreleased 0.3 source, Show background on selects where the atmosphere appears.
+Account settings and the startup theme read the same persisted active-Account settings before
+transport activation. These display values do not activate the Account or acknowledge
+a Settings version. A pending first picture read keeps the selected Picture with no
+record, leaving the ordinary content material visible until pixels are ready;
+only a settled absence takes the resolver's fallback.
+Every main area uses the shell content owner's sibling reading coat when the shared picture is
+shown: Sessions, Projects, Home, Inbox, Workflows, Discussions, Machines, Settings and plugin pages
+share the existing content blur and 56% light / 66% dark opacity for named
+translucent materials. Under Auto, a shown background backs that reading material on web and
+without live desktop glass, just as Wallpaper backs the title bar, rail and sidebar. A Horizon
+band backs content only; it does not change chrome. Custom opacity and blur, Solid,
+inactive-window and Reduce Transparency resolution remain authoritative. Page and pane bodies
+inherit this one coat; they add neither a reading coat nor an opaque fallback of their own.
+On a cold Session arrival, unresolved Project membership or an unread override demands no picture
+bytes. Accepted membership and the Project organization row (or a
+complete census proving inheritance) select the background through the existing atmosphere owner;
+Home's picture is not a placeholder for unknown membership. Shared Sessions use the viewer's
+Home presentation without consuming the owner's private Project census.
 Phone composers, including a selected workflow, also consume Elements; ordinary dialogs and
 sheets use the floating owner through `ModalCardFrame`.
 Native material changes replace only the background, preserving child input/scroll state.
+Shared surfaces also retain their material host when their coat is removed. In unreleased
+0.3 source, `HappierMaterialSurfaceRender` receives `noCoat: true` for a surface without a
+material role. The host keeps its root, paint layer and providers mounted, paints no material,
+and inherits its containing plane. Custom render adapters must forward that input to their
+incumbent material owner instead of returning a different component. Widget frame changes
+between card and plain therefore retain the body and header controls.
 Containing material roles reach shared and core field, row and control paint through
 `HappierMaterialRoleProvider`: opaque inner fills become theme ink over glass, while authored alpha
 fills and effective solid surfaces retain their original paint. Solid-control paint (primary fills,
@@ -256,9 +366,13 @@ key opening, without delaying core readiness. List queries, visible-row hydratio
 and reachability/reconnect recovery share that same foreground phase, so none can
 start competing inventory or draft recovery while the routed read is pending.
 This phase does not wait for Profile or Account-wide draft readiness.
-Settings-triggered Authoring Memory and Project-row acquisition, Saved Secret
-catalog materialization, Action-owned Artifact reads and Workflow Run list
-projections also join this Sync-owned phase before opening unrelated content.
+On the web Home destination, the visible roster and mounted Machine, Project,
+and Authoring Memory consumers admit their own Account reads. Opening an authoring
+action can request the same scoped memory used by mounted preference readers. The
+Home layout reads its exact Artifact when displayed and reuses the held revision
+while its observed header stays current. Saved Secret catalog materialization,
+Action-owned Artifact reads, and Workflow Run list projections also join the
+Sync-owned foreground phase before opening unrelated content.
 Their existing scoped loaders keep ownership of freshness, cancellation
 and retry; they do not create another startup queue. Foreground key admission
 does not by itself guarantee that the routed body has rendered.
@@ -297,6 +411,14 @@ retain their own reads. Hidden row changes keep their list projection until a
 consumer demands fresh detail; list visibility is distinct from transcript
 visibility and human presence. Explicit metadata inventories and owner operations
 retain their scoped acquisition semantics.
+
+The private Account Follow receiver needs offscreen candidates even when the
+Activity surface is closed. After a complete read against a Home that supports
+the candidate selector, the existing Session-list warm cache retains the
+Account-scoped rows with their Changes cursor and pruning floor. Encrypted
+rows are stored as ciphertext. The receiver reconciles newer Changes and exact
+Session access before publishing retained membership. An unknown or pruned
+window triggers a fresh candidate read. The visible list keeps its own page demand.
 
 Unopened row identities reserve their existing avatar, title and path slots with
 still placeholders. Metadata absence alone does not start a presentation clock:
@@ -344,6 +466,23 @@ Core injects device-local style, speed and pause preferences, including pending 
 
 In 0.3 development source, Plugin UI `State` consumes the `PluginUiResourceSnapshot` returned by the Resource hooks directly. An admitted value stays mounted during refresh or failure; `FreshnessLine` shows pending work or the retained failure beside recovery. Without a value, initial loading and failed reads use the shared state components, and `onRetry` invokes the consumer's canonical refresh. The consumer declares emptiness with `isEmpty`; the presentation does not infer it from Resource bytes. Standalone author `SceneArt` uses the same scene registry and mounted host renderer as empty states.
 
+In unreleased 0.3 source, a dynamic Resource can still be preparing its declared
+runtime before its first read. That pending read is loading, not an empty
+result. The Resource owner awaits preparation and exposes its failure through
+the existing read/retry path; presentation adds no preparation timeout.
+
+Usage's Account reconnect observation replaces an interrupted Resource read
+through the shared Resource owner's existing supersede path. Its host-private
+invalidation keeps admitted content and transient-read recovery; ordinary data
+pushes still coalesce behind admitted work. This is in-process recovery in
+unreleased 0.3 source and changes no plugin wire event or Account authority.
+
+In unreleased 0.3 source, a host Resource watch refused with
+`target_unavailable` settles with that reason and keeps any admitted
+snapshot stale. The next Machine push or reconnect reopens the watch through
+the existing admission path. A Home credential-scope denial ends the watch,
+clears the retained snapshot and preserves the refusal code in diagnostics.
+
 [`SurfaceFreshnessLine`](../apps/ui/sources/components/ui/surfaces/SurfaceFreshnessLine.tsx) presents the retained observation's time, refresh/reconnect reason and optional recovery action. Show it alongside retained content, under the header; when there is no retained content, show the appropriate loading/error/unavailable card instead. It and the public Plugin UI freshness component consume the same `HappierFreshnessLine` renderer and freshness-text formatter. Domain adapters still own observation timestamps and recovery actions.
 
 Loading narration and diagnostic disclosure belong to the composition. The card does not own retries, availability, permissions or the underlying request lifecycle. Supply truthful state from that domain's owner, stop live activity at its terminal outcome and keep technical codes behind details. Avoid a second consumer-local spinner/error parser or timer for the same work.
@@ -365,6 +504,97 @@ proof that content is absent.
 Plugin Resource hooks retain their store snapshot when host mount activity turns inactive, release their read/watch subscription, and refresh through the same owner when activity resumes. Providers without a host activity fact keep their existing live behavior. Imperative `hostApi.watchResource` subscriptions remain caller-owned until disposal; view consumers should use the Resource hooks rather than create another presentation-driven polling lifecycle.
 
 The shared Plugin UI `useSessionState` / `useSessionStates` hooks consume that same host activity eligibility. They retain the last ready Session snapshot while inactive, release watches and pending reads, ignore retired callbacks, and re-read on reactivation. The host's `readSession` remains the snapshot authority; these hooks add no cache, timer or Session status classifier. Providers without an activity fact remain live.
+
+## Activity items (0.3 development)
+
+The [Activity owner](../apps/ui/sources/activity/attention/activityAttentionTypes.ts) accepts Sessions and scoped work items. A work item carries the exact Home and Account, a typed subject, a stable source identity and an occurrence identity. Its presentation includes a shared work status, a safe title and secondary line, and an open target. Use `status` for a phase or quiet update, `progress` when the source owns both completed and total counts, and `needs_you` for a committed hold or an explicit decision.
+
+[Workflow Runs](../apps/ui/sources/activity/source/buildWorkflowActivityItem.ts) enter from the scoped Inbox Follow reader or an actively viewed Run. The committed Run summary owns holds and progress. A hold opens its invocation or held Session. [Triage and Review](../apps/ui/sources/activity/source/buildAccountNoticeActivityItem.ts) enter through existing Account notice publication and retire when that reader reports the notice resolved. An ordinary notice stays quiet. A decision or requested Review verdict can take a needs-you slot.
+
+[Delivery admission](../apps/ui/sources/activity/delivery/resolveActivitySurfaceDeliveryAdmission.ts) applies exact Home policy and Follow/mute where the source has a Follow identity. The Account's per-surface visibility preferences exclude disabled kinds at admission, before slot selection. Sessions, Workflow Runs, Reviews and Triage are all enabled by default. [Selection](../apps/ui/sources/activity/selection/resolveActivitySurfaceSlots.ts) shares slot limits, priority and dwell with Sessions. The [view model](../apps/ui/sources/activity/presentation/buildActivitySurfaceViewModel.ts) applies the surface's preview ceiling. The expanded desktop notch and widget snapshots expose admitted item fields. Local Live Activities carry the item's state, owner timestamp and opaque open token within the ActivityKit 4 KB limit. They use the same effective Home and device preview ceiling as Sessions. Title-only also shows the item's title. Include-preview adds the safe secondary line supplied by the item owner. Workflow items also carry completed and total steps when the Run reports both. The timestamp is the Run's creation time or the notice's publication time. Remote Live Activity updates use the Session contract. An open resolves against the current viewer and current admission. Mutating work remains with the destination's existing Action.
+
+## Configurable iOS Home Screen widgets (0.3 development)
+
+The app and WidgetKit extension share compact UTF-8 JSON under `happier-home-widgets-v1/` in the Expo Widgets App Group. Each writer atomically replaces a complete file. These are device-local projections. The app uses its current admitted readers and applies the owner's preview ceiling before persisting display fields. E2EE keys, transcripts, workspace paths, provider replies, and credentials stay in the app.
+
+### File contract
+
+All kind strings are lower case. The seven kinds are `workflow`, `sessions`, `triage`, `reviews`, `usage`, `status`, and `metric`. Timestamps and durations are milliseconds, with timestamps measured from the Unix epoch.
+
+| File | Writer | JSON |
+|---|---|---|
+| `entities-<kind>.json` | App | `{"v":1,"entities":[{"id":"<64 lowercase hex>","title":"Build","subtitle":"Waiting","kind":"workflow","needsYou":true,"recency":1796038200000}]}`. Order is needs-you first, then most recent first, then ID. |
+| `placements.json` | Extension | `{"v":1,"placements":[{"id":"<placement id>","kind":"workflow","entityId":"<64 lowercase hex>","showSensitive":false}]}`. Replace with the complete installed inventory. A placement ID is 1–64 ASCII letters, digits, underscores, or hyphens. The extension uses the first 60 entity-ID characters followed by `-s` for show-sensitive or `-h` for hide-sensitive. Equivalent placements can share the file. |
+| `snapshot-<kind>-<placement id>.json` | App | The envelope and template below. Render it only when its version is supported, its `route` matches the chosen `entityId`, and its `showSensitive` matches the placement. Missing files are an unloaded or unavailable pin. |
+
+The app matches each placement with a currently authorized subject using both the kind and the opaque ID. A placement can request a refresh of a matching subject through its existing reader. The file supplies no read credentials or Action inputs. A malformed or unsupported inventory supplies no placements. The app removes snapshots for retired subjects or removed configurations and clears the catalog when widget delivery is disabled. Entity IDs are opaque and Account-qualified.
+
+GitHub Actions and Releases are Status entries for Projects with a GitHub repository. The GitHub plugin reads the default branch HEAD, recent branch runs, and latest release for that Project. The Metric picker uses the Account's Telemetry services, Workbench databases in Projects and deployment Environments, and saved PostHog Trends. Pinned metrics use the source Action's declared snapshot projection and the exact Machine or personal Connected Account that supplied the candidate. The assigned Triage queue publishes the Activity projection's outstanding count and uses `atLeast` when that projection is partial.
+
+The Activity reader supplies Session candidates, Workflow Runs, and Triage and Review notices. The active Account's Workflow library supplies saved definitions and reads Run summaries for pinned definitions. The active Account's Review reader supplies the pinned Review queue. A continued Review page publishes an `atLeast` count. The active Account's Usage resource supplies daily spend, cumulative 30-day spend with the comparison series when available, and quota with the tightest observed window and reset. Those reads start for matching pins. Machine inventory and presence supply individual Machine and fleet Status entries. The configured-check owner supplies saved checks and their observed status, with history when the owner reports a single matching target. Unavailable subject sources yield no picker entities. A zero timestamp marks an observation time the owner does not supply.
+
+```json
+{
+  "v": 1,
+  "template": "figure",
+  "title": "",
+  "source": "Usage",
+  "glyph": "chart.bar",
+  "unit": {"kind": "currency", "code": "USD"},
+  "window": {"start": 1795996800000, "end": 1796083200000, "label": "Today"},
+  "asOf": 1796038200000,
+  "state": "ok",
+  "sensitive": true,
+  "showSensitive": false,
+  "privacy": "status_only",
+  "route": "<64 lowercase hex>",
+  "delta": {"absolute": 5, "percent": 25},
+  "pace": 52.17391304347826,
+  "usual": {"low": 11, "high": 20},
+  "data": {"template": "figure", "value": 25, "compare": {"value": 20, "label": ""}}
+}
+```
+
+- `unit.kind` is `count`, `duration`, `bytes`, `percent`, `currency` (with `code`, uppercase ISO 4217), or `rate` (with `per` of `s`, `min`, or `h`).
+- `state` is `ok`, `stale`, `unreachable`, `noAccess`, `deleted`, `empty`, or `signedOut`. `privacy` is the maximum preview allowed by the app and is one of `status_only`, `title_only`, or `include_preview`. At `status_only`, the app omits step names and writes empty display titles and template labels, including for plugin metrics. The extension applies family and locked-device redaction when rendering. Currency and owner-marked values are sensitive unless the placement opts out. PostHog Trends use the Insight’s currency format and monetary sum or average to mark sensitive values. Event counts are visible by default.
+- `glyph` is one of `arrow.triangle.branch`, `terminal`, `tray`, `checkmark.seal`, `chart.bar`, `waveform.path.ecg`, or `chart.xyaxis.line`. The `route` value is an opaque current subject token.
+- Optional fields are omitted. `needsYou`, if present, is `{"since":1796038200000,"question":"Approve the release?"}`. The question may be omitted when the preview ceiling hides it. The app computes delta from a comparable value, uses a null percentage when its denominator is zero, and emits the low and high of finite comparable observations when there are at least eight prior periods. Pace extrapolates within the window or carries an owner's existing forecast. For quota, the app omits pace when the quota owner cannot project it.
+- At `include_preview`, a snapshot with an available button carries `decisionsAllowed: true` and `actions: [{kind,target}]`. Session Allow once and Deny and Workflow Mark seen resolve against current offers. Workflow Approve, Workflow Retry and GitHub CI Retry carry the exact operands read at publication. A held invocation qualifies for Approve when its current result can be accepted as offered. Workflow Retry requires one recovery disposition, and GitHub CI Retry requires one failed run on a complete Project-head read. The buffered interaction submits those operands through the existing Action as the signed-in person on the addressed Home. If widgets have been disabled, the tap resolves to opening the addressed Project or invocation. Without a matching signed-in Account, it resolves to the app landing screen. A typed Action refusal projects `pendingAction` with `phase: failed`, the owner's error code and an Open to review or Open target.
+- Text limits are Unicode code points. Title 24, source 28, picker subtitle 40, window and comparison label 16, and question 60.
+
+### Template payloads
+
+Each `data.template` matches the top-level `template`. A point is `{"t":1796038200000,"v":25}`. A missing observation has `v: null`. The app clips to the largest supported draw window. The extension applies family-specific limits to the same payload.
+
+| Template | Data fields and writer limits |
+|---|---|
+| `figure` | `value` (number or null), optional `compare {value,label}` and `better` (`up`, `down`, `none`). |
+| `line` | `shape` (`level` or `cumulative`), then `points`, optional `compare` point array, `limits [{v,label}]` (2 with labels of 14) and `hourlyWeek` (up to 168 points instead of 60 per array). A ranked line chart uses `rows [{label,value,points}]` with up to 6 rows, 12-character labels and 60 points each. |
+| `bars` | `buckets` of up to 31 nonnegative or null points, optional `partial` (boolean) for the last bucket, period total `value`, and `compare {value,label}`. |
+| `meter` | `meter {used,limit,start,resetAt}` and optional `rows [{used,limit,start,resetAt,label}]` of up to 3 with 12-character labels. |
+| `steps` | Up to 12 `steps [{name?,state,startedAt?,endedAt?}]`. Names are 12 characters. Step state is `done`, `running`, `waiting`, `failed`, `skipped`, or `pending`. Optional aggregate fields are `total`, `fraction` and `startedAt`. Use an owner total when available. |
+| `status` | `status` (`ok`, `running`, `waiting`, `failed`, `unknown`), `detail` (40), `since`, and optional `history [{t,state}]` of up to 90 with state `ok`, `failed`, `running`, or `none`. |
+| `list` | `count {exact}` or `count {atLeast,coverage}` (40), and up to 6 `rows [{state,title,whisper?,since,needsYou?,share?}]`. Row state uses the status vocabulary. Title and whisper are each 40 characters. |
+
+The caps follow the widget templates' minimum mark width and spacing. The largest point budget is six rows of 60 points. A point with two widest finite decimal numbers and its JSON punctuation is at most 65 bytes. JSON-escaped label text can take six bytes per code point. The fixture fills the largest forms with wide numbers and escaped text and measures UTF-8 bytes on the actual serialized output.
+
+| Kind | Largest filled fixture |
+|---|---:|
+| Workflow | 6,095 bytes |
+| Sessions | 5,231 bytes |
+| Triage | 5,231 bytes |
+| Reviews | 5,231 bytes |
+| Usage | 22,168 bytes |
+| Status | 6,095 bytes |
+| Metric | 24,404 bytes |
+
+The app batches one WidgetCenter reload when a placed snapshot's material projection changes or is removed. It refreshes and requests a reload every 30 minutes while the enabled app is active. iOS can coalesce timeline reloads.
+
+### Extension rendering
+
+[`HappierWidgetGallery.swift`](../apps/ui/widgets/native/HappierWidgetGallery.swift) registers the seven kinds as `AppIntentConfiguration` widgets (iOS 17 and later; the Live Activity keeps iOS 16). expo-widgets 55 generates only `StaticConfiguration`, so its plugin generates no widget and `liveActivity.widgetName` names the one native bundle entry. Each kind's picker is an `EntityStringQuery` over `entities-<kind>.json`, run in the extension: "Needs you now" first, then the rest, searchable by title and state line. On every timeline request the extension rewrites `placements.json` from `WidgetCenter.getCurrentConfigurations`. [`HappierWidgetTemplates.swift`](../apps/ui/widgets/native/HappierWidgetTemplates.swift) draws the T1–T7 templates. A pin without a matching snapshot shows the subject's title and "Open Happier to load". A pin whose subject left the list shows "No longer available". A snapshot older than two refresh intervals, or one whose `state` is `stale` or `unreachable`, is drawn stale: the reading and form recede and the stamp starts with its as-of time. `deleted`, `noAccess` and `signedOut` draw the kind's form at rest, never the last data. A sensitive value is drawn as "Unlock to see" under the system's privacy redaction (locked phone, StandBy), and its usual range and comparison are hidden with it. At `status_only` a list shows its count and form, never "+N more", and a Run without step names numbers its steps. The usual range belongs to the latest reading, so a line draws it as a bracket at the right edge (now), not as a band across the window. The extension's accent colour is ink (`withWidgetAccentColor.js`), so the configuration picker is not tinted system blue. The Sessions kind with no Session chosen draws the activity snapshot that the runtime writes under `HappierSessionsWidget`.
+
+Medium and larger tiles draw up to two buttons when `decisionsAllowed` is true. Action buttons ask for an unlock and send `HappierWidget.<kind>` and the opaque target through the Live Activity's buffered interaction path. A refusal replaces the buttons with a fallback that opens the item in Happier. Later today asks for an unlock and writes `{subject, quietUntil}` into the App Group, with `quietUntil` in epoch milliseconds at the next local midnight. The app projection and extension use the subject's quiet period. The tile drops its attention and buttons, ranks itself at zero relevance, and schedules a timeline entry for the end of the quiet period.
 
 ## Related
 

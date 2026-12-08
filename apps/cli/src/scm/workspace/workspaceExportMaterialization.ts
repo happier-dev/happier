@@ -1,33 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { access, readFile, readdir, realpath, rename, rm, rmdir } from 'node:fs/promises';
-import { basename, dirname, join, parse, resolve } from 'node:path';
+import { access, lstat, readFile, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
+import { basename, dirname, join, parse, relative, resolve } from 'node:path';
+import type { PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import type { ScmBackendRegistry } from '../registry';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
-import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import { cleanupWorkspaceStaging } from './workspaceExportStaging/cleanupWorkspaceStaging';
 import {
     createWorkspaceStagingRoot,
+    WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX,
     type WorkspaceStagingRoot,
 } from './workspaceExportStaging/createWorkspaceStagingRoot';
-import { promoteStagedWorkspace } from './workspaceExportStaging/promoteStagedWorkspace';
-import {
-    stageWorkspaceEntries,
-    type WorkspaceExportBlobProvider,
-} from './workspaceExportStaging/stageWorkspaceEntries';
-import {
-    assertWorkspaceMaterializationSymlinkTarget,
-    resolveContainedWorkspaceMaterializationPath,
-} from './workspaceMaterializationSafety';
+import type { WorkspaceMaterializedEntryAccess } from './workspaceExportStaging/promoteStagedWorkspace';
+import type { WorkspaceExportBlobProvider } from './workspaceExportStaging/stageWorkspaceEntries';
 import { resolveWorkspaceMaterializationTargetPath } from './workspaceMaterializationTargetPath';
-import { measureWorkspaceSyncRegularFileBytesAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 
-import {
-    assertPortableWorkspaceEntriesWithScmWorkspace,
-    reconcilePostMaterializationWithScmWorkspace,
-} from '../workspace';
 import type { ScmWorkspaceIntegrationWorkspaceExportArtifacts } from './workspaceExportArtifacts';
 import type { ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy } from './workspaceTransfer';
 import {
@@ -56,7 +46,6 @@ export type WorkspaceTargetMaterializationReceiptV1 = Readonly<{
     previousTargetName: string | null;
     originalTargetIdentity: WorkspaceSyncRootObjectIdentityV1 | null;
     promotedTargetIdentity: WorkspaceSyncRootObjectIdentityV1 | null;
-    expectedBackupIdentity: WorkspaceSyncRootObjectIdentityV1 | null;
     /** Initial target-custodian creation evidence, never enriched by retirement or recovery. */
     workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
     /** Settled promotion custody; rollback must never delete this copy. */
@@ -82,7 +71,6 @@ const MaterializationReceiptSchema = z.strictObject({
     previousTargetName: z.nullable(z.string()),
     originalTargetIdentity: z.nullable(WorkspaceSyncRootObjectIdentityV1Schema),
     promotedTargetIdentity: z.nullable(WorkspaceSyncRootObjectIdentityV1Schema),
-    expectedBackupIdentity: z.nullable(WorkspaceSyncRootObjectIdentityV1Schema),
     workerCopyCreation: z.optional(WorkerCopyCreationSchema),
     committed: z.optional(CommittedTargetSchema),
     removalTargetName: z.optional(RemovalTargetNameSchema),
@@ -225,7 +213,6 @@ export async function prepareWorkspaceTargetMaterializationReceipt(input: Readon
         previousTargetName: previousTargetPath ? basename(previousTargetPath) : null,
         originalTargetIdentity,
         promotedTargetIdentity: null,
-        expectedBackupIdentity: previousTargetPath ? originalTargetIdentity : null,
         ...(input.workerCopyCreation ? { workerCopyCreation: Object.freeze({ ...input.workerCopyCreation }) } : {}),
     });
     await writeJsonAtomic(input.receiptPath, receipt);
@@ -252,11 +239,17 @@ async function resolveWorkspaceExportMaterializationTargetPath(params: Readonly<
  * Rollback before the promotion was bound therefore restores the backup, or
  * the absence, without touching a foreign object.
  */
+async function removeMaterializedPath(path: string, parent?: PinnedUnixDirectoryAccess): Promise<void> {
+    if (parent) await parent.remove(relative(parent.path, path));
+    else await rm(path, { recursive: true, force: true });
+}
+
 async function rollbackMaterializedTarget(input: Readonly<{
     targetPath: string;
     previousTargetPath?: string;
     receipt: WorkspaceTargetMaterializationReceiptV1;
     receiptPath?: string;
+    pinnedTargetParent?: PinnedUnixDirectoryAccess;
 }>): Promise<void> {
     const { receipt } = input;
     const currentTargetIdentity = await readObjectIdentityOrAbsent(input.targetPath);
@@ -267,14 +260,8 @@ async function rollbackMaterializedTarget(input: Readonly<{
             throw materializationRecoveryError('Target pathname is occupied by another filesystem object');
         }
     }
-    if (input.previousTargetPath) {
-        if (!receipt.expectedBackupIdentity) {
-            throw materializationRecoveryError('Backup identity is unavailable');
-        }
-        await assertObjectIdentity(input.previousTargetPath, receipt.expectedBackupIdentity);
-    }
     if (currentTargetIdentity) {
-        await rm(input.targetPath, { recursive: true, force: true });
+        await removeMaterializedPath(input.targetPath, input.pinnedTargetParent);
     }
     if (input.previousTargetPath) {
         await rename(input.previousTargetPath, input.targetPath);
@@ -316,6 +303,7 @@ export async function abortWorkspaceTargetMaterializationAfterFailure(
 
 export async function beginWorkspaceTargetMaterialization(input: Readonly<{
     targetPath: string;
+    pinnedTargetParent?: PinnedUnixDirectoryAccess;
     backupDirectoryPrefix: string;
     /**
      * Bootstrap-owned durable receipt. When supplied, it is written before
@@ -336,7 +324,6 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
 }>> {
     if (!isWorkerCopyCreation(input.targetFence?.workerCopyCreation)) throw workerCopyCreationError();
     const targetExists = await pathExists(input.targetPath);
-    if (input.targetFence) await assertTargetMaterializationFence(input.targetPath, input.targetFence);
     const originalTargetExists = input.originalTargetExists ?? targetExists;
     let receipt = input.receiptPath
         ? await prepareWorkspaceTargetMaterializationReceipt({
@@ -353,23 +340,14 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
                 : null,
             originalTargetIdentity: await readObjectIdentityOrAbsent(input.targetPath),
             promotedTargetIdentity: null,
-            expectedBackupIdentity: null,
             ...(input.targetFence?.workerCopyCreation ? { workerCopyCreation: Object.freeze({ ...input.targetFence.workerCopyCreation }) } : {}),
         });
-    if (receipt.previousTargetName !== null && receipt.expectedBackupIdentity === null) {
-        receipt = Object.freeze({ ...receipt, expectedBackupIdentity: receipt.originalTargetIdentity });
-    }
     const previousTargetPath = receipt.previousTargetName === null
         ? undefined
         : join(dirname(input.targetPath), receipt.previousTargetName);
     if (input.targetFence) await assertTargetMaterializationFence(input.targetPath, input.targetFence);
     if (previousTargetPath) {
-        if (!receipt.originalTargetIdentity || !receipt.expectedBackupIdentity) {
-            throw materializationRecoveryError('Original target identity is unavailable');
-        }
-        await assertObjectIdentity(input.targetPath, receipt.originalTargetIdentity);
         await (dependencies.replaceTarget ?? rename)(input.targetPath, previousTargetPath);
-        await assertObjectIdentity(previousTargetPath, receipt.expectedBackupIdentity);
         if (input.targetFence?.state === 'empty' && (await readdir(previousTargetPath)).length > 0) {
             await rename(previousTargetPath, input.targetPath);
             if (input.receiptPath) await rm(input.receiptPath, { force: true });
@@ -382,7 +360,7 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
             throw materializationRecoveryError('Prepared target identity is unavailable');
         }
         await assertObjectIdentity(input.targetPath, receipt.originalTargetIdentity);
-        await rm(input.targetPath, { recursive: true, force: true });
+        await removeMaterializedPath(input.targetPath, input.pinnedTargetParent);
     }
 
     let settled = false;
@@ -406,10 +384,6 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
             }
             await assertObjectIdentity(input.targetPath, receipt.promotedTargetIdentity);
             if (previousTargetPath) {
-                if (!receipt.expectedBackupIdentity) {
-                    throw materializationRecoveryError('Backup identity is unavailable');
-                }
-                await assertObjectIdentity(previousTargetPath, receipt.expectedBackupIdentity);
                 if (input.targetFence?.state === 'empty') {
                     await rmdir(previousTargetPath).catch((error: unknown) => {
                         if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') {
@@ -418,7 +392,7 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
                         throw error;
                     });
                 } else {
-                    await rm(previousTargetPath, { recursive: true, force: true });
+                    await removeMaterializedPath(previousTargetPath, input.pinnedTargetParent);
                 }
             }
             receipt = await committedReceipt(input.targetPath, receipt);
@@ -431,6 +405,7 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
                 targetPath: input.targetPath,
                 ...(previousTargetPath ? { previousTargetPath } : {}),
                 receipt,
+                pinnedTargetParent: input.pinnedTargetParent,
                 ...(input.receiptPath ? { receiptPath: input.receiptPath } : {}),
             });
             settled = true;
@@ -483,17 +458,10 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
     const targetIsPromoted = targetIdentity !== null
         && validatedReceipt.promotedTargetIdentity !== null
         && workspaceSyncRootObjectIdentitiesEqual(targetIdentity, validatedReceipt.promotedTargetIdentity);
-    const backupMatches = backupIdentity !== null
-        && validatedReceipt.expectedBackupIdentity !== null
-        && workspaceSyncRootObjectIdentitiesEqual(backupIdentity, validatedReceipt.expectedBackupIdentity);
-
-    if (backupIdentity && !backupMatches) {
-        throw materializationRecoveryError('Expected backup pathname is occupied by another filesystem object');
-    }
     if (targetIdentity && !targetIsOriginal && !targetIsPromoted) {
         throw materializationRecoveryError('Target pathname is occupied by another filesystem object');
     }
-    // Once the verified backup object is absent, the destructive commit
+    // Once the named backup is absent, the destructive commit
     // boundary has already crossed. Recovery never deletes the target in this
     // state; retain promotion evidence for separately reviewed removal.
     if (previousTargetPath && !backupIdentity && (targetIsOriginal || targetIsPromoted)) {
@@ -525,10 +493,6 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
             }
             await assertObjectIdentity(targetPath, validatedReceipt.promotedTargetIdentity);
             if (previousTargetPath) {
-                if (!validatedReceipt.expectedBackupIdentity) {
-                    throw materializationRecoveryError('Backup identity is unavailable');
-                }
-                await assertObjectIdentity(previousTargetPath, validatedReceipt.expectedBackupIdentity);
                 await rm(previousTargetPath, { recursive: true, force: true });
             }
             if (input.receiptPath) await writeJsonAtomic(input.receiptPath, await committedReceipt(targetPath, validatedReceipt));
@@ -589,9 +553,8 @@ export async function inspectCommittedWorkspaceTargetMaterialization(input: Read
     });
     let sizeBytes: number | undefined;
     try {
-        sizeBytes = await measureWorkspaceSyncRegularFileBytesAtRoot({
+        sizeBytes = await (await import('@/workspaces/sync/workspaceSyncFileRead')).measureWorkspaceSyncRegularFileBytesAtRoot({
             rootPath: dirname(canonicalRoot), relativePath: basename(canonicalRoot),
-            expectedRootIdentity: receipt.promotedTargetIdentity,
             assertCurrentAuthority: async () => { await inspectCurrent(); },
         });
     } catch {
@@ -621,6 +584,101 @@ export async function removeCommittedWorkspaceTargetMaterialization(input: Reado
     await assertObjectIdentity(removalPath, receipt.promotedTargetIdentity!);
     await (dependencies.removeTarget ?? rm)(removalPath, { recursive: true });
     await rm(input.receiptPath);
+}
+
+/**
+ * Prepares custody to rebind an existing committed worker-copy receipt to a
+ * replacement relationship on the same physical target directory.
+ *
+ * Security invariant: rebind succeeds only when the predecessor receipt currently
+ * proves committed physical ownership of the exact unchanged target directory.
+ * Unowned, foreign, or tampered directories return `null` and never become owned.
+ * `abort()` leaves the target directory and predecessor receipt untouched.
+ */
+export async function prepareCommittedWorkspaceTargetMaterializationRebind(input: Readonly<{
+    targetPath: string;
+    previousReceiptPath: string;
+    nextReceiptPath: string;
+    previousWorkerCopyCreation: WorkspaceTargetMaterializationWorkerCopyCreation;
+    nextWorkerCopyCreation: WorkspaceTargetMaterializationWorkerCopyCreation;
+}>): Promise<WorkspaceExportMaterializationCustody | null> {
+    if (!isWorkerCopyCreation(input.previousWorkerCopyCreation)
+        || !isWorkerCopyCreation(input.nextWorkerCopyCreation)
+        || input.previousWorkerCopyCreation.serverId !== input.nextWorkerCopyCreation.serverId
+        || input.previousWorkerCopyCreation.sourceWorkspaceRefId !== input.nextWorkerCopyCreation.sourceWorkspaceRefId
+        || input.previousWorkerCopyCreation.targetWorkspaceRefId !== input.nextWorkerCopyCreation.targetWorkspaceRefId
+        || input.previousWorkerCopyCreation.relationshipId === input.nextWorkerCopyCreation.relationshipId) {
+        return null;
+    }
+    const inspectSafe = async (
+        receiptPath: string,
+        workerCopyCreation: WorkspaceTargetMaterializationWorkerCopyCreation,
+    ) => {
+        try {
+            return await inspectCommittedWorkspaceTargetMaterialization({
+                targetPath: input.targetPath,
+                receiptPath,
+                workerCopyCreation,
+            });
+        } catch (error) {
+            const code = (error as { code?: unknown })?.code;
+            if (code === 'workspace_copy_not_owned'
+                || code === 'workspace_copy_not_worker'
+                || code === 'root_changed') {
+                return null;
+            }
+            throw error;
+        }
+    };
+    const alreadyRebound = await inspectSafe(input.nextReceiptPath, input.nextWorkerCopyCreation);
+    const sourceReceipt = alreadyRebound ?? await inspectSafe(input.previousReceiptPath, input.previousWorkerCopyCreation);
+    if (!sourceReceipt) return null;
+
+    let settled = Boolean(alreadyRebound);
+    let receipt: WorkspaceTargetMaterializationReceiptV1 = alreadyRebound ?? Object.freeze({
+        v: 1,
+        previousTargetName: null,
+        originalTargetIdentity: sourceReceipt.originalTargetIdentity,
+        promotedTargetIdentity: sourceReceipt.promotedTargetIdentity,
+        workerCopyCreation: Object.freeze({ ...input.nextWorkerCopyCreation }),
+    });
+
+    return Object.freeze({
+        get receipt() { return receipt; },
+        bindPromotedTarget: async () => {},
+        commit: async () => {
+            if (settled) {
+                return;
+            }
+            const existingNext = await inspectSafe(input.nextReceiptPath, input.nextWorkerCopyCreation);
+            if (existingNext) {
+                receipt = existingNext;
+                settled = true;
+                return;
+            }
+            const verified = await inspectCommittedWorkspaceTargetMaterialization({
+                targetPath: input.targetPath,
+                receiptPath: input.previousReceiptPath,
+                workerCopyCreation: input.previousWorkerCopyCreation,
+            });
+            const nextCommitted: WorkspaceTargetMaterializationReceiptV1 = Object.freeze({
+                v: 1,
+                previousTargetName: null,
+                originalTargetIdentity: verified.originalTargetIdentity,
+                promotedTargetIdentity: verified.promotedTargetIdentity,
+                workerCopyCreation: Object.freeze({ ...input.nextWorkerCopyCreation }),
+                committed: verified.committed,
+            });
+            // Retain previousReceiptPath so a post-commit Home publish refusal
+            // that restores the predecessor relationship preserves its custody.
+            await writeJsonAtomic(input.nextReceiptPath, nextCommitted);
+            receipt = nextCommitted;
+            settled = true;
+        },
+        abort: async () => {
+            settled = true;
+        },
+    });
 }
 
 /**
@@ -662,20 +720,93 @@ export async function rehydrateWorkspaceTargetMaterializationFromReceiptPath(inp
     });
 }
 
+/** Keep an admitted operation file continuously readable, including across process death.
+ * Only newly promoted objects enter rollback custody; the existing root/file never do. */
+async function beginWorkspaceTargetMaterializationRetainingFile(input: Readonly<{
+    targetPath: string;
+    retained: Readonly<{ relativePath: string; assertInitialTarget(): Promise<void>; assertRetainedFile(): Promise<void> }>;
+}>) {
+    await input.retained.assertInitialTarget();
+    const rootIdentity = await readWorkspaceSyncRootObjectIdentity(input.targetPath);
+    const assertCurrent = async () => {
+        await assertObjectIdentity(input.targetPath, rootIdentity);
+        await input.retained.assertRetainedFile();
+    };
+    const objectIdentity = async (path: string) => {
+        const stat = await lstat(path, { bigint: true });
+        return { device: stat.dev, inode: stat.ino, birthtime: stat.birthtimeNs,
+            kind: stat.isDirectory() ? 'directory' : stat.isSymbolicLink() ? 'symlink' : 'file' } as const;
+    };
+    const created: { path: string; identity: Awaited<ReturnType<typeof objectIdentity>> }[] = [];
+    let receipt: WorkspaceTargetMaterializationReceiptV1 = Object.freeze({ v: 1, previousTargetName: null,
+        originalTargetIdentity: rootIdentity, promotedTargetIdentity: rootIdentity });
+    let settled = false;
+    const custody: WorkspaceExportMaterializationCustody = {
+        get receipt() { return receipt; },
+        async bindPromotedTarget() { await assertCurrent(); },
+        async commit() {
+            if (settled) return;
+            await assertCurrent();
+            receipt = await committedReceipt(input.targetPath, receipt); settled = true;
+        },
+        async abort() {
+            if (settled) return;
+            await assertCurrent();
+            // Validate the entire rollback set before removing anything. A replacement
+            // is foreign even when it occupies an operation-created pathname.
+            for (const entry of created) {
+                const actual = await objectIdentity(entry.path);
+                if (actual.device !== entry.identity.device || actual.inode !== entry.identity.inode
+                    || actual.birthtime !== entry.identity.birthtime || actual.kind !== entry.identity.kind) {
+                    throw materializationRecoveryError('Promoted workspace entry changed');
+                }
+            }
+            for (const entry of [...created].reverse()) {
+                await assertCurrent();
+                const actual = await objectIdentity(entry.path);
+                if (actual.device !== entry.identity.device || actual.inode !== entry.identity.inode
+                    || actual.birthtime !== entry.identity.birthtime || actual.kind !== entry.identity.kind) {
+                    throw materializationRecoveryError('Promoted workspace entry changed');
+                }
+                if (actual.kind === 'directory') await rmdir(entry.path);
+                else await unlink(entry.path);
+            }
+            settled = true;
+        },
+    };
+    return { previousTargetPath: undefined, custody,
+        existingTarget: { retainedRelativePath: input.retained.relativePath, assertCurrent,
+            async recordCreated(path: string) { created.push({ path, identity: await objectIdentity(path) }); } },
+    };
+}
+
 export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params: Readonly<{
     workspaceExportArtifacts: ScmWorkspaceIntegrationWorkspaceExportArtifacts;
     targetPath: string;
+    prepareEntryAccess?: WorkspaceMaterializedEntryAccess;
+    pinnedTargetParent?: PinnedUnixDirectoryAccess;
+    /** An admitted release destination is exact and may never fall back to the user's home. */
+    admittedTargetRoot?: string;
     conflictPolicy: ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy;
     blobProvider: WorkspaceExportBlobProvider;
     registry?: ScmBackendRegistry;
     sourcePath?: string;
+    /** SCM executes in the admitted controller when this filesystem is a native guest. */
+    reconcilePostMaterialization?: typeof import('./workspacePostMaterialization').reconcilePostMaterializationWithScmWorkspace;
     naming: WorkspaceExportMaterializationNaming;
     materializationReceiptPath?: string;
     originalTargetExists?: boolean;
     targetFence?: WorkspaceTargetMaterializationFence;
+    /** Host-only custody of one exact preexisting file; ordinary target fences are unchanged. */
+    retainedTargetFile?: Readonly<{
+        relativePath: string;
+        assertInitialTarget(): Promise<void>;
+        assertRetainedFile(): Promise<void>;
+    }>;
     assertCanContinue?: () => Promise<void>;
 }>): Promise<WorkspaceExportMaterializationResult> {
     if (!params.registry) {
+        const { runWithScmBackendRegistryLease } = await import('../scmBackendCatalog');
         return await runWithScmBackendRegistryLease(undefined, async (registry) =>
             await materializeWorkspaceExportArtifactsWithScmWorkspace({
                 ...params,
@@ -683,22 +814,46 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             }));
     }
 
-    const targetPath = await resolveWorkspaceExportMaterializationTargetPath({
+    const targetPath = params.pinnedTargetParent ? params.targetPath : params.admittedTargetRoot ? resolve(params.targetPath) : await resolveWorkspaceExportMaterializationTargetPath({
         targetPath: params.targetPath,
         conflictPolicy: params.conflictPolicy,
         naming: params.naming,
     });
+    const authorizeTarget = params.admittedTargetRoot ? await (await import('@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization')).prepareFilesystemPathAuthorizer({
+        defaultDirectory: params.admittedTargetRoot,
+        accessPolicy: { kind: 'restrictedRoots', roots: [params.admittedTargetRoot] },
+    }) : undefined;
+    const assertCanContinue = authorizeTarget ? async () => {
+        await params.assertCanContinue?.();
+        if (!(await authorizeTarget(targetPath)).valid) {
+            const error = Object.assign(new Error('Materialization escaped its admitted root'), { code: 'invalid_request' });
+            throw Object.assign(error, { failureCause: projectActionFailureCauseV1(error, 'workspace.materialization.admitted_root') });
+        }
+    } : params.assertCanContinue;
+    if (authorizeTarget) await assertCanContinue?.();
+    const { assertPortableWorkspaceEntriesWithScmWorkspace, reconcilePostMaterializationWithScmWorkspace } = await import('../workspace');
     await assertPortableWorkspaceEntriesWithScmWorkspace({
         entries: params.workspaceExportArtifacts.manifest.entries,
         registry: params.registry,
     });
 
+    const stagingId = `${params.naming.stagingIdPrefix}-${randomUUID()}`;
+    const materialize = async (pinnedRoot?: PinnedUnixDirectoryAccess): Promise<WorkspaceExportMaterializationResult> => {
+    const [
+        { stageWorkspaceEntries },
+        { promoteStagedWorkspace },
+        { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath },
+    ] = await Promise.all([
+        import('./workspaceExportStaging/stageWorkspaceEntries'),
+        import('./workspaceExportStaging/promoteStagedWorkspace'),
+        import('./workspaceMaterializationSafety'),
+    ]);
     const stagingRoot = await createWorkspaceStagingRoot({
-        parentDirectory: dirname(targetPath),
-        stagingId: `${params.naming.stagingIdPrefix}-${randomUUID()}`,
+        parentDirectory: dirname(targetPath), stagingId, pinnedRoot,
     });
 
-    let targetMaterialization: Awaited<ReturnType<typeof beginWorkspaceTargetMaterialization>> | undefined;
+    let targetMaterialization: Awaited<ReturnType<typeof beginWorkspaceTargetMaterialization>>
+        | Awaited<ReturnType<typeof beginWorkspaceTargetMaterializationRetainingFile>> | undefined;
     try {
         for (const entry of params.workspaceExportArtifacts.manifest.entries) {
             const materializedEntryPath = resolveContainedWorkspaceMaterializationPath({
@@ -719,7 +874,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             expectedManifest: params.workspaceExportArtifacts.manifest,
             blobProvider: params.blobProvider,
             scmRegistry: params.registry,
-            assertCanContinue: params.assertCanContinue,
+            assertCanContinue,
         });
         if (!staged.verification.isVerified) {
             throw new Error(`Workspace transfer integrity check failed for ${targetPath}`);
@@ -733,10 +888,14 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             });
         }
 
-        await params.assertCanContinue?.();
+        await assertCanContinue?.();
 
-        targetMaterialization = await beginWorkspaceTargetMaterialization({
+        const retainedMaterialization = params.retainedTargetFile
+            ? await beginWorkspaceTargetMaterializationRetainingFile({ targetPath, retained: params.retainedTargetFile })
+            : undefined;
+        targetMaterialization = retainedMaterialization ?? await beginWorkspaceTargetMaterialization({
             targetPath,
+            pinnedTargetParent: params.pinnedTargetParent,
             backupDirectoryPrefix: params.naming.backupDirectoryPrefix,
             ...(params.materializationReceiptPath ? { receiptPath: params.materializationReceiptPath } : {}),
             ...(params.originalTargetExists === undefined ? {} : { originalTargetExists: params.originalTargetExists }),
@@ -747,29 +906,41 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             targetWorkspaceDirectory: targetPath,
             expectedManifest: params.workspaceExportArtifacts.manifest,
             scmRegistry: params.registry,
+            prepareEntryAccess: params.prepareEntryAccess,
+            pinnedRoot,
+            ...(retainedMaterialization ? { existingTarget: retainedMaterialization.existingTarget } : {}),
         });
         await targetMaterialization.custody.bindPromotedTarget();
 
-        await params.assertCanContinue?.();
-        await reconcilePostMaterializationWithScmWorkspace({
+        await assertCanContinue?.();
+        await (params.reconcilePostMaterialization ?? reconcilePostMaterializationWithScmWorkspace)({
             targetPath,
             previousTargetPath: targetMaterialization.previousTargetPath,
             sourcePath: params.sourcePath,
             workspaceIntegrationMetadata: params.workspaceExportArtifacts.workspaceIntegrationMetadata,
             registry: params.registry,
         });
-        await params.assertCanContinue?.();
+        await assertCanContinue?.();
     } catch (error) {
         const rollback = await abortWorkspaceTargetMaterializationAfterFailure(targetMaterialization?.custody, error)
             .then(() => undefined, (rollbackFailure: unknown) => rollbackFailure);
-        await cleanupWorkspaceStaging({ rootDirectory: stagingRoot.rootDirectory }).catch(() => undefined);
+        if (!pinnedRoot) await cleanupWorkspaceStaging({ rootDirectory: stagingRoot.rootDirectory }).catch(() => undefined);
         throw rollback ?? error;
     }
 
-    await cleanupWorkspaceStaging({ rootDirectory: stagingRoot.rootDirectory }).catch(() => undefined);
+    if (!pinnedRoot) await cleanupWorkspaceStaging({ rootDirectory: stagingRoot.rootDirectory }).catch(() => undefined);
 
     return {
         targetPath,
         custody: targetMaterialization!.custody,
     };
+    };
+    if (params.pinnedTargetParent) {
+        const stagingName = `${WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX}${stagingId}`;
+        return params.pinnedTargetParent.withDirectory(stagingName, { createIfMissing: true }, async pinnedRoot => {
+            try { return await materialize(pinnedRoot); }
+            finally { await params.pinnedTargetParent!.remove(stagingName); }
+        });
+    }
+    return materialize();
 }

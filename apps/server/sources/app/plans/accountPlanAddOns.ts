@@ -1,0 +1,124 @@
+import { z } from 'zod/mini';
+import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+import type { Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
+import { resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
+import {
+    BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig,
+} from './backupVaultConfig';
+
+type AddOns = NonNullable<PlansConfigV1['alwaysOn']>;
+
+const VerifiedSubscriptionSchema = z.object({
+    productId: z.string(),
+    units: z.int().check(z.minimum(1)),
+});
+
+const AddOnReadbackSchema = z.object({
+    managedServers: z.nullable(VerifiedSubscriptionSchema),
+    serverMonitors: z.nullable(VerifiedSubscriptionSchema),
+});
+export type AccountAddOnReadback = z.infer<typeof AddOnReadbackSchema>;
+
+const EMPTY_READBACK: AccountAddOnReadback = Object.freeze({ managedServers: null, serverMonitors: null });
+const cacheKey = (accountId: string) => `billing.polar-monthly-add-ons.v1:${accountId}`;
+
+/** Serialize usage and purchased-unit changes independently of publication audiences. */
+export async function lockAlwaysOnCapacityInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
+    const { sql, identifier, mysql } = storageSql();
+    const table = identifier('SimpleCache');
+    const key = identifier('key');
+    const onConflict = mysql ? sql.sql`ON DUPLICATE KEY UPDATE ${key} = ${key}`
+        : sql.sql`ON CONFLICT (${key}) DO UPDATE SET ${key} = EXCLUDED.${key}`;
+    for (const accountId of [...new Set(accountIds)].sort()) {
+        await tx.$executeRaw(sql.sql`INSERT INTO ${table} (${key}, ${identifier('value')}, ${identifier('updatedAt')})
+            VALUES (${cacheKey(accountId)}, ${JSON.stringify(EMPTY_READBACK)}, CURRENT_TIMESTAMP) ${onConflict}`);
+    }
+}
+
+export async function clearAccountPlanAddOnsInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.simpleCache.deleteMany({ where: { key: cacheKey(accountId) } })).count > 0;
+}
+
+/** Local, rebuildable projection of verified Polar readback. A changed product ID starts at zero. */
+export async function readAccountPlanAddOnsInTx(tx: Tx, accountId: string, config: AddOns | undefined): Promise<AccountAddOnReadback> {
+    if (!config) return EMPTY_READBACK;
+    const stored = await tx.simpleCache.findUnique({ where: { key: cacheKey(accountId) }, select: { value: true } });
+    return decodeAccountPlanAddOns(stored?.value, config);
+}
+
+function decodeAccountPlanAddOns(value: string | undefined, config: AddOns): AccountAddOnReadback {
+    if (!value) return EMPTY_READBACK;
+    const readback = AddOnReadbackSchema.parse(JSON.parse(value));
+    return {
+        managedServers: readback.managedServers?.productId === config.managedServers.polarProductId ? readback.managedServers : null,
+        serverMonitors: readback.serverMonitors?.productId === config.serverMonitors.polarProductId ? readback.serverMonitors : null,
+    };
+}
+
+/** Batch form of the same verified add-on projection for a Plans impact page. */
+export async function readAccountPlanAddOnsBatchInTx(tx: Tx, accountIds: readonly string[], config: AddOns | undefined): Promise<ReadonlyMap<string, AccountAddOnReadback>> {
+    if (!config || accountIds.length === 0) return new Map();
+    const keys = accountIds.map(cacheKey);
+    const rows = await tx.simpleCache.findMany({ where: { key: { in: keys } }, select: { key: true, value: true } });
+    const values = new Map(rows.map(row => [row.key, row.value]));
+    return new Map(accountIds.map(accountId => [accountId, decodeAccountPlanAddOns(values.get(cacheKey(accountId)), config)]));
+}
+
+export async function writeVerifiedAccountPlanAddOnsInTx(tx: Tx, accountId: string, readback: Readonly<{
+    [Key in keyof AccountAddOnReadback]: AccountAddOnReadback[Key] | undefined;
+}>): Promise<boolean> {
+    const key = cacheKey(accountId);
+    const value = JSON.stringify(AddOnReadbackSchema.parse({
+        managedServers: readback.managedServers ?? null,
+        serverMonitors: readback.serverMonitors ?? null,
+    }));
+    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (previous?.value === value) return false;
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+    await resumeParkedHomeMonitorsInTx(tx, [accountId]);
+    return true;
+}
+
+const VerifiedBackupVaultSchema = z.object({
+    productId: z.string(),
+    subscriptionId: z.optional(z.string()),
+    tierId: z.enum(BACKUP_VAULT_TIER_IDS),
+    storageBytes: z.int().check(z.positive()),
+});
+export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchema>;
+
+const backupVaultCacheKey = (accountId: string) => `billing.polar-backup-vault.v1:${accountId}`;
+
+/** Local projection of a previously verified Polar Vault subscription. Catalog edits do not revoke it. */
+export async function readAccountBackupVaultInTx(
+    tx: Tx,
+    accountId: string,
+    config: BackupVaultConfig | null | undefined,
+): Promise<AccountBackupVaultReadback | null> {
+    if (!config) return null;
+    const stored = await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { value: true } });
+    if (!stored) return null;
+    const parsed = VerifiedBackupVaultSchema.safeParse(JSON.parse(stored.value));
+    if (!parsed.success) return null;
+    const tier = resolveBackupVaultTierByProductId(config, parsed.data.productId);
+    if (tier && tier.id !== parsed.data.tierId) return null;
+    return tier ? { ...parsed.data, storageBytes: tier.storageBytes } : parsed.data;
+}
+
+export async function writeVerifiedAccountBackupVaultInTx(
+    tx: Tx,
+    accountId: string,
+    vault: AccountBackupVaultReadback | null,
+): Promise<boolean> {
+    const key = backupVaultCacheKey(accountId);
+    if (!vault) {
+        return (await tx.simpleCache.deleteMany({ where: { key } })).count > 0;
+    }
+    const value = JSON.stringify(VerifiedBackupVaultSchema.parse(vault));
+    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (previous?.value === value) return false;
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+    return true;
+}

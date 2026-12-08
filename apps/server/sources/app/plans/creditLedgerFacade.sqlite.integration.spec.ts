@@ -1,0 +1,78 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, reconcileVoicePackOrdersInTx,
+    reversePrepaidCreditsInTx } from './creditLedgerFacade';
+
+let harness: LightSqliteHarness;
+beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'paid-credits-' }); }, 120_000);
+afterAll(async () => { await harness.close(); });
+
+it('adjusts and reverses only the paid voice and sandbox balances with idempotent billing keys', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const key = randomUUID();
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 })))
+        .toEqual({ created: true });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox`, amount: 1000 })))
+        .toEqual({ created: true });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 })))
+        .toEqual({ created: false });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox`, amount: 1000 })))
+        .toEqual({ created: false });
+    await inTx(tx => reversePrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice-refund`, amount: 20 }));
+    await inTx(tx => reversePrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox-refund`, amount: 250 }));
+    await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox-adjust`, amount: -50 }));
+    await expect(inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 121 })))
+        .rejects.toThrow('Conflicting paid credit key');
+    const balances = await inTx(async tx => ({
+        voice: await readPrepaidBalanceInTx(tx, { meter: 'voice_seconds', accountId: account.id }),
+        sandbox: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: account.id }),
+    }));
+    expect(balances).toEqual({ voice: 100, sandbox: 700 });
+    expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, select: { bucket: true } }))
+        .toEqual([{ bucket: 'purchased' }, { bucket: 'purchased' }, { bucket: 'purchased' }]);
+    expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(2);
+});
+
+it('expires only unspent prepaid lots after their own purchase anniversaries', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await db.voicePackCreditEntry.createMany({ data: [
+        { key: randomUUID(), accountId: account.id, seconds: 100, createdAt: new Date('2026-01-01T00:00:00Z') },
+        { key: randomUUID(), accountId: account.id, seconds: 80, createdAt: new Date('2027-01-10T00:00:00Z') },
+        { key: randomUUID(), accountId: account.id, seconds: -40, createdAt: new Date('2027-01-11T00:00:00Z') },
+    ] });
+    await db.sandboxCreditEntry.createMany({ data: [
+        { key: randomUUID(), accountId: account.id, kind: 'purchased', bucket: 'purchased', credits: 100,
+            createdAt: new Date('2026-01-01T00:00:00Z') },
+        { key: randomUUID(), accountId: account.id, kind: 'purchased', bucket: 'purchased', credits: 80,
+            createdAt: new Date('2027-01-10T00:00:00Z') },
+        { key: randomUUID(), accountId: account.id, kind: 'adjustment', bucket: 'purchased', credits: -40,
+            createdAt: new Date('2027-01-11T00:00:00Z') },
+    ] });
+    const read = async (now: string) => await inTx(async tx => ({
+        voice: await readPrepaidBalanceInTx(tx, { meter: 'voice_seconds', accountId: account.id }, new Date(now)),
+        sandbox: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: account.id }, new Date(now)),
+    }));
+    expect(await read('2027-12-06T23:59:59Z')).toEqual({ voice: 140, sandbox: 140 });
+    expect(await read('2027-12-07T00:00:00Z')).toEqual({ voice: 80, sandbox: 80 });
+    expect(await read('2028-01-10T00:00:00Z')).toEqual({ voice: 0, sandbox: 0 });
+});
+
+it('dates reconciled voice grants from purchase and keeps a late refund on its order', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [
+        { id: 'old-order', grantSeconds: 60, purchasedAt: new Date('2027-01-10T00:00:00Z'), refund: null },
+        { id: 'new-order', grantSeconds: 90, purchasedAt: new Date('2027-06-01T00:00:00Z'), refund: null },
+    ]));
+    await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [
+        { id: 'old-order', grantSeconds: 60, purchasedAt: new Date('2027-01-10T00:00:00Z'), refund: 'full' },
+    ]));
+    await db.voicePackCreditEntry.update({ where: { key: 'polar:voice-pack:old-order:revoke:60' },
+        data: { createdAt: new Date('2027-06-02T00:00:00Z') } });
+    expect(await inTx(tx => readPrepaidBalanceInTx(tx, {
+        meter: 'voice_seconds', accountId: account.id }, new Date('2028-01-09T23:59:59Z')))).toBe(90);
+    expect(await inTx(tx => readPrepaidBalanceInTx(tx, {
+        meter: 'voice_seconds', accountId: account.id }, new Date('2028-06-01T00:00:00Z')))).toBe(0);
+});

@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   AccountPasswordChangeRequestV1Schema,
@@ -20,6 +20,7 @@ import {
   createPasswordCredentialMutationDigestV1,
   createPasswordCredentialTargetDigestV1,
   createPasswordMutationChallengeSigningInputV1,
+  createPasswordMutationChallengeSigningInputV3,
   type PasswordMutationChallengeProofV1,
   type PasswordMutationChallengeV1,
   type PasswordCredentialMutationV1,
@@ -33,6 +34,7 @@ export function readE2eePasswordPreparationV1(
 ): Readonly<{
   targetCredential: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>;
   challenge: PasswordMutationChallengeV1 | null;
+  proofSuite: 'ml-dsa-65' | undefined;
 }> {
   const prepared = PasswordMutationPreparationResponseV1Schema.safeParse(preparation);
   if (!prepared.success || !('targetCredential' in prepared.data)
@@ -44,15 +46,19 @@ export function readE2eePasswordPreparationV1(
   return {
     targetCredential: prepared.data.targetCredential,
     challenge: prepared.data.challenge ?? null,
+    proofSuite: prepared.data.proofSuite,
   };
 }
 
-export function createE2eePasswordMutationChallengeProofV1(
+export async function createE2eePasswordMutationChallengeProofV1(
   recoverySecret: Uint8Array,
   challenge: PasswordMutationChallengeV1,
   expectedAudience: Required<KeyChallengeV2Audience>,
   expectedMutation: PasswordCredentialMutationV1,
-): PasswordMutationChallengeProofV1 {
+  randomBytes: (length: number) => Uint8Array,
+  proofSuite?: 'ml-dsa-65',
+  recoveryLocator?: Uint8Array,
+): Promise<PasswordMutationChallengeProofV1> {
   if (recoverySecret.byteLength !== tweetnacl.sign.seedLength) {
     throw new Error('password_credential_recovery_secret_invalid');
   }
@@ -69,35 +75,61 @@ export function createE2eePasswordMutationChallengeProofV1(
     || challenge.operationDigest !== createPasswordCredentialMutationDigestV1(expectedMutation)) {
     throw new Error('password_credential_challenge_operation_mismatch');
   }
+  if (recoveryLocator !== undefined) {
+    if (recoveryLocator.byteLength !== tweetnacl.sign.publicKeyLength || proofSuite !== 'ml-dsa-65') {
+      throw new Error('password_credential_recovery_locator_invalid');
+    }
+    const { signInitialAccountMlDsa65Proof } = await import('../crypto/accountMlDsa65.js');
+    const signature = await signInitialAccountMlDsa65Proof(
+      createPasswordMutationChallengeSigningInputV3(challenge, recoveryLocator), recoverySecret, randomBytes,
+    );
+    return PasswordMutationChallengeProofV1Schema.parse({
+      challengeId: challenge.challengeId,
+      publicKey: encodePasswordCredentialFieldV1(recoveryLocator),
+      signature: encodePasswordCredentialFieldV1(signature),
+      proofSuite,
+    });
+  }
   const keyPair = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
   try {
+    let signature: Uint8Array;
+    if (proofSuite === 'ml-dsa-65') {
+      const { signInitialAccountMlDsa65Proof } = await import('../crypto/accountMlDsa65.js');
+      signature = await signInitialAccountMlDsa65Proof(
+        createPasswordMutationChallengeSigningInputV3(challenge, keyPair.publicKey),
+        recoverySecret,
+        randomBytes,
+      );
+    } else {
+      signature = tweetnacl.sign.detached(createPasswordMutationChallengeSigningInputV1(challenge), keyPair.secretKey);
+    }
     return PasswordMutationChallengeProofV1Schema.parse({
       challengeId: challenge.challengeId,
       publicKey: encodePasswordCredentialFieldV1(keyPair.publicKey),
-      signature: encodePasswordCredentialFieldV1(tweetnacl.sign.detached(
-        createPasswordMutationChallengeSigningInputV1(challenge),
-        keyPair.secretKey,
-      )),
+      signature: encodePasswordCredentialFieldV1(signature),
+      ...(proofSuite ? { proofSuite } : {}),
     });
   } finally {
     keyPair.secretKey.fill(0);
   }
 }
 
-function assertE2eePasswordPreparationV1(input: Readonly<{
+async function assertE2eePasswordPreparationV1(input: Readonly<{
   action: 'connect' | 'change' | 'recover';
   accountId: string;
   expectedCredentialRevision: number | null;
   normalizedNativeEmail: string | null;
   recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
   verificationToken?: string;
-}>): Readonly<{
+}>): Promise<Readonly<{
   targetCredential: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>;
   proof: PasswordMutationChallengeProofV1;
-}> {
+}>> {
   const prepared = readE2eePasswordPreparationV1(input.preparation, input.expectedEnvelope);
   if (!prepared.challenge) throw new Error('password_credential_preparation_inconsistent');
   const expectedMutation = {
@@ -108,11 +140,14 @@ function assertE2eePasswordPreparationV1(input: Readonly<{
     normalizedNativeEmail: input.normalizedNativeEmail,
     newCredentialDigest: createPasswordCredentialTargetDigestV1(prepared.targetCredential),
   } as const;
-  const proof = createE2eePasswordMutationChallengeProofV1(
+  const proof = await createE2eePasswordMutationChallengeProofV1(
     input.recoverySecret,
     prepared.challenge,
     input.expectedAudience,
     expectedMutation,
+    input.randomBytes,
+    prepared.proofSuite,
+    input.recoveryLocator,
   );
   if (proof.publicKey !== prepared.targetCredential.envelope.accountSigningPublicKey) {
     throw new Error('password_credential_preparation_inconsistent');
@@ -124,17 +159,19 @@ function assertE2eePasswordPreparationV1(input: Readonly<{
 }
 
 /** Pure cross-client assembly after the Home prepares the verifier and challenge. */
-export function buildE2eeAccountPasswordEnrollRequestV1(input: Readonly<{
+export async function buildE2eeAccountPasswordEnrollRequestV1(input: Readonly<{
   email: string;
   verificationToken?: string;
   accountId: string;
   normalizedNativeEmail: string;
   recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
-}>): Extract<AccountPasswordEnrollRequestV1, { kind: 'e2ee' }> {
-  const prepared = assertE2eePasswordPreparationV1({
+}>): Promise<Extract<AccountPasswordEnrollRequestV1, { kind: 'e2ee' }>> {
+  const prepared = await assertE2eePasswordPreparationV1({
     ...input, action: 'connect', expectedCredentialRevision: null,
   });
   return AccountPasswordEnrollRequestV1Schema.parse({
@@ -145,17 +182,19 @@ export function buildE2eeAccountPasswordEnrollRequestV1(input: Readonly<{
 }
 
 /** Pure cross-client assembly for ordinary and recovery password replacement. */
-export function buildE2eeAccountPasswordChangeRequestV1(input: Readonly<{
+export async function buildE2eeAccountPasswordChangeRequestV1(input: Readonly<{
   action: 'change' | 'recover';
   accountId: string;
   normalizedNativeEmail: string | null;
   expectedCredentialRevision: number;
   recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
-}>): Extract<AccountPasswordChangeRequestV1, { kind: 'e2ee' }> {
-  const prepared = assertE2eePasswordPreparationV1(input);
+}>): Promise<Extract<AccountPasswordChangeRequestV1, { kind: 'e2ee' }>> {
+  const prepared = await assertE2eePasswordPreparationV1(input);
   return AccountPasswordChangeRequestV1Schema.parse({
     v: 1, kind: 'e2ee', action: input.action,
     expectedCredentialRevision: input.expectedCredentialRevision,
@@ -164,14 +203,16 @@ export function buildE2eeAccountPasswordChangeRequestV1(input: Readonly<{
 }
 
 /** Pure cross-client assembly for removing only the password wrapper/locator. */
-export function buildE2eeAccountPasswordRemoveRequestV1(input: Readonly<{
+export async function buildE2eeAccountPasswordRemoveRequestV1(input: Readonly<{
   accountId: string;
   normalizedNativeEmail: string | null;
   expectedCredentialRevision: number;
   recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   preparation: unknown;
-}>): Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }> {
+}>): Promise<Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }>> {
   const prepared = PasswordMutationPreparationResponseV1Schema.safeParse(input.preparation);
   if (!prepared.success || !('challenge' in prepared.data) || !prepared.data.challenge) {
     throw new Error('password_credential_preparation_inconsistent');
@@ -184,11 +225,14 @@ export function buildE2eeAccountPasswordRemoveRequestV1(input: Readonly<{
   } as const;
   return AccountPasswordRemoveRequestV1Schema.parse({
     v: 1, kind: 'e2ee', expectedCredentialRevision: input.expectedCredentialRevision,
-    proof: createE2eePasswordMutationChallengeProofV1(
+    proof: await createE2eePasswordMutationChallengeProofV1(
       input.recoverySecret,
       prepared.data.challenge,
       input.expectedAudience,
       expectedMutation,
+      input.randomBytes,
+      prepared.data.proofSuite,
+      input.recoveryLocator,
     ),
   }) as Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }>;
 }

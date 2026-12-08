@@ -1,0 +1,115 @@
+import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import {
+  DESIGN_REPO_DIRECTORY, decodeDesignRepoActionMedia, DesignRepoWorkReadResultSchema, DesignRepoRefSchema,
+  type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
+} from '../actions/designRepoContracts.js';
+import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
+import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignForm } from './DesignForm.js';
+import type { DesignEditorMountInput } from './mountDesignEditor.js';
+
+export type DesignRepoEditorOpened = Readonly<{
+  ref: DesignRepoRef;
+  title: string;
+  work: DesignWorkV1;
+  repoSaveBasis: DesignRepoSaveBasis;
+  diagnostics: readonly DesignRepoMarkupDiagnostic[];
+  repoTokenModes?: readonly DesignTokenModeV1[];
+  media?: ReturnType<typeof decodeDesignRepoActionMedia>;
+  breakpointProjection: DesignBreakpointProjection;
+  canEdit: boolean;
+}>;
+
+export async function readRepoDesignEditor(
+  executeAction: DesignEditorMountInput['executeAction'],
+  ref: DesignRepoRef,
+  signal: AbortSignal,
+): Promise<DesignRepoEditorOpened> {
+  const result = await executeAction(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }, { signal });
+  const { header, media, breakpoints, breakpointProjection, work, diagnostics, repoSaveBasis, repoTokenModes } = DesignRepoWorkReadResultSchema.parse(result);
+  return {
+    ref, title: header.title, work, diagnostics, repoSaveBasis,
+    canEdit: true,
+    ...(repoTokenModes ? { repoTokenModes } : {}),
+    ...(media ? { media: decodeDesignRepoActionMedia(media) } : {}),
+    breakpointProjection: breakpointProjection ?? { breakpoints, personalBreakpoints: [] },
+  };
+}
+
+export function RepoDesignEditorNotice(props: Readonly<{
+  diagnostics?: readonly DesignRepoMarkupDiagnostic[];
+  failure?: string;
+  refreshing?: boolean;
+  copying?: boolean;
+  onRefresh(): void;
+  onConfirmMarkup?(): void;
+  onCopy?(): void;
+}>) {
+  if (props.failure) return <aside className="dce-repo-notice">
+    <div role="alert">
+      <strong>{props.failure}</strong>
+      <p>Your draft is still here. Save a copy to keep it. Refresh replaces the draft with the checkout version.</p>
+    </div>
+    <div className="dce-repo-notice-actions">
+      {props.onCopy ? <button className="dce-btn secondary" type="button" disabled={props.copying || props.refreshing} onClick={props.onCopy}>
+        {props.copying ? 'Saving copy…' : 'Save copy to Happier Home'}
+      </button> : null}
+      <button className="dce-btn ghost" type="button" disabled={props.refreshing || props.copying} onClick={props.onRefresh}>
+        {props.refreshing ? 'Refreshing…' : 'Refresh'}
+      </button>
+    </div>
+  </aside>;
+  if (!props.diagnostics?.length) return null;
+  return <aside className="dce-repo-notice">
+    <div role="alert">
+      <strong>Unsupported markup in this Work</strong>
+      <p>Editing an affected frame may replace markup omitted from the preview.</p>
+      <details>
+        <summary>Show affected files</summary>
+        <ul>{props.diagnostics.map(({ file, line, message }, index) =>
+          <li key={index}><code>{file}:{line}</code> {message}</li>)}</ul>
+      </details>
+    </div>
+    <div className="dce-repo-notice-actions">
+      {props.onConfirmMarkup ? <button className="dce-btn secondary" type="button" onClick={props.onConfirmMarkup}>Edit stripped preview</button> : null}
+      <button className="dce-btn ghost" type="button" disabled={props.refreshing} onClick={props.onRefresh}>
+        {props.refreshing ? 'Refreshing…' : 'Refresh'}
+      </button>
+    </div>
+  </aside>;
+}
+
+export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'machineId'>>;
+
+export function CopyToRepoForm({ checkout, pending, onCancel, onCopy }: Readonly<{
+  checkout: CopyRepoCheckout;
+  pending: boolean;
+  onCancel(): void;
+  onCopy(target: DesignRepoRef): void;
+}>) {
+  return <DesignForm aria-label="Save copy to repo" className="dce-repo-notice" onSubmit={form => {
+    const slug = String(new FormData(form).get('folder') ?? '').trim();
+    const path = `${DESIGN_REPO_DIRECTORY}/${slug}/work.json`;
+    const target = DesignRepoRefSchema.safeParse({ kind: 'repo', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path });
+    const folder = form.elements.namedItem('folder');
+    if (!target.success) {
+      if (folder instanceof HTMLInputElement) {
+        folder.setCustomValidity('Choose a folder name that works on Windows, macOS and Linux.');
+        folder.reportValidity();
+      }
+      return;
+    }
+    if (!pending) onCopy(target.data);
+  }}>
+    <div>
+      <label htmlFor="design-copy-repo-folder">Repository folder name</label>
+      <p>The copy is saved under <code>{DESIGN_REPO_DIRECTORY}/</code>.</p>
+      <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus disabled={pending}
+        onChange={event => event.currentTarget.setCustomValidity('')} />
+    </div>
+    <div className="dce-repo-notice-actions">
+      <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>Cancel</button>
+      <button className="dce-btn primary" type="submit" disabled={pending}>{pending ? 'Saving…' : 'Save copy'}</button>
+    </div>
+  </DesignForm>;
+}

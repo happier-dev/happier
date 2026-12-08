@@ -2,7 +2,6 @@ import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/b
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -11,6 +10,7 @@ import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
 import {
     createHappierActionToolNameIndex,
     isRecord,
+    readHappierActionCallInput,
     readHappierActionExecuteActionId,
     readHappierActionId,
     readHappierActionToolResultCandidates,
@@ -83,7 +83,7 @@ const BROWSER_ACTION_IDS: readonly string[] = listActionSpecs()
 const BROWSER_ACTION_ID_SET = new Set(BROWSER_ACTION_IDS);
 const BROWSER_ACTION_ID_BY_TOOL_NAME = createHappierActionToolNameIndex<string>(BROWSER_ACTION_IDS);
 
-function isBrowserActionId(actionId: string): actionId is string {
+export function isBrowserActionId(actionId: string): actionId is string {
     return BROWSER_ACTION_ID_SET.has(actionId);
 }
 
@@ -124,6 +124,7 @@ function resolveVerb(actionId: string): TranscriptBrowserActionVerb {
         return AUTOMATION_VERBS[actionId.slice('browser.automation.'.length)] ?? 'look';
     }
     switch (actionId) {
+        case 'browser.workspace.open':
         case 'browser.view.open':
         case 'browser.target.set':
         case 'browser.navigate':
@@ -135,8 +136,6 @@ function resolveVerb(actionId: string): TranscriptBrowserActionVerb {
         case 'browser.goForward':
             return 'forward';
         case 'browser.context.captureScreenshot':
-        case 'browser.context.annotation.captureRegion':
-        case 'browser.context.annotation.captureElement':
             return 'screenshot';
         case 'browser.recording.start':
             return 'recordingStarted';
@@ -239,8 +238,7 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
     if (!identity) return null;
     const { actionId } = identity;
 
-    const toolInput = maybeParseJson(input.input);
-    const actionInputValue = identity.generic && isRecord(toolInput) ? maybeParseJson(toolInput.input) : toolInput;
+    const actionInputValue = readHappierActionCallInput(input.toolName, input.input);
     const actionInput = isRecord(actionInputValue) ? actionInputValue : null;
     const payload = isRecord(actionInput?.payload) ? actionInput.payload : null;
     const verb = resolveVerb(actionId);

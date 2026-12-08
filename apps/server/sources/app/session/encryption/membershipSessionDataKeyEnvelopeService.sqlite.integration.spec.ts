@@ -1,3 +1,5 @@
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 as encodeBase64Bytes } from "privacy-kit";
@@ -94,6 +96,8 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
     function seal(dataKey: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array {
         return new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -150,7 +154,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         options: Readonly<{ callerEnvelope?: "valid" | "invalid" | "absent" }> = {},
     ): Promise<Granted> {
         const session = await e2eeSession(manager.id);
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
         } });
         const dataKey = tweetnacl.randomBytes(32);
@@ -192,6 +196,15 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         expect(page.exceptions).toEqual({
             callerVisibleNonTransferableSessionCount: 0,
             callerEnvelopeRepairRequiredCount: 0,
+        });
+
+        // The Session's own stored shared metadata and layout travel with the item, so the client
+        // can prove the key the Home names is this Session's before resealing it.
+        const sessionRow = await db.session.findUniqueOrThrow({ where: { id: granted.sessionId },
+            select: { metadata: true, metadataLayoutVersion: true } });
+        expect(page.items[0]).toEqual({
+            sessionId: granted.sessionId, callerDataKeyEnvelope: expect.any(String),
+            metadata: sessionRow.metadata, metadataLayoutVersion: sessionRow.metadataLayoutVersion,
         });
 
         // The page alone is enough to prepare: no Session-detail request, no warm cache.
@@ -245,7 +258,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         }));
         if (!admitted.manager.ok || !admitted.target.ok) throw new Error("team admission failed");
         const group = await db.teamGroup.create({ data: {
-            teamId: team.id, name: "Historical readers", nameKey: crypto.randomUUID(),
+            teamId: team.id, name: storedPlainPrivateLabel("Historical readers"),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id,
@@ -255,7 +268,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             sessionAccessStartsAt: null,
         } });
         const session = await e2eeSession(manager.id);
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: session.id,
             teamGroupId: group.id,
             accessLevel: "view",
@@ -303,11 +316,70 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         })).toEqual(dataKey);
     });
 
+    it("atomically refuses a predecessor history page that would replace a protected OTHER tuple", async () => {
+        const { manager, target, team, subject } = await history();
+        const fresh = await grantedSession(team, manager);
+        const protectedSession = await grantedSession(team, manager);
+        const xWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const protectedEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "other", purpose: "session", dataKey: protectedSession.dataKey,
+            recipientPublicKey: xWing.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
+        const protectedTuple = { sessionId: protectedSession.sessionId, recipientAccountId: target.id };
+        await db.sessionDataKeyEnvelope.create({ data: { ...protectedTuple, encryptedDataKey: Buffer.from(protectedEnvelope) } });
+
+        expect(await applyMembershipSessionDataKeyEnvelopes({
+            actorAccountId: manager.id, authentication, subject,
+            request: {
+                recipientAccountId: target.id,
+                entries: [fresh, protectedSession].map(({ sessionId, dataKey }) => ({
+                    sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
+                })),
+            },
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fresh.sessionId, recipientAccountId: target.id } })).toBe(0);
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: { sessionId_recipientAccountId: protectedTuple } });
+        expect(new Uint8Array(stored.encryptedDataKey)).toEqual(protectedEnvelope);
+    });
+
+    it("refuses a predecessor history page with a missing recipient tuple on a SELF-protected Session", async () => {
+        const { manager, target, team, subject } = await history();
+        const predecessor = await grantedSession(team, manager);
+        const owner = await e2eeAccount();
+        const protectedSession = await grantedSession(team, owner);
+        await db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: protectedSession.sessionId,
+            accountId: manager.id, createdByAccountId: owner.id, accessLevel: 'admin',
+        } });
+        await db.sessionDataKeyEnvelope.create({ data: {
+            sessionId: protectedSession.sessionId, recipientAccountId: manager.id,
+            encryptedDataKey: Buffer.from(seal(protectedSession.dataKey, manager.keys.contentPublicKey)),
+        } });
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey: protectedSession.dataKey,
+            contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        });
+        await db.sessionDataKeyEnvelope.update({
+            where: { sessionId_recipientAccountId: { sessionId: protectedSession.sessionId, recipientAccountId: owner.id } },
+            data: { encryptedDataKey: Buffer.from(ownerEnvelope) },
+        });
+
+        expect(await applyMembershipSessionDataKeyEnvelopes({
+            actorAccountId: manager.id, authentication, subject,
+            request: { recipientAccountId: target.id, entries: [predecessor, protectedSession].map(({ sessionId, dataKey }) => ({
+                sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
+            })) },
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.count({ where: {
+            recipientAccountId: target.id, sessionId: { in: [predecessor.sessionId, protectedSession.sessionId] },
+        } })).toBe(0);
+    });
+
     it("excludes Sessions the caller cannot manage from both the items and the exception counts", async () => {
         const { manager, team, subject } = await history();
         const stranger = await e2eeAccount();
         const hidden = await e2eeSession(stranger.id);
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: hidden.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
         } });
         // The stranger's own tuple exists; the manager still learns nothing about it.
@@ -341,7 +413,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             accountId: manager.id, tag: crypto.randomUUID(), encryptionMode: "plain",
             metadata: JSON.stringify({ t: "plain", v: {} }), seq: 1,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: plain.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
         } });
 
@@ -362,11 +434,11 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         // envelope is structurally unusable: ordinary repair, not a legacy claim.
         const peer = await e2eeAccount();
         const repair = await e2eeSession(peer.id);
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: repair.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: repair.id, sharedByUserId: peer.id, sharedWithUserId: manager.id, accessLevel: "admin",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: repair.id, createdByAccountId: peer.id, accountId: manager.id, accessLevel: "admin",
         } });
         await db.sessionDataKeyEnvelope.create({ data: {
             sessionId: repair.id, recipientAccountId: manager.id, encryptedDataKey: Buffer.from(malformedEnvelope()),
@@ -399,11 +471,11 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
         const peer = await e2eeAccount();
         const peerOwned = await e2eeSession(peer.id);
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: peerOwned.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(),
         } });
-        await db.sessionShare.create({ data: {
-            sessionId: peerOwned.id, sharedByUserId: peer.id, sharedWithUserId: manager.id, accessLevel: "admin",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: peerOwned.id, createdByAccountId: peer.id, accountId: manager.id, accessLevel: "admin",
         } });
         await db.sessionDataKeyEnvelope.createMany({ data: [
             {
@@ -523,7 +595,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
         // The membership must lose access entirely for the write to stop for that reason.
         await db.teamMembership.update({ where: { id: targetMembershipId }, data: { accountId: target.id } });
-        await db.sessionTeamGrant.deleteMany({ where: { sessionId: second.sessionId } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: second.sessionId } });
         expect(await patch({ recipientAccountId: target.id, entries: [
             { sessionId: second.sessionId, encryptedDataKey: sealedFor(second.dataKey) },
         ] })).toEqual({ ok: false, error: "forbidden" });
@@ -627,7 +699,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         let subject: MembershipSessionDataKeyEnvelopeSubject = teamSubject;
         if (kind === "group") {
             const group = await db.teamGroup.create({ data: {
-                teamId: team.id, name: crypto.randomUUID(), nameKey: crypto.randomUUID(),
+                teamId: team.id, name: storedPlainPrivateLabel(crypto.randomUUID()),
             } });
             await db.teamGroupMembership.create({ data: {
                 teamId: team.id,
@@ -635,7 +707,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 teamMembershipId: targetMembershipId,
                 sessionAccessStartsAt: null,
             } });
-            await db.sessionGroupGrant.create({ data: {
+            await db.sessionGrant.create({ data: { principalKind: 'group',
                 sessionId: granted.sessionId,
                 teamGroupId: group.id,
                 accessLevel: "view",

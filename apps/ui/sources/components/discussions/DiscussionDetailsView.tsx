@@ -1,23 +1,32 @@
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 import * as React from 'react';
-import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
-import { canonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { Platform, View, type ViewToken } from 'react-native';
+import { Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewToken } from 'react-native';
+import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import {
-    type DiscussionMessageContentV1,
+    type DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
+import {
     type DiscussionOpenedMessageV1,
     type DiscussionOpenedSummaryV1,
     type DiscussionDetailsResultV1,
-} from '@happier-dev/protocol';
-import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1, readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
+} from '@happier-dev/protocol/discussions/actions';
+import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1,
+    readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
+import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { useDiscussionTaskSources } from './useDiscussionTaskSources';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DiscussionDetailsTarget, DiscussionHomeAddress } from './discussionDetailsTarget';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -28,72 +37,84 @@ import { SessionDraftConflictResolution } from '@/components/sessions/drafts/Ses
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
-import { publishInteractiveExecutionRunDraftNavigationIntent } from '@/components/sessions/runs/launcher/interactiveExecutionRunDraftNavigationIntent';
 import { SelectMessageButton } from '@/components/sessions/transcript/messageSelection/SelectMessageButton';
-import { readCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { useCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { shouldShowTranscriptRowActions } from '@/components/sessions/transcript/transcriptRowActionVisibility';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { TranscriptMessageSelectionBoundary } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
-import { TranscriptSelectionToolbar, type TranscriptSelectionToolbarMessage } from '@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbar';
+import { TranscriptSelectionToolbar, type TranscriptSelectionToolbarAction, type TranscriptSelectionToolbarMessage } from '@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbar';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
+import { PaneHeaderLineView } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
-import { TranscriptListShell } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
+import { TranscriptListShell, type TranscriptListShellRef } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
+import { OlderLoadContinuationBanner } from '@/components/sessions/transcript/OlderLoadContinuationOverlay';
+import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
+import { resolveTranscriptListShellEdgeSlots } from '@/components/sessions/transcript/viewport/shell/transcriptListShellEdgeSlots';
+import type { TranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { resolveConversationTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { DiscussionMessageContent } from './DiscussionMessageContent';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
-import { Modal } from '@/modal';
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { ArtifactPassageQuote } from '@/components/artifacts/ArtifactPassageQuote';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { ArtifactEditProposal, type AdmittedDocRead } from '@/components/artifacts/ArtifactEditProposal';
+import { docProposalSelections } from '@/components/artifacts/docProposalSelection';
 import { createArtifactActionsClient, type ArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
-import { buildDiscussionRouteHref } from './discussionRoutes';
+import { buildDiscussionRouteHref, buildDiscussionStorageRouteHref } from './discussionRoutes';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { DiscussionSpeakerFace } from '@/components/discussions/DiscussionSpeakerFace';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
-import { getStorage, selectSessionDisplayNameSource, useSessionDisplayNameProjections, useArtifact, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { getStorage, selectSessionDisplayNameSource, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
-import { DiscussionWaitingApprovalCard } from './DiscussionWaitingApprovalCard';
+import { DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
 import { DiscussionParticipantRequestLine } from '@/components/discussions/DiscussionParticipantRequestLine';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { useDiscussionSettings } from './useDiscussionSettings';
 import { buildDiscussionCheckInMenuAction } from './discussionCheckInMenu';
 import { useDiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import { DiscussionPatternCapturePanel, type DiscussionPatternCaptureMessage } from './DiscussionPatternCapturePanel';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
+import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
+import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { SaveMemoryDecisionSheet, seedMemoryDecisionFromMessage } from '@/components/memory/SaveMemoryDecisionSheet';
+import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
+import { seedMemoryDecisionFromMessage } from '@/components/memory/memoryDecisionSeed';
+import { DiscussionMessageMenu, type DiscussionMessageMenuItemId } from './DiscussionMessageMenu';
+import { DiscussionCheckInBanner } from './DiscussionCheckInBanner';
+import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useSessionAgentActivityRoster } from '@/hooks/session/useSessionAgentActivity';
-import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { createDiscussionClient, type DiscussionClientOutcome, type DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import { prepareDiscussionParticipantMentions } from './prepareDiscussionParticipantMentions';
-import type { DiscussionComposerValue } from './DiscussionComposer';
+import type { DiscussionComposerPresentation, DiscussionComposerValue } from './DiscussionComposer';
 import {
     useServerCredentialAccountScopeBindings,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { isSessionSurfaceVisible, useSessionSurfaceVisibilitySnapshot } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { useIsSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createDiscussionVisibleReadController } from '@/sync/domains/discussions/discussionVisibleReadController';
 import { useDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { registerDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { useSetting } from '@/sync/domains/state/storage';
-import { writeSessionInitialPromptV1 } from '@/sync/domains/sessionInitialPrompt/sessionInitialPromptV1';
+import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
 import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
-import { isDiscussionSourceContentRefusal, selectDiscussionThreadAccessState } from '@/sync/ops/discussions/discussionRepository';
-import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import { useDiscussionPost } from './useDiscussionPost';
+import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -110,8 +131,7 @@ import { Typography } from '@/constants/Typography';
 import type { SessionHumanPresenceViewer } from '@/sync/domains/session/humanPresence/sessionHumanPresenceStore';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { discussionSessionLabel } from './discussionSessionLabel';
+import { useDiscussionSessionLabelProjection, useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { formatShortRelativeTimeAt, readShortRelativeTimeRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
@@ -119,12 +139,13 @@ import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListR
 import { DiscussionAgentActivityReference } from '@/components/discussions/DiscussionAgentActivityReference';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useOpenSessionAgentConversation } from '@/components/sessions/conversations/useOpenSessionAgentConversation';
-import { DiscussionWorkflowRunEndRow, DiscussionWorkflowRunRow } from '@/components/discussions/DiscussionWorkflowRunRow';
+import { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWorkflowRunRow } from '@/components/discussions/DiscussionWorkflowRunRow';
+import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
 import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
-import { buildDiscussionTimelineItems, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
-import { DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
+import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
@@ -134,19 +155,24 @@ import { useDiscussionParticipantManagement } from './useDiscussionParticipantMa
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
+import { FindComposerSlotHost, FindComposerSlotProvider } from '@/components/ui/find/FindComposerSlot';
 import { DiscussionProposalDocRead, LOADING_PROPOSAL_DOC, type ReportProposalDocRead } from '@/components/discussions/DiscussionProposalDocRead';
-import { useDiscussionAttachmentSettlement, type DiscussionAttachmentSendSubmission } from '@/components/discussions/useDiscussionAttachmentDrafts';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@/components/discussions/DiscussionMessageAttachments';
+import { DiscussionDeliveryNotice } from './DiscussionDeliveryNotice';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
-import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance';
-import { useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
+import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScrollInset';
+import { DiscussionPhoneDetailsPresentedContext, useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
 import { DiscussionDetailsPanel } from './DiscussionDetailsPanel';
+import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
+import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
 import { createDiscussionPassageBadge, createDiscussionReplyBadge } from './discussionComposerContextItems';
-import { resolveDiscussionCreationTitle } from './discussionComposerDocument';
 import { useDiscussionDraft } from './useDiscussionDraft';
+import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
 import { formatDiscussionPresenceLine } from '@/components/discussions/discussionPresenceLine';
-import { DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
+import { answerPolicyLabel, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
+import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DiscussionInviteButton } from '@/components/discussions/DiscussionInviteSheet';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -157,25 +183,32 @@ const SPEAKER_FACE_PX = 28;
 /** `HappierThreadMessage`'s selection edge (its left border), which offsets the face column. */
 const THREAD_ROW_SELECTION_EDGE_PX = 2;
 const styles = StyleSheet.create((theme) => ({
-    root: { flex: 1, minHeight: 0, minWidth: 0, backgroundColor: theme.colors.surface.base },
+    root: { flex: 1, minHeight: 0, minWidth: 0 },
     input: { minHeight: 46, borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: 14, paddingHorizontal: 14, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset, color: theme.colors.text.primary, fontSize: 16, fontWeight: '600' },
     presenceRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: theme.space.s8, minWidth: 0 },
     loadingRows: { width: '100%', alignSelf: 'center', paddingHorizontal: theme.space.s16 },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     headerMeta: {  flexShrink: 1, color: theme.colors.text.secondary, ...Typography.variant('body') },
     messages: { flex: 1, minHeight: 0 },
+    // The list's edge slot lays its content in a row; the thread's lines stand in a full-width column on its centre.
+    threadEdge: { width: '100%' },
+    // The thread's first item stands the transcript's top gutter clear of the header band, as a Session's does.
+    threadFirst: { paddingTop: TRANSCRIPT_TOP_GUTTER_PX },
     // A thread that could not be read has no list to host its state: it sits in the middle of the column, header and composer kept.
     readFailure: { flex: 1, justifyContent: 'center' },
     // A speaker mark stands on its own in the avatar's square (identity marks take no tile).
-    speakerMark: { width: SPEAKER_FACE_PX, height: SPEAKER_FACE_PX, alignItems: 'center', justifyContent: 'center' },
     messageAuthor: {  color: theme.colors.text.primary, ...Typography.variant('label', 'semiBold') },
     // A body reads at the Session transcript's step (one reading size across conversations).
-    messageText: { ...Typography.default(), color: theme.colors.text.primary, ...transcriptMarkdownTextStyle },
+    messageText: { ...Typography.default(), color: theme.colors.text.primary },
     reference: { marginLeft: 46, marginRight: theme.space.s16, marginTop: theme.space.s6 },
     selectionToolbar: { position: 'absolute', left: 12, right: 12, bottom: 12 },
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
     timestamp: {  color: theme.colors.text.tertiary, ...Typography.variant('meta'), fontVariant: ['tabular-nums'] },
     selectAffordance: { alignSelf: 'center' },
+    // The phone ⋯ closes the speaker line, on its baseline row, without widening it.
+    attributionMenu: { marginLeft: 'auto', marginVertical: -6 },
+    continuationMenu: { position: 'absolute', top: -4, right: 0 },
+    continuationMenuIdle: { opacity: 0 },
     rowActions: { flexDirection: 'row', alignItems: 'center' },
     savedDecision: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
     stateLine: { width: '100%', alignSelf: 'center', paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
@@ -196,6 +229,8 @@ const styles = StyleSheet.create((theme) => ({
     titleInputLarge: { ...pageTitleTypography() },
     newNotice: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8, ...Typography.variant('meta') },
     newBody: { flex: 1, minHeight: 0, justifyContent: 'center' },
+    // The first message sits where the thread will show it: at the foot, above the composer.
+    newBodySent: { justifyContent: 'flex-end' },
 }));
 const VIEWABILITY = Object.freeze({ itemVisiblePercentThreshold: 1 });
 const NO_MESSAGE_IDS: readonly string[] = Object.freeze([]);
@@ -225,23 +260,47 @@ function discussionLifecycleFailureLabel(
     if (outcome.kind === 'approval_request_created') return t('approvals.status.open');
     if (outcome.kind === 'checking') return t(operation === 'invite'
         ? 'session.collaboration.discussion.manage.checking' : 'session.collaboration.discussion.deliveryUnknown');
-    return outcome.kind === 'failed' && outcome.errorCode === 'outcome_unknown'
-        ? t('session.collaboration.discussion.deliveryUnknown')
-        : discussionFailureLabel(outcome.kind === 'failed' ? outcome.errorCode : undefined);
+    return resolveActionExecutionErrorMessage(outcome, discussionFailureLabel(outcome.errorCode), { safeToRetry: true });
 }
 
-function mutationStatusLabel(mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode'>): string | null {
+function mutationStatusLabel(mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode' | 'failureCause'>): string | null {
     if (mutation.status === 'observed_success') return null;
-    if (mutation.status === 'outcome_unknown') return t('session.collaboration.discussion.deliveryUnknown');
-    if (mutation.status === 'failed') return discussionFailureLabel(mutation.errorCode);
+    if (mutation.status === 'outcome_unknown' || mutation.status === 'failed')
+        return resolveActionExecutionErrorMessage(mutation, discussionFailureLabel(mutation.errorCode), { safeToRetry: true });
     if (mutation.status === 'approval_pending') return t('approvals.status.open');
     if (mutation.status === 'sending') return t('session.planOutput.sending');
     return t('session.collaboration.discussion.checking');
 }
 
-/** A dismissable refusal keeps its reason visible but no longer holds the composer. */
-function mutationBlocksComposer(mutation: DiscussionRepositoryMutation | null): boolean {
-    return mutation !== null && !(mutation.status === 'failed' && mutation.recovery === 'dismiss');
+/**
+ * Sending and checking are on their way, not outcomes: they take the time's place beside the name, so the
+ * message already stands in its final form and nothing moves when it is confirmed. Outcomes that need the
+ * person (refused, unknown, waiting for approval) keep their own line with its recovery.
+ */
+function isTransientMutationStatus(mutation: Pick<DiscussionRepositoryMutation, 'status'>): boolean {
+    return mutation.status !== 'observed_success' && mutation.status !== 'outcome_unknown'
+        && mutation.status !== 'failed' && mutation.status !== 'approval_pending';
+}
+
+/**
+ * A message the person just sent rises into its place once; reduced motion shows it at once. A style
+ * animation, not a layout one: the thread's virtualized list measures the row at its real size from the start.
+ */
+function SentMessageRise(props: Readonly<{ rises: boolean; children: React.ReactNode }>) {
+    const reducedMotion = useReducedMotionPreference();
+    // Decided at mount: a confirmed row keeps its mount (same key), so it never rises twice.
+    const [rises] = React.useState(() => props.rises && !reducedMotion);
+    const progress = useSharedValue(rises ? 0 : 1);
+    React.useEffect(() => {
+        if (!rises) return;
+        progress.value = withTiming(1, { duration: motionTokens.sentMessage.riseMs, easing: reanimatedMotionTokens.easing.standard });
+    }, [progress, rises]);
+    const risePx = motionTokens.sentMessage.risePx;
+    const style = useAnimatedStyle(() => ({
+        opacity: progress.value,
+        transform: [{ translateY: (1 - progress.value) * risePx }],
+    }));
+    return rises ? <Animated.View style={style}>{props.children}</Animated.View> : <>{props.children}</>;
 }
 
 function textOf(
@@ -253,24 +312,6 @@ function textOf(
     return projectDiscussionMessageReferences(content, { account: resolveAccountLabel, session: resolveSessionLabel }).readableText;
 }
 
-function useRepository(
-    scope: ServerAccountScope,
-    address: DiscussionHomeAddress,
-    accountLifetime: ServerCredentialAccountScopeBinding,
-    discussionId?: string,
-    active = true,
-): readonly [DiscussionRepository, ReturnType<DiscussionRepository['getSnapshot']>, ReturnType<typeof createDiscussionClient>] {
-    const client = React.useMemo(() => createDiscussionClient({ scope, availability: 'available' }), [scope]);
-    const repository = React.useMemo(() => getDiscussionRepository({
-        scope,
-        address,
-        client,
-        accountLifetime,
-    }), [accountLifetime, address, client, scope]);
-    const snapshot = useDiscussionRepositorySnapshot(repository);
-    React.useEffect(() => repository.mount(discussionId ? { discussionId, projection: active ? undefined : 'summary' } : undefined), [active, discussionId, repository]);
-    return [repository, snapshot, client];
-}
 
 export function DiscussionDetailsView(props: Readonly<{
     target: DiscussionDetailsTarget;
@@ -288,7 +329,13 @@ export function DiscussionDetailsView(props: Readonly<{
     onClose?: () => void;
     onCreated?: (discussion: DiscussionOpenedSummaryV1, passageRoot?: DiscussionMessageRefV1) => void;
     onOpened?: (discussion: DiscussionOpenedSummaryV1) => void;
-}>): React.ReactElement {
+    /** One of the person's own posts was committed and observed here (an embedding host resets its mode). */
+    onMessagePosted?: () => void;
+    /** An embedding host's seat for the composer (an item's Activity draws it as a flat document card). */
+    composerPresentation?: DiscussionComposerPresentation;
+    /** Already-fetched summary (e.g. from `list({ anchorTask })`) so opening skips a redundant `client.get`. */
+    initialSummary?: DiscussionOpenedSummaryV1;
+}>): React.ReactElement | null {
     const requestedServerIds = React.useMemo(() => [props.target.address.serverId], [props.target.address.serverId]);
     const bindings = useServerCredentialAccountScopeBindings(requestedServerIds);
     const binding = React.useMemo(() => [...bindings.values()][0] ?? null, [bindings]);
@@ -297,10 +344,24 @@ export function DiscussionDetailsView(props: Readonly<{
     const target = React.useMemo(() => binding
         ? { ...props.target, address: { serverId: binding.scope.serverId } }
         : props.target, [binding?.scope.serverId, props.target]);
-    const availability = useSessionCollaborationAvailability(props.target.address.serverId);
+    const creationOrigin = React.useRef<Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'new' }>; discussionId: string | null }> | null>(null);
+    if (target.kind === 'new') {
+        if (creationOrigin.current?.target.address.serverId !== target.address.serverId || creationOrigin.current.target.draftId !== target.draftId) {
+            creationOrigin.current = { target, discussionId: null };
+        }
+    } else if (creationOrigin.current?.discussionId !== target.discussionId) creationOrigin.current = null;
+    const availability = useSessionCollaborationAvailabilityState(props.target.address.serverId);
     const enabled = useFeatureEnabled('sessions.conversations', { scopeKind: 'spawn', serverId: props.target.address.serverId });
-    const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface === true && props.target.kind === 'discussion');
+    const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface === true);
+    if (availability === 'loading') {
+        return <DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
+            testID="session-discussion-details-loading"
+            kind="loading"
+            title={t('common.loading')}
+        /></DiscussionPhoneChrome>;
+    }
     if (!enabled || availability !== 'available' || !binding) {
+        if (props.composerPresentation?.externalComment) return <>{props.composerPresentation.externalComment.fallback}</>;
         return <DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
             testID="session-discussion-details-empty-state"
             kind="unavailable"
@@ -308,145 +369,123 @@ export function DiscussionDetailsView(props: Readonly<{
             reason={t('session.collaboration.discussion.unavailable')}
         /></DiscussionPhoneChrome>;
     }
-    return target.kind === 'new'
-        ? <NewDiscussion key={JSON.stringify([binding.scope.serverId, binding.scope.accountId, target.draftId ?? null])}
-            target={target} scope={binding.scope} accountLifetime={binding} onCreated={props.onCreated} />
-        : <Discussion target={target} scope={binding.scope} accountLifetime={binding} active={props.active} standaloneSurface={props.standaloneSurface === true} hostSessionAddress={props.hostSessionAddress} onClose={props.onClose} onOpened={props.onOpened} />;
+    const origin = creationOrigin.current;
+    const identity = JSON.stringify([binding.scope.serverId, binding.scope.accountId,
+        origin ? ['draft', origin.target.draftId ?? null] : ['discussion', target.kind === 'discussion' ? target.discussionId : null]]);
+    return origin
+        ? <CreatingDiscussion key={identity} {...props} target={target} draftTarget={origin.target}
+            scope={binding.scope} accountLifetime={binding} standaloneSurface={props.standaloneSurface === true}
+            onCreated={(discussion, passageRoot) => {
+                creationOrigin.current = { target: origin.target, discussionId: discussion.id };
+                props.onCreated?.(discussion, passageRoot);
+            }} />
+        : target.kind === 'discussion' ? <Discussion key={identity} {...props} target={target} scope={binding.scope}
+            accountLifetime={binding} standaloneSurface={props.standaloneSurface === true} /> : null;
 }
 
-function NewDiscussion(props: Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'new' }>; scope: ServerAccountScope; accountLifetime: ServerCredentialAccountScopeBinding; onCreated?: (discussion: DiscussionOpenedSummaryV1, passageRoot?: DiscussionMessageRefV1) => void }>) {
+/**
+ * The composer binds its own draft text, so a keystroke renders the composer and never the Discussion page
+ * around it (the page reads the same draft with `composer: false`).
+ */
+function DiscussionDraftComposer(props: Omit<React.ComponentProps<typeof DiscussionComposer>, 'value' | 'onChange'>) {
+    const { text, mentions, attachments, setComposer } = useDiscussionDraft({ scope: props.scope, address: props.draftAddress });
+    const value = React.useMemo(() => ({ text, mentions, attachments }), [attachments, mentions, text]);
+    return <DiscussionComposer {...props} value={value} onChange={setComposer} />;
+}
+
+type DiscussionSurfacePresentation = Readonly<{
+    header: React.ReactNode;
+    content: React.ReactNode;
+    banners: React.ReactNode;
+    composer: React.ComponentProps<typeof DiscussionDraftComposer> | null;
+    /** A draft's rail panels (F11): the rail stands beside the draft, so the first send does not move the layout. */
+    panels?: DiscussionRightSidebarPanels;
+}>;
+
+/** One frame and editor seat for the draft and its confirmed thread. */
+function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<{
+    dataKey: string;
+    eligibleMessageIds: readonly string[];
+    beforeSurface?: React.ReactNode;
+    drafting?: boolean;
+}>) {
+    // The composer takes a Session composer's seat (its bottom gap at this width), so a Discussion and a Session
+    // put their editor in one place and Docked New's folded pill clears both (QA-RERUN-1113 F6).
+    const { width: windowWidth } = useWindowDimensions();
+    const [width, setWidth] = React.useState<number | null>(null);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const next = Math.trunc(event.nativeEvent.layout.width);
+        if (next > 0) setWidth((current) => (current === next ? current : next));
+    }, []);
+    const composerBottomGap = useSessionViewContentBottomSpacing(width ?? windowWidth);
+    const externalComment = props.composer?.externalComment;
+    // The composer sits in the screen's composer slot, as a Session's does: a phone's collapsed selection bar (and an
+    // open Find) folds it away there without unmounting it (owner 12-02).
+    return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
+        <FindComposerSlotProvider>
+        {props.beforeSurface}
+        <View style={styles.root} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
+            <PaneHeaderScrollScope>
+                {externalComment ? null : props.header}
+                <AgentContentView bottomInsetPx={externalComment ? 0 : composerBottomGap} content={externalComment ? null : props.content} input={<>
+                    {externalComment ? null : props.banners}
+                    {props.composer ? <FindComposerSlotHost composer={<DiscussionDraftComposer key="editor" {...props.composer} />} /> : null}
+                </>} />
+            </PaneHeaderScrollScope>
+        </View>
+        </FindComposerSlotProvider>
+    </TranscriptMessageSelectionBoundary>;
+}
+
+/** Creation stays mounted through its local draft cleanup; confirmation activates the same thread surface. */
+function CreatingDiscussion(props: Omit<DiscussionSurfaceProps, 'draftPresentation'> & Readonly<{
+    accountLifetime: ServerCredentialAccountScopeBinding;
+    draftTarget: Extract<DiscussionDetailsTarget, { kind: 'new' }>;
+    onCreated?: (discussion: DiscussionOpenedSummaryV1, passageRoot?: DiscussionMessageRefV1) => void;
+}>) {
+    const [created, setCreated] = React.useState<DiscussionOpenedSummaryV1 | null>(null);
+    const create = useNewDiscussionCreate({ scope: props.scope, address: props.draftTarget.address,
+        accountLifetime: props.accountLifetime, draftId: props.draftTarget.draftId, anchor: props.draftTarget.anchor,
+        onCreated: (discussion, passageRoot) => { setCreated(discussion); props.onCreated?.(discussion, passageRoot); } });
+    const draftPresentation = useNewDiscussionPresentation({ target: props.draftTarget, scope: props.scope,
+        accountLifetime: props.accountLifetime, create, standaloneSurface: props.standaloneSurface, onClose: props.onClose });
+    const target: DiscussionDetailsTarget = props.target.kind === 'discussion' ? props.target
+        : created ? { kind: 'discussion', address: props.draftTarget.address, discussionId: created.id } : props.draftTarget;
+    const [repository, discussionClient] = useRepository(props.scope, target.address, props.accountLifetime,
+        target.kind === 'discussion' ? target.discussionId : undefined, props.active);
+    return <DiscussionDetailsContentView {...props} target={target} repository={repository}
+        discussionClient={discussionClient} draftPresentation={target.kind === 'new' ? draftPresentation : undefined} />;
+}
+
+function useNewDiscussionPresentation(props: Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'new' }>; scope: ServerAccountScope; accountLifetime: ServerCredentialAccountScopeBinding; create: ReturnType<typeof useNewDiscussionCreate>; standaloneSurface: boolean; onClose?: () => void }>): DiscussionSurfacePresentation {
+    const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     const { theme } = useUnistyles();
-    const draftAddress = React.useMemo(() => ({ kind: 'newDiscussion' as const,
-        ...(props.target.draftId === undefined ? {} : { draftId: props.target.draftId }) }), [props.target.draftId]);
-    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress });
-    const [repository, snapshot] = useRepository(props.scope, props.target.address, props.accountLifetime);
-    const restoredAttempt = draft.pendingMutationAttempt?.kind === 'create' ? draft.pendingMutationAttempt : null;
-    const ids = React.useRef({
-        creationLocalId: restoredAttempt?.creationLocalId ?? randomUUID(),
-        messageLocalId: restoredAttempt?.messageLocalId ?? randomUUID(),
-    });
-    const capture = React.useRef<ReturnType<typeof draft.captureSubmittedCurrentness> | null>(null);
-    const completed = React.useRef(false);
-    const [titleRequired, setTitleRequired] = React.useState(false);
+    const contentWidth = useLayoutMaxWidthStyle();
+    // The first message is the viewer's own: the same byline owner the thread uses once it is confirmed.
+    const viewerProfile = useShareViewerProfile(props.scope);
+    const viewerByline = resolveAccountActorPresentation({ v: 1, serverId: props.scope.serverId, accountId: props.scope.accountId, profile: viewerProfile }, props.scope);
+    // The one create path for a new Discussion, shared with a Doc's inline comment.
+    const { draftAddress, draft, mutation, accessRevoked, sourceRefused, createDisabled, composerDisabled, createUnavailableLabel,
+        titleRequired, setTitleRequired, dismissRefusal, submit, retry } = props.create;
     const phone = useSurfaceStateSize() === 'phone';
-    const draftKey = canonicalSessionDraftAddressV2(draftAddress);
-    const recoveredMutation = Object.values(snapshot.mutations).find((item) => item.kind === 'create'
-        && (item.draftSubmission ? canonicalSessionDraftAddressV2(item.draftSubmission.address) === draftKey
-            : props.target.draftId === undefined)) ?? null;
-    const activeCreationLocalId = recoveredMutation?.localId ?? ids.current.creationLocalId;
-    const mutation = snapshot.mutations[activeCreationLocalId] ?? null;
-    const composerBlocked = mutationBlocksComposer(mutation);
-    const accessRevoked = snapshot.lists.active.status === 'revoked' || snapshot.lists.archived.status === 'revoked';
-    const sourceRefused = draft.passage !== null && mutation?.status === 'failed'
-        && isDiscussionSourceContentRefusal(mutation.errorCode)
-        && mutation.content !== null && mutation.content !== undefined
-        && sameStrictJsonValue(readDiscussionContentPassage(mutation.content), draft.passage);
-    const draftUnavailable = draft.status === 'offline' || draft.status === 'error' || draft.status === 'conflict';
-    const repositoryUnavailable = snapshot.lists.active.status === 'offline'
-        || snapshot.lists.active.status === 'locked'
-        || snapshot.lists.active.status === 'error';
-    const createDisabled = composerBlocked || draftUnavailable || repositoryUnavailable;
-    const createUnavailableLabel = draft.status === 'offline' || snapshot.lists.active.status === 'offline'
-            ? t('session.collaboration.discussion.offline')
-            : snapshot.lists.active.status === 'locked'
-                ? t('session.access.preparing')
-                // The draft is retained locally and the conversation still works:
-                // the only lost capability is syncing this draft to other devices.
-                : draft.status === 'unsupported'
-                    ? t('sessionDrafts.status.unsupported')
-                    : draft.status === 'error' || snapshot.lists.active.status === 'error'
-                        ? t('session.collaboration.discussion.loadError')
-                        : null;
-    const finish = React.useCallback(async function finish(discussion: DiscussionOpenedSummaryV1) {
-        if (completed.current) return;
-        completed.current = true;
-        const submitted = repository.getSnapshot().mutations[activeCreationLocalId]?.draftSubmission ?? capture.current;
-        try {
-            if (submitted) await draft.clearAfterObservedSuccess(submitted);
-        } catch {
-            // The create is committed. Retry only its local clear, never the create,
-            // and keep observation effects from repeatedly retrying a failed device write.
-            Modal.alert(t('common.error'), t('errors.operationFailed'), [{ text: t('common.retry'), onPress: () => {
-                completed.current = false;
-                void finish(discussion);
-            } }]);
-            return;
-        }
-        repository.acknowledgeObservedSuccess(activeCreationLocalId);
-        const root = repository.getSnapshot().threads[discussion.id]?.messages.find(message => message.replyTarget?.kind === 'doc_passage');
-        props.onCreated?.(discussion, root?.messageRef);
-    }, [activeCreationLocalId, draft, props, repository]);
-    React.useEffect(() => {
-        const found = [...snapshot.lists.active.items, ...snapshot.lists.archived.items].find((item) => item.creationLocalId === activeCreationLocalId);
-        if (found) void finish(found);
-    }, [activeCreationLocalId, finish, snapshot.lists.active.items, snapshot.lists.archived.items]);
-    React.useEffect(() => {
-        if (!restoredAttempt || snapshot.mutations[restoredAttempt.creationLocalId]) return;
-        if (draft.submitted?.attemptLocalId !== restoredAttempt.creationLocalId) return;
-        const content = draft.submitted.content;
-        const title = draft.submitted.title;
-        if (!title) return;
-        repository.adoptPendingIntent({
-            kind: 'create',
-            creationLocalId: restoredAttempt.creationLocalId,
-            messageLocalId: restoredAttempt.messageLocalId,
-            title,
-            content,
-            ...readDiscussionMentionedParticipantIdsV1(content),
-            ...(restoredAttempt.anchor ? { anchor: restoredAttempt.anchor } : {}),
-            ...(restoredAttempt.participants ? { participants: restoredAttempt.participants } : {}),
-            ...(restoredAttempt.replyTarget ? { replyTarget: restoredAttempt.replyTarget } : {}),
-            draftSubmission: { scope: props.scope, address: draftAddress, currentness: restoredAttempt.currentness },
-        });
-    }, [draft.submitted, draftAddress, props.scope, repository, restoredAttempt, snapshot.mutations]);
-    const dismissRefusal = React.useCallback(() => {
-        if (mutation?.status !== 'failed') return;
-        draft.releaseSubmittedAttempt();
-        repository.dismissFailure(mutation.localId);
-        // A refused identity is never reused: the retained draft goes out as a fresh attempt.
-        ids.current = { creationLocalId: randomUUID(), messageLocalId: randomUUID() };
-    }, [draft, mutation, repository]);
-    const trackAttachments = useDiscussionAttachmentSettlement(snapshot.mutations);
-    const submit = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
-        if (composerBlocked) { attachments?.settle('failed', 'canceled'); return; }
-        const content = draft.prepareContent(textContent);
-        const title = resolveDiscussionCreationTitle({
-            title: draft.title,
-            text: readDiscussionMessagePartsV1(content).map((part) => part.t === 'text' ? part.text : '').join(''),
-        });
-        if (!title) {
-            setTitleRequired(true);
-            attachments?.settle('failed', 'canceled');
-            return;
-        }
-        setTitleRequired(false);
-        if (mutation) dismissRefusal();
-        if (draft.passage) ids.current = { ...ids.current, creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({
-            ref: { ...draft.passage.ref, serverId: props.scope.serverId }, localId: ids.current.messageLocalId,
-        }) };
-        // Who the person chose to invite goes with this one create, and its retry reuses them.
-        const participants = draft.participants.length ? { participants: draft.participants } : {};
-        const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'create', ...ids.current, ...(props.target.anchor ? { anchor: props.target.anchor } : {}), ...participants }, { content, title });
-        capture.current = draftSubmission;
-        const created = repository.create({ ...ids.current, title, content, ...readDiscussionMentionedParticipantIdsV1(content), ...(props.target.anchor ? { anchor: props.target.anchor } : {}), ...participants, draftSubmission,
-            ...(attachments ? { attachmentSources: attachments.sources } : {}) });
-        await (attachments ? trackAttachments(ids.current.creationLocalId, attachments, created) : created);
-    }, [composerBlocked, dismissRefusal, draft, mutation, props.scope.serverId, props.target.anchor, repository, trackAttachments]);
     const invited = draft.participants;
+    const roomBot = invited.find(participant => participant.kind === 'session' && participant.answerPolicy !== undefined);
+    const roomPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : undefined;
     const invitedFaces = React.useMemo(() => ({
         accountIds: [props.scope.accountId, ...invited.flatMap((participant) => participant.kind === 'account' ? [participant.accountId] : [])],
         agents: invited.flatMap((participant) => participant.kind === 'session' ? ['session' as const] : []),
     }), [invited, props.scope.accountId]);
     const invitedSessionAddresses = React.useMemo(() => invited.flatMap((participant) => participant.kind === 'session'
         ? [{ serverId: props.scope.serverId, sessionId: participant.sessionId }] : []), [invited, props.scope.serverId]);
-    const invitedSessionTitles = useSessionDisplayNameProjections(invitedSessionAddresses, discussionSessionLabel);
+    const invitedSessionTitles = useSessionDisplayNameProjections(invitedSessionAddresses, useDiscussionSessionLabelProjection());
     const invitedProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: null, accountIds: invitedFaces.accountIds, enabled: invited.length > 0 });
     // Names, not counts, say who the empty page is waiting for (lab T2-ST "Ana and Checkout UI retry states are invited").
+    const invitedAgentNames = invitedSessionTitles.map((title) => title ?? t('session.collaboration.discussion.participants.session'));
     const invitedNames = [
         ...invitedFaces.accountIds.slice(1).map((accountId) => resolveAccountDisplayName({ profile: invitedProfiles.accounts.get(accountId)?.profile,
             accountId, viewerAccountId: props.scope.accountId }).name),
-        ...invitedSessionTitles.map((title) => title ?? t('session.collaboration.discussion.participants.session')),
+        ...invitedAgentNames,
     ];
     const rosterLine = formatDiscussionRosterLine({ peopleCount: invitedFaces.accountIds.length, agentCount: invitedFaces.agents.length, inherited: false });
     const composerInvited = React.useMemo(() => ({ participants: invited, accounts: invitedProfiles.accounts }), [invited, invitedProfiles.accounts]);
@@ -458,54 +497,103 @@ function NewDiscussion(props: Readonly<{ target: Extract<DiscussionDetailsTarget
         onOpen: draftPassage ? () => newRouter.push(artifactViewRoute(draftPassage.ref.artifactId) as Href) : undefined,
         onRemove: () => setDraftPassage(null),
     })] : NO_CONTEXT_ITEMS, [draftPassage, newRouter, setDraftPassage, sourceRefused]);
-    if (accessRevoked) {
-        return <SurfaceStateCard
-            testID="session-discussion-details-empty-state"
-            kind="denied"
-            title={t('sessionConversation.discussion.revokedTitle')}
-            reason={t('sessionConversation.discussion.revokedReason')}
-        />;
-    }
+    const createFailure = mutation && !isTransientMutationStatus(mutation) ? mutationStatusLabel(mutation) : null;
+    const createRetryable = mutation?.status === 'outcome_unknown'
+        || (mutation?.status === 'failed' && mutation.recovery !== 'dismiss');
+    if (accessRevoked) return { header: null, content: <SurfaceStateCard
+        testID="session-discussion-details-empty-state" kind="denied"
+        title={t('sessionConversation.discussion.revokedTitle')} reason={t('sessionConversation.discussion.revokedReason')} />,
+        banners: null, composer: null };
     // Lab T2-ST "New Discussion": the name is the header's own title, who is here and who reads it sit on its
     // line, the page says how addressing works, and the composer starts the conversation.
-    return <View style={styles.root} testID="session-discussion-new-details">
+    return { header: (
         <DetailsTabHeader
+            navigation={phone && props.standaloneSurface && props.onClose ? { onBack: props.onClose, includeTopInset: true, backTestID: "session-discussion-back" } : undefined}
             testID="session-discussion-new-header"
             title=""
+            columnMaxWidthPx={contentWidth.maxWidth}
             titleControl={<TextInput testID="session-discussion-title" style={[styles.titleInput, phone ? styles.titleInputLarge : null]} value={draft.title} onChangeText={(title) => { draft.setTitle(title); if (title.trim()) setTitleRequired(false); }} placeholder={t('session.collaboration.discussion.newPage.namePlaceholder')} accessibilityLabel={t('session.collaboration.discussion.titlePlaceholder')} aria-invalid={titleRequired} autoFocus />}
-            meta={[
-                { key: 'people', text: rosterLine, testID: 'session-discussion-new-roster' },
-                { key: 'audience', text: t('session.collaboration.discussion.participants.invitedOnly'), icon: 'lock' },
-            ]}
-            metaLeadingKind="mark"
-            metaLeading={invited.length ? <DiscussionRosterFaces members={invitedFaces} accountActors={invitedProfiles.accounts}
-                viewerAccountId={props.scope.accountId} accessibilityLabel={rosterLine} /> : null}
+            body={<PaneHeaderLineView testID="session-discussion-new-roster" line={{ segments: [
+                rosterLine,
+                { text: t('session.collaboration.discussion.participants.invitedOnly'), icon: 'lock' },
+            ] }} />}
             actions={<View style={styles.headerActions}>
                 <DiscussionInviteButton scope={props.scope} accountLifetime={props.accountLifetime}
                     draft={{ participants: invited, onChange: draft.setParticipants, accounts: invitedProfiles.accounts }} />
             </View>}
             notice={titleRequired ? <Text testID="session-discussion-title-required" accessibilityLiveRegion="polite" style={[styles.fieldHint, styles.newNotice]}>{t('session.collaboration.discussion.titleRequired')}</Text> : undefined}
         />
-        {/* The Session keyboard scaffold, as on a running thread: the composer rises with a phone's keyboard. */}
-        <AgentContentView
-            content={<View style={styles.newBody}>
-            {mutation?.content ? <HappierThreadMessage startsGroup space={theme.space} selectionColors={theme.colors.state.active}><DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={styles.messageText} profile="transcript" />{mutationStatusLabel(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={mutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(mutation)}</Text> : null}<MutationRecovery mutation={mutation} onRetry={() => void repository.retry(activeCreationLocalId)} onDismiss={dismissRefusal} /></HappierThreadMessage>
+        ), content: (<View style={[styles.newBody, mutation?.content ? styles.newBodySent : null]}>
+            {roomPolicy && !mutation?.content && props.target.anchor?.kind !== 'doc' ? <SegmentedTabBar
+                testIDPrefix="discussion-room-reply-policy" compact
+                activeTabId={roomPolicy}
+                tabs={DiscussionRoomReplyPolicyV1Schema.options.map(id => ({ id, label: answerPolicyLabel(id) }))}
+                onSelectTab={answerPolicy => draft.setParticipants(invited.map(participant =>
+                    participant.kind === 'session' && participant.answerPolicy ? { ...participant, answerPolicy } : participant))}
+            /> : null}
+            {mutation?.content ? <SentMessageRise rises><HappierThreadMessage startsGroup space={theme.space} selectionColors={theme.colors.state.active} style={contentWidth}
+                face={<View testID={`session-discussion-message-face-person-${mutation.messageLocalId ?? mutation.localId}`}><Avatar id={viewerByline.avatar.id} imageUrl={viewerByline.avatar.imageUrl ?? null} size={SPEAKER_FACE_PX} /></View>}
+                attribution={<>
+                    <Text style={styles.messageAuthor}>{viewerByline.name}</Text>
+                    {isTransientMutationStatus(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(mutation)}</Text> : null}
+                </>}>
+                <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />
+                {!isTransientMutationStatus(mutation) && mutationStatusLabel(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={mutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(mutation)}</Text> : null}
+                {/* Creation recovery lives in the composer seat below, so the draft and its next action stay together. */}
+            </HappierThreadMessage></SentMessageRise>
                 : <EmptyState testID="session-discussion-new-empty" layout="centered" iconName="chats-circle"
                     title={invitedNames.length
                         ? t('session.collaboration.discussion.newPage.invitedTitle', { names: joinList(invitedNames), count: invitedNames.length })
                         : t('session.collaboration.discussion.newPage.emptyTitle')}
                     subtitle={t('session.collaboration.discussion.newPage.emptyBody')} />}
-        </View>}
-            input={<>
+        </View>), banners: <>
         {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}
         {createUnavailableLabel ? <View style={styles.stateLine}><SurfaceStateCard size="line" kind="warning" title={createUnavailableLabel} /></View> : null}
-        <DiscussionComposer scope={props.scope} accountLifetime={props.accountLifetime} address={props.target.address} availability="available" value={{ text: draft.text, mentions: draft.mentions }} onChange={draft.setComposer} disabled={createDisabled} onSend={(content, attachments) => void submit(content, attachments)} draftAddress={draftAddress} invited={composerInvited} contextItems={contextItems} />
-            </>}
-        />
-    </View>;
+        {createFailure ? <View style={styles.stateLine}>
+            <SurfaceStateCard
+                testID="session-discussion-create-failure"
+                size="line"
+                kind={mutation?.status === 'approval_pending' ? 'warning' : 'error'}
+                title={createFailure}
+                diagnosticCode={mutation?.errorCode}
+                action={createRetryable
+                    ? { testID: 'session-discussion-create-retry', label: t('session.collaboration.discussion.retry'), onPress: retry }
+                    : mutation?.status === 'failed' && mutation.recovery === 'dismiss'
+                        ? { testID: 'session-discussion-mutation-dismiss', label: t('session.collaboration.discussion.dismiss'), onPress: dismissRefusal }
+                        : undefined}
+            />
+        </View> : null}
+        </>, composer: { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address,
+            availability: 'available', disabled: composerDisabled, isSendDisabled: createDisabled,
+            isSending: mutation?.status === 'sending' || mutation?.status === 'checking',
+            onSend: (content, attachments) => void submit(content, attachments),
+            draftAddress, invited: composerInvited, contextItems },
+        // What each rail tab holds before the first message: who is invited, that agents join when
+        // mentioned, and that the Discussion's own actions come once it starts.
+        panels: {
+            // Invite stays the header's one control; the panel says who is in and who reads it.
+            discussionParticipants: <EmptyState testID="session-discussion-draft-people" layout="inline"
+                title={rosterLine} subtitle={t('session.collaboration.discussion.participants.privateNote')} />,
+            // The invited agents, from the same draft membership as the header's count (F11).
+            discussionAgents: <EmptyState testID="session-discussion-draft-agents" layout="inline"
+                title={invitedAgentNames.length
+                    ? t('session.collaboration.discussion.newPage.invitedTitle', { names: joinList(invitedAgentNames), count: invitedAgentNames.length })
+                    : t('session.collaboration.discussion.participants.noAgents')}
+                subtitle={t('session.collaboration.discussion.composer.mentionHint')} />,
+            discussionDetails: <EmptyState testID="session-discussion-draft-details" layout="inline"
+                title={t('session.collaboration.discussion.draftDetails')} />,
+        },
+    };
 }
 
-type DiscussionProps = Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerCredentialAccountScopeBinding; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void }>;
+/** The thread's visual top and bottom slots, placed for the list's data order by the transcript's edge-slot owner. */
+function transcriptEdgeSlotProps(frame: TranscriptListShellFrame, visualTop: React.ReactNode, visualBottom: React.ReactNode) {
+    const slots = resolveTranscriptListShellEdgeSlots({ frame, visualTopNode: visualTop, visualBottomNode: visualBottom });
+    return { header: slots.listHeaderNode, footer: slots.listFooterNode };
+}
+
+type DiscussionProps = Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation; initialSummary?: DiscussionOpenedSummaryV1 }>;
+type DiscussionSurfaceProps = Omit<DiscussionProps, 'target'> & Readonly<{ target: DiscussionDetailsTarget; draftPresentation?: DiscussionSurfacePresentation }>;
 type DiscussionSource = Readonly<{
     scope: ServerAccountScope;
     address: SessionAddress;
@@ -535,11 +623,9 @@ function threadReadFailureCard(
         return { kind: 'error', title: t('sessionConversation.discussion.lockedTitle'),
             reason: t('sessionConversation.discussion.lockedReason'), action, diagnosticCode: thread.errorCode ?? 'locked' } as const;
     }
-    return { kind: 'error', title: t('sessionConversation.discussion.errorTitle'),
-        reason: t('sessionConversation.discussion.errorReason'), action, diagnosticCode: thread.errorCode ?? null } as const;
-}
-function readDiscussionSessionAgentId(source: SessionDisplayNameSource | null): string | null {
-    return source ? readSessionPresentationAgentId(source) : null;
+    const failure = { code: thread.errorCode };
+    return { kind: 'error', title: resolveActionExecutionFailureTitle(failure, t('sessionConversation.discussion.errorTitle')),
+        reason: resolveActionExecutionErrorMessage(failure, t('sessionConversation.discussion.errorReason'), { safeToRetry: true }), action, diagnosticCode: thread.errorCode ?? null } as const;
 }
 const NO_SOURCE_SUBAGENTS: ReturnType<typeof useSessionAgentActivityRoster>['subagents'] = Object.freeze([]);
 const readNoSourceExecutionRunEntry: ReturnType<typeof useSessionAgentActivityRoster>['readExecutionRunEntry'] = () => null;
@@ -550,14 +636,18 @@ type ProposalDocObservation = Readonly<{ client: ArtifactActionsClient; read: Ad
  * renders for its own subscriptions, never because publishing its source re-rendered the parent (that loop
  * re-published a fresh source on every render of a Session-anchored Discussion).
  */
-const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(props: Readonly<{ scope: ServerAccountScope; accountLifetime: ServerCredentialAccountScopeBinding; address: SessionAddress; onChange: (source: DiscussionSource | null) => void }>) {
+const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(props: Readonly<{ scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; address: SessionAddress;
+    executionRunRosterEnabled: boolean; onChange: (source: DiscussionSource | null) => void }>) {
     // A cold anchor is not a denied source. The shared scoped owner acquires and retains
     // current metadata without reading messages or borrowing another Home/Account's Session.
     const shellSession = useSessionViewShellSession(props.address.sessionId, props.address.serverId);
     const { session, contentPending } = useSessionAwareness(props.address.sessionId, props.address.serverId, shellSession ?? undefined,
         { accountLifetime: props.accountLifetime });
-    const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId);
-    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId });
+    // Historical Runs cannot make a backend launchable. The roster below owns Discussion demand.
+    const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId,
+        { observeRunHistory: false });
+    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId,
+        executionRunRosterEnabled: props.executionRunRosterEnabled });
     const activity = React.useMemo(() => ({ subagents, readExecutionRunEntry }), [readExecutionRunEntry, subagents]);
     const agentConversation = useOpenSessionAgentConversation({ address: props.address });
     const canSendToSession = session != null && !isSessionWriteKnownDenied(session);
@@ -568,11 +658,38 @@ const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(pr
     return null;
 });
 
-function Discussion(props: DiscussionProps) {
-    const [repository, snapshot, discussionClient] = useRepository(props.scope, props.target.address, props.accountLifetime, props.target.discussionId, props.active);
-    const attachmentReader = React.useMemo<DiscussionAttachmentReader>(() => ({ repository, client: discussionClient,
-        discussionId: props.target.discussionId }), [discussionClient, props.target.discussionId, repository]);
-    const thread = snapshot.threads[props.target.discussionId];
+function Discussion(props: Omit<DiscussionProps, 'accountLifetime'> & Readonly<{ accountLifetime: ServerCredentialAccountScopeBinding }>) {
+    const [repository, discussionClient] = useRepository(props.scope, props.target.address, props.accountLifetime, props.target.discussionId, props.active);
+    return <DiscussionDetailsContentView {...props} repository={repository} discussionClient={discussionClient} />;
+}
+
+const selectDiscussionDetailsOpen = (scope: PaneScopeState | null) => scope?.details.isOpen === true
+    || (scope?.right.isOpen === true && scope.right.activeTabId === 'discussionDetails');
+const selectNoDetailsDemand = () => false;
+
+/** The admitted Discussion page shared by route hosts and local product previews. */
+export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Readonly<{
+    repository: DiscussionRepository;
+    discussionClient: ReturnType<typeof createDiscussionClient>;
+}>) {
+    const { repository, discussionClient } = props;
+    const discussionId = props.target.kind === 'discussion' ? props.target.discussionId : null;
+    const attachmentReader = React.useMemo<DiscussionAttachmentReader | null>(() => discussionId ? ({ repository, client: discussionClient,
+        discussionId }) : null, [discussionClient, discussionId, repository]);
+    const snapshot = useDiscussionComposerSnapshot(repository, discussionId, true);
+    const { thread } = snapshot;
+    const railHosted = useDiscussionRightSidebarHosted();
+    const pane = useAppPaneScope(useDestinationPaneScopeId(props.hostSessionAddress
+        ? createSessionPaneScopeId(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId)
+        : 'discussion'), railHosted ? selectDiscussionDetailsOpen : selectNoDetailsDemand);
+    const phoneDetailsPresented = React.useContext(DiscussionPhoneDetailsPresentedContext);
+    const detailsOpen = pane.scopeState === true;
+    const summary = thread?.summary ?? (props.initialSummary?.id === discussionId ? props.initialSummary : undefined);
+    const hasMessageRunReference = React.useMemo(() =>
+        thread?.messages.some(discussionMessageReferencesRun) === true, [thread?.messages]);
+    const runDataDemanded = detailsOpen || phoneDetailsPresented || summary?.roundOutcomeV1 != null
+        || discussionMessageReferencesRun(summary?.latestMessage) || discussionMessageReferencesRun(summary?.firstMessage)
+        || hasMessageRunReference;
     const anchor = thread?.status === 'revoked' ? null : thread?.summary?.anchor;
     const anchorSessionId = anchor?.kind === 'session' ? anchor.sessionId : null;
     const sourceAddress = React.useMemo(() => anchorSessionId
@@ -583,40 +700,48 @@ function Discussion(props: DiscussionProps) {
         && observedSource.scope.accountId === props.scope.accountId && observedSource.address.serverId === sourceAddress.serverId
         && observedSource.address.sessionId === sourceAddress.sessionId ? observedSource : null;
     return <>
-        {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress} onChange={setObservedSource} /> : null}
-        <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader} />
+        {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress}
+            executionRunRosterEnabled={runDataDemanded} onChange={setObservedSource} /> : null}
+        <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader}
+            pane={pane} railHosted={railHosted} detailsPresented={detailsOpen || phoneDetailsPresented}
+            runDataDemanded={runDataDemanded} phoneDetailsPresented={phoneDetailsPresented} />
     </>;
 }
 
-function DiscussionContent(props: DiscussionProps & Readonly<{
+function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     repository: DiscussionRepository;
-    snapshot: ReturnType<DiscussionRepository['getSnapshot']>;
+    snapshot: ReturnType<typeof useDiscussionComposerSnapshot>;
     source: DiscussionSource | null;
-    attachmentReader: DiscussionAttachmentReader;
+    attachmentReader: DiscussionAttachmentReader | null;
+    pane: Pick<ReturnType<typeof useAppPaneScope>, 'scopeId' | 'openDetailsTab' | 'closeDetails'>;
+    railHosted: boolean;
+    detailsPresented: boolean;
+    runDataDemanded: boolean;
+    phoneDetailsPresented: boolean;
 }>) {
+    const discussionId = props.target.kind === 'discussion' ? props.target.discussionId : null;
+    const messageId = props.target.kind === 'discussion' ? props.target.messageId : undefined;
+    const drafting = props.target.kind === 'new';
     const router = useRouter();
     const device = useDeviceType();
     const { theme } = useUnistyles();
     const { repository, snapshot, attachmentReader } = props;
-    const thread = snapshot.threads[props.target.discussionId];
+    const { thread, accessRevoked, sourceRefused } = snapshot;
     const discussion = thread?.summary ?? null;
-    const { accessRevoked, sourceRefused } = selectDiscussionThreadAccessState(snapshot, props.target.discussionId);
     const hostViewed = useHostActivelyViewed();
     const layoutPresented = useLayoutPresentationActive();
-    const visibility = useSessionSurfaceVisibilitySnapshot();
-    const surfaceVisible = React.useMemo(() => !props.hostSessionAddress || isSessionSurfaceVisible(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId), [props.hostSessionAddress, visibility]);
-    const pane = useAppPaneScope(useDestinationPaneScopeId(props.source
-        ? createSessionPaneScopeId(props.source.address.sessionId, props.source.address.serverId)
-        : `discussion:${JSON.stringify([props.target.address.serverId, props.target.discussionId])}`));
-    const presenceTarget = React.useMemo(() => ({ serverId: props.target.address.serverId, discussionId: props.target.discussionId }), [props.target.address.serverId, props.target.discussionId]);
+    const surfaceVisible = useIsSessionSurfaceVisible(props.standaloneSurface ? null : props.hostSessionAddress);
+    const { pane, railHosted } = props;
+    const presenceTarget = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     // Data stays active for a covering phone panel. Seen/presentation work also
     // requires the layout owner to say the retained thread is actually shown.
-    const threadViewed = props.active && hostViewed && layoutPresented && (props.standaloneSurface || surfaceVisible);
+    const internalComposer = props.composerPresentation?.externalComment === undefined;
+    const threadViewed = internalComposer && !drafting && props.active && hostViewed && layoutPresented && (props.standaloneSurface || surfaceVisible);
     // The covering Participants panel still consumes live room presence; its
     // data demand is distinct from reading messages in the hidden thread.
-    const presenceEligible = props.active && hostViewed && (props.standaloneSurface || surfaceVisible) && !accessRevoked;
+    const presenceEligible = internalComposer && !drafting && props.active && hostViewed && (props.standaloneSurface || surfaceVisible) && !accessRevoked;
     const presence = useDiscussionHumanPresence(presenceEligible ? presenceTarget : null, props.accountLifetime);
-    React.useEffect(() => presenceEligible ? registerDiscussionHumanPresence(presenceTarget, props.accountLifetime) : undefined, [presenceEligible, presenceTarget, props.accountLifetime]);
+    React.useEffect(() => presenceEligible && presenceTarget ? registerDiscussionHumanPresence(presenceTarget, props.accountLifetime) : undefined, [presenceEligible, presenceTarget, props.accountLifetime]);
     // The one presence-name owner, as in the facepile and Viewing now: a retained
     // last-known observation keeps its names, says so, and makes no typing claim.
     const presenceStale = presence.status === 'stale';
@@ -630,8 +755,11 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const threadColumn = useLayoutMaxWidthStyle();
     const transcriptBulkCopyFormat = useSetting('transcriptBulkCopyFormat');
     const sendTemplate = useSetting('transcriptMessageSendToSessionTemplate');
-    const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId: props.target.discussionId }), [props.target.discussionId]);
-    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress });
+    const draftId = props.target.kind === 'new' ? props.target.draftId : undefined;
+    const draftAddress = React.useMemo(() => discussionId === null
+        ? { kind: 'newDiscussion' as const, ...(draftId ? { draftId } : {}) }
+        : { kind: 'discussion' as const, discussionId }, [discussionId, draftId]);
+    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, composer: false });
     // A discussion opened from a link, an Activity item or a mention carries no title yet, so
     // its Details tab shows the generic label. Report the opened summary through the same
     // channel creation uses; the tab owner replaces the tab under its existing key.
@@ -649,32 +777,49 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const messageById = React.useMemo(() => new Map(messages.map(message => [message.id, message])), [messages]);
     const openQuotedMessage = React.useCallback((messageId: string) => {
         router.push(buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId },
-            discussionId: props.target.discussionId, messageId } }) as Href);
-    }, [props.target.address.serverId, props.target.discussionId, router]);
+            discussionId: discussionId!, messageId } }) as Href);
+    }, [props.target.address.serverId, discussionId, router]);
+    // A quoted passage opens its Doc there (owner 11-15 C7): this Discussion is that passage's thread when it is
+    // anchored to the same Doc, so the Doc marks the passage and brings its card beside it.
+    const discussionAnchor = discussion?.anchor;
+    const openQuotedPassage = React.useCallback((passage: DocPassageRefV1) => {
+        const artifactId = passage.ref.artifactId;
+        const thread = discussionId && discussionAnchor?.kind === 'doc' && discussionAnchor.doc.ref.artifactId === artifactId
+            ? { thread: discussionId } : undefined;
+        router.push(artifactViewRoute(artifactId, thread) as Href);
+    }, [discussionAnchor, discussionId, router]);
     // A suggested edit is decided through the Doc Actions on this Discussion's own Home.
     const proposalClient = React.useMemo(() => createArtifactActionsClient(props.scope), [props.scope]);
     const participantManagement = useDiscussionParticipantManagement({ accountLifetime: props.accountLifetime,
-        discussionId: props.target.discussionId, repository, summary: discussion,
-        enabled: props.active && thread?.status !== 'revoked' });
+        discussionId, repository, summary: discussion,
+        enabled: !drafting && props.active && thread?.status !== 'revoked' });
     const refreshRoster = participantManagement.refresh;
     const participantProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: participantManagement.roster,
         participantAccounts: discussion?.participantAccounts,
-        enabled: props.active && thread?.status !== 'revoked' });
+        enabled: !drafting && props.active && thread?.status !== 'revoked' });
+    const summaryParticipants = React.useMemo(() => ({
+        accountIds: [...new Set([...(discussion?.ownerAccountId ? [discussion.ownerAccountId] : []),
+            ...(discussion?.participantAccounts ?? []).filter(actor => actor.accessibility === 'current').map(actor => actor.accountId)])],
+        agents: (discussion?.participantSessionIds ?? []).map(() => 'session' as const),
+    }), [discussion?.ownerAccountId, discussion?.participantAccounts, discussion?.participantSessionIds]);
     // The viewer's own unacknowledged message is authored with their scoped profile, not "Collaborator".
     const viewerProfile = useShareViewerProfile(props.scope);
-    const viewer = React.useMemo(() => ({ accountId: props.scope.accountId, profile: viewerProfile }), [props.scope.accountId, viewerProfile]);
+    const viewer = React.useMemo(() => ({ serverId: props.scope.serverId, accountId: props.scope.accountId, profile: viewerProfile }), [props.scope.accountId, props.scope.serverId, viewerProfile]);
     const historicalActorLabels = React.useMemo(() => new Map(messages.flatMap((message) => {
         const actor = message.accountActor;
         if (actor === null || actor.accountId !== message.authorAccountId) return [];
-        return [[actor.accountId, resolveDiscussionMessageAuthorLabel(message)] as const];
-    })), [messages]);
+        return [[actor.accountId, resolveDiscussionMessageAuthorLabel(message, viewer)] as const];
+    })), [messages, viewer]);
     const resolveAccountLabel = React.useCallback((accountId: string): string | null => {
+        const actor = participantProfiles.accounts.get(accountId);
+        // A current server's explicit relationship fact beats historical row snapshots.
+        // A roster/profile without accessibility is not evidence that a Team-derived author left.
+        if (actor?.accessibility !== undefined) return resolveAccountActorPresentation(actor, props.scope).name;
         const historicalLabel = historicalActorLabels.get(accountId);
         if (historicalLabel) return historicalLabel;
-        const actor = participantProfiles.accounts.get(accountId);
         return actor ? resolveAccountActorPresentation(actor, props.scope).name : null;
-    }, [historicalActorLabels, participantProfiles.accounts, props.scope]);
+    }, [participantProfiles.accounts, historicalActorLabels, props.scope]);
     // Mentions and receiver holds identify Sessions, but grant no Session read
     // authority. Only this Home's accessible title projection supplies labels.
     const mentionedSessionAddresses = React.useMemo(() => [...new Set(messages.flatMap((message) => [
@@ -685,19 +830,38 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         ...(message.producerV1?.kind === 'agent' ? [message.producerV1.sessionId] : []),
     ]))]
         .map((sessionId) => ({ serverId: props.scope.serverId, sessionId })), [messages, props.scope.serverId]);
-    const mentionedSessionTitles = useSessionDisplayNameProjections(mentionedSessionAddresses, discussionSessionLabel);
+    const mentionedSessionTitles = useSessionDisplayNameProjections(mentionedSessionAddresses, useDiscussionSessionLabelProjection());
+    const isSessionVisible = useSessionRecordingVisibility();
+    const readVisibleAgentId = useDiscussionSessionAgentIdProjection();
+    const readVisibleAnchorTitle = React.useCallback((source: SessionDisplayNameSource | null) => source
+        && isSessionVisible({ sessionId: source.id, serverId: source.serverId }) ? readableDiscussionAnchorTitle(source) : null, [isSessionVisible]);
     // An Agent answer wears its Agent's mark (lab T2-A), read from the same title projection.
-    const mentionedSessionAgentIds = useSessionDisplayNameProjections(mentionedSessionAddresses, readDiscussionSessionAgentId);
+    const mentionedSessionAgentIds = useSessionDisplayNameProjections(mentionedSessionAddresses, readVisibleAgentId);
     // The Session this Discussion hangs off, named in the header (lab T2-A anchor); only this Home's
     // accessible title projection names it, as for mentions.
     const anchorSessionId = discussion?.anchor?.kind === 'session' ? discussion.anchor.sessionId : null;
     const anchorAddresses = React.useMemo(() => anchorSessionId ? [{ serverId: props.scope.serverId, sessionId: anchorSessionId }] : [], [anchorSessionId, props.scope.serverId]);
-    const anchorTitle = useSessionDisplayNameProjections(anchorAddresses, readableDiscussionAnchorTitle)[0] ?? null;
+    const anchorTitle = useSessionDisplayNameProjections(anchorAddresses, readVisibleAnchorTitle)[0] ?? null;
     const anchorPending = props.active && (!props.source || props.source.contentPending);
     const anchorDocId = discussion?.anchor?.kind === 'doc' ? discussion.anchor.doc.ref.artifactId : null;
-    const anchorDoc = useArtifact(anchorDocId ?? '');
-    // Retained source identity is not source readability. Tasks has not supplied the configured read/open
-    // target for an identity-only anchor; never infer a connection or expose its raw id as a title.
+    const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
+    const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active)[0] ?? null;
+    const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
+    const taskEntries = React.useMemo(() => [
+        ...(discussion?.anchor?.kind === 'task' && !embeddedItemThread ? [discussion.anchor.entry] : []),
+        ...messages.flatMap(message => [
+            ...(message.replyTarget?.kind === 'task' ? [message.replyTarget.entry] : []),
+            ...(message.content ? readDiscussionMessagePartsV1(message.content, 'preview').flatMap(part =>
+                part.t === 'triage_entry' ? [part.entry] : []) : []),
+        ]),
+    ], [discussion?.anchor, embeddedItemThread, messages]);
+    const taskSources = useDiscussionTaskSources(props.scope, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
+    const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
+    React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
+    const openTaskSource = React.useCallback((entry: TriageEntryRefV1) => {
+        const href = currentTaskSourceHref.current(entry);
+        if (href && props.accountLifetime.isCurrent()) router.push(href as Href);
+    }, [props.accountLifetime, router]);
     const anchorFact = React.useMemo<DetailsTabHeaderMetaFact | null>(() => {
         const anchor = discussion?.anchor;
         if (!anchor) return null;
@@ -715,14 +879,20 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                 } };
         }
         if (anchor.kind === 'doc') {
-            const name = anchorDoc?.title || t('artifacts.browser.kindOne.document');
+            const name = anchorDocTitle || t('artifacts.browser.kindOne.document');
             return { key: 'anchor', text: name, icon: 'file-text', testID: 'session-discussion-anchor',
                 accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name }),
                 onPress: () => router.push(artifactViewRoute(anchor.doc.ref.artifactId) as Href) };
         }
-        return { key: 'anchor', text: t('session.collaboration.discussion.quote.unavailable'), icon: 'check-square',
-            tone: 'muted', testID: 'session-discussion-anchor' };
-    }, [anchorDoc, anchorPending, anchorTitle, discussion?.anchor, props.accountLifetime, props.scope.serverId, router]);
+        if (embeddedItemThread) return null;
+        const task = taskSources.resolve(anchor.entry);
+        if (!task) return { key: 'anchor', text: taskSources.settled ? t('session.collaboration.discussion.quote.unavailable') : t('common.loading'),
+            icon: 'check-square', tone: 'muted', testID: 'session-discussion-anchor' };
+        return { key: 'anchor', text: task.title, icon: 'check-square', testID: 'session-discussion-anchor',
+            ...(task.href ? { accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name: task.title }),
+                onPress: () => openTaskSource(anchor.entry) } : {}) };
+    }, [anchorDocTitle, anchorPending, anchorTitle, discussion?.anchor, embeddedItemThread, props.accountLifetime, props.scope.serverId,
+        openTaskSource, router, taskSources.resolve, taskSources.settled]);
     // A private draft or request waiting on this viewer (lab T2-ST "Drafts for approval"): the same Inbox
     // approval owner the column's Needs you reads. Reviewing it (Post or Decline) stays that owner's page.
     const attentionItems = React.useMemo(() => discussion ? [discussion] : [], [discussion]);
@@ -730,35 +900,26 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const waitingApprovalId = attention?.attentionReason === 'draft_waiting' || attention?.attentionReason === 'approval_pending'
         ? attention.approvalArtifactIds[0] ?? null : null;
     const reviewWaiting = React.useCallback(() => {
-        if (!waitingApprovalId) return;
+        if (!waitingApprovalId || !discussionId) return;
         router.push(buildApprovalHref(waitingApprovalId, props.scope.serverId,
-            buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId: props.target.discussionId } })) as Href);
-    }, [props.scope.serverId, props.target.address.serverId, props.target.discussionId, router, waitingApprovalId]);
+            buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })) as Href);
+    }, [props.scope.serverId, props.target.address.serverId, discussionId, router, waitingApprovalId]);
     const sessionLabels = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionTitles[index] ?? null])), [mentionedSessionAddresses, mentionedSessionTitles]);
     const resolveSessionLabel = React.useCallback((sessionId: string) => sessionLabels.get(sessionId) ?? null, [sessionLabels]);
     const sessionAgentIds = React.useMemo(() => new Map(mentionedSessionAddresses.map((address, index) => [address.sessionId, mentionedSessionAgentIds[index] ?? null])), [mentionedSessionAddresses, mentionedSessionAgentIds]);
-    const selectableMessages = React.useMemo<readonly TranscriptSelectionToolbarMessage[]>(() => messages
+    const orderedSelectableMessages = React.useMemo(() => messages
         .filter(isSelectableDiscussionMessage)
         .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id))
-        .map((message) => ({ id: message.id, role: 'user' as const, text: textOf(message.content, resolveAccountLabel, resolveSessionLabel) })), [messages, resolveAccountLabel, resolveSessionLabel]);
-    // Save as pattern chooses from the same committed messages, named as the thread names their speaker.
-    const patternCaptureMessages = React.useMemo<readonly DiscussionPatternCaptureMessage[]>(() => messages
-        .filter(isSelectableDiscussionMessage)
-        .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id))
-        .map((message) => {
-            const author = resolveDiscussionMessageSpeakerLabel(message, {
-                session: resolveSessionLabel,
-                workflowRun: () => null,
-            }, viewer);
-            return { id: message.id, author,
-                text: textOf(message.content, resolveAccountLabel, resolveSessionLabel) };
-        }), [messages, resolveAccountLabel, resolveSessionLabel, viewer]);
+        .map((message) => ({ message, text: textOf(message.content, resolveAccountLabel, resolveSessionLabel) })),
+        [messages, resolveAccountLabel, resolveSessionLabel]);
+    const selectableMessages = React.useMemo<readonly TranscriptSelectionToolbarMessage[]>(() => orderedSelectableMessages
+        .map(({ message, text }) => ({ id: message.id, role: 'user' as const, text })), [orderedSelectableMessages]);
     const patternCaptureAnchorRef = React.useRef<View>(null);
     // What each Workflow Run published here: its answers, as the thread's committed replies carrying its provenance.
     const publishedByRun = React.useMemo(() => projectWorkflowRunPublishedAnswerIds(messages), [messages]);
-    const prepareSelection = React.useCallback((selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => prepareDiscussionSelectionHandoff({
+    const prepareSelection = React.useCallback((selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => discussionId ? prepareDiscussionSelectionHandoff({
         serverId: props.target.address.serverId,
-        discussionId: props.target.discussionId,
+        discussionId,
         selectedMessageIds: selected.map((message) => message.id),
         messages,
         resolveAccountLabel,
@@ -766,17 +927,20 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         format: transcriptBulkCopyFormat,
         roleLabels: { user: t('session.collaboration.discussion.collaborator'), assistant: t('voiceActivity.format.assistant') },
         agentAttributionLabel: t('session.collaboration.discussion.viaAgent'),
-    }), [messages, props.target.address.serverId, props.target.discussionId, resolveAccountLabel, resolveSessionLabel, transcriptBulkCopyFormat]);
-    const [localId, setLocalId] = React.useState<string | null>(null);
-    const clearingLocalId = React.useRef<string | null>(null);
-    const recoveredPostMutation = Object.values(snapshot.mutations).find((item) => item.kind === 'post' && item.discussionId === props.target.discussionId) ?? null;
-    const restoredPostAttempt = draft.pendingMutationAttempt?.kind === 'post'
-        && draft.pendingMutationAttempt.discussionId === props.target.discussionId
-        ? draft.pendingMutationAttempt
-        : null;
-    const activePostLocalId = recoveredPostMutation?.localId ?? localId;
-    const mutation = activePostLocalId ? snapshot.mutations[activePostLocalId] ?? null : null;
-    const composerBlocked = mutationBlocksComposer(mutation);
+    }) : null, [messages, props.target.address.serverId, discussionId, resolveAccountLabel, resolveSessionLabel, transcriptBulkCopyFormat]);
+    // P3 (CL-B): an agent's finished reply can go to the Session this Discussion hangs off, as information.
+    // CL-B's row owns the send and its receipt; this page only says where and which reply.
+    const replySendSessionId = discussion?.capabilities.sendToSession === true && props.source?.canSendToSession === true
+        ? props.source.address.sessionId : null;
+    const renderReplySend = React.useCallback((message: DiscussionDisplayMessage) => {
+        if (!discussionId || !replySendSessionId || message.producerV1?.kind !== 'agent' || message.producerV1.sessionId === replySendSessionId) return null;
+        return <DiscussionReplySendToSession scope={props.scope} sessionId={replySendSessionId} sessionName={anchorTitle}
+            discussionId={discussionId} messageId={message.id}
+            prepare={() => {
+                const selected = selectableMessages.find((candidate) => candidate.id === message.id);
+                return selected ? prepareSelection([selected]) : null;
+            }} />;
+    }, [anchorTitle, prepareSelection, props.scope, discussionId, replySendSessionId, selectableMessages]);
     const draftUnavailable = draft.status === 'offline' || draft.status === 'error' || draft.status === 'conflict';
     const threadUnavailable = thread?.status === 'offline' || thread?.status === 'locked' || thread?.status === 'error';
     const mutationsDisabled = draftUnavailable || threadUnavailable;
@@ -791,20 +955,23 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     }> | null>(null);
     const inviteExecutable = participantManagement.inviteExecutable;
     const prepareParticipantMentions = React.useCallback(async (document: DiscussionComposerValue, isCurrent: () => boolean) => {
+        if (!discussionId) return null;
         setLifecycleFailure(null);
-        const result = await prepareDiscussionParticipantMentions({ document, discussionId: props.target.discussionId,
+        const result = await prepareDiscussionParticipantMentions({ document, discussionId,
             repository, inviteExecutable, isCurrent: () => props.accountLifetime.isCurrent() && isCurrent() });
         if (result.kind === 'ready') return result.content;
         if (props.accountLifetime.isCurrent() && isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
         return null;
-    }, [inviteExecutable, props.accountLifetime, props.target.discussionId, repository]);
+    }, [inviteExecutable, props.accountLifetime, discussionId, repository]);
     const roster = participantManagement.roster;
     // DISC-18: admit the persisted Send to defaults through the same roster used by the chip.
     const rosterSessionAddresses = React.useMemo(() => (roster?.participants ?? []).flatMap((row) => {
         const sessionId = row.participant.kind === 'session' ? row.participant.sessionId : 'sessionId' in row ? row.sessionId : null;
         return sessionId ? [{ serverId: props.scope.serverId, sessionId }] : [];
     }), [props.scope.serverId, roster?.participants]);
-    const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, discussionSessionLabel);
+    const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, useDiscussionSessionLabelProjection());
+    const rosterSessionIds = React.useMemo(() => roster ? rosterSessionAddresses.map((address) => address.sessionId)
+        : discussion?.participantSessionIds ?? [], [discussion?.participantSessionIds, roster, rosterSessionAddresses]);
     const recipientLabel = React.useCallback((participant: DiscussionParticipantRefV1): string => {
         if (participant.kind === 'session') {
             const index = rosterSessionAddresses.findIndex((address) => address.sessionId === participant.sessionId);
@@ -814,14 +981,30 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         const grant = roster?.grants.find((entry) => entry.principal.kind === 'account' && entry.principal.accountId === participant.accountId);
         return resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
     }, [resolveAccountLabel, resolveSessionLabel, roster?.grants, rosterSessionAddresses, rosterSessionTitles]);
-    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, label: recipientLabel });
+    const participantAccounts = participantProfiles.accounts;
+    const recipientIcon = React.useCallback((participant: DiscussionParticipantRefV1): React.ReactNode => {
+        if (participant.kind === 'session') {
+            const display = readComposerSessionSuggestionDisplay({ serverId: props.scope.serverId, sessionId: participant.sessionId });
+            return <ParticipantAgentMark agentId={display?.agentId} machineId={display?.machineId ?? null}
+                serverId={display?.serverId ?? null} size={ICON_SIZE.md} />;
+        }
+        const avatar = resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId: participant.accountId },
+            participantAccounts.get(participant.accountId), props.scope);
+        return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
+    }, [participantAccounts, props.scope]);
+    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster, label: recipientLabel, icon: recipientIcon });
+    const initialSummaryRef = React.useRef(props.initialSummary);
+    initialSummaryRef.current = props.initialSummary;
     React.useEffect(() => {
-        if (!props.active) return;
-        if (props.target.messageId) void repository.openMessage({ kind: 'discussion', discussion: {
-            serverId: props.target.address.serverId, discussionId: props.target.discussionId,
-        }, messageId: props.target.messageId });
-        else void repository.refreshDiscussion(props.target.discussionId);
-    }, [props.active, props.target.address.serverId, props.target.discussionId, props.target.messageId, repository]);
+        if (!props.active || discussionId === null) return;
+        if (messageId) void repository.openMessage({ kind: 'discussion', discussion: {
+            serverId: props.target.address.serverId, discussionId,
+        }, messageId: messageId });
+        else {
+            const seeded = initialSummaryRef.current?.id === discussionId ? initialSummaryRef.current : undefined;
+            void repository.refreshDiscussion(discussionId, undefined, seeded ? { initialSummary: seeded } : undefined);
+        }
+    }, [props.active, props.target.address.serverId, discussionId, messageId, repository]);
     const threadRoot = draft.replyTarget?.kind === 'message' ? messageById.get(draft.replyTarget.messageId) : null;
     // Reply is a deliberate per-message choice held in the draft; a focused route only navigates.
     const { setReplyTarget, setRecipients } = draft;
@@ -832,11 +1015,14 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const { passage: draftPassage, setPassage: setDraftPassage } = draft;
     const postable = discussion?.archivedAt === null && discussion.capabilities.postMessages;
     const replyMessageId = draft.replyTarget?.kind === 'message' ? draft.replyTarget.messageId : null;
+    // A reply under an inbound channel message is sent out to that conversation too; the composer says so first.
+    const outwardReply = React.useMemo(() => resolveDiscussionOutwardReply(replyMessageId, messageById), [replyMessageId, messageById]);
     const contextItems = React.useMemo(() => {
         if (!postable) return NO_CONTEXT_ITEMS;
         const items: ReturnType<typeof createDiscussionPassageBadge>[] = [];
         if (replyMessageId) items.push(createDiscussionReplyBadge({
             authorLabel: threadRoot?.content ? resolveDiscussionMessageSpeakerLabel(threadRoot, {
+                account: resolveAccountLabel,
                 session: resolveSessionLabel,
                 workflowRun: () => null,
             }, viewer) : null,
@@ -852,90 +1038,40 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         return items;
     }, [clearReplyTarget, draftPassage, openQuotedMessage, postable, replyMessageId, resolveAccountLabel, resolveSessionLabel,
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
-    React.useEffect(() => {
-        if (!restoredPostAttempt || snapshot.mutations[restoredPostAttempt.localId]) return;
-        if (draft.submitted?.attemptLocalId !== restoredPostAttempt.localId) return;
-        const content = draft.submitted.content;
-        repository.adoptPendingIntent({
-            kind: 'post',
-            discussionId: props.target.discussionId,
-            localId: restoredPostAttempt.localId,
-            content,
-            ...readDiscussionMentionedParticipantIdsV1(content),
-            ...(restoredPostAttempt.replyTarget ? { replyTarget: restoredPostAttempt.replyTarget } : {}),
-            draftSubmission: { scope: props.scope, address: draftAddress, currentness: restoredPostAttempt.currentness },
-        });
-        setLocalId(restoredPostAttempt.localId);
-    }, [draft.submitted, draftAddress, props.scope, props.target.discussionId, repository, restoredPostAttempt, snapshot.mutations]);
-    React.useEffect(() => {
-        if (!activePostLocalId || mutation?.status !== 'observed_success' || !messages.some((item) => item.localId === activePostLocalId) || clearingLocalId.current === activePostLocalId) return;
-        clearingLocalId.current = activePostLocalId;
-        void (async () => {
-            try {
-                await draft.clearAfterObservedSuccess(mutation.draftSubmission);
-                repository.acknowledgeObservedSuccess(activePostLocalId);
-                setLocalId(null);
-            } catch {
-                // Keep the observed-success mutation so a remount can retry the
-                // same V2 draft-currentness contraction without resending.
-            } finally {
-                if (clearingLocalId.current === activePostLocalId) clearingLocalId.current = null;
-            }
-        })();
-    }, [activePostLocalId, draft, messages, mutation, repository]);
-    const dismissRefusal = React.useCallback(() => {
-        if (mutation?.status !== 'failed') return;
-        draft.releaseSubmittedAttempt();
-        repository.dismissFailure(mutation.localId);
-        setLocalId(null);
-    }, [draft, mutation, repository]);
-    const trackAttachments = useDiscussionAttachmentSettlement(snapshot.mutations);
-    const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
-        if (!discussion?.capabilities.postMessages || composerBlocked) { attachments?.settle('failed', 'canceled'); return; }
-        const replyTarget = draft.replyTarget ?? undefined;
-        const content = recipientSelection.prepareContent(textContent, { replyTarget });
-        if (!content) { attachments?.settle('failed', 'canceled'); return; }
-        if (mutation) dismissRefusal();
-        const id = randomUUID();
-        const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId: props.target.discussionId, localId: id, ...(replyTarget ? { replyTarget } : {}) }, { content });
-        setLocalId(id);
-        const posted = repository.post({ discussionId: props.target.discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content), ...(replyTarget ? { replyTarget } : {}), draftSubmission,
-            ...(attachments ? { attachmentSources: attachments.sources } : {}) });
-        await (attachments ? trackAttachments(id, attachments, posted) : posted);
-    }, [composerBlocked, discussion?.capabilities.postMessages, dismissRefusal, draft, mutation, props.target.discussionId, recipientSelection, repository, trackAttachments]);
-    // Run… posts the reviewed question as an ordinary unaddressed message through the same post owner, and
-    // hands the Pattern start only the message the Home actually committed.
-    const prepareAddressingMessage = React.useCallback(async (request: Readonly<{ localId: string; submittedDraft: string }>) => {
-        if (!discussion?.capabilities.postMessages || composerBlocked) throw new Error('discussion_post_unavailable');
-        const content = buildDiscussionContent(request.submittedDraft, []);
-        if (mutation && mutation.localId !== request.localId) dismissRefusal();
-        const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId: props.target.discussionId, localId: request.localId }, { content });
-        setLocalId(request.localId);
-        const outcome = await repository.post({ discussionId: props.target.discussionId, localId: request.localId, content, draftSubmission });
-        if (outcome.kind === 'succeeded') return { messageId: outcome.value.message.id };
-        if (outcome.kind === 'checking') return { messageId: await observeCommittedPost(repository, props.target.discussionId, request.localId) };
-        throw new Error(outcome.kind === 'failed' ? outcome.errorCode : 'discussion_post_approval_pending');
-    }, [composerBlocked, discussion?.capabilities.postMessages, dismissRefusal, draft, mutation, props.target.discussionId, repository]);
-    // The Run… chip reads the current post owner and draft only when pressed, so the chip keeps one identity.
-    const prepareAddressingMessageRef = React.useRef(prepareAddressingMessage);
-    prepareAddressingMessageRef.current = prepareAddressingMessage;
-    const prepareRunAddressingMessage = React.useCallback((request: Readonly<{ localId: string; submittedDraft: string }>) => prepareAddressingMessageRef.current(request), []);
-    const discussionAddress = React.useMemo(() => ({ serverId: props.target.address.serverId, discussionId: props.target.discussionId }), [props.target.address.serverId, props.target.discussionId]);
+    const { mutation, composerBlocked, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
+        discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
+        canPost: discussion?.capabilities.postMessages === true, recipientSelection,
+        ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
+    const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
-        enabled: props.active && !accessRevoked });
-    const draftTextRef = React.useRef(draft.text);
-    draftTextRef.current = draft.text;
-    const readComposerDraft = React.useCallback(() => draftTextRef.current, []);
+        enabled: !drafting && props.active && !accessRevoked,
+        demanded: props.runDataDemanded, companionPresented: props.phoneDetailsPresented });
+    // A Run's operations here (Run again, Another round, Retry) act in this Discussion: an archived one offers none.
+    const runsActionable = discussion?.archivedAt === null;
+    const canEditRun = (runId: string) => runsActionable && managedRuns.callerAccessByRunId?.[runId]?.canEdit === true;
     const { chips: runChips, capture: patternCapture } = useDiscussionRunChips({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
-        readDraft: readComposerDraft, prepareAddressingMessage: prepareRunAddressingMessage, onStarted: managedRuns.retry,
+        paneScopeId: pane.scopeId,
         disabled: !discussion?.capabilities.postMessages || composerBlocked || mutationsDisabled || discussion?.archivedAt !== null });
+    const patternCaptureOpen = patternCapture.state.status !== 'closed';
+    // Save as pattern chooses from the same committed messages, named as the thread names their speaker.
+    const patternCaptureMessages = React.useMemo<readonly DiscussionPatternCaptureMessage[] | null>(() => patternCaptureOpen ? orderedSelectableMessages
+        .map(({ message, text }) => {
+            const author = resolveDiscussionMessageSpeakerLabel(message, {
+                account: resolveAccountLabel,
+                session: resolveSessionLabel,
+                workflowRun: () => null,
+            }, viewer);
+            return { id: message.id, author, text };
+        }) : null, [patternCaptureOpen, orderedSelectableMessages, resolveAccountLabel, resolveSessionLabel, viewer]);
     const lifecycle = React.useCallback(async (kind: 'rename' | 'archive' | 'restore') => {
         if (!discussion) return; setLifecycleFailure(null);
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);
         if (result.kind === 'succeeded') setRename(null); else setLifecycleFailure({ operation: kind, outcome: result });
     }, [discussion, rename, repository]);
-    const checkInSettings = useDiscussionSettings({ repository, discussionId: props.target.discussionId, accountLifetime: props.accountLifetime,
-        enabled: props.active && !accessRevoked && discussion?.capabilities.manageAccess === true });
+    const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
+    const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime: props.accountLifetime,
+        demanded: discussion?.archivedAt === null && (props.detailsPresented || (!railHosted && headerMenuOpen && rename === null)),
+        enabled: !drafting && props.active && !accessRevoked && !embeddedItemThread && discussion?.capabilities.manageAccess === true });
     const accountCheckIn = useSetting('coordinationAutonomousCheckIn');
     const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, dontPause, inherit } = checkInSettings;
     const checkInAction = React.useMemo(() => buildDiscussionCheckInMenuAction({
@@ -952,21 +1088,34 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         // DISC-17: this Discussion's own check-in, after the lifecycle rows (its own kind, so the menu divides them).
         ...(checkInAction && discussion.archivedAt === null ? [{ ...checkInAction, disabled: checkInAction.disabled || mutationsDisabled }] : []),
     ] : [], [checkInAction, discussion, lifecycle, mutationsDisabled, patternCapture.open, props.accountLifetime]);
+    // Storage (storage-view lab scene 5 A): Details shows it as a row; a header "…" without Details pushes its page.
+    const storageMenuAction = React.useMemo<PageHeaderMenuAction | null>(() => discussionId ? {
+        id: 'storage', title: t('artifacts.browser.storageView.title'), testID: 'discussion-storage',
+        onSelect: () => router.push(buildDiscussionStorageRouteHref({ serverId: props.scope.serverId, discussionId }) as Href),
+    } : null, [discussionId, props.scope.serverId, router]);
+    const menuLifecycleActions = storageMenuAction ? [...lifecycleActions, storageMenuAction] : lifecycleActions;
+    // The thread's loaded messages name its files there, by each stored file's message triple.
+    const storageAuthorLabel = React.useCallback((message: DiscussionStorageMessage) => resolveAccountLabel(message.authorAccountId)
+        ?? resolveDiscussionMessageAuthorLabel(message, viewer), [resolveAccountLabel, viewer]);
+    const storageSource = React.useMemo<DiscussionStorageSource | null>(() => discussionId ? { scope: props.scope, discussionId,
+        ownerAccountId: discussion?.ownerAccountId ?? null, title: discussion?.title ?? null, messages, authorLabel: storageAuthorLabel } : null,
+    [discussion?.ownerAccountId, discussion?.title, discussionId, messages, props.scope, storageAuthorLabel]);
     const displayMessages = React.useMemo<readonly DiscussionDisplayMessage[]>(() => {
-        if (!mutation?.content || mutation.status === 'observed_success' || messages.some((message) => message.localId === mutation.localId)) return messages;
+        if (!discussionId || !mutation?.content || mutation.status === 'observed_success' || messages.some((message) => message.localId === mutation.localId)) return messages;
         return [...messages, {
             id: mutation.localId,
-            discussionId: props.target.discussionId,
+            discussionId,
             localId: mutation.localId,
             seq: (messages.at(-1)?.seq ?? thread?.messageSeq ?? 0) + 1,
             authorAccountId: props.scope.accountId,
-            accountActor: null,
+            // Authored as the confirmed row will be (same face and name), so confirmation changes nothing visible.
+            accountActor: { v: 1, accountId: props.scope.accountId, profile: viewerProfile },
             producerV1: null,
             content: mutation.content,
             mentionedAccountIds: [...(mutation.mentionedAccountIds ?? [])],
             createdAt: 0,
         }];
-    }, [messages, mutation, props.scope.accountId, props.target.discussionId, thread?.messageSeq]);
+    }, [messages, mutation, props.scope.accountId, discussionId, thread?.messageSeq, viewerProfile]);
     const sourceSubagents = props.source?.activity.subagents ?? NO_SOURCE_SUBAGENTS;
     const readSourceExecutionRunEntry = props.source?.activity.readExecutionRunEntry ?? readNoSourceExecutionRunEntry;
     const previousMessageLabels = React.useRef<ReadonlyMap<string, DiscussionMessageLabelProjection>>(new Map<string, DiscussionMessageLabelProjection>());
@@ -975,12 +1124,30 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         previousMessageLabels.current = next;
         return next;
     }, [displayMessages, resolveAccountLabel, resolveSessionLabel]);
-    const previousTimelineItems = React.useRef<readonly DiscussionTimelineItem<DiscussionDisplayMessage>[]>([]);
+    const workflowMessageRunIds = React.useMemo(() => {
+        const referenced = new Set(messages.flatMap(message => {
+            const workflow = resolveDiscussionWorkflowAttribution(message);
+            return workflow ? [workflow.runId] : [];
+        }));
+        return managedRuns.runs.filter(run => referenced.has(run.id)).map(run => run.id);
+    }, [managedRuns.runs, messages]);
+    const workflowInvocations = useWorkflowInlineRunInvocations({ runIds: workflowMessageRunIds, accountLifetime: props.accountLifetime, enabled: threadViewed });
+    const workflowRunsById = React.useMemo(() => new Map(managedRuns.runs.map(run => [run.id, run])), [managedRuns.runs]);
+    const workflowRounds = React.useMemo(() => managedRuns.runs.flatMap(run => projectDiscussionWorkflowRounds({
+        run, messages: displayMessages, invocations: workflowInvocations.byRunId.get(run.id) ?? [],
+    })), [displayMessages, managedRuns.runs, workflowInvocations.byRunId]);
+    const dataKey = React.useMemo(() => `discussion:${JSON.stringify([props.scope.serverId, props.scope.accountId, discussionId])}`, [props.scope.accountId, props.scope.serverId, discussionId]);
+    // As a Session's transcript does: when the composer's inset under the thread changes (it measures after the
+    // thread first settles on a phone), the list re-holds its end, so the last message clears the composer.
+    const transcriptListRef = React.useRef<TranscriptListShellRef<DiscussionTimelineItem<DiscussionDisplayMessage>> | null>(null);
+    const composerInsetChanged = React.useCallback(() => { transcriptListRef.current?.notifyViewportGeometryChanged?.(); }, []);
+    const previousTimelineItems = React.useRef<Readonly<{ dataKey: string; items: readonly DiscussionTimelineItem<DiscussionDisplayMessage>[] }> | null>(null);
     const items = React.useMemo(() => {
-        const next = buildDiscussionTimelineItems({ serverId: props.target.address.serverId, discussionId: props.target.discussionId, messages: displayMessages, subagents: sourceSubagents, readExecutionRunEntry: readSourceExecutionRunEntry, workflowRuns: managedRuns.runs, workflowRunAnswerIds: publishedByRun, messageLabels }, previousTimelineItems.current);
-        previousTimelineItems.current = next;
+        const previous = previousTimelineItems.current?.dataKey === dataKey ? previousTimelineItems.current.items : [];
+        const next = discussionId ? buildDiscussionTimelineItems({ serverId: props.target.address.serverId, discussionId, messages: displayMessages, subagents: sourceSubagents, readExecutionRunEntry: readSourceExecutionRunEntry, workflowRuns: managedRuns.runs, workflowRunAnswerIds: publishedByRun, workflowRounds, messageLabels }, previous) : [];
+        previousTimelineItems.current = { dataKey, items: next };
         return next;
-    }, [displayMessages, managedRuns.runs, messageLabels, props.target.address.serverId, props.target.discussionId, readSourceExecutionRunEntry, sourceSubagents]);
+    }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
     // C7: a shared Bot's outward request waits in the thread that asked, under the Bot's reply to that
     // ask (or the ask itself while the Bot is blocked on it), joined by the request's admitted cause.
     const requesterApprovals = useDiscussionRequesterApprovals(discussionAddress, mentionedSessionAddresses);
@@ -990,26 +1157,40 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         previousApprovalPlacement.current = next;
         return next;
     }, [displayMessages, requesterApprovals]);
-    const discussionReturnHref = React.useMemo(() => buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId: props.target.discussionId } }), [props.target.address.serverId, props.target.discussionId]);
-    const messageGroupStarts = React.useMemo(() => new Set(items.flatMap((item, index) => {
+    const discussionReturnHref = React.useMemo(() => discussionId ? buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } }) : '', [props.target.address.serverId, discussionId]);
+    const messageTimelineItems = React.useMemo(() => items.flatMap(item => item.kind === 'workflow_round' ? [...item.rows] : [item]), [items]);
+    const proposalSelections = React.useMemo(() => docProposalSelections(messageTimelineItems.flatMap(item =>
+        item.kind === 'human_message' ? [item.message] : [])), [messageTimelineItems]);
+    const messageGroupStarts = React.useMemo(() => new Set(messageTimelineItems.flatMap((item, index) => {
         if (item.kind !== 'human_message') return [];
-        const previous = items[index - 1];
+        const previous = messageTimelineItems[index - 1];
         return previous?.kind !== 'human_message' || startsDiscussionMessageGroup(item.message, previous.message)
             ? [item.message.id]
             : [];
-    })), [items]);
+    })), [messageTimelineItems]);
     // A passage is quoted where talk about it starts; replies and suggestions on the same passage don't repeat it.
     const repeatedPassages = React.useMemo(() => {
         const repeated = new Set<string>();
         let shown: DocPassageRefV1 | null = null;
-        for (const item of items) {
+        for (const item of messageTimelineItems) {
             if (item.kind !== 'human_message') continue;
             const passage = readDiscussionContentPassage(item.message.content);
             if (passage && shown && isSameDocPassage(passage, shown)) repeated.add(item.message.id);
             shown = passage;
         }
         return repeated;
-    }, [items]);
+    }, [messageTimelineItems]);
+    // A suggestion a later one in this thread replaced is history: it no longer asks its author to redo it.
+    const supersededProposals = React.useMemo(() => {
+        const superseded = new Set<string>();
+        let latest: string | null = null;
+        for (const item of messageTimelineItems) {
+            if (item.kind !== 'human_message' || !item.message.content || !isDiscussionDocEditProposalContentV1(item.message.content)) continue;
+            if (latest) superseded.add(latest);
+            latest = item.message.id;
+        }
+        return superseded;
+    }, [messageTimelineItems]);
     const openRun = React.useCallback((item: Extract<DiscussionTimelineItem, { kind: 'agent_activity_reference' }>) => {
         const runId = item.entry.runId ?? item.subagent.runRef?.runId;
         if (runId) props.source?.agentConversation.openAgentConversation(runId, resolveSessionAgentActivityPresentation({ entry: item.entry, subagent: item.subagent }).title);
@@ -1018,20 +1199,12 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         const prepared = prepareSelection(selected);
         if (!prepared || !props.source) return;
         const source = { ...prepared.source, draftCorrelationId: randomUUID() };
-        if (device === 'phone') {
-            const navigationIntent = publishInteractiveExecutionRunDraftNavigationIntent({
-                address: props.source.address,
-                source,
-                initialText: prepared.text,
-            });
-            router.push(navigationIntent.href as Href);
-            return;
-        }
         pane.openDetailsTab(createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({
             source,
+            sessionId: props.source.address.sessionId,
             initialText: prepared.text,
-        }), { intent: 'preview' });
-    }, [device, pane, prepareSelection, props.source, router]);
+        }), { intent: 'preview', start: true });
+    }, [pane, prepareSelection, props.source]);
     type PreparedSelectionHandoff = NonNullable<ReturnType<typeof prepareSelection>>;
     const [selectionHandoffRetry, setSelectionHandoffRetry] = React.useState<PreparedSelectionHandoff | null>(null);
     const [selectionHandoffRetrying, setSelectionHandoffRetrying] = React.useState(false);
@@ -1050,17 +1223,8 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
             source: prepared.source,
             template: sendTemplate,
             sourceSessionName: null,
-            nowMs: Date.now,
-            writeInitialPrompt: async ({ destinationSessionId, serverId, prompt }) => {
-                await sync.patchSessionMetadataWithRetry(destinationSessionId, (metadata) => writeSessionInitialPromptV1({
-                    metadata,
-                    text: prompt.text,
-                    mode: prompt.mode,
-                    createdAtMs: prompt.createdAtMs,
-                    source: prompt.source,
-                }), { serverId });
-            },
-            revealPrimaryComposer: device === 'phone'
+            appendToDraft: appendSessionDraftText,
+            revealPrimaryComposer: device === 'phone' || props.standaloneSurface
                 ? () => router.replace(buildScopedSessionRouteHref(source.address) as Href)
                 : pane.closeDetails,
             focusPrimaryComposer: () => requestRegisteredSessionComposerFocus(source.address),
@@ -1073,7 +1237,12 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                 selectionHandoffInFlight.current = null;
             }
         }
-    }, [device, pane.closeDetails, props.source, router, sendTemplate]);
+    }, [device, pane.closeDetails, props.source, props.standaloneSurface, router, sendTemplate]);
+    // The selection bar's one primary: Ask an agent about what was selected (CR5).
+    const canAskAgent = discussion?.capabilities.askAgent === true && props.source?.canLaunchExecutionRuns === true;
+    const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[] | undefined>(() => canAskAgent
+        ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: true, onPress: askAgentAboutSelection }]
+        : undefined, [askAgentAboutSelection, canAskAgent]);
     const sendSelectionToComposer = React.useCallback(async (selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
         const prepared = prepareSelection(selected);
         if (!prepared) return;
@@ -1099,10 +1268,9 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const observation = React.useMemo(() => createWebDomScrollObservation(), []);
     // A conversation the reader writes into: the transcript's frame with its jump to the newest message.
     const frame = React.useMemo(() => resolveConversationTranscriptListShellFrame({ platformOS: Platform.OS }), []);
-    const dataKey = React.useMemo(() => `discussion:${JSON.stringify([props.scope.serverId, props.scope.accountId, props.target.discussionId])}`, [props.scope.accountId, props.scope.serverId, props.target.discussionId]);
     const read = React.useMemo(() => createDiscussionVisibleReadController({
-        writeCursor: (seq) => repository.setReadState(props.target.discussionId, seq),
-    }), [props.target.discussionId, repository]);
+        writeCursor: (seq) => repository.setReadState(discussionId!, seq),
+    }), [discussionId, repository]);
     React.useEffect(() => read.updateEligibility({
         activeAndVisible: threadViewed,
         lastReadSeq: discussion?.lastReadSeq ?? null,
@@ -1110,7 +1278,22 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     // The rows the list last reported on screen. Readability can change while a row
     // stays visible (a locked placeholder opens once the Discussion key arrives), which
     // produces no new viewability callback, so admission is re-evaluated from here.
-    const [visibleMessageIds, setVisibleMessageIds] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [visibleStandaloneMessageIds, setVisibleMessageIds] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [visibleRoundMessageIds, setVisibleRoundMessageIds] = React.useState<Readonly<Record<string, readonly string[]>>>({});
+    const reportVisibleRoundMessageIds = React.useCallback((key: string, ids: readonly string[] | null) => {
+        setVisibleRoundMessageIds(previous => {
+            const known = previous[key];
+            if (ids !== null && known?.length === ids.length && ids.every((id, index) => id === known[index])) return previous;
+            if (ids === null) {
+                if (known === undefined) return previous;
+                const next = { ...previous };
+                delete next[key];
+                return next;
+            }
+            return { ...previous, [key]: ids };
+        });
+    }, []);
+    const visibleMessageIds = React.useMemo(() => new Set([...visibleStandaloneMessageIds, ...Object.values(visibleRoundMessageIds).flat()]), [visibleRoundMessageIds, visibleStandaloneMessageIds]);
     const onVisible = React.useCallback((info: Readonly<{ viewableItems: readonly ViewToken<DiscussionTimelineItem<DiscussionDisplayMessage>>[] }>) => {
         setVisibleMessageIds(new Set(info.viewableItems.flatMap((token) => (
             token.isViewable !== false && token.item?.kind === 'human_message' ? [token.item.message.id] : []
@@ -1119,7 +1302,9 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const shownProposalDocs = React.useMemo(() => threadViewed
         ? [...new Set(messages.flatMap(message => visibleMessageIds.has(message.id)
             && message.content && isDiscussionDocEditProposalContentV1(message.content)
-            && (!message.docEditProposalDispositionV1 || message.docEditProposalDispositionV1.state === 'open')
+            // An accepted receipt needs the same current-Doc fact as an open card so its restore
+            // eligibility is derived before Undo is offered on a cold Discussion mount.
+            && message.docEditProposalDispositionV1?.state !== 'declined'
                 ? [message.content.proposal.target.ref.artifactId] : []))]
         : [], [messages, threadViewed, visibleMessageIds]);
     const [proposalDocReads, setProposalDocReads] = React.useState<Readonly<Record<string, ProposalDocObservation>>>({});
@@ -1148,18 +1333,20 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     // must deliver real access/approval/label changes even when history is unchanged.
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const rowContext = React.useMemo(() => ({
-        items, requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
+        requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         workflowMetadata: managedRuns.metadataByRunId,
         workflowAccess: managedRuns.callerAccessByRunId,
         supportsAnotherRound: managedRuns.supportsAnotherRoundByRunId,
         retryRun: managedRuns.retry,
+        workflowRoundErrors: workflowInvocations.errors,
+        workflowInvocationFacts: workflowInvocations.byInvocationId,
         canReply: discussion?.archivedAt === null && discussion.capabilities.postMessages,
         viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, clockEnabled: threadViewed && !accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal,
-    }), [items, requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
-        managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry,
+        openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve,
+    }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
+        managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, props.source, mentionedSessionTitles, mentionedSessionAgentIds, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal]);
+        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });
@@ -1183,7 +1370,7 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         }
         pane.closeDetails();
     }, [pane, props.onClose, props.target]);
-    const retryDiscussion = React.useCallback(() => repository.refreshDiscussion(props.target.discussionId), [props.target.discussionId, repository]);
+    const retryDiscussion = React.useCallback(() => discussionId ? repository.refreshDiscussion(discussionId) : Promise.resolve(), [discussionId, repository]);
     const viewerRecipientId = `account:${props.scope.accountId}`;
     const recipientChoices = React.useMemo(() => ({
         ...recipientSelection,
@@ -1194,25 +1381,33 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     const leaveDiscussion = React.useCallback(() => {
         void participantManagement.requestLeave().then((outcome) => { if (outcome?.kind === 'succeeded') closeSurface(); });
     }, [closeSurface, participantManagement.requestLeave]);
-    const retryAction = React.useMemo(() => ({ label: t('session.collaboration.discussion.retry'), onPress: retryDiscussion }), [retryDiscussion]);
+    const retryAction = React.useMemo(() => ({ label: t('session.collaboration.discussion.retry'), onPress: () => {
+        void retryDiscussion();
+        managedRuns.retry();
+    } }), [managedRuns.retry, retryDiscussion]);
     const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface);
-    const stateChrome = (node: React.ReactElement) => <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>;
+    const externalComment = props.composerPresentation?.externalComment;
+    const stateChrome = (node: React.ReactElement) => externalComment
+        ? <>{externalComment.fallback}</>
+        : <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>;
     // Beside the column the page has its own rail (Participants, Agents, Details), as a Session does, and a
     // cockpit phone shows the same tabs as surfaces of its bar; the header then keeps only Invite. A phone
     // without that bar keeps them in its navigation band.
-    const railHosted = useDiscussionRightSidebarHosted();
+    // The header's own `⋯` carries what its pane lends (a phone group's other pages, close) after the page's rows.
+    const lentMenuRows = useLentHeaderMenuRows() ?? [];
     const discussionTitle = discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');
     const canManageParticipants = discussion !== null && discussion.capabilities.manageAccess && discussion.archivedAt === null;
-    usePublishDiscussionRightSidebarPanels(railHosted && discussion ? {
+    usePublishDiscussionRightSidebarPanels(internalComposer && railHosted && discussion && discussionId ? {
         discussionParticipants: <DiscussionParticipantsPanel
             scope={props.scope}
             accountLifetime={props.accountLifetime}
             onChanged={refreshRoster}
-            discussionId={props.target.discussionId}
+            discussionId={discussionId}
             discussionTitle={discussionTitle}
             serverId={props.target.address.serverId}
             viewerAccountId={props.scope.accountId}
             roster={roster}
+            accountActors={participantProfiles.accounts}
             presentAccountIds={presentAccountIds}
             resolveAccountLabel={resolveAccountLabel}
             onLeave={leaveDiscussion}
@@ -1227,8 +1422,10 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
             management={participantManagement}
             canManage={canManageParticipants}
         />,
-        discussionDetails: <DiscussionDetailsPanel actions={lifecycleActions} />,
-    } : null);
+        discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} /> : null,
+    } : railHosted ? props.draftPresentation?.panels ?? null : null);
+    if (props.draftPresentation) return <DiscussionSurfaceFrame {...props.draftPresentation} drafting
+        dataKey={dataKey} eligibleMessageIds={[]} />;
     if (accessRevoked) {
         return stateChrome(<SurfaceStateCard
             testID="session-discussion-details-state"
@@ -1241,7 +1438,7 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
     if (!thread || thread.status === 'idle' || (thread.status === 'loading' && !discussion)) {
         return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" kind="loading" title={t('sessionConversation.discussion.loadingTitle')} />);
     }
-    if (!discussion) {
+    if (!discussion || !discussionId || !attachmentReader) {
         return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" {...threadReadFailureCard(thread, retryAction)} />);
     }
     // Retained content stays at full strength; a failed or offline refresh is one line under the
@@ -1254,8 +1451,9 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
         : thread.status === 'locked'
             ? t('session.access.preparing')
             : thread.status === 'error'
-                ? t('session.collaboration.discussion.loadError')
-                : null;
+                ? threadReadFailureCard(thread, retryAction).reason
+                : managedRuns.refreshFailed && managedRuns.phase !== 'failed'
+                    ? t('session.collaboration.discussion.loadError') : null;
     const operationNotice = lifecycleFailure
         ? discussionLifecycleFailureLabel(lifecycleFailure.outcome, lifecycleFailure.operation)
         : threadStaleLabel === null && draft.status === 'offline'
@@ -1265,12 +1463,75 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                 : draft.status === 'error'
                     ? t('session.collaboration.discussion.loadError')
                     : null;
+    const renderMessageRow = (item: Extract<DiscussionTimelineItem<DiscussionDisplayMessage>, { kind: 'human_message' }>) => {
+        const pendingMutation = item.message.localId === mutation?.localId ? mutation : null;
+        const parentMessage = item.message.replyTarget?.kind === 'message'
+            ? messageById.get(item.message.replyTarget.messageId) : undefined;
+        const quotedTask = item.message.replyTarget?.kind === 'task' ? taskSources.resolve(item.message.replyTarget.entry) : null;
+        const labels = item.labels ?? EMPTY_DISCUSSION_MESSAGE_LABELS;
+        const workflowLabel = item.message.producerV1?.kind === 'workflow'
+            ? workflowRunLabel(item.message.producerV1.runId) : null;
+        const workflow = resolveDiscussionWorkflowAttribution(item.message);
+        const workflowRun = workflow ? workflowRunsById.get(workflow.runId) : undefined;
+        const invocation = workflow
+            ? workflowInvocations.byInvocationId.get(workflow.runId)?.get(workflow.invocationRecordId) : undefined;
+        return <DiscussionMessageRow
+            workflowRetry={workflowRun && invocation ? <DiscussionWorkflowInvocationRetry messageId={item.message.id}
+                run={workflowRun} invocation={invocation} accountLifetime={props.accountLifetime}
+                canEdit={canEditRun(workflowRun.id)} /> : undefined}
+            message={item.message}
+            parentMessage={parentMessage}
+            parentAuthorLabel={parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
+                account: labels.account,
+                session: resolveSessionLabel,
+                workflowRun: workflowRunLabel,
+            }, viewer) : null}
+            onOpenMessage={openQuotedMessage}
+            onOpenPassage={openQuotedPassage}
+            quotedTaskTitle={quotedTask?.title}
+            quotedTaskCanOpen={Boolean(quotedTask?.href)}
+            onOpenTaskSource={openTaskSource}
+            resolveTaskSource={item.message.content && readDiscussionMessagePartsV1(item.message.content, 'preview').some(part => part.t === 'triage_entry')
+                ? taskSources.resolve : undefined}
+            onReply={discussion.archivedAt === null && discussion.capabilities.postMessages ? replyToMessage : undefined}
+            speakerLabel={resolveDiscussionMessageSpeakerLabel(item.message, {
+                account: labels.account,
+                session: resolveSessionLabel,
+                workflowRun: workflowRunLabel,
+            }, viewer)}
+            agentId={item.message.producerV1?.kind === 'agent' ? sessionAgentIds.get(item.message.producerV1.sessionId) ?? null : null}
+            workflowRunNamed={workflowLabel !== null}
+            startsGroup={messageGroupStarts.has(item.message.id)}
+            repeatsPassage={repeatedPassages.has(item.message.id)}
+            selectedPassage={proposalSelections.get(item.message.id)}
+            supersededProposal={supersededProposals.has(item.message.id)}
+            selectable={isCommittedDisplayMessage(item.message) && isSelectableDiscussionMessage(item.message) && item.message.id !== mutation?.localId}
+            resolveAccountLabel={labels.account}
+            resolveSessionLabel={labels.session}
+            serverId={props.scope.serverId}
+            proposalClient={proposalClient}
+            proposalDocRead={item.message.content && isDiscussionDocEditProposalContentV1(item.message.content)
+                ? readProposalDoc(item.message.content.proposal.target.ref.artifactId) : LOADING_PROPOSAL_DOC}
+            viewerAccountId={props.scope.accountId}
+            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope, { account: labels.account })}
+            requesterApprovals={requesterApprovalsByMessage.get(item.message.id)}
+            returnHref={discussionReturnHref}
+            renderReplySend={replySendSessionId ? renderReplySend : undefined}
+            pendingMutation={pendingMutation}
+            onRetryMutation={repository.retry}
+            onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
+                ? repository.retryDelivery : undefined}
+            onDismissMutation={pendingMutation ? dismissRefusal : undefined}
+            clockEnabled={presenceEligible}
+            attachmentReader={attachmentReader}
+        />;
+    };
     const participantsPopover = (
         <DiscussionParticipantsPopover
             scope={props.scope}
             accountLifetime={props.accountLifetime}
             onChanged={refreshRoster}
-            discussionId={props.target.discussionId}
+            discussionId={discussionId}
             discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
             serverId={props.target.address.serverId}
             viewerAccountId={props.scope.accountId}
@@ -1284,11 +1545,23 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
             onLeft={closeSurface}
         />
     );
+    const headerActions = <View style={styles.headerActions} ref={railHosted && !phoneChrome ? patternCaptureAnchorRef : undefined} collapsable={false}>
+        {discussion.capabilities.manageAccess && discussion.archivedAt === null ? <DiscussionInviteButton
+            scope={props.scope}
+            accountLifetime={props.accountLifetime}
+            roster={roster}
+            management={participantManagement}
+            discussionId={discussionId}
+            discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
+            onChanged={refreshRoster}
+        /> : null}
+        {railHosted ? null : participantsPopover}
+    </View>;
     const rosterLine = roster ? formatDiscussionRosterLine(summarizeDiscussionRoster(roster)) : null;
     // A phone folds the header into its one navigation band; the way back to the source moves into ⋯.
     const anchorOpen = anchorFact && anchorFact.kind !== 'diffStat' ? anchorFact.onPress : undefined;
     // With the phone bar's Details surface, the band keeps only what that surface does not offer.
-    const phoneLifecycleActions = railHosted ? [] : lifecycleActions;
+    const phoneLifecycleActions = railHosted ? [] : menuLifecycleActions;
     const phoneMenuActions: readonly PageHeaderMenuAction[] = anchorFact && anchorOpen
         ? [{ id: 'open-anchor', title: t('session.collaboration.discussion.openAnchor', { name: anchorFact.kind !== 'diffStat' ? anchorFact.text : '' }), onSelect: anchorOpen }, ...phoneLifecycleActions]
         : phoneLifecycleActions;
@@ -1299,17 +1572,26 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
             .map((text, index) => ({ key: `fact:${index}`, text }))}
         navigation={{ onBack: closeSurface, includeTopInset: true }}
         actionsFit="compact"
-        actions={railHosted ? undefined : <View style={styles.headerActions}>{participantsPopover}</View>}
-        menu={phoneMenuActions.length > 0 ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" actions={phoneMenuActions} /></View> : undefined}
+        actions={headerActions}
+        menu={phoneMenuActions.length > 0 ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" onOpenChange={setHeaderMenuOpen} actions={[...phoneMenuActions, ...lentMenuRows]} /></View> : undefined}
     /> : null;
-    return <TranscriptMessageSelectionBoundary sessionId={dataKey} eligibleMessageIdsInOrder={selectableMessages.map((message) => message.id)}>
-        {shownProposalDocs.map(artifactId => <DiscussionProposalDocRead key={artifactId} artifactId={artifactId}
-            client={proposalClient} accountLifetime={props.accountLifetime} onRead={reportProposalDocRead} />)}
-        <View style={styles.root} testID="session-discussion-details">
-            {/* The header and the thread beneath it are one pair: the thread's scroll drives the header's shade. */}
-            <PaneHeaderScrollScope>
-            {phoneHeader ?? <DetailsTabHeader
+    // Approval content shares the transcript scroll owner; it must not grow the composer band.
+    const waitingApprovalCard = waitingApprovalId && attention ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
+        {/* The waiting draft or request is decided here like a Session decides its own; one that needs its page keeps the line. */}
+        <DiscussionWaitingApprovalCard approvalId={waitingApprovalId} serverId={props.scope.serverId} returnHref={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId } })}
+            fallback={<DiscussionWaitingApprovalNotice
+                title={attention.attentionReason === 'draft_waiting'
+                    ? t('session.collaboration.discussion.home.draftWaiting')
+                    : t('session.collaboration.discussion.home.approvalPending')}
+                onReview={reviewWaiting}
+            />} />
+    </View> : null;
+    return <DiscussionSurfaceFrame dataKey={dataKey} eligibleMessageIds={selectableMessages.map(message => message.id)}
+        beforeSurface={<>{shownProposalDocs.map(artifactId => <DiscussionProposalDocRead key={artifactId} artifactId={artifactId}
+            client={proposalClient} accountLifetime={props.accountLifetime} onRead={reportProposalDocRead} />)}</>}
+        header={<>{phoneHeader ?? <DetailsTabHeader
                 testID="session-discussion-header"
+                columnMaxWidthPx={threadColumn.maxWidth}
                 title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
                 // Who is in it and who can read it (lab T2-A header line); live presence leads it.
                 meta={roster ? (() => {
@@ -1321,31 +1603,25 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                     ];
                 })() : undefined}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
-                actions={<View style={styles.headerActions} ref={railHosted ? patternCaptureAnchorRef : undefined} collapsable={false}>
-                {discussion.capabilities.manageAccess && discussion.archivedAt === null ? <DiscussionInviteButton
-                    scope={props.scope}
-                    accountLifetime={props.accountLifetime}
-                    roster={roster}
-                    management={participantManagement}
-                    discussionId={props.target.discussionId}
-                    discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
-                    onChanged={refreshRoster}
-                /> : null}
-                {railHosted ? null : participantsPopover}</View>}
+                actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
                 metaLeadingKind="mark"
-                metaLeading={roster || presenceLabel ? <View style={styles.presenceRow}>
-                            {roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId} accessibilityLabel={formatDiscussionRosterLine(summarizeDiscussionRoster(roster))} /> : null}
+                metaLeading={roster || summaryParticipants.accountIds.length > 0 || presenceLabel ? <View style={styles.presenceRow}>
+                            {roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId} accessibilityLabel={formatDiscussionRosterLine(summarizeDiscussionRoster(roster))} />
+                                : <DiscussionRosterFaces members={summaryParticipants}
+                                    serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId}
+                                    accessibilityLabel={t('session.collaboration.discussion.participants.title')} />}
                             {presenceLabel ? <>
-                                <DiscussionPresenceFaces viewers={presentViewers} stale={presenceStale} />
+                                <DiscussionPresenceFaces serverId={props.scope.serverId} viewers={presentViewers} stale={presenceStale} />
                                 <Text testID="session-discussion-presence" accessibilityLiveRegion="polite" style={styles.headerMeta} numberOfLines={1}>{presenceLabel}</Text>
                                 {roster ? <Text style={styles.headerMeta}>·</Text> : null}
                             </> : null}
                 </View> : null}
                 controls={rename !== null ? <TextInput testID="session-discussion-rename-input" style={[styles.input, { flex: 1 }]} value={rename} onChangeText={setRename} accessibilityLabel={t('session.collaboration.discussion.rename')} autoFocus /> : undefined}
                 buttons={rename !== null ? [{ label: t('common.save'), disabled: !rename.trim() || mutationsDisabled, onPress: () => void lifecycle('rename') }] : undefined}
-                menu={rename === null && lifecycleActions.length > 0 && !railHosted ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" actions={lifecycleActions} /></View> : undefined}
+                menu={rename === null && menuLifecycleActions.length > 0 && !railHosted ? <View ref={patternCaptureAnchorRef} collapsable={false}><PageHeaderMenu triggerTestID="session-discussion-actions-menu" onOpenChange={setHeaderMenuOpen} actions={[...menuLifecycleActions, ...lentMenuRows]} /></View> : undefined}
             />}
+            {phoneChrome && railHosted ? <DiscussionPhonePageStrip /> : null}
             {threadStaleLabel ? <SurfaceFreshnessLine
                 testID="session-discussion-freshness"
                 reason={threadStaleLabel}
@@ -1355,14 +1631,12 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
             {operationNotice ? <View style={[styles.stateLine, threadColumn]}>
                 <SurfaceStateCard testID="session-discussion-notice" size="line" kind={lifecycleFailure ? 'error' : 'warning'} title={operationNotice} />
             </View> : null}
-            {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}
-            {/* The Session keyboard scaffold: the thread above, what is being written (state lines and the
-                composer) below, lifted with the software keyboard on a phone as a Session's composer is. */}
-            <AgentContentView
-                content={<View style={styles.messages}>
+            {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}</>}
+        content={<View style={styles.messages}>
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
                     <SurfaceStateCard testID="session-discussion-thread-state" {...threadReadFailureCard(thread, retryAction)} />
                 </View> : <TranscriptListShell<DiscussionTimelineItem<DiscussionDisplayMessage>>
+                    ref={transcriptListRef}
                     key={dataKey}
                     dataKey={dataKey}
                     viewportRetention={repository}
@@ -1370,77 +1644,63 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                     extraData={rowContextVersion.current.revision}
                     frame={frame}
                     webDomObservation={observation}
-                    keyExtractor={(item) => item.kind === 'human_message' ? `message:${item.message.localId ?? item.message.id}` : item.kind === 'workflow_run' ? `workflow:${item.run.id}` : item.kind === 'workflow_run_end' ? `workflow-end:${item.run.id}` : `run:${item.entry.runId ?? item.subagent.id}`}
+                    keyExtractor={(item) => item.kind === 'human_message' ? `message:${item.message.localId ?? item.message.id}` : item.kind === 'workflow_run' ? `workflow:${item.run.id}` : item.kind === 'workflow_run_end' ? `workflow-end:${item.run.id}` : item.kind === 'workflow_round' ? `round:${JSON.stringify([item.round.runId, item.round.index, item.rows[0]!.message.id])}` : item.kind === 'participant_reply' ? `participant:${JSON.stringify([item.message.id, item.sessionId])}` : `run:${item.entry.runId ?? item.subagent.id}`}
                     onViewableItemsChanged={onVisible}
                     viewabilityConfig={VIEWABILITY}
-                    onStartReached={thread.hasMoreOlder ? () => void repository.loadOlderMessages(props.target.discussionId) : undefined}
+                    onStartReached={thread.hasMoreOlder ? () => void repository.loadOlderMessages(discussionId) : undefined}
                     onStartReachedThreshold={0.2}
-                    header={thread.hasMoreOlder ? <HappierPressable style={styles.retry} accessibilityRole="button" accessibilityLabel={t('session.collaboration.discussion.loadOlder')} onPress={() => void repository.loadOlderMessages(props.target.discussionId)}><Text style={styles.retryText}>{t('session.collaboration.discussion.loadOlder')}</Text></HappierPressable> : null}
+                    // On a phone the list runs newest-first: the edge-slot owner puts the composer's clearance
+                    // at the visual bottom and Load older at the top, as a Session's transcript does.
+                    {...transcriptEdgeSlotProps(frame,
+                        thread.hasMoreOlder || managedRuns.phase === 'failed' ? <View style={styles.threadEdge}>{thread.hasMoreOlder ? <View style={[styles.stateLine, threadColumn, styles.threadFirst]}>
+                            {/* The thread's first item, on its column: the transcript's one Load older continuation. */}
+                            <OlderLoadContinuationBanner onContinue={() => void repository.loadOlderMessages(discussionId)} />
+                        </View> : null}
+                        {managedRuns.phase === 'failed' ? <View style={threadColumn}><SurfaceStateCard
+                            testID="session-discussion-workflow-runs-state" size="line" kind="unavailable"
+                            title={t('workflows.destination.history.loadFailedTitle')}
+                            reason={t('workflows.destination.history.loadFailedBody')}
+                            action={{ label: t('session.collaboration.discussion.retry'), onPress: managedRuns.retry }}
+                        /></View> : null}</View> : null,
                     // While the messages are still on their way the header and composer stay and the thread shows
                     // its loading rows (lab T2-ST "Loading"), never an empty claim it hasn't checked.
-                    footer={<>{items.length === 0 ? thread.status === 'loading'
+                        <>{waitingApprovalCard}{items.length === 0 ? thread.status === 'loading'
                         ? <View testID="session-discussion-loading" style={[styles.loadingRows, threadColumn]}><SkeletonRows rows={4} /></View>
                         : <SurfaceStateCard testID="session-discussion-empty" kind="empty" title={t('session.collaboration.discussion.emptyActive')} /> : null}
                         {/* The composer floats over the thread on a phone; the last message scrolls clear of it. */}
-                        <ComposerKeyboardScrollInset /></>}
+                        <ComposerKeyboardScrollInset onHeightChange={composerInsetChanged} /></>)}
                     renderItem={({ item }) => {
                         if (item.kind === 'workflow_run' || item.kind === 'workflow_run_end') {
                             // The header under the asking message and, for a finished run with replies, the end row
                             // after its last reply; the run's operations sit on exactly one of them (lab T4 FD).
                             const runProps = { run: item.run, metadata: managedRuns.metadataByRunId?.[item.run.id],
                                 supportsAnotherRound: managedRuns.supportsAnotherRoundByRunId?.[item.run.id],
-                                canEdit: managedRuns.callerAccessByRunId?.[item.run.id]?.canEdit === true,
-                                accountLifetime: props.accountLifetime, onStarted: managedRuns.retry,
+                                canEdit: canEditRun(item.run.id),
+                                accountLifetime: props.accountLifetime, onStarted: managedRuns.onStarted,
                                 publishedMessageIds: publishedByRun.get(item.run.id) ?? NO_MESSAGE_IDS, onSaveAsPattern: patternCapture.open };
-                            return item.kind === 'workflow_run_end'
+                            const factError = workflowInvocations.errors[item.run.id];
+                            return <>{item.kind === 'workflow_run_end'
                                 ? <DiscussionWorkflowRunEndRow {...runProps} replyTextInset={THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10} />
-                                : <DiscussionWorkflowRunRow {...runProps} endRow={item.endRow === true} />;
+                                : <DiscussionWorkflowRunRow {...runProps} endRow={item.endRow === true} />}
+                                {item.kind === 'workflow_run' && factError ? <SurfaceStateCard size="line" kind="unavailable" title={factError.title} reason={factError.message}
+                                    action={{ label: t('common.retry'), onPress: () => workflowInvocations.retry(item.run.id) }} /> : null}</>;
+                        }
+                        if (item.kind === 'participant_reply') return null;
+                        if (item.kind === 'workflow_round') {
+                            const digest = item.rows.find(row => row.message.id === item.round.digestMessageId);
+                            return <DiscussionWorkflowRoundRow round={item.round} resolveSessionLabel={resolveSessionLabel}
+                                rows={item.rows}
+                                onVisibleMessageIdsChange={reportVisibleRoundMessageIds}
+                                digest={digest ? renderMessageRow(digest) : null}>
+                                {item.rows.map(row => <React.Fragment key={row.message.id}>{renderMessageRow(row)}</React.Fragment>)}
+                            </DiscussionWorkflowRoundRow>;
                         }
                         if (item.kind === 'agent_activity_reference') {
                             return <View style={styles.reference}>
                                 <DiscussionAgentActivityReference entry={item.entry} subagent={item.subagent} onPress={() => openRun(item)} />
                             </View>;
                         }
-                        const pendingMutation = item.message.localId === mutation?.localId ? mutation : null;
-                        const parentMessage = item.message.replyTarget?.kind === 'message'
-                            ? messageById.get(item.message.replyTarget.messageId) : undefined;
-                        const labels = item.labels ?? EMPTY_DISCUSSION_MESSAGE_LABELS;
-                        const workflowLabel = item.message.producerV1?.kind === 'workflow'
-                            ? workflowRunLabel(item.message.producerV1.runId) : null;
-                        return <DiscussionMessageRow
-                            message={item.message}
-                            parentMessage={parentMessage}
-                            parentAuthorLabel={parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
-                                session: resolveSessionLabel,
-                                workflowRun: workflowRunLabel,
-                            }, viewer) : null}
-                            onOpenMessage={openQuotedMessage}
-                            onReply={discussion.archivedAt === null && discussion.capabilities.postMessages ? replyToMessage : undefined}
-                            speakerLabel={resolveDiscussionMessageSpeakerLabel(item.message, {
-                                session: resolveSessionLabel,
-                                workflowRun: workflowRunLabel,
-                            }, viewer)}
-                            agentId={item.message.producerV1?.kind === 'agent' ? sessionAgentIds.get(item.message.producerV1.sessionId) ?? null : null}
-                            workflowRunNamed={workflowLabel !== null}
-                            startsGroup={messageGroupStarts.has(item.message.id)}
-                            repeatsPassage={repeatedPassages.has(item.message.id)}
-                            selectable={isCommittedDisplayMessage(item.message) && isSelectableDiscussionMessage(item.message) && item.message.id !== mutation?.localId}
-                            resolveAccountLabel={labels.account}
-                            resolveSessionLabel={labels.session}
-                            serverId={props.scope.serverId}
-                            proposalClient={proposalClient}
-                            proposalDocRead={item.message.content && isDiscussionDocEditProposalContentV1(item.message.content)
-                                ? readProposalDoc(item.message.content.proposal.target.ref.artifactId) : LOADING_PROPOSAL_DOC}
-                            viewerAccountId={props.scope.accountId}
-                            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope)}
-                            requesterApprovals={requesterApprovalsByMessage.get(item.message.id)}
-                            returnHref={discussionReturnHref}
-                            pendingMutation={pendingMutation}
-                            onRetryMutation={repository.retry}
-                            onDismissMutation={dismissRefusal}
-                            clockEnabled={presenceEligible}
-                            attachmentReader={attachmentReader}
-                        />;
+                        return renderMessageRow(item);
                     }}
                 />}
                 {/* The shared selection bar floats over the thread's foot (collab lab D1), so it never
@@ -1449,10 +1709,10 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                     discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
                     messages={patternCaptureMessages} accountLifetime={props.accountLifetime} />
                 <View pointerEvents="box-none" style={styles.selectionToolbar}>
-                <TranscriptSelectionToolbar selectableMessagesInOrder={selectableMessages} bulkCopyFormat={transcriptBulkCopyFormat} roleLabels={{ user: t('session.collaboration.discussion.collaborator'), assistant: t('voiceActivity.format.assistant') }} sendToSessionEnabled={discussion.capabilities.sendToSession && props.source?.canSendToSession === true} onSendToSession={sendSelectionToComposer} formatSelection={(selected) => prepareSelection(selected)?.text ?? null} selectionUnavailableText={t('session.collaboration.discussion.contentUnavailable')} additionalAction={discussion.capabilities.askAgent && props.source?.canLaunchExecutionRuns ? { testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), onPress: askAgentAboutSelection } : undefined} />
+                <TranscriptSelectionToolbar selectableMessagesInOrder={selectableMessages} bulkCopyFormat={transcriptBulkCopyFormat} roleLabels={{ user: t('session.collaboration.discussion.collaborator'), assistant: t('voiceActivity.format.assistant') }} sendToSessionEnabled={discussion.capabilities.sendToSession && props.source?.canSendToSession === true} onSendToSession={sendSelectionToComposer} formatSelection={(selected) => prepareSelection(selected)?.text ?? null} selectionUnavailableText={t('session.collaboration.discussion.contentUnavailable')} additionalActions={selectionActions} />
             </View>
             </View>}
-                input={<>
+        banners={<>
             {selectionHandoffRetry ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                 testID="session-discussion-selection-handoff-error"
                 size="line"
@@ -1461,21 +1721,7 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                 title={t('session.collaboration.discussion.selection.handoffError')}
                 action={{ testID: 'session-discussion-selection-handoff-retry', label: t('common.retry'), onPress: retrySelectionHandoff, disabled: selectionHandoffRetrying, busy: selectionHandoffRetrying }}
             /></View> : null}
-            {/* With messages the card starts at their text; with none (a thread that could not be read) there is no such edge, so it takes the column's gutter. */}
-            {waitingApprovalId && attention ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
-                {/* The waiting draft or request is decided here like a Session decides its own; one that needs its page keeps the line. */}
-                <DiscussionWaitingApprovalCard approvalId={waitingApprovalId} serverId={props.scope.serverId} returnHref={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId }, discussionId: props.target.discussionId } })}
-                    fallback={<SurfaceStateCard
-                testID="session-discussion-waiting-approval"
-                size="line"
-                kind="warning"
-                accessibilitySemantics="status"
-                title={attention.attentionReason === 'draft_waiting'
-                    ? t('session.collaboration.discussion.home.draftWaiting')
-                    : t('session.collaboration.discussion.home.approvalPending')}
-                action={{ testID: 'session-discussion-waiting-approval-review', label: t('approvals.review'), onPress: reviewWaiting }}
-            />} />
-            </View> : null}
+            {threadReadFailed ? waitingApprovalCard : null}
             {/* C3 §10 step 5: a participant Session waiting on its owner says so here and leads to the request in
                 that Session; only a viewer who can see that Session gets the line, and nothing here answers it. */}
             {discussion.archivedAt === null ? rosterSessionAddresses.map((address, index) => <DiscussionParticipantRequestLine
@@ -1496,16 +1742,30 @@ function DiscussionContent(props: DiscussionProps & Readonly<{
                     action={{ testID: 'session-discussion-recipients-removed-ok', label: t('common.ok'),
                         onPress: () => setRecipients(recipientSelection.selectedRecipients) }}
                 /></View> : null}
+            {outwardReply && discussion.archivedAt === null && discussion.capabilities.postMessages
+                ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
+                    testID="session-discussion-reply-outward"
+                    size="line"
+                    kind="empty"
+                    iconName="arrow-square-out"
+                    accessibilitySemantics="status"
+                    title={t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })}
+                /></View> : null}
             {discussion.archivedAt !== null
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-archived" size="line" kind="unavailable" iconName="archive" title={t('session.collaboration.discussion.archivedNotice')} /></View>
                 : discussion.capabilities.postMessages
-                    ? <DiscussionComposer scope={props.scope} accountLifetime={props.accountLifetime} address={props.target.address} discussionId={props.target.discussionId} roster={roster} onRefreshParticipants={refreshRoster} availability="available" value={{ text: draft.text, mentions: draft.mentions }} onChange={draft.setComposer} disabled={composerBlocked || mutationsDisabled} onSend={(content, attachments) => void send(content, attachments)} draftAddress={draftAddress} prepareParticipantMentions={prepareParticipantMentions} extraActionChips={runChips} recipients={recipientChoices} contextItems={contextItems} />
+                    ? <>
+                    {/* R3 slot 2: a participant's held check-in, above the composer (P1). */}
+                    <DiscussionCheckInBanner serverId={props.scope.serverId} participantSessionIds={rosterSessionIds} />
+
+                    </>
                     : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
                 </>}
-            />
-            </PaneHeaderScrollScope>
-        </View>
-    </TranscriptMessageSelectionBoundary>;
+        composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
+            roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
+            onSend: (content, attachments) => void send(content, attachments), draftAddress,
+            prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems, ...props.composerPresentation } : null}
+    />;
 }
 
 /**
@@ -1540,7 +1800,7 @@ function DiscussionPhoneChrome(props: Readonly<{
 }
 
 /** The faces of the people in this conversation right now; the names are read from the line beside. */
-const DiscussionPresenceFaces = React.memo((props: Readonly<{ viewers: readonly SessionHumanPresenceViewer[]; stale: boolean }>) => {
+const DiscussionPresenceFaces = React.memo((props: Readonly<{ serverId: string; viewers: readonly SessionHumanPresenceViewer[]; stale: boolean }>) => {
     if (props.viewers.length === 0) return null;
     return <View
         testID="session-discussion-presence-faces"
@@ -1550,7 +1810,8 @@ const DiscussionPresenceFaces = React.memo((props: Readonly<{ viewers: readonly 
     >
         <AvatarStack size={20} entries={props.viewers.slice(0, PRESENCE_FACE_LIMIT).map((viewer) => ({
             key: viewer.account.accountId,
-            content: <Avatar id={viewer.account.accountId} imageUrl={viewer.account.avatarUrl} size={20} />,
+            content: <Avatar id={serverAccountScopeKeySuffix({ serverId: props.serverId, accountId: viewer.account.accountId })}
+                imageUrl={viewer.account.avatarUrl} size={20} />,
         }))} />
     </View>;
 });
@@ -1561,13 +1822,24 @@ const DiscussionPresenceFaces = React.memo((props: Readonly<{ viewers: readonly 
  */
 const DiscussionMessageRow = React.memo((props: Readonly<{
     message: DiscussionDisplayMessage;
+    workflowRetry?: React.ReactNode;
+    /** P3: the page's Send-to-Session row for a finished agent reply (CL-B owns it); absent where it can't send. */
+    renderReplySend?: (message: DiscussionDisplayMessage) => React.ReactNode;
     parentMessage?: DiscussionDisplayMessage;
     parentAuthorLabel: string | null;
     onOpenMessage: (messageId: string) => void;
+    onOpenPassage: (passage: DocPassageRefV1) => void;
+    quotedTaskTitle?: string;
+    quotedTaskCanOpen?: boolean;
+    onOpenTaskSource: (entry: TriageEntryRefV1) => void;
+    resolveTaskSource?: ReturnType<typeof useDiscussionTaskSources>['resolve'];
     /** Choose this message as what the next post answers; absent where nobody can post. */
     onReply?: (messageId: string) => void;
     startsGroup: boolean;
     repeatsPassage: boolean;
+    selectedPassage?: DocPassageRefV1;
+    /** A later suggestion in this thread replaced this one. */
+    supersededProposal: boolean;
     selectable: boolean;
     resolveAccountLabel: (accountId: string) => string | null;
     resolveSessionLabel: (sessionId: string) => string | null;
@@ -1586,11 +1858,13 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     returnHref: string;
     pendingMutation: DiscussionRepositoryMutation | null;
     onRetryMutation: (localId: string) => void;
-    onDismissMutation: () => void;
+    onRetryDelivery?: DiscussionRepository['retryDelivery'];
+    onDismissMutation?: () => void;
     clockEnabled: boolean;
     attachmentReader: DiscussionAttachmentReader;
 }>) => {
     const { message, pendingMutation } = props;
+    const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     // Committed files open through the Discussion's exact read; a send still in flight has no bytes to read yet.
     const attachments = React.useMemo(() => message.content ? readDiscussionAttachmentPayloadsV1(message.content) : [], [message.content]);
     const committedAttachments = attachments.length > 0 && isCommittedDisplayMessage(message) && message.id !== pendingMutation?.localId;
@@ -1602,8 +1876,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const selectRevealed = shouldShowTranscriptRowActions({
         platformOS: Platform.OS,
         isRowHovered: hover.isHovered,
-        isActionHovered: false,
-        coarsePrimaryPointer: readCoarsePrimaryPointer(),
+        coarsePrimaryPointer: useCoarsePrimaryPointer(),
         selectionModeActive: selection.isSelectionMode,
     });
     // Save as decision opens from this message's action, as on a Session answer; its state lives out here
@@ -1611,11 +1884,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const decisionAnchorRef = React.useRef<View>(null);
     const [decisionOpen, setDecisionOpen] = React.useState(false);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
+    const [menuOpen, setMenuOpen] = React.useState(false);
     const decisionSource = props.selectable && message.messageRef && message.content
         && !isDiscussionDocEditProposalContentV1(message.content) ? message.messageRef : null;
     const contentWidth = useLayoutMaxWidthStyle();
-    const actor = message.accountActor;
-    const faceAccountId = actor !== null && actor.accountId === message.authorAccountId ? actor.accountId : message.authorAccountId;
     const passage = props.repeatsPassage ? null : readDiscussionContentPassage(message.content);
     // A Workflow speaks as its Run, never as a Session; its outcome is the one its publisher stamped.
     const workflow = resolveDiscussionWorkflowAttribution(message);
@@ -1623,10 +1895,27 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const presentation = resolveDiscussionReplyPresentation(message);
     const notice = presentation.kind === 'notice' ? presentation.outcome : null;
     const stopped = presentation.kind === 'message' && presentation.stopped;
-    const speakerKind = message.producerV1?.kind === 'agent' ? 'agent' : workflow ? 'workflow' : 'person';
+    // An inbound channel message is posted by its connection's Account, but the outside sender speaks: their
+    // self-chosen name shows with the channel mark and where it came from, never a member's face.
+    const external = readDiscussionExternalSource(message);
     const speaker = props.speakerLabel;
     const actions = props.selectable && notice === null;
-    return <HappierThreadMessage
+    const toggleSelection = selection.toggle;
+    // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
+    // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
+    const phoneActions = useDeviceType() === 'phone' && actions && !selection.isSelectionMode;
+    const { onReply } = props;
+    const chooseMenuItem = React.useCallback((id: DiscussionMessageMenuItemId) => {
+        if (id === 'reply') onReply?.(message.id);
+        else if (id === 'saveDecision') setDecisionOpen(true);
+        else toggleSelection();
+    }, [message.id, onReply, toggleSelection]);
+    const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
+        <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker}
+            saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
+            open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
+    </View>;
+    return <SentMessageRise rises={pendingMutation?.status === 'sending'}><HappierThreadMessage
         testID={`session-discussion-message-group-${props.startsGroup ? 'start' : 'continuation'}-${message.id}`}
         startsGroup={props.startsGroup}
         selected={selection.isSelected}
@@ -1634,61 +1923,60 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         selectionColors={theme.colors.state.active}
         style={contentWidth}
         {...(actions ? hover.hoverProps : null)}
+        {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
         face={props.startsGroup
-                ? speakerKind !== 'person'
-                    // The asking person's Account stamps an Agent answer and a Run's result, but neither is that
-                    // person speaking: the Agent's own mark, or the Run's (lab T2-A).
-                    ? <View testID={`session-discussion-message-face-${speakerKind}-${message.id}`} style={styles.speakerMark}>
-                        {speakerKind === 'agent' && props.agentId
-                            ? <SessionAgentCatalogIdentityIcon agentId={props.agentId} machineId={null} serverId={props.serverId} size={ICON_SIZE.md} />
-                            : <Icon name={speakerKind === 'workflow' ? 'tree-structure' : 'robot'} size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                    </View>
-                    : faceAccountId ? <View testID={`session-discussion-message-face-person-${message.id}`}>
-                        <Avatar id={faceAccountId} imageUrl={actor?.profile?.avatarUrl ?? null} size={SPEAKER_FACE_PX} />
-                    </View> : null
+                ? <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
+                    agentId={props.agentId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
+                    testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
                 : null}
         attribution={props.startsGroup ? <>
                 <Text testID={`session-discussion-message-actor-${message.id}`} style={styles.messageAuthor}>{speaker}</Text>
                 {/* An unnamed Run already reads "Workflow run"; the tag would only repeat it. */}
                 {message.producerV1 && (message.producerV1.kind === 'agent' || props.workflowRunNamed) ? <Text testID={`session-discussion-message-producer-${message.id}`} style={styles.meta}>
                     {message.producerV1.kind === 'agent' ? t('session.collaboration.discussion.viaAgent') : t('workflows.start.workflow')}</Text> : null}
-                {message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
+                {external ? <Text testID={`session-discussion-message-external-${message.id}`} style={styles.meta}>
+                    {t('session.collaboration.discussion.viaExternal', { conversation: external.conversationDisplayName })}</Text> : null}
+                {pendingMutation && isTransientMutationStatus(pendingMutation)
+                    ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(pendingMutation)}</Text>
+                    : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
+                {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
         </> : null}
-        trailing={actions ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
-            <View style={styles.rowActions}>
-                {props.onReply && !selection.isSelectionMode ? <IconButton testID={`session-discussion-reply-${message.id}`} size={28} variant="plain"
-                    icon={<Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                    // Each message's Reply names whose message it answers, so a screen reader can tell them apart.
-                    accessibilityLabel={t('session.collaboration.discussion.replyDraft.actionTo', { name: speaker })} tooltip={t('session.collaboration.discussion.replyDraft.action')}
-                    onPress={() => props.onReply!(message.id)} /> : null}
-                {decisionSource && !selection.isSelectionMode ? decisionSaved
-                    ? <View testID={`session-discussion-saved-decision-${message.id}`} style={styles.savedDecision} accessible
+        trailing={actions && !phoneActions ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
+            {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
+            {selection.isSelectionMode
+                ? <View style={styles.rowActions}>
+                    <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
+                </View>
+                : <View style={styles.rowActions}>
+                    {props.onReply ? <IconButton testID={`session-discussion-reply-${message.id}`} size={28} variant="plain"
+                        icon={<Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                        // Each message's Reply names whose message it answers, so a screen reader can tell them apart.
+                        accessibilityLabel={t('session.collaboration.discussion.replyDraft.actionTo', { name: speaker })} tooltip={t('session.collaboration.discussion.replyDraft.action')}
+                        onPress={() => props.onReply!(message.id)} /> : null}
+                    {decisionSaved ? <View testID={`session-discussion-saved-decision-${message.id}`} style={styles.savedDecision} accessible
                         accessibilityRole="text" accessibilityLabel={t('memoryContext.memory.savedAsDecision')} accessibilityLiveRegion="polite">
                         <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
-                    </View>
-                    : <View ref={decisionAnchorRef} collapsable={false}>
-                        <IconButton testID={`session-discussion-save-decision-${message.id}`} size={28} variant="plain"
-                            icon={<Icon name="check-circle" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
-                            accessibilityLabel={`${t('memoryContext.memory.saveAsDecision')}, ${speaker}`} tooltip={t('memoryContext.memory.saveAsDecision')}
-                            onPress={() => setDecisionOpen(true)} />
                     </View> : null}
-                <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
-            </View>
+                    {/* The decision sheet anchors to the ⋯ it was chosen from. */}
+                    {messageMenu}
+                </View>}
         </RowActionRevealSlot> : null}
     >
+            {phoneActions && !props.startsGroup ? <View pointerEvents={menuOpen ? 'auto' : 'none'}
+                style={[styles.continuationMenu, menuOpen ? null : styles.continuationMenuIdle]}>{messageMenu}</View> : null}
             {/* Passed, failed or stopped with nothing kept: one quiet line under the speaker's byline (lab T2-A),
                 nothing anyone has to read past. A stopped reply that kept a partial answer reads as the answer it is. */}
             {notice ? <View style={styles.outcomeLine} testID={`session-discussion-outcome-${notice}-${message.id}`}>
-                <Text accessibilityLiveRegion="polite" style={[styles.meta, styles.outcomeText, notice === 'failed' ? styles.outcomeFailed : null]}>
+                {notice === 'failed' && props.workflowRetry ? props.workflowRetry : <Text accessibilityLiveRegion="polite" style={[styles.meta, styles.outcomeText, notice === 'failed' ? styles.outcomeFailed : null]}>
                     {[t(notice === 'pass' ? 'session.collaboration.discussion.reply.passed'
                         : notice === 'failed' ? 'session.collaboration.discussion.reply.failed'
                             : 'session.collaboration.discussion.reply.cancelled'),
                     message.content ? textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel).trim() : '',
                     ].filter(Boolean).join(' · ')}
-                </Text>
+                </Text>}
             </View> : <>
             {props.repeatsPassage ? null : passage || message.replyTarget?.kind === 'doc_passage'
-                        ? <ArtifactPassageQuote testID={`discussion-reply-quote-${message.id}`} passage={passage} />
+                        ? <ArtifactPassageQuote testID={`discussion-reply-quote-${message.id}`} passage={passage} onOpen={props.onOpenPassage} />
                         : message.replyTarget?.kind === 'message' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="message"
                             source={props.parentMessage?.content
                                 ? { state: 'available', label: props.parentAuthorLabel ?? t('session.collaboration.discussion.quote.message'),
@@ -1697,20 +1985,28 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                                 : { state: 'unavailable', label: t('session.collaboration.discussion.quote.message'),
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} />
                         : message.replyTarget?.kind === 'task' ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="task"
-                            source={{ state: 'unavailable', label: t('session.collaboration.discussion.quote.task'),
-                                reason: t('session.collaboration.discussion.quote.unavailable') }} /> : null}
+                            source={props.quotedTaskTitle
+                                ? { state: 'available', label: t('session.collaboration.discussion.quote.task'), text: props.quotedTaskTitle,
+                                    ...(props.quotedTaskCanOpen ? { onPress: () => {
+                                        if (message.replyTarget?.kind === 'task') props.onOpenTaskSource(message.replyTarget.entry);
+                                    } } : {}) }
+                                : { state: 'unavailable', label: t('session.collaboration.discussion.quote.task'),
+                                    reason: t('session.collaboration.discussion.quote.unavailable') }} /> : null}
             {message.content && isDiscussionDocEditProposalContentV1(message.content)
                 ? <ArtifactEditProposal testID={`discussion-proposal-${message.id}`} client={props.proposalClient}
                     docRead={props.proposalDocRead}
                     proposalRef={message.messageRef ?? null} proposal={message.content.proposal}
+                    selectedPassage={props.selectedPassage}
                     disposition={message.docEditProposalDispositionV1} viewerAccountId={props.viewerAccountId}
-                    resolveAccountLabel={props.resolveAccountLabel}
+                    resolveAccountLabel={props.resolveAccountLabel} superseded={props.supersededProposal}
                     proposer={message.producerV1?.kind === 'agent' ? { label: speaker, mention: { sessionId: message.producerV1.sessionId } }
                         // A Run can't be asked to redo: Ask to redo addresses only a Session or a person.
                         : message.producerV1 === null && message.authorAccountId ? { label: speaker, mention: { accountId: message.authorAccountId } } : null} />
                 : <DiscussionMessageContent message={message} serverId={props.serverId} attachmentsBelow={committedAttachments}
-                    resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={styles.messageText} profile="transcript" />}
-            {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id} attachments={attachments} /> : null}
+                    resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
+                    resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />}
+            {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
+                attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it
                 (a Session's answer in a round is that Session's words; a Workflow's result is its message). */}
             {workflow && message.producerV1?.kind === 'workflow' ? <DiscussionWorkflowResult messageId={message.id}
@@ -1724,24 +2020,22 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {/* DISC-19: the kept partial stays a readable answer; this says only that it isn't finished. */}
                 {stopped ? <Text testID={`session-discussion-message-stopped-${message.id}`}>{t('session.collaboration.discussion.reply.stopped')}</Text> : null}
             </Text> : null}
-            {message.participantDeliveryV1?.map((delivery) => <Text
-                key={delivery.participantSessionId}
-                testID={`session-discussion-participant-${delivery.disposition === 'failed' ? 'failed' : 'held'}-${message.id}-${delivery.participantSessionId}`}
-                accessibilityLiveRegion="polite"
-                style={delivery.disposition === 'failed' ? styles.error : styles.meta}
-            >{t(delivery.disposition === 'failed' ? 'session.collaboration.discussion.participantReturnFailed' : 'session.collaboration.discussion.participantHeld', {
-                participant: props.resolveSessionLabel(delivery.participantSessionId) ?? t('session.collaboration.discussion.heldParticipant'),
-            })}</Text>)}
+            {props.renderReplySend && agentOutcome === 'answer' && !stopped && isCommittedDisplayMessage(message)
+                ? props.renderReplySend(message) : null}
+            {isCommittedDisplayMessage(message) ? <DiscussionDeliveryNotice message={message} resolveSessionLabel={props.resolveSessionLabel}
+                onRetry={props.onRetryDelivery ? () => props.onRetryDelivery!(message.discussionId, message.id) : undefined}
+                textStyle={styles.meta} errorStyle={styles.error} retryStyle={styles.retry} retryTextStyle={styles.retryText} /> : null}
             </>}
             {props.requesterApprovals?.map((approval) => <ApprovalRequesterThreadCard
-                key={approval.artifact.id} approval={approval} serverId={props.serverId} returnHref={props.returnHref} />)}
-            {pendingMutation && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(pendingMutation)}</Text> : null}
-            {pendingMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
+                key={approval.artifact.id} approval={approval} serverId={props.serverId}
+                requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
+            {pendingMutation && !isTransientMutationStatus(pendingMutation) && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(pendingMutation)}</Text> : null}
+            {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}
                 onSaved={() => { setDecisionOpen(false); setDecisionSaved(true); }} /> : null}
-    </HappierThreadMessage>;
+    </HappierThreadMessage></SentMessageRise>;
 });
 
 /**
@@ -1749,25 +2043,6 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
  * retries the same identity; a definitive refusal is dismissed and the draft
  * stays for a fresh attempt.
  */
-/** Waits for the post owner's reconciliation to observe this exact local id as a committed message. */
-function observeCommittedPost(repository: DiscussionRepository, discussionId: string, localId: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const check = (): boolean => {
-            const snapshot = repository.getSnapshot();
-            const committed = snapshot.threads[discussionId]?.messages.find((message) => message.localId === localId);
-            if (committed) { resolve(committed.id); return true; }
-            const status = snapshot.mutations[localId]?.status;
-            if (status === 'failed' || status === 'approval_pending' || status === undefined) {
-                reject(new Error(snapshot.mutations[localId]?.errorCode ?? 'discussion_post_unresolved'));
-                return true;
-            }
-            return false;
-        };
-        if (check()) return;
-        const unsubscribe = repository.subscribe(() => { if (check()) unsubscribe(); });
-    });
-}
-
 function DiscussionMessageTimestamp(props: Readonly<{ messageId: string; createdAt: number; enabled: boolean }>) {
     const readNextRefresh = React.useCallback((nowMs: number) => readShortRelativeTimeRefreshAtMs(props.createdAt, nowMs), [props.createdAt]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, props.enabled);

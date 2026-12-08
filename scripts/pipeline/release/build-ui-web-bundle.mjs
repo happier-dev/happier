@@ -70,6 +70,7 @@ async function main() {
             ...process.env,
             CI: process.env.CI ?? '1',
             EXPO_UNSTABLE_WEB_MODAL: '1',
+            EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
           },
         },
       );

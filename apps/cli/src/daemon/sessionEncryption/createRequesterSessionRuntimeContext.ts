@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { createRequesterPluginSettingsSource } from './requesterPluginSettings';
+import type { ActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from '@/api/api';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -8,23 +9,26 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { createDaemonConnectedAccountPurposeBindingRuntime } from '../connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '../connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
-import { createHttpTeamCredentialDirectMaterialClient } from '../connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { createRequesterTeamCredentialDirectMaterialClient } from '../connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
-import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
+import type { ProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import { createProviderAccountUsagePersistenceScheduler } from '../connectedServices/accountUsage/persistence';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { startDaemonConnectedServiceRuntime } from '../startup/startDaemonRuntimeBootstrap';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from './requesterSessionCredentials';
-import { rethrowRequesterHomeReadFailure, runWithRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
-import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createCliProfileStoreForOperation } from '@/settings/profiles/profileStore';
 import { ProfileCatalogUnavailableError, readProfilesFromAccountSettings,
   readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { readAuthoringMemoryLastUsedProfile } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 import type { ProfileCatalogSnapshotV1, ProfileCatalogUnavailableReasonV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { createAccountSessionFollowRuleCache } from '@/agent/runtime/session/follow/accountSessionFollowRuleCache';
+import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { createRequesterSessionFollowSourceReconciliation } from './requesterSessionFollowSourceReconciliation';
-import { logger } from '@/ui/logger';
+import { stopRequesterSessionBackgroundLoops } from './stopRequesterSessionBackgroundLoops';
+import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
+
+export { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
 
 type CoordinatorInput = Parameters<typeof startDaemonConnectedServiceRuntime>[0];
 
@@ -35,21 +39,15 @@ function requesterAccountContextUnavailable() {
   });
 }
 
-/** Same Account-qualified native roots for runtime and exact retained-resource cleanup. */
-export function resolveRequesterSessionRuntimeDirectories(input: Readonly<{
-  activeServerDir: string; connectedServicesMaterializationBaseDir: string;
-  attribution: Pick<RequesterWorkAttributionV1, 'accountId'>;
-}>): Readonly<{ activeServerDir: string; connectedServicesMaterializationBaseDir: string }> {
-  const accountPath = `account-${encodeURIComponent(input.attribution.accountId)}`;
-  return { activeServerDir: join(input.activeServerDir, 'requester-accounts', accountPath),
-    connectedServicesMaterializationBaseDir: join(input.connectedServicesMaterializationBaseDir, 'requester-accounts', accountPath) };
-}
-
 /** Reuses ordinary Account owners with invocation custody; never publishes Bob as the daemon Account. */
 export async function createRequesterSessionRuntimeContext(input: Readonly<{
   bootstrap: AdmittedRequesterSessionBootstrap;
+  /** A finite Workflow owns its admitted bootstrap until the whole Run settles. */
+  bootstrapOwnership?: 'borrowed';
+  providerAccountUsageStore: ProviderAccountUsageStore;
   signal?: AbortSignal;
-  coordinatorInput: Omit<CoordinatorInput, 'api' | 'credentials' | 'accountSettingsSnapshot' | 'subscribeAccountSettingsSnapshot'
+  coordinatorInput: Omit<CoordinatorInput, 'publishConnectedServiceObservation' | 'api' | 'credentials' | 'accountSettingsSnapshot' | 'subscribeAccountSettingsSnapshot'
+    | 'requesterQuotaStartupSessionId'
     | 'activeServerDir' | 'providerAccountUsageStore' | 'connectedServiceRuntimeQuotaSnapshots'
     | 'qualifiedConnectedAccountEstablishedRuntimeOwner' | 'listScheduledQualifiedConnectedAccounts'
     | 'listQualifiedConnectedAccountGroupQuotaTargets' | 'onQualifiedConnectedAccountCredentialUpdated'
@@ -72,24 +70,26 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   // Background coordinators also supply cancellation signals. Surface their
   // failed observation to the owning loop's backoff; only explicit preparation
   // entrypoints may retain an accepted Action while Home recovers.
-  // Settings recovery and requester qualification form one read-only guard.
-  // Reuse its proof here; later publication and effect guards still start fresh.
-  const isCurrent = async (signal?: AbortSignal) => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+  const isCurrent = async (signal?: AbortSignal) => {
     if (disposed || signal?.aborted) return false;
     const readerSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     try {
       return await bootstrap.ensureAccountSettingsCurrent(readerSignal)
-        && await waitForObservation(savedSecrets.isCurrent(), readerSignal)
-        && await bootstrap.ensureAccountSettingsCurrent(readerSignal) && !disposed;
+        && await waitForObservation(savedSecrets.isCurrent(readerSignal), readerSignal)
+        && !disposed;
     } catch (error) { rethrowRequesterHomeReadFailure(error); return false; }
-  }, { readOnly: true });
+  };
   if (!await isCurrent(input.signal)) return null;
   const sessionFollowRuleCache = createAccountSessionFollowRuleCache({ accountId: bootstrap.attribution.accountId,
     credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
-    signal: lifetime.signal, isCurrent, subscribeInvalidation: bootstrap.subscribeSessionFollowRules });
-  const followSourceReconciliation = createRequesterSessionFollowSourceReconciliation({ bootstrap, sessionFollowRuleCache, isCurrent });
+    signal: lifetime.signal, subscribeInvalidation: bootstrap.subscribeSessionFollowRules,
+    subscribeSourceInvalidation: bootstrap.subscribeSessionFollowSources });
+  const sessionFollowRunRoutes = createObservedAccountRunFollowRoutes({ accountId: bootstrap.attribution.accountId,
+    credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: lifetime.signal });
+  const followSourceReconciliation = createRequesterSessionFollowSourceReconciliation({ bootstrap, sessionFollowRuleCache,
+    receiverRecovery: bootstrap.attribution });
   const connectedServiceRuntimeRegistry = input.coordinatorInput.connectedServiceRuntimeRegistry.scopeToRequester(target => {
-    const tracked = [...input.coordinatorInput.pidToTrackedSession.values()].find(candidate => candidate.happySessionId === target.sessionId);
+    const tracked = [...input.coordinatorInput.trackedSessionsByKey.values()].find(candidate => candidate.happySessionId === target.sessionId);
     const stamp = target.requesterWorkAttributionV1 ?? tracked?.requesterWorkAttributionV1;
     if (!stamp) return Boolean(target.sessionId && target.sessionId === bootstrap.getBoundSessionId());
     return stamp?.serverId === bootstrap.attribution.serverId && stamp.accountId === bootstrap.attribution.accountId
@@ -100,30 +100,28 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     if (disposed || !snapshot) throw requesterAccountContextUnavailable();
     return snapshot;
   };
-  const withHome = <T>(operation: () => Promise<T>) => {
+  const withHome = <T>(operation: () => Promise<T>, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     if (disposed) return Promise.reject<T>(requesterAccountContextUnavailable());
     return runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl, operation);
   };
   const api = await withHome(() => ApiClient.create(bootstrap.credentials));
-  const listeners = new Set<() => void>();
-  const releaseSettingsPublication = bootstrap.subscribeAccountSettings(() => {
-    for (const listener of listeners) listener();
-  });
-  const profileStore = createCliProfileStoreForOperation({ operationContext: savedSecrets });
+  const profileStore = createCliProfileStoreForOperation({ operationContext: savedSecrets, signal: lifetime.signal });
   let profileProjection: Awaited<ReturnType<typeof profileStore.readCatalog>> | null = null;
   const refreshAccountSettings = async (minSettingsVersion?: number, signal?: AbortSignal) => {
-    // Catalog readers and commits consume one refresh's requester observation.
-    // Keep publication outside it so Home revocation during a read still wins.
-    const refreshed = await runWithRequesterSessionCurrentnessCheckpoint(async () => {
-      if (disposed || !await bootstrap.refreshAccountSettings(minSettingsVersion, signal) || !await isCurrent(signal)) return false;
+    // Readers and publication retain the admitted custody and encryption identity.
+    const refreshed = await (async () => {
+      if (disposed || signal?.aborted || !await bootstrap.refreshAccountSettings(minSettingsVersion, signal)) return false;
       const snapshot = readSnapshot();
       try {
-        const projection = await profileStore.readCatalog();
-        if (!await isCurrent() || !await savedSecrets.commitProfileCatalog({ expectedSettingsVersion: snapshot.settingsVersion,
+        const reader = signal ? createCliProfileStoreForOperation({ operationContext: savedSecrets,
+          signal: AbortSignal.any([signal, lifetime.signal]) }) : profileStore;
+        const projection = await reader.readCatalog();
+        if (disposed || signal?.aborted || !await savedSecrets.commitProfileCatalog({ expectedSettingsVersion: snapshot.settingsVersion,
           catalog: projection.catalog })) return false;
         profileProjection = projection;
       } catch (error) {
-        if (!await isCurrent()) { profileProjection = null; return false; }
+        if (disposed || signal?.aborted) { profileProjection = null; return false; }
         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
         const reason: ProfileCatalogUnavailableReasonV1 = code === 'unsupported' || code === 'unauthorized' || code === 'forbidden'
           ? code : 'unreachable';
@@ -134,23 +132,20 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
       const current = readSnapshot();
       await Promise.all([
         ...(current.connectedPurposeCatalog ? [readActiveConnectedAccountCatalog({ credentials: bootstrap.credentials,
-          key: 'purposes', operationContext: savedSecrets })] : []),
+          key: 'purposes', operationContext: savedSecrets, signal: lifetime.signal })] : []),
         ...(current.connectedConfigurationCatalog ? [readActiveConnectedAccountCatalog({ credentials: bootstrap.credentials,
-          key: 'configurations', operationContext: savedSecrets })] : []),
+          key: 'configurations', operationContext: savedSecrets, signal: lifetime.signal })] : []),
       ]);
       return true;
-    }).catch(error => { rethrowRequesterHomeReadFailure(error); throw error; });
-    if (!refreshed || !await isCurrent(signal)) return false;
-    for (const listener of listeners) listener();
+    })().catch(error => { rethrowRequesterHomeReadFailure(error); throw error; });
+    if (!refreshed || disposed || signal?.aborted) return false;
     return true;
   };
   const readAccountLaunchProfiles: RequesterSessionRuntimeContext['readAccountLaunchProfiles'] = async () => {
-    if (!await isCurrent()) throw new ProfileCatalogUnavailableError('unavailable');
     const snapshot = readSnapshot();
     const projection = profileProjection;
     if (!projection || projection.catalog !== snapshot.profileCatalog) throw new ProfileCatalogUnavailableError('unavailable');
-    const lastUsedProfile = await withHome(() => readAuthoringMemoryLastUsedProfile(bootstrap.credentials));
-    if (!await isCurrent()) throw new ProfileCatalogUnavailableError('unavailable');
+    const lastUsedProfile = await withHome(() => readAuthoringMemoryLastUsedProfile(bootstrap.credentials, lifetime.signal));
     const current = readSnapshot();
     if (current.settingsVersion !== snapshot.settingsVersion || current.profileCatalog !== projection.catalog) {
       throw new ProfileCatalogUnavailableError('unavailable');
@@ -158,32 +153,38 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     return { ...readProfilesFromAccountSettings(readProfileSettingsFromAccountSnapshot(current), projection.artifactsById,
       { lastUsedProfile }, projection.catalog), artifactsById: projection.artifactsById };
   };
-  const token = bootstrap.credentials.token;
-  const directMaterial = createHttpTeamCredentialDirectMaterialClient({ token, serverUrl: bootstrap.serverHttpBaseUrl,
-    readRecipientEncryptionMaterial: async signal => { if (!await isCurrent(signal)) return { mode: 'e2ee_unavailable' };
-      const mode = await withHome(() => api.getAccountEncryptionMode({ signal }));
-      const encryption = bootstrap.credentials.encryption;
-      return mode === 'plain' ? { mode: 'plain' } : mode === 'e2ee' && encryption
-        ? { mode: 'e2ee', secretKeyOrSeed: encryption.type === 'dataKey' ? encryption.machineKey : encryption.secret }
-        : { mode: 'e2ee_unavailable' }; },
+  const directMaterial = createRequesterTeamCredentialDirectMaterialClient({
+    credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+    readAccountEncryptionMode: async signal => {
+      signal?.throwIfAborted();
+      if (disposed) return 'unknown';
+      return await withHome(() => api.getAccountEncryptionMode({ signal }));
+    },
   });
-  const { store, established, qualifiedConnectedAccountApi, purposes } = createRequesterConnectedAccountPurposeBindingRuntime({
-    operationContext: savedSecrets, accountId: bootstrap.attribution.accountId, machineId: bootstrap.attribution.machineId,
+  let releaseConnectedAccountObservation: (() => void) | undefined;
+  const { established, qualifiedConnectedAccountApi, purposes, invokeConnectedAccountNativeModels } = createRequesterConnectedAccountPurposeBindingRuntime({
+    serverId: bootstrap.attribution.serverId, operationContext: savedSecrets, accountId: bootstrap.attribution.accountId, machineId: bootstrap.attribution.machineId,
     reloadController: pluginReloadController,
     getAccountEncryptionMode: async options => await withHome(() => api.getAccountEncryptionMode(options)),
-    isCurrent, subscribe: listener => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+    // New secret acquisition admits through the captured credential owner.
+    isCurrent: savedSecrets.isCurrent, signal: lifetime.signal,
     allowNativeAccountCredentials: bootstrap.allowNativeAccountCredentials === true, openTeamDirect: directMaterial.open,
     resolveQualifiedConnectedAccountV4Support: input.resolveQualifiedConnectedAccountV4Support,
+    coordinatorInventoryIsObserved: () => releaseConnectedAccountObservation !== undefined
+      && bootstrap.hasCurrentConnectedAccountChangesObserver(),
   });
-  const providerAccountUsageStore = createProviderAccountUsageStore();
+  let coordinators: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | null = null;
+  const providerAccountUsageStore = input.providerAccountUsageStore;
   const providerAccountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
     api: { getAccountEncryptionMode: async options => {
-      if (!await isCurrent()) throw requesterAccountContextUnavailable();
       return await withHome(() => api.getAccountEncryptionMode(options));
     } }, credentials: bootstrap.credentials, now: () => Date.now(), randomBytes,
     serverScope: bootstrap.attribution.serverId, accountScope: bootstrap.attribution.accountId,
+    resolveDaySummaryMaintenance: () => {
+      const maintain = coordinators?.connectedServiceQuotasCoordinator?.usageDaySummaryAdmission?.maintain;
+      return maintain ? input => withHome(() => maintain(input)) : undefined;
+    },
     writeQualifiedProviderAccountUsage: async request => {
-      if (!await isCurrent()) throw requesterAccountContextUnavailable();
       return await withHome(() => writeQualifiedProviderAccountUsageV4(request));
     },
   });
@@ -192,23 +193,25 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   const { activeServerDir, connectedServicesMaterializationBaseDir } = resolveRequesterSessionRuntimeDirectories({
     activeServerDir: input.activeServerDir, connectedServicesMaterializationBaseDir: input.connectedServicesMaterializationBaseDir,
     attribution: bootstrap.attribution });
-  let coordinators: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | null = null;
   let retirement: Promise<void> | undefined;
   const dispose = () => retirement ??= (async () => {
     disposed = true;
     lifetime.abort();
     sessionFollowRuleCache.dispose();
+    sessionFollowRunRoutes.dispose();
     followSourceReconciliation.dispose();
-    releaseSettingsPublication();
+    releaseConnectedAccountObservation?.();
     profileProjection = null;
-    savedSecrets.withdrawCatalog();
+    if (input.bootstrapOwnership !== 'borrowed') savedSecrets.withdrawCatalog();
     providerAccountUsagePersistence.dispose();
-    listeners.clear();
     coordinators?.connectedServiceQuotasCoordinator?.disposeInBandQuotaPersistence();
+    stopRequesterSessionBackgroundLoops({
+      loops: [coordinators?.connectedServiceRefreshLoopHandle, coordinators?.connectedServiceQuotasLoopHandle],
+      onError: () => input.coordinatorInput.logger.warn('[DAEMON RUN] Requester background observation retirement failed'),
+    });
     const results = await Promise.allSettled([
-      bootstrap.dispose(),
-      Promise.resolve(coordinators?.connectedServiceRefreshLoopHandle?.stop()),
-      Promise.resolve(coordinators?.connectedServiceQuotasLoopHandle?.stop()), daemonSessionMutationCustody.close(),
+      ...(input.bootstrapOwnership === 'borrowed' ? [] : [bootstrap.dispose()]),
+      daemonSessionMutationCustody.close(),
     ]);
     const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Requester Account runtime retirement incomplete');
@@ -216,26 +219,29 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   try {
     coordinators = await withHome(() => startDaemonConnectedServiceRuntime({ ...input.coordinatorInput,
     activeServerDir, api, credentials: bootstrap.credentials, accountSettingsSnapshot: () => savedSecrets.readSnapshot(),
+    requesterQuotaStartupSessionId: bootstrap.getBoundSessionId(),
+    savedSecretOperationContext: savedSecrets,
     connectedServiceRuntimeRegistry,
-    connectedServicesMaterializationBaseDir, isAccountRuntimeCurrent: isCurrent, runAccountOperation: withHome,
+    connectedServicesMaterializationBaseDir, runAccountOperation: withHome,
     allowNativeAccountState: bootstrap.allowNativeAccountCredentials === true,
+    accountPluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap, isCurrent, signal: lifetime.signal }),
     connectedAccountsOwner: purposes.owner,
     activatePurposeBindings: purposes.activatePurposeBindings,
     providerAccountUsageStore, connectedServiceRuntimeQuotaSnapshots, daemonSessionMutationCustody,
     qualifiedConnectedAccountEstablishedRuntimeOwner: established,
-    listScheduledQualifiedConnectedAccounts: service => purposes.listCoordinatorAccounts(undefined, service),
+    listScheduledQualifiedConnectedAccounts: (service, signal) => purposes.listCoordinatorAccounts(signal, service),
     subscribeConnectedAccountInvalidations: listener => {
       const releasePurpose = purposes.subscribeInvalidations(listener);
-      const releaseObservation = bootstrap.subscribeConnectedAccounts(event => { purposes.invalidate(event); });
-      return () => { releaseObservation(); releasePurpose(); };
+      // The runtime owns one demanded source, shared by both coordinators.
+      releaseConnectedAccountObservation ??= bootstrap.subscribeConnectedAccounts(event => {
+        purposes.invalidate(event, event.resetQuotaSchedule ? 'requester-recovery' : 'requester-account-changes');
+      });
+      return releasePurpose;
     },
-    subscribeAccountSettingsSnapshot: listener => {
-      const subscription = store.subscribe(listener);
-      return () => subscription.dispose();
-    },
+    subscribeAccountSettingsSnapshot: bootstrap.subscribeAccountSettings,
     listQualifiedConnectedAccountGroupQuotaTargets: purposes.listGroupQuotaTargets, onQualifiedConnectedAccountCredentialUpdated: () => purposes.invalidate(),
     }));
-    if (!await isCurrent(input.signal)) {
+    if (disposed || input.signal?.aborted) {
       await dispose();
       return null;
     }
@@ -243,16 +249,22 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     try { await dispose(); } catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Requester Account runtime startup failed'); }
     throw error;
   }
-  return Object.freeze({ bootstrap, isCurrent, api, sessionFollowRuleCache,
+  const createManagedProviderAccountAuthority: RequesterSessionRuntimeContext['createManagedProviderAccountAuthority'] = operationAuthority => Object.freeze({
+    readCredentials: async () => bootstrap.credentials,
+    operationAuthority: operationAuthority.forPurposeBindingOwner(purposes),
+    connectedAccountsOwner: purposes.owner,
+  });
+  return Object.freeze({ bootstrap, isCurrent, api, sessionFollowRuleCache, sessionFollowRunRoutes,
     bindSessionFollowSourceReconciliation: followSourceReconciliation.bind,
     readAccountSettingsSnapshot: readSnapshot, refreshAccountSettings, readAccountLaunchProfiles,
-    subscribeAccountSettingsSnapshot: (listener: () => void) => {
+    subscribeAccountSettingsSnapshot: (listener: () => void, keys: ActiveAccountSettingsKeys) => {
       if (disposed) throw requesterAccountContextUnavailable();
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return bootstrap.subscribeAccountSettings(listener, keys);
     },
     activeServerDir, connectedServicesMaterializationBaseDir, qualifiedConnectedAccountApi,
     connectedAccountsOwner: purposes.owner,
+    invokeConnectedAccountNativeModels,
+    createManagedProviderAccountAuthority,
     resolveCurrentRequestAuthBinding: purposes.resolveCurrentRequestAuthBinding,
     materializeRequestAuthBearer: purposes.materializeRequestAuthBearer,
     resolveCurrentSessionPurposeBindingSnapshot: purposes.resolveCurrentSessionPurposeBindingSnapshot,
@@ -264,7 +276,9 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     authGroupSwitchCoordinator: input.coordinatorInput.connectedServiceAuthGroupPreTurnSwitchCoordinator,
     predictiveSwitchGuard: input.coordinatorInput.connectedServicePredictiveSwitchGuard ?? undefined,
     resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
+    resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
     activateSessionPurposeBindings: purposes.activateSessionPurposeBindings, activatePurposeBindings: purposes.activatePurposeBindings,
+    readSessionPurposeBindingSnapshot: purposes.readSessionPurposeBindingSnapshot,
     dispose,
   });
 }

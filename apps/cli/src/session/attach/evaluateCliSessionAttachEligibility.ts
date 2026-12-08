@@ -68,6 +68,13 @@ export type CliSessionAttachEligibility =
       metadata: Record<string, unknown> | null;
     }>
   | Readonly<{
+      eligible: true;
+      agentId: CatalogAgentId | null;
+      attachStrategy: 'agent_terminal';
+      attachScope: 'local';
+      metadata: Record<string, unknown>;
+    }>
+  | Readonly<{
       eligible: false;
       agentId: CatalogAgentId | null;
       reasonCode: CliSessionAttachEligibilityReasonCode;
@@ -189,17 +196,23 @@ function buildTerminalAttachEligibility(params: Readonly<{
   };
 }
 
-export async function evaluateCliSessionAttachEligibility(params: Readonly<{
+export type CliSessionAttachEligibilityParams = Readonly<{
   credentials: StoredCredentials;
   rawSession: RawSessionListRow | RawSessionRecord;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   currentMachineId: string | null;
   currentMachineHost?: string | null;
+  /** Exact execution Machine from a successful signed foreground spawn. */
+  admittedForegroundMachineId?: string;
   localAttachmentInfo: TerminalAttachmentInfo | null;
   insideTmux: boolean;
   currentTmuxSocketPath?: string | null;
   resolveExecutionSurfaces: (backendId: string) => Promise<BackendExecutionSurfaces>;
-}>): Promise<CliSessionAttachEligibility> {
+}>;
+
+export async function evaluateCliSessionAttachEligibility(
+  params: CliSessionAttachEligibilityParams,
+): Promise<CliSessionAttachEligibility> {
   if (resolveArchivedAt(params.rawSession) !== null) {
     return {
       eligible: false,
@@ -226,7 +239,7 @@ export async function evaluateCliSessionAttachEligibility(params: Readonly<{
     };
   }
 
-  const sessionMachineId = readMachineId(metadata);
+  const sessionMachineId = readMachineId(metadata) ?? params.admittedForegroundMachineId ?? null;
   const sessionHost = readHost(metadata);
   const hasLocalTerminalEvidence = params.localAttachmentInfo !== null;
   const hasSyncedTerminalMetadata = asRecord(metadata?.terminal) !== null;
@@ -275,6 +288,27 @@ export async function evaluateCliSessionAttachEligibility(params: Readonly<{
     return { eligible: true, agentId, attachStrategy: 'managed_provider_attach', attachScope: 'local',
       terminal: selectedTerminal, metadata };
   }
+  // A synced host terminal is sufficient for this client, just like the local
+  // attachment record above. Its owner needs no executable plugin registry in
+  // the attaching process; managed restoration still goes through Switch.
+  const terminalEligibility = hasLocalTerminalEvidence
+    || (hasSyncedTerminalMetadata && sessionMachineId && (sameMachineIdentity || sameHostAsCurrentMachine))
+    ? buildTerminalAttachEligibility({
+      metadata,
+      localAttachmentInfo: params.localAttachmentInfo,
+      insideTmux: params.insideTmux,
+      currentTmuxSocketPath: params.currentTmuxSocketPath ?? null,
+    })
+    : null;
+  if (terminalEligibility?.eligible) return terminalEligibility;
+
+  if (params.admittedForegroundMachineId && sameMachineIdentity && metadata.startedBy === 'daemon'
+    && (selectedHost === undefined || selectedHost === 'plain')) {
+    // The Session's Agent-terminal RPC supplies the live provider presentation
+    // decision for this signed handoff, including Sessions without a published Machine yet.
+    return { eligible: true, agentId, attachStrategy: 'agent_terminal', attachScope: 'local', metadata };
+  }
+
   const backendId = resolveCliSessionAttachBackendId(metadata);
   const backendExecutionSurfaces = backendId
     ? await params.resolveExecutionSurfaces(backendId)
@@ -329,14 +363,7 @@ export async function evaluateCliSessionAttachEligibility(params: Readonly<{
 
   const terminalRuntimeOps = backendExecutionSurfaces?.terminalRuntime ?? null;
 
-  if (hasLocalTerminalEvidence || (hasSyncedTerminalMetadata && sessionMachineId && (sameMachineIdentity || sameHostAsCurrentMachine))) {
-    return buildTerminalAttachEligibility({
-      metadata,
-      localAttachmentInfo: params.localAttachmentInfo,
-      insideTmux: params.insideTmux,
-      currentTmuxSocketPath: params.currentTmuxSocketPath ?? null,
-    });
-  }
+  if (terminalEligibility) return terminalEligibility;
 
   if (!params.currentMachineId && !params.localAttachmentInfo) {
     return {

@@ -1,6 +1,18 @@
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
 
+/** URL refusals and detected source failures retain the Action owner's typed reason. */
+export function describeRegistrySourceInputFailure(error: unknown): string {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+    switch (code) {
+        case 'registry_url_https_required': return t('capabilities.registries.add.httpsRequired');
+        case 'registry_url_credentials_forbidden': return t('capabilities.registries.add.credentialsInLink');
+    }
+    const result = error && typeof error === 'object' && 'result' in error ? error.result : null;
+    const status = readRegistryFailureStatus(result && typeof result === 'object' && 'details' in result ? result.details : null);
+    return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.unreachable');
+}
+
 /** One status line shared by registry consumers and the Add-modal source failures. */
 export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): string {
     switch (status.state) {
@@ -18,6 +30,32 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
 }
 
 export type RegistryFailureStatus = Exclude<RegistrySourceStatusV1, { state: 'ok' }>;
+
+/** Human-facing source identity and typed reason; transport exception text is never presentation input. */
+export function describeRegistrySourceFailure(status: RegistryFailureStatus | null, sourceTitle?: string | null): string {
+    // A read that failed without a typed status still says what happened, never a bare "Unavailable".
+    if (sourceTitle && (!status || status.state === 'unreachable')) return t('promptLibrary.registriesStatus.unreachableSource', { source: sourceTitle });
+    const reason = status ? describeRegistrySourceStatus(status) : t('promptLibrary.registriesStatus.unreachable');
+    return sourceTitle ? `${sourceTitle} · ${reason}` : reason;
+}
+
+/**
+ * One outage line's words for every Store and Plugins surface: "Couldn't reach {source}" (or the catalogs, when no
+ * one source is known) as the line, and what the producer said plus the typed code behind Details.
+ */
+export function registrySourceFailureLine(
+    failure: Readonly<{ status?: RegistryFailureStatus | null; message?: string }>,
+    sourceTitle: string | null,
+): Readonly<{ message: string; details: readonly string[] }> {
+    const status = failure.status ?? null;
+    const message = sourceTitle ? describeRegistrySourceFailure(status, sourceTitle)
+        : status && status.state !== 'unreachable' ? describeRegistrySourceStatus(status)
+            : t('promptLibrary.registriesStatus.unreachableAll');
+    // The producer's sentence only when it adds something ("Updated earlier · …"), never the bare status again.
+    const said = failure.message && failure.message !== message
+        && failure.message !== (status ? describeRegistrySourceStatus(status) : t('promptLibrary.registriesStatus.unreachable')) ? [failure.message] : [];
+    return { message, details: [...said, t('settingsPlugins.diagnosticsTechnicalCode', { code: status?.state ?? 'unreachable' })] };
+}
 /** The registry owner's typed failure (rate limited, token rejected, …) as it crosses an Action failure's details. */
 export function readRegistryFailureStatus(details: unknown): RegistryFailureStatus | null {
     const status = details && typeof details === 'object'

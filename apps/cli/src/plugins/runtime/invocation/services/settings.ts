@@ -6,6 +6,7 @@ import {
     type StablePluginSettingsModel,
     type StablePluginSettingsScope,
 } from '@happier-dev/protocol/plugins/contributions/ui/settingsDescriptors';
+import { readReleasedFlatPluginSettingValue } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
 import { PluginAccountSettingsValuesV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { isBoundedPluginPerActiveServerValueV1 } from '@happier-dev/protocol/plugins/contributions/settings';
 import type { PluginJsonSchemaValidator, PluginSettingsContributionV2 } from '@happier-dev/protocol';
@@ -14,6 +15,7 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { containsEquivalentPluginJsonValue } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     isPluginError,
     PluginError,
@@ -67,6 +69,7 @@ export type CanonicalPluginSettingsRecord = Readonly<{
     values: Readonly<Record<string, JsonValue>>;
 }>;
 
+const modelsByService = new WeakMap<ScopedSettingsService, StablePluginSettingsModel>();
 const validatorsByModel = new WeakMap<object, ReadonlyMap<string, PluginJsonSchemaValidator>>();
 const storedValueReadersByModel = new WeakMap<object, ReadonlyMap<string, ReturnType<typeof createPluginJsonSchemaZodValueAdapter>>>();
 const perActiveServerMapFieldIdsByModel = new WeakMap<object, ReadonlySet<string>>();
@@ -107,6 +110,16 @@ export type StablePluginSettingsRecordStore = Readonly<{
 
 function settingsError(code: string, message: string, details?: JsonValue): PluginError {
     return new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
+}
+
+function storageBackedSettingsFailure(error: unknown, operation: 'read' | 'write'): PluginError {
+    if (isPluginError(error)) return error;
+    const causeCode = readActionErrorCodeV1(error);
+    return new PluginError({
+        code: 'plugin_settings_persistence_unavailable',
+        message: `Plugin settings storage ${operation} failed`,
+        ...(causeCode === null ? {} : { diagnostics: [{ code: causeCode, severity: 'error' }] }),
+    }, { cause: error });
 }
 
 function clonePlainData<T>(value: T, path = 'value'): T {
@@ -233,11 +246,7 @@ export function createPluginStorageBackedSettingsRecordStore(params: Readonly<{
             try {
                 return await params.storageForPlugin(model.identity.pluginId).get(PLUGIN_SETTINGS_STORAGE_KEY);
             } catch (error) {
-                if (isPluginError(error)) throw error;
-                throw settingsError(
-                    'plugin_settings_persistence_unavailable',
-                    'Plugin settings persistence is unavailable',
-                );
+                throw storageBackedSettingsFailure(error, 'read');
             }
         },
         async update<T>(model: StablePluginSettingsModel, operation: (
@@ -261,11 +270,7 @@ export function createPluginStorageBackedSettingsRecordStore(params: Readonly<{
                     },
                 });
             } catch (error) {
-                if (isPluginError(error)) throw error;
-                throw settingsError(
-                    'plugin_settings_persistence_unavailable',
-                    'Plugin settings persistence is unavailable',
-                );
+                throw storageBackedSettingsFailure(error, 'write');
             }
         },
     });
@@ -279,18 +284,19 @@ export type PluginAccountSettingsRecordRead =
     }>
     | Readonly<{ status: 'absent' }>
     | Readonly<{ status: 'deleted'; revision: number }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable'; error?: PluginError }>;
 
 export type PluginAccountSettingsRecordWriteResult =
     | Readonly<{ status: 'updated'; revision: number }>
-    | Readonly<{ status: 'conflict'; revision: number }>
+    | Readonly<{ status: 'conflict'; revision: number | 'absent' }>
     | Readonly<{ status: 'outcomeUnknown' }>
-    | Readonly<{ status: 'unavailable' }>;
+    | Readonly<{ status: 'unavailable'; error?: PluginError }>;
 
 export type PluginAccountSettingsRecordAccess = Readonly<{
     readRecord(
         model: StablePluginSettingsModel,
-        options?: Readonly<{ signal?: AbortSignal }>,
+        /** `reuseHeld`: a plain read may take the adapter's held record; CAS and watch reads stay fresh. */
+        options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
     ): Promise<PluginAccountSettingsRecordRead>;
     writeRecord(
         model: StablePluginSettingsModel,
@@ -338,13 +344,14 @@ function assertAccountSettingsModel(model: StablePluginSettingsModel): void {
 async function readAccountPluginSettingsRecord(
     model: StablePluginSettingsModel,
     adapter: PluginAccountSettingsRecordAccess,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
 ): Promise<AccountPluginSettingsRecordState> {
     const source = await adapter.readRecord(model, options);
     if (source.status === 'unavailable') {
+        if (source.error) throw source.error;
         throw settingsError(
             'plugin_settings_persistence_unavailable',
-            'Account plugin settings persistence is unavailable',
+            'Account plugin settings record read is unavailable',
         );
     }
     if (source.status === 'absent') {
@@ -413,7 +420,7 @@ export function createAccountSettingsBackedSettingsRecordStore(
         async read(model, options): Promise<unknown | null> {
             assertAccountSettingsModel(model);
             const access = await adapter.bindOperation(options);
-            return (await readAccountPluginSettingsRecord(model, access, options)).record;
+            return (await readAccountPluginSettingsRecord(model, access, { ...options, reuseHeld: true })).record;
         },
         async update<T>(
             model: StablePluginSettingsModel,
@@ -451,9 +458,10 @@ export function createAccountSettingsBackedSettingsRecordStore(
                 options,
             );
             if (response.status === 'unavailable') {
+                if (response.error) throw response.error;
                 throw settingsError(
                     'plugin_settings_persistence_unavailable',
-                    'Account plugin settings persistence is unavailable',
+                    'Account plugin settings record write is unavailable',
                 );
             }
             if (response.status === 'conflict') {
@@ -638,12 +646,32 @@ function visibleValues(
  */
 export async function readPluginSettingsValuesWithDefaults(
     service: ScopedSettingsService,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{
+        signal?: AbortSignal;
+        releasedAccountSettings?: Readonly<{
+            settings: Readonly<Record<string, unknown>> | null;
+            hostDefaults: Readonly<Record<string, unknown>>;
+        }>;
+    }>,
 ): Promise<Readonly<Record<string, JsonValue>>> {
     const snapshot = await service.snapshot(options);
     const values: Record<string, JsonValue> = { ...snapshot.values };
+    const model = modelsByService.get(service);
     for (const descriptor of service.describe()) {
         if (descriptor.secret === true || Object.hasOwn(values, descriptor.id)) continue;
+        if (model?.scope === 'account' && options?.releasedAccountSettings) {
+            const released = readReleasedFlatPluginSettingValue({
+                ...options.releasedAccountSettings, localId: descriptor.id,
+            });
+            if (released !== undefined) {
+                const parsed = storedValueReadersByModel.get(model)?.get(descriptor.id)?.safeParse(released);
+                if (!parsed?.success || !validateStablePluginSettingValue(model, descriptor.id, parsed.data)) {
+                    throw settingsError('plugin_settings_record_invalid', `Plugin settings record '${model.identity.qualifiedId}' contains an invalid field value`);
+                }
+                values[descriptor.id] = parsed.data;
+                continue;
+            }
+        }
         if (descriptor.default !== undefined) values[descriptor.id] = clonePlainData(descriptor.default);
     }
     return Object.freeze(values);
@@ -1001,15 +1029,30 @@ export function createStablePluginSettingsOwner(params: Readonly<{
                     assertCurrent(seed);
                     return model.descriptors;
                 },
-                watch(listener: (change: SettingsChange) => void) {
+                watch(listener, options) {
                     assertSupportedScope(model, params.recordStore);
                     assertCurrent(seed);
+                    const keys = options && new Set(options.keys);
                     let lastDeliveredRevision: string | null = null;
                     const deliver = (change: SettingsChange): void => {
-                        if (change.scope.kind !== model.scope) return;
-                        if (lastDeliveredRevision === change.revision) return;
+                        if (change.scope.kind !== model.scope || lastDeliveredRevision === change.revision) return;
+                        if (!keys) {
+                            lastDeliveredRevision = change.revision;
+                            listener(change);
+                            return;
+                        }
+                        const changedIds = change.changedIds.filter((id) => keys.has(id));
+                        if (changedIds.length === 0) return;
+                        const values = Object.fromEntries<JsonValue>(
+                            [...keys].filter((id) => Object.hasOwn(change.values, id))
+                                .map((id) => [id, change.values[id]!]),
+                        );
                         lastDeliveredRevision = change.revision;
-                        listener(change);
+                        listener(Object.freeze({
+                            ...change,
+                            changedIds: Object.freeze(changedIds),
+                            values: Object.freeze(values),
+                        }));
                     };
                     const subscription = params.broker.subscribe({
                         ref: SETTINGS_CHANGED_REF,
@@ -1060,6 +1103,7 @@ export function createStablePluginSettingsOwner(params: Readonly<{
                     return Object.freeze({ dispose });
                 },
             };
+            modelsByService.set(service, model);
             return Object.freeze(service);
         },
     });

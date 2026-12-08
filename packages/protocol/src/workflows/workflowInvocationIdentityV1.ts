@@ -2,6 +2,36 @@ import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
+import type { ActionId } from '../actions/actionIds.js';
+import { isDeploymentBackupConfigureNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
+import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+
+/** Home and the combined Setup producer bind storage to the same original invocation. */
+export function deriveMachineSetupCombinedRunIdV1(input: Readonly<{
+  actionId?: typeof MACHINE_SETUP_APPLY_ACTION_ID_V1 | typeof MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1;
+  homeId: string;
+  accountId: string;
+  requestId: string;
+  reviewedChild?: Pick<ReviewedActionChildHttpProofV1, 'role' | 'inputDigest'>;
+}>): string {
+  return deriveWorkflowReplacementId([input.actionId ?? MACHINE_SETUP_APPLY_ACTION_ID_V1, input.homeId, input.accountId, input.requestId,
+    ...(input.reviewedChild ? ['reviewed-action-child', input.reviewedChild.role, input.reviewedChild.inputDigest] : [])]);
+}
+
+/** The Backup Setup Run belongs to the exact reviewed root and installed receiver. */
+export function deriveBackupReceiverSetupRunIdV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1,
+  child: ReviewedActionChildHttpProofV1,
+): string | null {
+  const native = binding.deploymentNativeAdmission;
+  const apply = BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply;
+  if (child.actionId !== apply.action || child.role !== apply.role || !binding.requestEnvelopeDigest
+    || !isDeploymentBackupConfigureNativeAdmissionV1(native) || !native.receiverMachineId || !native.receiverInstallationId) return null;
+  return deriveWorkflowReplacementId([apply.action, binding.serverIdentityId, binding.accountId,
+    binding.requestId, child.role, child.inputDigest, native.environmentId, native.receiverMachineId,
+    native.receiverInstallationId, binding.requestEnvelopeDigest]);
+}
 
 /** One Discussion mutation identity for one accepted leaf attempt, shared by all transports and recovery. */
 export function deriveWorkflowDiscussionReplyLocalIdV1(input: Readonly<{ runId: string; invocationRecordId: string; invocationAttempt: string }>): string {
@@ -20,4 +50,15 @@ export function deriveWorkflowReplacementId(parts: readonly unknown[]): string {
   hex[12] = '5';
   hex[16] = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`;
+}
+
+/** Stable identity for one child position within its parent Action invocation. */
+export function deriveActionChildRequestIdV1(input: Readonly<{
+  parentRequestId: string;
+  parentActionId: ActionId;
+  childActionId: ActionId;
+  position: number;
+}>): string {
+  return deriveWorkflowReplacementId(['action.child', input.parentRequestId,
+    input.parentActionId, input.childActionId, input.position]);
 }

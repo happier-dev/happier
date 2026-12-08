@@ -1,8 +1,12 @@
+import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { createProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
 import { teamCredentialBrokerResourceAcceptsMachine } from './teamCredentialBrokerSourceOwner';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN_MANIFEST, activate } from '@happier-dev/plugins-openrouter/manifest';
+import { TeamCredentialExternalProviderTerminalUsageV1Schema } from '@happier-dev/protocol/teams';
 
 const binding = {
   v: 1 as const,
@@ -27,6 +31,41 @@ const externalRequest = {
 };
 
 describe('Provider broker external authenticated context', () => {
+  it('preserves OpenRouter bytes and reports one schema-admitted charged request through its real plugin decoder', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const requestCostParser = kit.registration('providers', 'openrouter')?.requestCostParser;
+      expect(requestCostParser).toEqual(expect.any(Function));
+      const sse = 'data: {"model":"model","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,"cost":0.12,"cost_details":{"upstream_inference_cost":9}}}\n\n'
+        + 'data: [DONE]\n\n';
+      const facts: unknown[] = [];
+      const handler = createProviderBrokerRequestHandler({
+        resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+        resolveExternalRequestPolicy: async () => ({ kind: 'application', resourceRevision: 4, policy: null,
+          modelCatalog: { models: [{ id: 'model' }], resolveCanonicalModelId: (id) => id },
+          application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+            endpointTemplateId: 'cliproxyapi-openai-chat', protocol: 'openai-chat' } }),
+        admitExternal: async () => ({ ok: true, access: {
+          endpointUrl: () => 'http://127.0.0.1:1234',
+          request: async () => ({ ok: true, status: 200, statusText: 'OK',
+            headers: { 'content-type': 'text/event-stream' }, body: new Response(sse).body }),
+        }, terminalUsage: { requestCostParser, record: async (fact) => {
+          facts.push(TeamCredentialExternalProviderTerminalUsageV1Schema.parse({ v: 1,
+            admissionUsageEventId: 'usage-1', requestId: 'request-1', brokerMachineId: 'broker-1',
+            completedAtMs: 1, measurement: fact.tokens ? 'reported' : 'unavailable', ...fact }));
+        } } }),
+      });
+      const result = await handler({ context: { kind: 'external', binding },
+        carrierRequest: { ...externalRequest, route: 'chat_completions', pathAndQuery: '/v1/chat/completions', bodyBase64: 'e30=' },
+        request: { pathAndQuery: '/v1/chat/completions', method: 'POST',
+          body: new TextEncoder().encode('{"model":"model","messages":[],"stream":true}') } });
+      if (!result.ok) throw new Error('Expected admitted response');
+      expect(await new Response(await readProviderBrokerResponseBody(result.response.body)).text()).toBe(sse);
+      expect(facts).toEqual([expect.objectContaining({ reportedCostUsd: 0.12, measurement: 'reported',
+        tokens: { input: 8, output: 2, reasoning: null, cacheRead: null, cacheWrite: null, total: 10 } })]);
+    } finally { await kit.dispose(); }
+  });
   it('accepts an admitted Pool target and converges on the same model policy and managed request owner', async () => {
     const recordTerminal = vi.fn(async () => {});
     const access: ManagedProviderEndpointHttpAccess = {
@@ -64,7 +103,6 @@ describe('Provider broker external authenticated context', () => {
     )).toBe(false);
 
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => receiverAcceptsResource()
         ? {
@@ -122,7 +160,6 @@ describe('Provider broker external authenticated context', () => {
       })),
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -186,7 +223,6 @@ describe('Provider broker external authenticated context', () => {
       })),
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -223,7 +259,7 @@ describe('Provider broker external authenticated context', () => {
     expect(recordTerminal).toHaveBeenCalledWith({
       outcome: 'succeeded',
       actualModelId: 'gpt-5-2025-11-01',
-      tokens: { input: 120, output: 45, reasoning: 30, cacheRead: 80, cacheWrite: 0, total: 165 },
+      tokens: { input: 120, output: 45, reasoning: 30, cacheRead: 80, cacheWrite: null, total: 165 },
     });
   });
 
@@ -248,7 +284,7 @@ describe('Provider broker external authenticated context', () => {
         + 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
       expected: {
         outcome: 'succeeded', actualModelId: 'claude-sonnet-4-6',
-        tokens: { input: 25, output: 7, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 32 },
+        tokens: { input: 25, output: 7, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
       },
     },
   ])('preserves Anthropic bytes and truthful usage after $name', async ({ ending, expected }) => {
@@ -257,7 +293,6 @@ describe('Provider broker external authenticated context', () => {
     const sse = 'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-4-6",'
       + '"stop_reason":null,"usage":{"input_tokens":25,"output_tokens":1}}}\n\n' + ending;
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -302,7 +337,7 @@ describe('Provider broker external authenticated context', () => {
       },
     });
     if (!result.ok) throw new Error('expected admitted Provider response');
-    expect(await new Response(result.response.body).text()).toBe(sse);
+    expect(await new Response(await readProviderBrokerResponseBody(result.response.body)).text()).toBe(sse);
     expect(admissionCount).toBe(1);
     expect(terminalFacts).toEqual([expected]);
   });
@@ -310,7 +345,6 @@ describe('Provider broker external authenticated context', () => {
   it('records one failed terminal fact when the admitted Provider response is lost', async () => {
     const recordTerminal = vi.fn(async () => {});
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -347,7 +381,6 @@ describe('Provider broker external authenticated context', () => {
   it('records one failed terminal fact when the Provider stream truncates', async () => {
     const recordTerminal = vi.fn(async () => {});
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -410,7 +443,6 @@ describe('Provider broker external authenticated context', () => {
     >>(async () => ({ ok: true as const }));
     const admitExternal = vi.fn();
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'model_catalog' as const,
@@ -463,7 +495,6 @@ describe('Provider broker external authenticated context', () => {
       } satisfies ManagedProviderEndpointHttpAccess,
     }));
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
@@ -502,7 +533,6 @@ describe('Provider broker external authenticated context', () => {
 
   it('rejects attribution changed after relay authorization', async () => {
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: Date.now,
       resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: vi.fn(), admitExternal: vi.fn(),
     });

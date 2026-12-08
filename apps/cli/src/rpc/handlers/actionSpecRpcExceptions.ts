@@ -40,28 +40,22 @@ const SCM_HOSTING_RETIREMENT =
 
 const A12_VOICE_TARGETED_STATUS_METHODS = Object.freeze([
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
 ] as const);
 
 const A12_VOICE_MODEL_ADMIN_METHODS = Object.freeze([
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
+    RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
 ] as const);
 
 const A12_VOICE_TRANSPORT_METHODS = Object.freeze([
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_STATUS,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE,
@@ -72,7 +66,6 @@ const A12_VOICE_TRANSPORT_METHODS = Object.freeze([
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH,
     RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL,
-    RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_STATUS,
 ] as const);
 
 const A12_VOICE_TARGETED_STATUS_EXCEPTIONS = A12_VOICE_TARGETED_STATUS_METHODS.map((method) => ({
@@ -251,6 +244,24 @@ export const ACTION_SPEC_RPC_EXCEPTIONS = Object.freeze([
         ownerPacket: SCM_HOSTING_PACKET_OWNER,
         rationale: 'SCM hosting-provider RPC implementation is owned by the SCM hosting-provider packet chain during registrar convergence.',
         retirement: SCM_HOSTING_RETIREMENT,
+    },
+    {
+        method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+        actionId: 'session.permission.respond',
+        reason: 'custom_context_extraction',
+        ownerPacket: SESSION_RUNTIME_CONTROL_PACKET_OWNER,
+        rationale: 'The Session permission handler consumes the pending request and the actor stamped by the authenticated relay.',
+        abiProof: 'BasePermissionHandler consumes the Session-scoped permission response wire payload.',
+        permanence: 'The live permission handler owns request settlement and its Session-scoped transport.',
+    },
+    {
+        method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        actionId: 'session.user_action.answer',
+        reason: 'custom_context_extraction',
+        ownerPacket: SESSION_RUNTIME_CONTROL_PACKET_OWNER,
+        rationale: 'The Session permission handler applies answers and manager pass-up responses to the live pending request.',
+        abiProof: 'BasePermissionHandler consumes the Session-scoped user action answer and pass-up wire payloads.',
+        permanence: 'The live permission handler owns request settlement and its Session-scoped transport.',
     },
     {
         method: SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR,

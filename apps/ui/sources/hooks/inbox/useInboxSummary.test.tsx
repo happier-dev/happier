@@ -11,12 +11,15 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installVitestRnShim } from '@/dev/vitestRnShim';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import { createDeferred } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { storage } from '@/sync/domains/state/storageStore';
+import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -38,8 +41,9 @@ import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/session
 import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SetOtherAccountFollowRequestV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
-import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,7 +76,7 @@ function seedArtifacts(artifacts: Record<string, DecryptedArtifact>) {
             artifactStore.seedAccountGrant(stored.id, 'account-a', stored.access);
         }
     }
-    storage.setState({ artifacts });
+    seedAdmittedArtifactRows(Object.values(artifacts), storage);
 }
 const followCensusPath = new URL(resolveSessionFollowActionRequest('follow.list', {
     receiver: { kind: 'account' }, direction: 'following',
@@ -206,6 +210,9 @@ describe('useInboxSummary workflow source', () => {
             if (artifactResponse) return artifactResponse;
             return new Response('{}', { status: 404 });
         } });
+        // Restoration publishes its initial Account wake after capturing the cursor.
+        // Measure this window's demand after that producer settles.
+        await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition();
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: features() } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         storage.setState({
@@ -242,8 +249,10 @@ describe('useInboxSummary workflow source', () => {
         const request = listRuns.mock.calls[0]![0];
         expect(Buffer.byteLength(JSON.stringify(request))).toBe(106);
         expect(request.request.projection).toBe('membership');
-        expect(latest).toEqual({ count: 2, hasContent: true });
-        expect(storage.getState().workflowRunListWindows.attention?.runIds).toEqual(['run-held', 'run-interrupted']);
+        expect(latest).toEqual({ count: 2, needsYouCount: 2, hasContent: true });
+        const scope = storage.getState().profileScope;
+        if (!scope) throw new Error('Expected a bound Home');
+        expect(storage.getState().workflowRunListWindows[workflowRunListWindowStoreKey('attention', scope)]?.runIds).toEqual(['run-held', 'run-interrupted']);
     });
 
     it('joins one-shot Workflow receipts to the native attention lifetime and demanded Run row', async () => {
@@ -285,6 +294,7 @@ describe('useInboxSummary workflow source', () => {
         await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
         await waitForHomeGovernance(() => expect(latest?.count).toBe(1));
         expect(exactReads()).toBe(beforeReceipt);
+        expect(latest?.needsYouCount).toBe(0);
         await act(async () => setOpen(true));
         await waitForHomeGovernance(() => expect(inbox!.items.find(item => item.source.id === run.id)).toMatchObject({ view: 'updates',
             source: { kind: 'workflow_run', onceDeliveries: [finished] } }));
@@ -353,36 +363,137 @@ describe('useInboxSummary workflow source', () => {
         listRuns.mockResolvedValue(page([]));
         await act(async () => publishHomeAccountChange(connection!.home.id, [`workflow-run:${run.id}`]));
         await waitForHomeGovernance(() => expect(latest?.count).toBe(0));
-        expect(listRuns.mock.calls.map(([input]) => ({ projection: input.request.projection ?? 'full',
-            bytes: Buffer.byteLength(JSON.stringify(input)) }))).toEqual([
-            { projection: 'membership', bytes: 106 }, { projection: 'full', bytes: expect.any(Number) }, { projection: 'membership', bytes: 106 },
+        expect(listRuns.mock.calls.map(([input]) => input.request)).toEqual([
+            { attention: 'required', projection: 'membership' },
+            { attention: 'required', limit: expect.any(Number) },
+            { attention: 'required', runIds: [run.id], projection: 'membership' },
+            { attention: 'required', projection: 'membership' },
         ]);
         expect(listRuns.mock.calls[1]?.[0].request).toMatchObject({ attention: 'required', limit: expect.any(Number) });
     });
 
-    it('counts an ordinary Automation failure with Workflows disabled', async () => {
+    it('shows one Inbox update when both attention windows return the same failed trigger Run', async () => {
+        const occurrence = createAutomationRunFixture({
+            id: 'failed-trigger', state: 'failed', workflowRunState: 'failed',
+            triggerId: '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa',
+            cause: {
+                kind: 'trigger', triggerKind: 'pluginEvent', triggerId: '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa',
+                triggerRevision: 0, occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1,
+                evidence: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
+                    sourceSelectorId: '23024dc0-4df5-4618-88ae-83547a17f7ff' },
+            },
+        });
+        const workflowRun = createWorkflowRunSummaryFixture({
+            id: occurrence.id, state: 'failed', ownerAccountId: 'account-a', sourceArtifactId: null,
+            origin: { kind: 'automation', automationId: occurrence.automationId, cause: occurrence.cause },
+        });
+        const workflowDefinitionId = '10000000-0000-4000-8000-000000000001';
+        const title = 'Review database findings';
+        const header = { kind: 'workflow-definition.v1', title: null, metadata: { title } };
+        seedArtifacts({
+            [workflowDefinitionId]: {
+                id: workflowDefinitionId, ownerAccountId: 'account-a', access: 'owner',
+                isDecrypted: true, title: null, header, rawHeader: header, body: null,
+                headerVersion: 1, bodyVersion: 1, seq: 0, createdAt: 1, updatedAt: 1,
+            },
+        });
+        const automation = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
+            id: occurrence.automationId, name: 'Workflow triggers', description: null, enabled: true, targetType: null,
+            workflowDefinitionId, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+            createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+        }));
+        storage.setState({ automations: { [automation.id]: automation } });
+        listRuns.mockResolvedValue({ ...page([]), runs: [workflowRun] });
+        listAutomationRuns.mockResolvedValue({ runs: [occurrence], nextCursor: null });
+
+        let inbox: InboxModel | null = null;
+        const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
+        let membership: ReturnType<typeof useInboxWorkMembershipWhen> = null;
+        function MembershipProbe() {
+            membership = useInboxWorkMembershipWhen(true);
+            return null;
+        }
+        const screen = await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+            <MembershipProbe />
+            <DirectInboxRows view="updates" observe={model => { inbox = model; }} />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await waitForHomeGovernance(() => {
+            expect(inbox?.workflowAttention.phase).toBe('loaded');
+            expect(inbox?.automationAttention.phase).toBe('loaded');
+        });
+        expect(listRuns).toHaveBeenCalled();
+        expect(listAutomationRuns).toHaveBeenCalled();
+        expect(latest?.count).toBe(1);
+        expect(inbox!.items.filter(item => item.focus?.id === occurrence.id)).toEqual([
+            expect.objectContaining({ view: 'updates', title,
+                pageRoute: expect.stringContaining('target=occurrence'), context: expect.stringMatching(/finding observed/i) }),
+        ]);
+        expect(screen.findByTestId(`inbox.automation_run.${occurrence.id}`)).toBeTruthy();
+        expect(membership).toMatchObject({ refs: [{ kind: 'workflow_run', runId: occurrence.id }] });
+    });
+
+    it('R21-D2: lists a Run held on an open approval once, as that approval, and counts it once', async () => {
+        const home = connection!.home.id;
+        // The approval names its Run; an unrelated held Run and a Run on another Home keep their own rows.
+        const approval = createWorkflowPublicationApprovalArtifact({ id: 'approval-held', runId: 'run-held',
+            scope: { serverId: home, accountId: 'account-a' } });
+        const foreign = createWorkflowPublicationApprovalArtifact({ id: 'approval-elsewhere', runId: 'run-interrupted',
+            scope: { serverId: 'another-home', accountId: 'account-a' } });
+        seedArtifacts({ [approval.id]: { ...approval, ownerAccountId: 'account-a', access: 'owner' },
+            [foreign.id]: { ...foreign, ownerAccountId: 'account-a', access: 'owner' } });
+        listRuns.mockResolvedValue(page(['run-held', 'run-interrupted']));
+
+        let inbox: InboxModel | null = null;
+        const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
+        let membership: ReturnType<typeof useInboxWorkMembershipWhen> = null;
+        function MembershipProbe() {
+            membership = useInboxWorkMembershipWhen(true);
+            return null;
+        }
+        await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+            <MembershipProbe />
+            <DirectInboxRows view="needs_you" observe={model => { inbox = model; }} />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await waitForHomeGovernance(() => {
+            expect(inbox?.workflowAttention.phase).toBe('loaded');
+            expect(latest?.count).not.toBeNull();
+        });
+        // Two approvals and one other held Run: the approval's own Run is not a second row or a second count.
+        await vi.waitFor(() => expect(latest).toEqual({ count: 3, needsYouCount: 3, hasContent: true }));
+        const rows = inbox!.workGroups.flatMap(group => group.items.map(item => item.key));
+        expect(rows).not.toContain('run:run-held');
+        expect(rows).toEqual(expect.arrayContaining(['run:run-interrupted', 'approval:approval-held', 'approval:approval-elsewhere']));
+        // Boards still know the held Run needs the person.
+        expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
+    });
+
+    it('does not read ordinary failures through the released alias when Workflows is disabled', async () => {
         await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
         workflowsEnabled = false;
         primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
         listAutomationRuns.mockResolvedValue({ runs: [createAutomationRunFixture({ id: 'pre-session', state: 'failed' })], nextCursor: null });
         await renderSummary();
         expect(listRuns).not.toHaveBeenCalled();
-        expect(latest).toEqual({ count: 1, hasContent: true });
+        expect(listAutomationRuns).not.toHaveBeenCalled();
+        expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
     it('lets an answered off-page hold recede on the next Account-change wake', async () => {
-        listRuns.mockResolvedValueOnce(page(['run-held'])).mockResolvedValueOnce(page([]));
+        let held = true;
+        listRuns.mockImplementation(async () => page(held ? ['run-held'] : []));
 
         await renderSummary();
         expect(latest?.count).toBe(1);
 
+        held = false;
         await act(async () => {
             publishHomeAccountChange(connection!.home.id, ['workflow-run:run-held']);
         });
-        await act(async () => {});
+        await waitForHomeGovernance(() => expect(latest?.count).toBe(0));
 
-        expect(listRuns).toHaveBeenCalledTimes(2);
-        expect(latest).toEqual({ count: 0, hasContent: false });
+        expect(listRuns.mock.calls.every(([input]) => input.request.attention === 'required'
+            && input.request.projection === 'membership')).toBe(true);
+        expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
     it('reads nothing and counts nothing when the Home does not offer Workflows', async () => {
@@ -394,7 +505,7 @@ describe('useInboxSummary workflow source', () => {
         await renderSummary();
 
         expect(listRuns).not.toHaveBeenCalled();
-        expect(latest).toEqual({ count: 0, hasContent: false });
+        expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
     it('counts unread private plugin notices while leaving read, resolved and foreign notices quiet', async () => {
@@ -406,9 +517,9 @@ describe('useInboxSummary workflow source', () => {
             foreign: createAccountNoticeArtifactFixture({ id: 'foreign', ownerAccountId: 'account-b' }),
         });
         await renderSummary();
-        expect(latest).toEqual({ count: 1, hasContent: true });
+        expect(latest).toEqual({ count: 1, needsYouCount: 0, hasContent: true });
         await act(async () => { seedArtifacts({}); });
-        expect(latest).toEqual({ count: 0, hasContent: false });
+        expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
     it('marks an opened informational plugin notice read through Artifact CAS once without dismissing it', async () => {
@@ -462,7 +573,7 @@ describe('useInboxSummary workflow source', () => {
         const readModel = () => inbox!;
         const item = readModel().items[0]!;
         await screen.pressByTestIdAsync(`inbox.item.${item.key}`);
-        expect(screen.findByTestId('notice-destination')?.props.children).toBe(item.pageRoute);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('notice-destination')?.props.children).toBe(item.pageRoute));
         if (type === 'decision') {
             expect(artifactWrites).toEqual([]);
             expect(readModel().items[0]).toMatchObject({ view: 'needs_you', read: false });
@@ -490,8 +601,10 @@ describe('useInboxSummary workflow source', () => {
         const readModel = () => inbox!;
         const item = readModel().items[0]!;
         await screen.pressByTestIdAsync(`inbox.item.${item.key}`);
-        expect(noticeAlert).toHaveBeenCalled();
-        expect(screen.findByTestId('notice-destination')?.props.children).toBe(item.pageRoute);
+        await waitForHomeGovernance(() => {
+            expect(noticeAlert).toHaveBeenCalled();
+            expect(screen.findByTestId('notice-destination')?.props.children).toBe(item.pageRoute);
+        });
         expect(artifactWrites).toEqual([]);
         expect(readModel().items[0]).toMatchObject({ read: false });
         expect(readModel().openAccountNotices).toHaveLength(1);
@@ -505,11 +618,11 @@ describe('useInboxSummary workflow source', () => {
             closed: createUsageNoticeArtifactFixture({ id: 'closed', header: { ...notice.header!, status: 'dismissed' } }),
         });
         await renderSummary();
-        expect(latest).toEqual({ count: 1, hasContent: true });
+        expect(latest).toEqual({ count: 1, needsYouCount: 0, hasContent: true });
         await act(async () => { storage.setState({ profileScope: {
             serverId: connection!.home.id, accountId: 'account-b',
         } }); });
-        expect(latest).toEqual({ count: 0, hasContent: false });
+        expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
     it('dismisses a usage notice through the Account Artifact CAS preserving its exact body, and refuses changed revisions or privacy', async () => {
@@ -523,10 +636,8 @@ describe('useInboxSummary workflow source', () => {
         const entry = readModel().openUsageNotices[0]!;
         const originalBody = entry.artifact.body;
         if (typeof originalBody !== 'string') throw new Error('Expected a readable usage notice body');
-        const item = readModel().items.find(item => item.source.id === artifactRead.id)!;
-        // The retained closed usage schema has no read field. Opening it must
-        // not invent one or migrate its stored kind/content.
-        await act(async () => { await readModel().markItemOpened(item); });
+        // A usage notice is one Inbox line, its own card: no generic item repeats it.
+        expect(readModel().items.find(item => item.source.id === artifactRead.id)).toBeUndefined();
         expect(artifactWrites).toHaveLength(0);
         await act(async () => { await readModel().dismissUsageNotice(entry); });
         expect(artifactWrites).toHaveLength(1);

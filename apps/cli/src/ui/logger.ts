@@ -6,7 +6,10 @@
  */
 
 import chalk from 'chalk'
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope'
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { configuration } from '../configuration'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -19,11 +22,16 @@ import { writeConsoleErrorBestEffort, writeConsoleLogBestEffort } from '../utils
 import { BufferedFileAppender } from './logFileAppender'
 import { isFileLogLevelEnabled, resolveFileLogLevel, type FileLogLevel } from './logFileLevel'
 import { pruneLogs } from '@/utils/logs/pruneLogs'
+import { safeJsonStringify } from '@/utils/safeJson'
+import { createTimestampForFilename } from '@/utils/logs/logFileName'
 import {
   DAEMON_LOG_SUFFIX,
+  DAEMON_STDERR_LOG_PATH_ENV,
   LOG_FILE_SUFFIX,
   resolveCrashedSessionLogKeepPaths,
-  resolveLiveSessionLogKeepPaths,
+  resolveLiveProcessLogKeepPaths,
+  LOG_FILE_TAIL_WINDOW_BYTES,
+  LOG_TOTAL_BUDGET_BYTES,
   resolveDaemonLogKeepCount,
   resolveSessionLogKeepCount,
 } from '@/utils/logs/logRetention'
@@ -77,7 +85,8 @@ function readUnknownPropertyBestEffort(value: object, key: 'code' | 'cause'): un
   }
 }
 
-function describeErrorForLog(error: object): Record<string, unknown> {
+function describeErrorForLog(error: object): Record<string, unknown> | undefined {
+  if (!isErrorLikeForLog(error)) return undefined
   const name = readStringPropertyBestEffort(error, 'name')
   const message = readStringPropertyBestEffort(error, 'message')
   // `stack` normally opens with `name: message`, but a cross-realm or trimmed
@@ -91,20 +100,7 @@ function describeErrorForLog(error: object): Record<string, unknown> {
     ...(stack ? { stack } : {}),
     ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
     ...(cause === undefined ? {} : { cause }),
-  }
-}
-
-/**
- * One replacer per `JSON.stringify` call: the seen-set has to be scoped to the
- * call, or a cause chain that loops back would be dropped from later logs.
- */
-function createErrorAwareLogReplacer(): (key: string, value: unknown) => unknown {
-  const seen = new WeakSet<object>()
-  return (_key, value) => {
-    if (!isErrorLikeForLog(value)) return value
-    if (seen.has(value)) return '[Circular error]'
-    seen.add(value)
-    return describeErrorForLog(value)
+    failureCause: readSessionRuntimeFailureCause(error) ?? projectActionFailureCauseV1(error, 'cli.log'),
   }
 }
 
@@ -187,18 +183,6 @@ function recordMatchesPluginInvocationLogQuery(
 /**
  * Consistent date/time formatting functions
  */
-function createTimestampForFilename(date: Date = new Date()): string {
-  return date.toLocaleString('sv-SE', { 
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    year: 'numeric',
-    month: '2-digit', 
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).replace(/[: ]/g, '-').replace(/,/g, '') + '-pid-' + process.pid
-}
-
 function createLogEntryTimestampFormatter() {
   return new Intl.DateTimeFormat('en-US', {
     hour12: false,
@@ -240,42 +224,35 @@ function getSessionLogPath(): string {
 
 async function pruneCurrentProcessLogsBestEffort(currentLogPath: string): Promise<void> {
   const logsDir = resolveLogsDir()
-  if (configuration.isDaemonProcess) {
-    const keepCount = resolveDaemonLogKeepCount()
-    if (keepCount === undefined) return
-    await pruneLogs({
-      dir: logsDir,
-      suffix: DAEMON_LOG_SUFFIX,
-      keepCount,
-      keepPath: currentLogPath,
-    })
-    return
+  const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
+  const stderrLogPaths = stderrLogPath ? [stderrLogPath] : []
+  const sessionKeepPaths = [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)]
+  const daemonKeepCount = configuration.isDaemonProcess ? resolveDaemonLogKeepCount() : undefined
+  if (daemonKeepCount !== undefined) {
+    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount: daemonKeepCount, keepPath: currentLogPath, keepPaths: stderrLogPaths })
   }
-
-  const keepCount = resolveSessionLogKeepCount()
-  if (keepCount === undefined) return
+  const sessionKeepCount = configuration.isDaemonProcess ? undefined : resolveSessionLogKeepCount()
+  if (sessionKeepCount !== undefined) {
+    await pruneLogs({
+      dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX,
+      keepCount: sessionKeepCount, keepPath: currentLogPath, keepPaths: sessionKeepPaths,
+    })
+  }
+  // Install-wide budget across daemon and session logs; every live, crashed or current log stays.
+  // Only the daemon knows its launch-owned stderr capture, so only the daemon spends the budget.
+  if (!configuration.isDaemonProcess) return
   await pruneLogs({
-    dir: logsDir,
-    suffix: LOG_FILE_SUFFIX,
-    excludeSuffix: DAEMON_LOG_SUFFIX,
-    keepCount,
-    keepPath: currentLogPath,
-    keepPaths: [
-      ...resolveCrashedSessionLogKeepPaths(logsDir),
-      ...resolveLiveSessionLogKeepPaths(logsDir, keepCount),
-    ],
+    dir: logsDir, suffix: LOG_FILE_SUFFIX, maxTotalBytes: LOG_TOTAL_BUDGET_BYTES,
+    keepPath: currentLogPath, keepPaths: [...stderrLogPaths, ...sessionKeepPaths],
   })
 }
 
 export class Logger {
-  private dangerouslyUnencryptedServerLoggingUrl: string | undefined
+  private processDangerouslyUnencryptedServerLoggingUrl: string | undefined
+  private readonly allowDangerousRemoteLogging: boolean
   private hasLoggedFileWriteError: boolean = false
-  private readonly fileLogLevel: FileLogLevel
-  private readonly debugFileEnabled: boolean
-  private readonly infoFileEnabled: boolean
-  private readonly warnFileEnabled: boolean
+  private readonly processFileLogLevel: FileLogLevel
   private readonly fileAppender: BufferedFileAppender
-  private readonly pluginInvocationFileAppender: BufferedFileAppender
   private readonly redactFileOutput: boolean
   private readonly pruneLogs: boolean
   private readonly pluginLogOccurrenceId = randomUUID()
@@ -287,28 +264,51 @@ export class Logger {
   constructor(input: string | LoggerOptions = {}) {
     const options = typeof input === 'string' ? { logFilePath: input } : input
     this.logFilePath = options.logFilePath ?? getSessionLogPath()
-    this.redactFileOutput = options.redactFileOutput === true
+    this.redactFileOutput = options.redactFileOutput !== false
     this.pruneLogs = options.pruneCurrentProcessLogs !== false
-    this.fileLogLevel = resolveFileLogLevel({ env: process.env, isDaemonProcess: configuration.isDaemonProcess })
-    this.debugFileEnabled = isFileLogLevelEnabled(this.fileLogLevel, 'debug')
-    this.infoFileEnabled = isFileLogLevelEnabled(this.fileLogLevel, 'info')
-    this.warnFileEnabled = isFileLogLevelEnabled(this.fileLogLevel, 'warn')
+    this.allowDangerousRemoteLogging = options.allowDangerousRemoteLogging !== false
+    this.processFileLogLevel = resolveFileLogLevel({ env: process.env, isDaemonProcess: configuration.isDaemonProcess })
+    // One appender per file: the tail-window trim requires a single writer.
     this.fileAppender = new BufferedFileAppender({
       filePath: this.logFilePath,
+      tailWindowBytes: LOG_FILE_TAIL_WINDOW_BYTES,
       onWriteError: (error) => this.handleFileWriteError(error),
-    })
-    this.pluginInvocationFileAppender = new BufferedFileAppender({
-      filePath: this.logFilePath,
     })
     if (this.pruneLogs) void pruneCurrentProcessLogsBestEffort(this.logFilePath).catch(() => {})
 
     // Remote logging enabled only when explicitly set with server URL
-    if (options.allowDangerousRemoteLogging !== false
+    if (this.allowDangerousRemoteLogging
       && process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING
       && process.env.HAPPIER_SERVER_URL) {
-      this.dangerouslyUnencryptedServerLoggingUrl = process.env.HAPPIER_SERVER_URL
+      this.processDangerouslyUnencryptedServerLoggingUrl = process.env.HAPPIER_SERVER_URL
       writeConsoleLogBestEffort(chalk.yellow('[REMOTE LOGGING] Sending logs to server for AI debugging'))
     }
+  }
+
+  private get fileLogLevel(): FileLogLevel {
+    return readHostedSessionScope()?.runtimeConfiguration.fileLogLevel ?? this.processFileLogLevel
+  }
+
+  private get debugFileEnabled(): boolean {
+    return isFileLogLevelEnabled(this.fileLogLevel, 'debug')
+  }
+
+  private get infoFileEnabled(): boolean {
+    return isFileLogLevelEnabled(this.fileLogLevel, 'info')
+  }
+
+  private get warnFileEnabled(): boolean {
+    return isFileLogLevelEnabled(this.fileLogLevel, 'warn')
+  }
+
+  private get debugEnabled(): boolean {
+    return readHostedSessionScope()?.runtimeConfiguration.debugEnabled ?? Boolean(process.env.DEBUG)
+  }
+
+  private get dangerouslyUnencryptedServerLoggingUrl(): string | undefined {
+    if (!this.allowDangerousRemoteLogging) return undefined
+    const scope = readHostedSessionScope()
+    return scope ? scope.runtimeConfiguration.dangerousRemoteLoggingUrl : this.processDangerouslyUnencryptedServerLoggingUrl
   }
 
   // Use local timezone for simplicity of locating the logs,
@@ -337,7 +337,7 @@ export class Logger {
     maxStringLength: number = 100,
     maxArrayLength: number = 10,
   ): void {
-    if (!process.env.DEBUG) return;
+    if (!this.debugEnabled) return;
 
     // Some of our messages are huge, but we still want to show them in the logs
     const visited = new WeakSet<object>()
@@ -362,21 +362,11 @@ export class Logger {
         return truncatedArray
       }
       
-      if (isErrorLikeForLog(obj)) {
-        if (visited.has(obj)) return '[Circular]'
-        visited.add(obj)
-        const described: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(describeErrorForLog(obj))) {
-          described[key] = truncateStrings(value)
-        }
-        return described
-      }
-
       if (obj && typeof obj === 'object') {
         if (visited.has(obj)) return '[Circular]'
         visited.add(obj)
         const result: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(obj)) {
+        for (const [key, value] of Object.entries(describeErrorForLog(obj) ?? obj)) {
           if (key === 'usage') {
             // Drop usage, not generally useful for debugging
             continue
@@ -415,7 +405,7 @@ export class Logger {
     this.debug(message, ...args)
     
     // Write to info if DEBUG mode is on
-    if (process.env.DEBUG) {
+    if (this.debugEnabled) {
       this.logToConsole('info', '[DEV]', message, ...args)
     }
   }
@@ -424,6 +414,18 @@ export class Logger {
     this.logToConsole('warn', '', message, ...args)
     if (!this.warnFileEnabled) return
     this.logToFile(`[${this.localTimezoneTimestamp()}]`, `[WARN] ${message}`, args)
+  }
+
+  error(message: string, ...args: unknown[]): void {
+    this.logToConsole('error', '', message, ...args)
+    if (this.fileLogLevel === 'silent') return
+    this.logToFile(`[${this.localTimezoneTimestamp()}]`, `[ERROR] ${message}`, args)
+  }
+
+  /** Routine file-only diagnostics keep local redaction without console or remote output. */
+  debugLocalFile(message: string, ...args: unknown[]): void {
+    if (!this.debugFileEnabled) return
+    this.logToFile(`[${this.localTimezoneTimestamp()}]`, message, args, false)
   }
 
   /** Retain local paths, redact credentials, and bypass console and remote output. */
@@ -442,10 +444,11 @@ export class Logger {
       const detail = formatFatalErrorForLog(error)
       this.fileAppender.append(
         `[${this.localTimezoneTimestamp()}] [FATAL] Unhandled CLI error ${detail}\n`,
+        { silent: !this.debugEnabled },
       )
     } catch {
       try {
-        this.fileAppender.append('[FATAL] Unhandled CLI error Unknown error\n')
+        this.fileAppender.append('[FATAL] Unhandled CLI error Unknown error\n', { silent: !this.debugEnabled })
       } catch {
         // Fatal reporting must never replace or mask the originating failure.
       }
@@ -464,16 +467,15 @@ export class Logger {
 
   flushSync(): void {
     this.fileAppender.flushSync()
-    this.pluginInvocationFileAppender.flushSync()
     if (this.pruneLogs) void pruneCurrentProcessLogsBestEffort(this.logFilePath).catch(() => {})
   }
 
   appendPluginInvocationLogRecord(record: Readonly<Record<string, unknown>>): void {
     try {
       const line = `${JSON.stringify(record)}\n`
-      this.pluginInvocationFileAppender.append(this.redactFileOutput
+      this.fileAppender.append(this.redactFileOutput
         ? redactBugReportSensitiveText(line)
-        : line)
+        : line, { silent: true })
       for (const changed of [...this.pluginLogWaiters]) changed()
     } catch {
       // Structured plugin diagnostics must never interfere with plugin work.
@@ -491,11 +493,12 @@ export class Logger {
     const limit = normalizePluginInvocationLogReadLimit(query.limit)
     const requestedCursor = normalizePluginInvocationLogReadCursor(query.cursor)
     try {
-      this.pluginInvocationFileAppender.flushSync()
+      this.fileAppender.flushSync()
       const stats = statSync(this.logFilePath)
       if (!stats.isFile()) return { kind: 'unavailable' }
       const fileSize = Math.max(0, Math.trunc(stats.size))
-      const logId = `${this.pluginLogOccurrenceId}:${stats.dev}:${stats.ino}`
+      // An in-place tail trim keeps the inode; its generation makes earlier cursors reset.
+      const logId = `${this.pluginLogOccurrenceId}:${stats.dev}:${stats.ino}:${this.fileAppender.trimGeneration}`
       const cursorReset = requestedCursor > fileSize || (query.logId !== undefined && query.logId !== logId)
       const startOffset = cursorReset ? 0 : requestedCursor
       if (startOffset === fileSize) {
@@ -643,7 +646,7 @@ export class Logger {
       }
 
       case 'warn': {
-        writeConsoleLogBestEffort(chalk.yellow(prefix), message, ...args)
+        writeConsoleErrorBestEffort(chalk.yellow(prefix), message, ...args)
         break
       }
 
@@ -655,22 +658,17 @@ export class Logger {
     }
   }
 
-  private async sendToRemoteServer(level: string, message: string, ...args: unknown[]): Promise<void> {
-    if (!this.dangerouslyUnencryptedServerLoggingUrl) return
-    
+  private async sendToRemoteServer(url: string, level: string, message: string, ...args: unknown[]): Promise<void> {
     try {
-      await fetch(this.dangerouslyUnencryptedServerLoggingUrl + '/logs-combined-from-cli-and-mobile-for-simple-ai-debugging', {
+      await fetch(url + '/logs-combined-from-cli-and-mobile-for-simple-ai-debugging', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           timestamp: new Date().toISOString(),
           level,
           message: `${message} ${args.map(a => {
-            if (a instanceof Error) return a.stack || a.message
             if (typeof a === 'object') {
-              // Check for Error-like objects (cross-realm Errors where instanceof fails)
-              if (a && 'stack' in (a as object)) return (a as Error).stack || String(a)
-              try { return JSON.stringify(a, createErrorAwareLogReplacer(), 2) } catch { return String(a) }
+              try { return safeJsonStringify(a, 2, describeErrorForLog) } catch { return String(a) }
             }
             return String(a)
           }).join(' ')}`,
@@ -686,37 +684,37 @@ export class Logger {
   private logToFile(prefix: string, message: string, args: readonly unknown[], allowRemote = true): void {
     const unredactedLogLine = `${prefix} ${message} ${args.map(arg => {
       if (typeof arg === 'string') return arg
-      if (arg instanceof Error) return arg.stack || arg.message
       try {
-        return JSON.stringify(arg, createErrorAwareLogReplacer())
+        return safeJsonStringify(arg, undefined, describeErrorForLog)
       } catch {
         // Circular references, BigInt, exotic getters, etc.
         if (arg && typeof arg === 'object' && 'stack' in arg) return (arg as Error).stack || String(arg)
         return String(arg)
       }
-    }).join(' ')}\n`
+    }).join(' ')}${formatHostedSessionLogTag()}\n`
     const logLine = this.redactFileOutput || !allowRemote
       ? redactBugReportSensitiveText(unredactedLogLine)
       : unredactedLogLine
     
     // Send to remote server if configured
-    if (allowRemote && this.dangerouslyUnencryptedServerLoggingUrl) {
+    const remoteLoggingUrl = allowRemote ? this.dangerouslyUnencryptedServerLoggingUrl : undefined
+    if (remoteLoggingUrl) {
       // Determine log level from prefix
       let level = 'info'
       if (prefix.includes(this.localTimezoneTimestamp())) {
         level = 'debug'
       }
       // Fire and forget, with explicit .catch to prevent unhandled rejection
-      this.sendToRemoteServer(level, message, ...args).catch(() => {
+      this.sendToRemoteServer(remoteLoggingUrl, level, message, ...args).catch(() => {
         // Silently ignore remote logging errors to prevent loops
       })
     }
     
-    this.fileAppender.append(logLine)
+    this.fileAppender.append(logLine, { silent: !this.debugEnabled })
   }
 
   private handleFileWriteError(error: unknown): void {
-    if (process.env.DEBUG && !this.hasLoggedFileWriteError) {
+    if (!this.hasLoggedFileWriteError) {
       writeConsoleErrorBestEffort('[DEV MODE ONLY] Failed to append to log file:', error)
       this.hasLoggedFileWriteError = true
     }
@@ -724,6 +722,12 @@ export class Logger {
 }
 
 // Will be initialized immideately on startup
+/** Lines written inside a hosted Session carry it; one process may host several. */
+function formatHostedSessionLogTag(): string {
+  const sessionId = readHostedSessionScope()?.sessionId
+  return sessionId ? ` [session ${sessionId}]` : ''
+}
+
 export let logger = new Logger()
 
 /**

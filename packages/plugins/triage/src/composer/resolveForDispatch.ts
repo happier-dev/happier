@@ -1,12 +1,12 @@
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
+import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
-    raceWithTimeout,
-    throwIfAborted,
-} from '@happier-dev/plugin-sdk/async';
-import {
+    describeTriageSourceFailureV1,
     normalizeTriageSingleLineV1,
     type TriageConfiguredSourceInstanceV1,
     type TriageEntryRefV1,
+    type TriageEntryLocatorV1,
     type TriageGetInputV1,
     type TriageGetResultV1,
     type TriageRowFactV1,
@@ -14,17 +14,13 @@ import {
     type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import {
-    indexTriageAdmittedSourcesV1,
-    type TriageAdmittedSourceV1,
-} from '../actions/listEntries.js';
+import type { TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
-import type { CorpusCollectionHandleV1 } from '../corpus/collections/handles.js';
-import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { qualifyEntryLocalRef } from '../corpus/fold/qualify.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import { reconcileMergedSuccessor } from '../sessions/reconcileMergedSuccessor.js';
-import { parseTriageComposerEntryAttachmentValue } from './attachmentValue.js';
+import type { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
+import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from './attachmentValue.js';
 
 /**
  * Fresh exact resolution immediately before an Agent dispatch
@@ -39,10 +35,13 @@ import { parseTriageComposerEntryAttachmentValue } from './attachmentValue.js';
  * hours ago.
  *
  * It resolves; it does not repair. There is no retry loop, no successor
- * following, no account substitution, no new Session link and no queue. A
- * blocked attachment is reported as blocked and the canonical host owns the
+ * following, no account substitution and no queue. A blocked attachment is
+ * reported as blocked and the canonical host owns the
  * all-or-none dispatch refusal, because a partially resolved selection is a
  * prompt that quietly omits something the user attached.
+ * Resolved attachments are content, not a request to bind the Session to an
+ * entry. Only explicit link/work Actions write that relationship and verify
+ * its checkout. Evidence may come from another repository or no checkout.
  *
  * One thing it does own, because it is the only place a `merged(successor)`
  * observation is produced: the single durable continuity effect that answer has
@@ -73,19 +72,15 @@ export type TriageAdmittedGetExecutorV1 = (
 ) => Promise<TriageGetResultV1>;
 
 export type TriageEntryDispatchDepsV1 = Readonly<{
-    /** The `source-instances` Collection. This resolver never writes it. */
-    sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>;
+    /** Shares this invocation's admitted/configured view and relation decisions. */
+    sourceRelations: Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'readSources' | 'ownership' | 'write'>;
     /**
      * The `session-links` Collection, passed straight to the link owner. This
-     * resolver never reads or writes it itself, and creates no link.
+     * resolver never reads or writes it itself.
      */
     sessionLinks: CorpusCollectionsV1['sessionLinks'];
-    /** The current admitted view of this target's own sources point. */
-    readAdmittedSources: (options?: PluginCancellationOptions) => Promise<readonly TriageAdmittedSourceV1[]>;
     executeGet: TriageAdmittedGetExecutorV1;
     signal?: AbortSignal;
-    /** Owner-private test injection; never a source-facing deadline override. */
-    getDeadlineMs?: number;
 }>;
 
 /** One attached record as the canonical resolve request carries it. */
@@ -96,11 +91,13 @@ export type TriageEntryDispatchAttachmentV1 = Readonly<{
 }>;
 
 export type TriageEntryDispatchRequestV1 = Readonly<{
+    /** Absent for Execution Run dispatch, which has no Session relationship. */
+    sessionId?: string;
     attachments: readonly TriageEntryDispatchAttachmentV1[];
 }>;
 
 export type TriageEntryDispatchOutcomeV1 =
-    | Readonly<{ instanceId: string; status: 'ready'; context: string }>
+    | Readonly<{ instanceId: string; status: 'ready'; context?: string; forgeEvidence?: SessionInputForgeEvidenceV1 }>
     | Readonly<{
         instanceId: string;
         status: 'unavailable' | 'notFound' | 'invalid' | 'failed';
@@ -121,30 +118,38 @@ export type TriageEntryDispatchResultV1 = Readonly<{
  * like "fix CI" needs the model to have, and it arrives resolved fresh at
  * dispatch rather than stringified into a prompt by a launch path. No prompt
  * framing, delimiter fence or instruction wrapper — the host owns escaping and
- * framing, and a resolver that writes its own makes two owners of it. No
- * locator either: a web URL or routing token is mutable routing, not an
- * identity or status fact, and the attachment value deliberately carries
- * neither.
+ * framing, and a resolver that writes its own makes two owners of it. A fresh
+ * source-owned public URL is a navigation hint beside the facts, never identity
+ * or authority; opaque routing tokens stay out. An already-read body contributes
+ * its first paragraph only when the source supplies no row summary.
  */
 export function projectTriageDispatchContext(input: Readonly<{
     entryRef: TriageEntryRefV1;
     snapshot: TriageSourceEntrySnapshotV1;
+    locator?: TriageEntryLocatorV1;
+    body?: string;
 }>): string {
     const { entryRef, snapshot } = input;
     const state = snapshot.state.nativeLabel ?? snapshot.state.presentation;
+    // Exact get may already carry a complete body. Keep its first paragraph as
+    // useful context when the source has no row summary, without another read
+    // or a second character budget. Later paragraphs remain available to tools.
+    const bodyHead = snapshot.summary === undefined ? input.body?.trim().split(/\r?\n[\t ]*\r?\n/u, 1)[0] : undefined;
     const lines = [
         `${entryRef.kindId} ${entryRef.entryId} in ${snapshot.scopeLabel}`,
         `state: ${state}`,
         `title: ${snapshot.title}`,
-        ...(snapshot.summary === undefined ? [] : [`summary: ${snapshot.summary}`]),
+        ...(input.locator?.webUrl === undefined ? [] : [`url: ${input.locator.webUrl}`]),
+        ...(snapshot.summary === undefined
+            ? bodyHead ? [`body: ${bodyHead}`] : []
+            : [`summary: ${snapshot.summary}`]),
         ...snapshot.facts.flatMap((fact: TriageRowFactV1): string[] => {
             const line = projectTriageRowFactLine(fact);
             return line === null ? [] : [line];
         }),
     ];
-    // Provider text is already single-line by contract, but this resolver is the
-    // last hop before model-visible text and normalizing is cheap insurance
-    // against a line break turning one fact into two.
+    // Row facts are single-line by contract; a complete body paragraph can span
+    // lines. Normalize once so each projected field occupies one context line.
     const projected = lines.map(normalizeTriageSingleLineV1).join('\n');
     return projected;
 }
@@ -199,22 +204,6 @@ function retryableFailure(failure: TriageSourceFailureV1): boolean {
     return failure.class === 'transient' || failure.class === 'rateLimit';
 }
 
-async function readActiveConfiguredInstances(
-    deps: TriageEntryDispatchDepsV1,
-): Promise<ReadonlyMap<string, TriageConfiguredSourceInstanceV1>> {
-    const options: PluginCancellationOptions | undefined = deps.signal ? { signal: deps.signal } : undefined;
-    const page = await readActiveConfiguredSourceRows(deps.sourceInstances, options);
-
-    // Keyed by the stable target-minted id the attachment carries. A storage
-    // tag is never the lookup: it is mode-dependent and reprojected, while the
-    // attached ref is neither.
-    const configured = new Map<string, TriageConfiguredSourceInstanceV1>();
-    for (const row of page.rows) {
-        configured.set(row.configured.instance.sourceInstanceId, row.configured);
-    }
-    return configured;
-}
-
 function sameLocalRef(
     left: Readonly<{ kindId: string; collisionScope: string; entryId: string }>,
     right: Readonly<{ kindId: string; collisionScope: string; entryId: string }>,
@@ -229,52 +218,45 @@ export async function resolveTriageEntryForDispatch(
     deps: TriageEntryDispatchDepsV1,
 ): Promise<TriageEntryDispatchResultV1> {
     throwIfAborted(deps.signal);
-    const deadline = new AbortController();
+    const invocationController = new AbortController();
     const signal = deps.signal === undefined
-        ? deadline.signal
-        : AbortSignal.any([deps.signal, deadline.signal]);
+        ? invocationController.signal
+        : AbortSignal.any([deps.signal, invocationController.signal]);
     const options: PluginCancellationOptions = { signal };
     const invocation = (async (): Promise<TriageEntryDispatchResultV1> => {
-        const [configured, admitted] = await Promise.all([
-            readActiveConfiguredInstances({ ...deps, signal }),
-            deps.readAdmittedSources(options),
-        ]);
+        // Only actual entry identities demand a source inventory. Selected text
+        // has already crossed its source boundary and is retained data.
+        const evidence = request.attachments.map((attachment) => readTriageComposerForgeEvidenceV1(attachment.value));
+        const hasEntries = evidence.some((value) => value === null);
+        const sourceView = hasEntries ? await deps.sourceRelations.readSources() : null;
         throwIfAborted(signal);
-        const admittedByQualifiedId = indexTriageAdmittedSourcesV1(admitted);
+        const configured = new Map(sourceView?.configured.rows.map((row) => [row.configured.instance.sourceInstanceId, row.configured]) ?? []);
+        const admittedByQualifiedId = sourceView?.sources ?? new Map<string, TriageAdmittedSourceV1>();
 
         const attachments: TriageEntryDispatchOutcomeV1[] = [];
-        for (const attachment of request.attachments) {
+        for (const [index, attachment] of request.attachments.entries()) {
             throwIfAborted(signal);
+            const selectedEvidence = evidence[index];
+            if (selectedEvidence != null) {
+                attachments.push({ instanceId: attachment.instanceId, status: 'ready', forgeEvidence: selectedEvidence });
+                continue;
+            }
             attachments.push(await resolveOne(attachment, {
                 configured,
                 admittedByQualifiedId,
                 executeGet: deps.executeGet,
                 sessionLinks: deps.sessionLinks,
+                sourceRelations: deps.sourceRelations,
                 options,
             }));
         }
         return { attachments };
     })();
-    if (deps.getDeadlineMs === undefined) {
-        try {
-            return await invocation;
-        } finally {
-            deadline.abort();
-        }
+    try {
+        return await invocation;
+    } finally {
+        invocationController.abort();
     }
-    const settled = await raceWithTimeout(invocation, deps.getDeadlineMs);
-    deadline.abort();
-    throwIfAborted(deps.signal);
-    if (settled.type === 'resolved') return settled.value;
-    if (settled.type === 'rejected') throw settled.error;
-    return {
-        attachments: request.attachments.map((attachment) => blocked(
-            attachment.instanceId,
-            'failed',
-            true,
-            'This entry could not be read.',
-        )),
-    };
 }
 
 async function resolveOne(
@@ -284,6 +266,7 @@ async function resolveOne(
         admittedByQualifiedId: ReadonlyMap<string, TriageAdmittedSourceV1>;
         executeGet: TriageAdmittedGetExecutorV1;
         sessionLinks: CorpusCollectionsV1['sessionLinks'];
+        sourceRelations: TriageEntryDispatchDepsV1['sourceRelations'];
         options: PluginCancellationOptions | undefined;
     }>,
 ): Promise<TriageEntryDispatchOutcomeV1> {
@@ -339,7 +322,10 @@ async function resolveOne(
             },
             context.options,
         );
-    } catch {
+    } catch (error) {
+        // Keep the host's typed refusal for its content-free diagnostic
+        // projection instead of replacing it with a generic attachment result.
+        if (isPluginError(error)) throw error;
         // An invocation that never produced an observation is a failure of the
         // read, not a conclusion about the entry — it is retryable precisely
         // because nothing was learned.
@@ -364,12 +350,15 @@ async function resolveOne(
         );
     }
     switch (observation.kind) {
-        case 'present':
+        case 'present': {
             return {
                 instanceId: attachment.instanceId,
                 status: 'ready',
-                context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot }),
+                context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot, locator: observation.locator,
+                    body: observation.taskFields?.body }),
+                ...(observation.dispatchEvidence === undefined ? {} : { forgeEvidence: observation.dispatchEvidence }),
             };
+        }
         case 'absent':
             return blocked(attachment.instanceId, 'notFound', false, 'It no longer exists in its source.');
         case 'merged': {
@@ -384,24 +373,31 @@ async function resolveOne(
             // successor this aggregate can address, and a merge nobody can
             // qualify moves nothing. The dispatch answer is the same either way.
             if (successor.status === 'qualified') {
-                await reconcileMergedSuccessor({
+                const moved = await reconcileMergedSuccessor({
                     collections: { sessionLinks: context.sessionLinks },
+                    sourceRelations: context.sourceRelations,
                     entryRef,
                     successorEntryRef: successor.entryRef,
                     ...(context.options?.signal ? { signal: context.options.signal } : {}),
                 });
+                if (moved.status !== 'reconciled') return blocked(attachment.instanceId, 'failed', moved.status === 'incomplete',
+                    moved.status === 'unsupported' ? 'Its source does not support moving Session links to the successor.'
+                        : 'Its Session links could not be moved to the successor.');
             }
             // The successor is a different entry. Resolving it would send the
             // model something the user never attached; the user removes and
             // reattaches deliberately.
             return blocked(attachment.instanceId, 'notFound', false, 'It was merged into another entry.');
         }
-        case 'unresolved':
-            return blocked(
-                attachment.instanceId,
-                'failed',
-                retryableFailure(observation.failure),
-                'Its source could not confirm it.',
-            );
+        case 'unresolved': {
+            const { failure } = observation;
+            // An exact lookup miss cannot establish deletion or a merge.
+            if (failure.code === 'posthog/not-found') {
+                return blocked(attachment.instanceId, 'notFound', false, 'Its source could not find this entry.');
+            }
+            const status = failure.class === 'permission' || failure.class === 'authentication' ? 'unavailable' : 'failed';
+            return blocked(attachment.instanceId, status, retryableFailure(failure),
+                describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'));
+        }
     }
 }

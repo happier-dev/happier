@@ -1,8 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { PEER_MACHINE_RPC_DIRECT_PATH_V2 } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
-import { createPeerMachineRpcResultHashV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/commandReceiptV1';
-import type { PeerMachineRpcCommandReceiptSuccessV1, PeerMachineRpcDirectResponseV2 } from '@happier-dev/protocol';
+import type { PeerMachineRpcDirectResponseV2 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import type { DaemonPeerMediationDirectFlowObserver } from '../observability/events';
@@ -12,18 +11,6 @@ import {
     type PeerMachineRpcDirectExpectedBinding,
     validatePeerMachineRpcDirectRequest,
 } from './validateRequest';
-import {
-    createPeerMachineRpcCallLimiter,
-    type PeerMachineRpcCallLimiter,
-} from './callLimits';
-import {
-    createPeerMachineRpcVerificationQuarantine,
-    type PeerMachineRpcVerificationQuarantine,
-} from './quarantine';
-import {
-    createPeerMachineRpcReplayKeyCache,
-    type PeerMachineRpcReplayKeyCache,
-} from './replayKeys';
 
 export type PeerMachineRpcDirectHandlerManager = Readonly<{
     invokeLocal(
@@ -40,10 +27,6 @@ export type PeerMachineRpcDirectHandlerManager = Readonly<{
 
 export type PeerMachineRpcDirectRuntimeOptions = Readonly<{
     rpcHandlerManager: PeerMachineRpcDirectHandlerManager;
-    callLimiter?: PeerMachineRpcCallLimiter;
-    quarantine?: PeerMachineRpcVerificationQuarantine;
-    replayKeyCache?: PeerMachineRpcReplayKeyCache;
-    localPerPeerMaxConcurrentCalls?: number;
     /** Scope-bound PMS-9 observer supplied by the loopback composition root (P1-9). */
     observability?: DaemonPeerMediationDirectFlowObserver;
 }>;
@@ -61,22 +44,6 @@ function isMethodNotFoundResult(value: unknown): boolean {
         && typeof value === 'object'
         && (value as { errorCode?: unknown }).errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND,
     );
-}
-
-function createCommandReceipt(input: Readonly<{
-    requestHash: string;
-    replayKey: string;
-    issuedAtMs: number;
-    result: unknown;
-}>): PeerMachineRpcCommandReceiptSuccessV1 {
-    return {
-        v: 1,
-        issuer: 'daemon',
-        issuedAtMs: input.issuedAtMs,
-        requestHash: input.requestHash,
-        replayKey: input.replayKey,
-        resultHash: createPeerMachineRpcResultHashV1(input.result),
-    };
 }
 
 function createDirectPeerRequestLifetime(
@@ -115,16 +82,6 @@ export function registerPeerMediationMachineRpcDirectRoutes(
     app: FastifyInstance,
     options: RegisterPeerMediationMachineRpcDirectRoutesOptions,
 ): void {
-    const callLimiter = options.callLimiter ?? createPeerMachineRpcCallLimiter({
-        nowMs: options.nowMs,
-        localPerPeerMaxConcurrentCalls: options.localPerPeerMaxConcurrentCalls,
-    });
-    const quarantine = options.quarantine ?? createPeerMachineRpcVerificationQuarantine({
-        nowMs: options.nowMs,
-    });
-    const replayKeyCache = options.replayKeyCache ?? createPeerMachineRpcReplayKeyCache({
-        nowMs: options.nowMs,
-    });
     const grantConsumption = createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' });
     app.addHook('onClose', async () => {
         grantConsumption.clear();
@@ -152,9 +109,6 @@ export function registerPeerMediationMachineRpcDirectRoutes(
             expected: options.expected,
             trustRoots: options.resolveTrustRoots?.() ?? options.trustRoots,
             nowMs: options.nowMs(),
-            callLimiter,
-            quarantine,
-            replayKeyCache,
         });
         if (!validation.ok) {
             observe({
@@ -166,15 +120,16 @@ export function registerPeerMediationMachineRpcDirectRoutes(
         }
         observe({ flowId: validation.request.requestId, kind: 'flow.started' });
 
-        const reservation = validation.request.v === 2
+        const singleUse = validation.grant.scope.kind === 'machine_rpc'
+            && validation.grant.scope.highRiskSingleUseMethods?.includes(validation.request.method) === true;
+        const reservation = singleUse
             ? grantConsumption.reserve({
                 grantId: validation.grant.grantId,
                 expiresAt: validation.grant.exp,
                 nowMs: options.nowMs(),
             })
             : null;
-        if (validation.request.v === 2 && !reservation) {
-            validation.releaseCallLimit();
+        if (singleUse && !reservation) {
             observe({
                 flowId: validation.request.requestId,
                 kind: 'cap.exceeded',
@@ -190,63 +145,49 @@ export function registerPeerMediationMachineRpcDirectRoutes(
             };
         }
 
+        reservation?.commit();
+        let result: unknown;
+        let handlerFailureCode: string | undefined;
         try {
-            reservation?.commit();
-            let result: unknown;
-            let handlerFailureCode: string | undefined;
-            try {
-                result = await options.rpcHandlerManager.invokeLocal(
-                    validation.request.method,
-                    validation.request.params,
-                    { signal, verifiedPeerAccountId: validation.grant.accountId,
-                        verifiedPeerAuthority: validation.grant.callerAuthority ?? 'account_automation' },
-                );
-            } catch (error) {
-                // The route was available and dispatch already happened. Preserve
-                // the handler's typed failure in the ordinary RPC result.
-                handlerFailureCode = readRpcErrorCode(error) ?? 'handler_failed';
-                result = { error: 'Direct RPC handler failed', errorCode: handlerFailureCode };
-            }
-            if (!handlerFailureCode && isMethodNotFoundResult(result)) {
-                observe({
-                    flowId: validation.request.requestId,
-                    kind: 'flow.errored',
-                    reasonCode: 'handler_unavailable',
-                });
-                return {
-                    v: validation.request.v,
-                    ok: false,
-                    receipt: PEER_MEDIATION_RECEIPTS.rpcFellBackToServer,
-                    requestId: validation.request.requestId,
-                    method: validation.request.method,
-                    reasonCode: 'handler_unavailable',
-                };
-            }
-
-            observe({ flowId: validation.request.requestId, kind: handlerFailureCode ? 'flow.errored' : 'flow.closed',
-                ...(handlerFailureCode ? { reasonCode: handlerFailureCode } : {}) });
+            result = await options.rpcHandlerManager.invokeLocal(
+                validation.request.method,
+                validation.request.params,
+                { signal, verifiedPeerAccountId: validation.grant.accountId,
+                    verifiedPeerAuthority: validation.grant.callerAuthority ?? 'account_automation' },
+            );
+        } catch (error) {
+            // The route was available and dispatch already happened. Preserve
+            // the handler's typed failure in the ordinary RPC result.
+            handlerFailureCode = readRpcErrorCode(error) ?? 'handler_failed';
+            result = { error: 'Direct RPC handler failed', errorCode: handlerFailureCode };
+        }
+        if (!handlerFailureCode && isMethodNotFoundResult(result)) {
+            observe({
+                flowId: validation.request.requestId,
+                kind: 'flow.errored',
+                reasonCode: 'handler_unavailable',
+            });
             return {
                 v: validation.request.v,
-                ok: true,
-                receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+                ok: false,
+                receipt: PEER_MEDIATION_RECEIPTS.rpcFellBackToServer,
                 requestId: validation.request.requestId,
                 method: validation.request.method,
-                routeKind: validation.request.routeKind,
-                result,
-                ...(validation.commandReceiptRequired && validation.request.commandReceipt
-                    ? {
-                        commandReceipt: createCommandReceipt({
-                            requestHash: validation.request.commandReceipt.requestHash,
-                            replayKey: validation.request.commandReceipt.replayKey,
-                            issuedAtMs: options.nowMs(),
-                            result,
-                        }),
-                    }
-                    : {}),
+                reasonCode: 'handler_unavailable',
             };
-        } finally {
-            validation.releaseCallLimit();
         }
+
+        observe({ flowId: validation.request.requestId, kind: handlerFailureCode ? 'flow.errored' : 'flow.closed',
+            ...(handlerFailureCode ? { reasonCode: handlerFailureCode } : {}) });
+        return {
+            v: validation.request.v,
+            ok: true,
+            receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+            requestId: validation.request.requestId,
+            method: validation.request.method,
+            routeKind: validation.request.routeKind,
+            result,
+        };
     };
 
     const handleRouteRequest = async (request: FastifyRequest, reply: FastifyReply) => {

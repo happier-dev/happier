@@ -1,6 +1,5 @@
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { PeerMachineRpcDirectRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
-import { createPeerMachineRpcRequestHashV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/commandReceiptV1';
 import { isMachineRpcDirectRoutePolicy, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { DirectPeerRouteKindV1, PeerFlowKindV1, PeerMachineRpcDirectFallbackReasonCodeV1, PeerMachineRpcDirectRequestV2, PeerMachineRpcDirectResponseV2, SignedDirectRouteGrantV2 } from '@happier-dev/protocol';
 
@@ -8,9 +7,6 @@ import {
     verifyDirectRouteGrantV2,
     type DirectRouteGrantTrustRoot,
 } from '../verifyDirectRouteGrant';
-import type { PeerMachineRpcCallLimiter } from './callLimits';
-import type { PeerMachineRpcVerificationQuarantine } from './quarantine';
-import type { PeerMachineRpcReplayKeyCache } from './replayKeys';
 
 export type PeerMachineRpcDirectExpectedBinding = Readonly<{
     accountId: string;
@@ -30,8 +26,6 @@ export type PeerMachineRpcDirectValidationResult =
         ok: true;
         request: PeerMachineRpcDirectRequest;
         grant: DirectRouteGrantPayload;
-        releaseCallLimit: () => void;
-        commandReceiptRequired: boolean;
     }>
     | Readonly<{
         ok: false;
@@ -44,9 +38,6 @@ export type ValidatePeerMachineRpcDirectRequestOptions = Readonly<{
     expected: PeerMachineRpcDirectExpectedBinding;
     trustRoots: readonly DirectRouteGrantTrustRoot[];
     nowMs: number;
-    callLimiter: PeerMachineRpcCallLimiter;
-    quarantine: PeerMachineRpcVerificationQuarantine;
-    replayKeyCache: PeerMachineRpcReplayKeyCache;
 }>;
 
 function fallback(input: Readonly<{
@@ -88,45 +79,6 @@ function mapGrantFailureReason(reasonCode: string): PeerMachineRpcDirectFallback
     }
 }
 
-function quarantineKey(input: Readonly<{
-    expected: PeerMachineRpcDirectExpectedBinding;
-}>) {
-    return {
-        accountId: input.expected.accountId,
-        machineId: input.expected.machineId,
-        endpointFingerprint: input.expected.endpointFingerprint,
-    };
-}
-
-function validateCommandReceipt(input: Readonly<{
-    request: PeerMachineRpcDirectRequest;
-    grantId: string;
-    grantExpiresAtMs: number;
-    replayKeyCache: PeerMachineRpcReplayKeyCache;
-}>): PeerMachineRpcDirectFallbackReasonCodeV1 | null {
-    const receipt = input.request.commandReceipt;
-    if (!receipt) return 'command_receipt_required';
-
-    const expectedRequestHash = createPeerMachineRpcRequestHashV1({
-        method: input.request.method,
-        params: input.request.params,
-        grantId: input.grantId,
-        endpointFingerprint: input.request.endpointFingerprint,
-        replayKey: receipt.replayKey,
-    });
-    if (receipt.issuer !== 'ui' || receipt.requestHash !== expectedRequestHash) {
-        return 'command_receipt_rejected';
-    }
-    if (!input.replayKeyCache.claim({
-        grantId: input.grantId,
-        replayKey: receipt.replayKey,
-        expiresAtMs: input.grantExpiresAtMs,
-    })) {
-        return 'command_receipt_rejected';
-    }
-    return null;
-}
-
 export function validatePeerMachineRpcDirectRequest(
     options: ValidatePeerMachineRpcDirectRequestOptions,
 ): PeerMachineRpcDirectValidationResult {
@@ -153,20 +105,6 @@ export function validatePeerMachineRpcDirectRequest(
         };
     }
 
-    const qKey = quarantineKey({
-        expected: options.expected,
-    });
-    if (options.quarantine.isQuarantined(qKey)) {
-        return {
-            ok: false,
-            response: fallback({
-                requestId: request.requestId,
-                method: request.method,
-                reasonCode: 'quarantined',
-            }),
-        };
-    }
-
     const grantVerification = verifyDirectRouteGrantV2({
         grant: request.grant,
         proof: request.proof,
@@ -181,13 +119,6 @@ export function validatePeerMachineRpcDirectRequest(
         },
     });
     if (!grantVerification.valid) {
-        // A signing root can disappear during an authenticated Home refresh or while that
-        // authority is temporarily unavailable. Refuse the request, but do not convert a
-        // legitimate stale grant into a local endpoint quarantine that survives authority
-        // recovery. Bad signatures and all other verification failures still count.
-        if (grantVerification.reasonCode !== 'grant_unknown_key') {
-            options.quarantine.recordVerificationFailure(qKey);
-        }
         return {
             ok: false,
             response: fallback({
@@ -197,8 +128,6 @@ export function validatePeerMachineRpcDirectRequest(
             }),
         };
     }
-
-    options.quarantine.recordVerificationSuccess(qKey);
 
     if (request.routeKind !== grantVerification.payload.routeKind) {
         return {
@@ -261,55 +190,9 @@ export function validatePeerMachineRpcDirectRequest(
         };
     }
 
-    if (policy.commandReceiptRequired) {
-        const receiptFailure = validateCommandReceipt({
-            request,
-            grantId: grantVerification.payload.grantId,
-            grantExpiresAtMs: grantVerification.payload.exp,
-            replayKeyCache: options.replayKeyCache,
-        });
-        if (receiptFailure) {
-            return {
-                ok: false,
-                grant: grantVerification.payload,
-                response: fallback({
-                    requestId: request.requestId,
-                    method: request.method,
-                    reasonCode: receiptFailure,
-                }),
-            };
-        }
-    }
-
-    const acquired = options.callLimiter.tryAcquire({
-        key: {
-            accountId: grantVerification.payload.accountId,
-            machineId: grantVerification.payload.machineId,
-            endpointFingerprint: request.endpointFingerprint,
-            grantId: grantVerification.payload.grantId,
-        },
-        scope: {
-            maxCalls: scope.maxCalls,
-            maxIdleMs: scope.maxIdleMs,
-        },
-    });
-    if (!acquired.ok) {
-        return {
-            ok: false,
-            grant: grantVerification.payload,
-            response: fallback({
-                requestId: request.requestId,
-                method: request.method,
-                reasonCode: acquired.reasonCode,
-            }),
-        };
-    }
-
     return {
         ok: true,
         request,
         grant: grantVerification.payload,
-        releaseCallLimit: acquired.release,
-        commandReceiptRequired: policy.commandReceiptRequired,
     };
 }

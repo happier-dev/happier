@@ -1,20 +1,27 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PromptLibraryListItem } from '@happier-dev/protocol';
+import type { PromptLibraryListItem } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { flushHookEffects } from '@/dev/testkit';
 import type { UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
 
 // Real save owner and Account writer (prompt_doc.create through the artifact boundary); only portal
 // and window measurement are replaced, so the real menu and selection list stay mounted.
 // Native platform: the keyboard provider's web window listeners have no DOM under this runner.
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+// The window size is the boundary the breakpoint test moves; other tests keep the runner's own.
+const viewport = vi.hoisted(() => ({ current: null as null | { width: number; height: number; scale: number; fontScale: number } }));
+vi.mock('react-native', async () => {
+    const stub = await vi.importActual<typeof import('@/dev/reactNativeStub')>('@/dev/reactNativeStub');
+    return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
         Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.native ?? value.default },
-    }));
+        useWindowDimensions: () => viewport.current ?? stub.Dimensions.get(),
+    });
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -31,6 +38,7 @@ const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutPr
 
 beforeEach(async () => { await harness.reset(); });
 afterEach(async () => {
+    viewport.current = null;
     standardCleanup();
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection();
@@ -44,7 +52,7 @@ const HISTORY_ROW = `history:${JSON.stringify([SENT.serverId, SENT.sessionId, SE
 function history(): UserMessageHistoryEntriesSnapshot {
     return { entries: [SENT], coverage: 'complete', hasMore: false, isLoading: false, error: false,
         progress: { pagesLoaded: 1, sessionsSearched: 1, totalSessions: 1 },
-        loadMore: async () => {}, retry: async () => {}, stop: () => {} };
+        loadMore: async () => history(), retry: async () => history(), stop: () => history() };
 }
 
 /** The picker's open data leaf, reduced to the library snapshot it publishes (adopt included). */
@@ -73,6 +81,20 @@ async function mount() {
 }
 
 describe('prompt picker: save what you sent in place (lab R1s)', () => {
+    // HUNT-UI-STATE C3: the preview beside the list comes and goes at 760 px; the name being typed stays.
+    it('keeps the favourite name being typed when the window crosses the preview breakpoint and back', async () => {
+        viewport.current = { width: 1280, height: 900, scale: 1, fontScale: 1 };
+        const { screen, serverId, onApply } = await mount();
+        await screen.pressByTestIdAsync(`prompt-picker-favorite:${HISTORY_ROW}`);
+        await act(async () => { screen.findByTestId('prompt-picker-save-name')!.props.onChangeText('E2E check'); });
+        const field = screen.findHostByTestId('prompt-picker-save-name');
+        expect(field?.props.value).toBe('E2E check');
+        for (const width of [700, 1280]) {
+            viewport.current = { width, height: 900, scale: 1, fontScale: 1 };
+            await screen.update(<Picker serverId={serverId} onApply={onApply} />);
+            expect(screen.findHostByTestId('prompt-picker-save-name')?.props.value).toBe('E2E check');
+        }
+    });
     it.each([
         { nativeEvent: { key: 'Escape', isComposing: true } },
         { nativeEvent: { key: 'Escape', keyCode: 229 } },
@@ -130,7 +152,12 @@ describe('prompt picker: save what you sent in place (lab R1s)', () => {
         expect(screen.findByTestId('prompt-picker-save-name')?.props.value).toBe('Check the e2e suite still passes');
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
 
-        await act(async () => { await screen.findByTestId('prompt-picker-save-name')!.props.onSubmitEditing(); });
+        await screen.pressByTestIdAsync('prompt-picker-save-confirm');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId(`prompt-picker-save:${HISTORY_ROW}`)).toBeNull();
+            expect(harness.artifacts(serverId).list()).toHaveLength(1);
+        });
 
         expect(harness.artifacts(serverId).list()).toHaveLength(1);
         const [artifactId] = Object.keys(storage.getState().artifacts);

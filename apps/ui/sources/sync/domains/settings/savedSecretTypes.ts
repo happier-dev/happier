@@ -5,6 +5,7 @@ import type { SavedSecretImportSourceV1, SavedSecretLegacyChatCredentialV1 } fro
 export const SavedSecretSchema = ProtocolSavedSecretSchema;
 
 export type SavedSecret = z.infer<typeof SavedSecretSchema>;
+export type SavedSecretName = Pick<SavedSecret, 'id' | 'name'>;
 
 /** Transient import/cleanup facts; usable resource material has its own admission. */
 export type SavedSecretVerifiedImportReference = Readonly<{
@@ -16,4 +17,4 @@ export type SavedSecretLegacyImportResult =
     | Readonly<{ status: 'complete'; verifiedReferences?: readonly SavedSecretVerifiedImportReference[];
         /** Present for a caller-pinned source only after exact own ACK/readback. */
         sourceSettingsVersion?: number }>
-    | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' }>;
+    | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' | 'approval-declined' }>;

@@ -1,0 +1,66 @@
+import * as React from 'react';
+import 'fake-indexeddb/auto';
+import { act } from 'react-test-renderer';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createProfileCatalogHttpResponse, installNewSessionScreenModelCommonModuleMocks } from '@/components/sessions/new/hooks/newSessionScreenModelTestHelpers';
+import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+
+installNewSessionScreenModelCommonModuleMocks();
+const network = await installSessionOpsNetworkBoundary();
+await loadSyncSingletonForTests();
+const { storage } = await import('@/sync/domains/state/storage');
+const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const { getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { SessionInfoAboutSection } = await import('./SessionInfoAboutSection');
+
+afterEach(async () => { standardCleanup(); await disconnectActiveServerConnection(); });
+afterAll(() => network.dispose());
+
+it('reads Profiles only when About displays an addressed profile, and resumes on demand', async () => {
+    storage.setState(storage.getInitialState(), true);
+    const home = await network.addHome('https://info-profile-demand.test', 'owner');
+    network.setHttpResponder(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        // The real catalog reader discovers shared profile Artifacts through this HTTP boundary.
+        if (path === '/v1/artifacts') return Response.json({ items: [], hasUnclassified: false,
+            coverage: { status: 'complete', unclassifiedCount: 0 } });
+        const profile = { id: 'my-profile', name: 'My profile' };
+        return createProfileCatalogHttpResponse(path, { profiles: [profile], profileEnabledById: {} });
+    });
+    await upsertAndActivateServer({ serverUrl: home.serverUrl });
+    await restoreConnectionToActiveServer({ token: home.token });
+    const scope = { serverId: home.id, accountId: 'owner' };
+    await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
+    storage.getState().applySettingsLocal({ useProfiles: false });
+    const session = createSessionFixture({ id: 'info-profile-demand', serverId: home.id });
+    const tree = (profileId?: string | null) => <SessionInfoAboutSection
+        session={session} metadata={{ ...session.metadata!, profileId }} serverId={home.id}
+        agentId={null} agentTitle={null} providerDisplayName="Agent" isConnected={false} isCliOutdated={false}
+        vendorResumeId={null} vendorResumeLabel={null} executionMachineId={null} executionMachineLabel={null}
+        showUsage={false} />;
+    const reads = () => network.httpRequests.filter(({ url, method }) => method === 'GET'
+        && new URL(url).pathname === PROFILE_ROWS_ROUTE_V1).length;
+    const screen = await renderScreen(tree('my-profile'));
+    expect(reads()).toBe(0);
+    await screen.update(tree());
+    await act(async () => storage.getState().applySettingsLocal({ useProfiles: true }));
+    expect(reads()).toBe(0);
+    await screen.update(tree(null));
+    await screen.update(tree(''));
+    expect(reads()).toBe(0);
+    await screen.update(tree('my-profile'));
+    expect(reads()).toBe(0);
+    await screen.pressByTestIdAsync('session-info-about-more');
+    await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog,
+        JSON.stringify(network.httpRequests.map(({ method, url }) => ({ method, path: new URL(url).pathname }))))
+        .toMatchObject({ status: 'ready' }));
+    // Active transfer fixtures also run the catalog owner's source-cleanup readback.
+    // The displayed name proves real acquisition; the zero counts above enforce demand.
+    expect(screen.getTextContent()).toContain('My profile');
+    await screen.unmount();
+});

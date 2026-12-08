@@ -1,5 +1,5 @@
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import 'fake-indexeddb/auto';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -8,7 +8,11 @@ import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, MACHINE_PLAIN_DATA_KEY_MARKER, RPC_ERROR_CODES, SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2, type SessionSpawnNewResultV1 } from '@happier-dev/protocol';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_ERROR_CODES} from '@happier-dev/protocol/rpcErrors';
+import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
@@ -21,7 +25,7 @@ import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome
 import type { HandleCreateSessionOptions } from './useCreateNewSession';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -34,8 +38,34 @@ const localStorageBoundary = installLocalStorageMock();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 installDisconnectedServerSocketBoundary(socket => { configureConnectedServerSocketBoundary(socket); });
 
+const newSessionPush = vi.hoisted(() => vi.fn<(route: unknown) => void>());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
+const modalConfirmSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
+const nativeSpawnReview = vi.hoisted(() => ({ respond: false }));
+const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
+  props?: { onCancel?: () => void; onAnswer?: (confirmed: boolean) => void; confirmLabel?: string };
+  chrome?: { testID?: string; title?: string; subtitle?: string };
+}) => {
+  if (dialog.chrome?.testID === 'actions.confirmation-review.modal' && nativeSpawnReview.respond) {
+    queueMicrotask(() => dialog.props?.onAnswer?.(false));
+    return 'test-spawn-confirmation';
+  }
+  if (dialog.chrome?.testID !== 'app-shell-transient-interaction-dialog') return '';
+  queueMicrotask(() => dialog.props?.onCancel?.());
+  return 'test-action-confirmation';
+}));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
+const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock('@/utils/platform/tauri/transferFetch', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/utils/platform/tauri/transferFetch')>();
+  return {
+    ...actual,
+    resolveTauriRuntimeFetch: async (...args: Parameters<typeof actual.resolveTauriRuntimeFetch>) =>
+      nativeTriageActionHost.enabled ? (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init)
+        : actual.resolveTauriRuntimeFetch(...args),
+  };
+});
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient', async () => {
   // The canonical socket boundary stub keeps the client's lifecycle surface (on/off/disconnect);
@@ -51,15 +81,16 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocke
 });
 
 installNewSessionScreenModelCommonModuleMocks({
+  routerConfig: { router: { push: newSessionPush } },
   modal: async () => ({
     Modal: {
       alert: modalAlertSpy,
       alertAsync: vi.fn(async () => {}),
-      confirm: vi.fn(async () => false),
+      confirm: modalConfirmSpy,
       hide: vi.fn(),
       hideAll: vi.fn(),
       prompt: vi.fn(async () => null),
-      show: vi.fn(),
+      show: modalShowSpy,
       update: vi.fn(),
     },
   }),
@@ -124,7 +155,7 @@ async function createHarness() {
       if (path === '/v1/account/profile') return Response.json({ id: target.origin === 'https://server-b' ? 'account-b' : 'account-a' });
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
       if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
-      if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(V2SessionListResponseSchema.parse({
+      if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
       const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
@@ -175,8 +206,15 @@ async function createHarness() {
   }));
 
   // Exercise the real Action executor and custody owner through the daemon transport boundary.
+  let reviewIssued = false;
   const spawn = async (raw: unknown) => {
-    const result = await sessionSpawnNewRpcSpy(SessionSpawnNewInputV2Schema.parse(raw));
+    const input = SessionSpawnNewInputV2Schema.parse(raw);
+    if (nativeSpawnReview.respond && !reviewIssued) {
+      reviewIssued = true;
+      return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+        details: { reviewDigest: 'a'.repeat(43), review: { actionArgs: input, preview: { kind: 'session_spawn' } } } };
+    }
+    const result = await sessionSpawnNewRpcSpy(input);
     if (result.type === 'success') createdSessions.set(result.sessionId,
       createPlainSessionCurrentProjectionRecordFixture({ id: result.sessionId,
         metadata: { path: '/tmp', host: 'test-machine', machineId: result.executionTarget.machineId } }));
@@ -208,6 +246,9 @@ async function createHarness() {
       for (const write of temporaryDestinationCredentials.splice(0).reverse()) await write.rollback();
       await account.dispose();
     },
+    seedOwnedSession(sessionId: string) {
+      createdSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }));
+    },
     async seedTemporaryDestination(sessionId: string) {
       const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -235,6 +276,8 @@ async function createHarness() {
       account = await restoreAccount();
       currentHarnessOptions = options;
       createdSessions.clear();
+      reviewIssued = false;
+      nativeSpawnReview.respond = false;
       sessionSpawnNewRpcSpy.mockReset().mockImplementation(defaultSpawn);
       actionOperationGetRpcSpy.mockReset().mockResolvedValue({ kind: 'not_found' });
       scopedSocketEmitWithAckSpy.mockImplementation(async (event, input) => {
@@ -359,6 +402,8 @@ afterAll(async () => {
 describe('useCreateNewSession (ACP mode seeding)', () => {
   beforeEach(() => {
     modalAlertSpy.mockReset();
+    modalConfirmSpy.mockReset();
+    modalConfirmSpy.mockResolvedValue(false);
     scopedSocketEmitWithAckSpy.mockReset();
   });
 
@@ -579,6 +624,354 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }));
     expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].creationKey).toMatch(/^manual:.+/);
     expect(sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
+    'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
+    'docked-fix-review', 'docked-add-instructions-review',
+  ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } = await setupHarness();
+    const docked = scenario.startsWith('docked-');
+    const refused = scenario === 'refused' || scenario === 'docked-refused';
+    const plain = scenario === 'docked-plain';
+    const startsAnother = scenario === 'docked-add-instructions' || scenario === 'docked-add-instructions-review';
+    const reviewCopy = scenario === 'docked-fix-review'
+      ? { title: 'Direct fix', body: 'Start a new Session' }
+      : scenario === 'docked-add-instructions-review'
+        ? { title: 'Add instructions', body: 'Create a Session for Direct fix with the instructions from this draft.' }
+        : undefined;
+    const linksEntry = scenario === 'agent' || scenario === 'linked'
+      || scenario === 'docked-fix-start' || scenario === 'docked-add-instructions' || scenario === 'docked-investigate';
+    const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+    const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+    const { requestTriageNewSessionAuthoringV1 } = await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
+    const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionInputV1Schema } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+    const { createTestkitCorpusCollections } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
+    const { testkitEntryRef, testkitObservation } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+    const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1: configuredActionId } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
+    const { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1: entryDetailId } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/entryDetailProtocol');
+    const { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1: reobserveId } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/reobserveEntryProtocol');
+    const { TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1: readActionsId } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/actionsCatalogProtocol');
+    const { testkitConfiguredInstance, testkitReadOnlySourceSnapshot, TESTKIT_LINK_DISPLAY } =
+      await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+    const { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } =
+      await import('../../../../../../../packages/plugins/triage/src/targetedContributions');
+    const { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE,
+      CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_USER_MARKS_COLLECTION_ID } =
+      await import('../../../../../../../packages/plugins/triage/src/corpus/collections/ids');
+    const { toCorpusStoredValue } = await import('../../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec');
+
+    const actionId = TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1;
+    const manifest = TRIAGE_PLUGIN.manifest;
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected creator Account custody');
+    const scope = accountLifetime.scope;
+    const draftScope = scenario === 'account-mismatch' ? await seedTemporaryDestination('unused-session') : scope;
+    let draftId = '00000000-0000-4000-8000-000000000058';
+    const { collections, control } = createTestkitCorpusCollections();
+    const entryRef = scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
+    const configured = testkitConfiguredInstance();
+    if (!refused) {
+      control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
+        lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
+        sourceQualifiedId: entryRef.source.pluginId + '/' + entryRef.source.localId, configured }));
+    }
+
+    const invocations: unknown[] = [];
+    let linkRequestId: string | undefined;
+    const installed = await installPortableAccountPluginReleaseForTest({
+      manifest: scenario === 'confirmation' ? {
+        ...manifest,
+        contributes: { ...manifest.contributes, actions: manifest.contributes?.actions?.map(action => action.id === actionId
+          ? { ...action, dangerLevel: 'writesRemote' as const,
+            confirmation: { title: 'Link this Triage entry?' },
+            confirmationWhen: { presentUserUi: false, default: { op: 'eq' as const, path: 'sessionId', value: 'sess_new' } } }
+          : action) },
+      } : manifest,
+      accountLifetime,
+      publishProjection: true,
+      activate(api) {
+        return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
+          register(id, handler, options) {
+            if (scenario === 'agent' && id === configuredActionId) {
+              api.actions.register(id, (value, context) => {
+                const ui = context.ui;
+                if (!ui) throw new Error('Expected the invoking App to provide UI authoring');
+                // The source, Account catalog and project inventory are external reads.
+                // Keep the configured Action, mounted openNewSession and spawn/link real.
+                const executeAction = (async (reference: import('@happier-dev/plugin-sdk').PluginReference) => {
+                  if (typeof reference !== 'string' && reference.localId === reobserveId) {
+                    return { kind: 'observed', entryRef, observation: testkitObservation() };
+                  }
+                  if (typeof reference !== 'string' && reference.localId === entryDetailId) {
+                    return { kind: 'read', instance: configured, linkedSessions: [] };
+                  }
+                  if (typeof reference !== 'string' && reference.localId === readActionsId) {
+                    return { v: 1, availability: 'parsed', revision: '1', actions: [
+                      { actionId: 'custom-fix', label: 'Fix', enabled: true, appliesTo: ['issue'], profileId: null,
+                        workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null,
+                          seededFallbackInstruction: 'Fix this issue.', delivery: 'compose' } },
+                    ] };
+                  }
+                  if (reference === 'projects.list') return { items: [], truncated: false };
+                  throw new Error('Unexpected read: ' + JSON.stringify(reference));
+                }) as typeof ui.executeAction;
+                return handler(value, { ...context, ui: { ...ui,
+                  async context() {
+                    const point = TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1;
+                    const target = { pluginId: manifest.id, occurrenceId: 'triage-release',
+                      sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-root' } };
+                    return { accountScope: context.accountScope, targetedContributions: { target, points: [{
+                      pointId: point.id, protocols: [{ protocol: point.protocol,
+                        contributions: testkitReadOnlySourceSnapshot().contributions.map(source => ({
+                          contributor: { ...source.contributor, occurrenceId: 'test-source',
+                            sourceCustody: { kind: 'development' as const, registeredRootId: 'test-source-root' } },
+                          protocol: point.protocol, descriptor: source.descriptor, operations: [], surfaces: [],
+                        })),
+                      }],
+                    }] } };
+                  },
+                  executeAction,
+                } });
+              }, options);
+              return;
+            }
+            if (id !== actionId) {
+              api.actions.register(id, handler, options);
+              return;
+            }
+            api.actions.register(id, (value, context) => {
+              const input = TriageLinkEntryToSessionInputV1Schema.parse(value);
+              invocations.push({ sessionId: input.sessionId, accountScope: context.accountScope });
+              linkRequestId = context.requestId;
+              // Supply the source census and Account Collections at their service boundaries.
+              const collection = ((definition: { id: string }) => {
+                if (definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID) return collections.sourceInstances;
+                if (definition.id === CORPUS_SESSION_LINKS_COLLECTION_ID) return collections.sessionLinks;
+                if (definition.id === CORPUS_USER_MARKS_COLLECTION_ID) return collections.userMarks;
+                throw new Error('Unexpected Collection ' + definition.id);
+              }) as typeof context.services.storage.account.collection;
+              return handler(value, { ...context, services: { ...context.services, storage: {
+                account: { ...context.services.storage.account, collection },
+              }, targetedContributions: { ...context.services.targetedContributions, observeForSelf: (() => ({
+                readCurrent: async () => testkitReadOnlySourceSnapshot(), dispose() {},
+              })) as typeof context.services.targetedContributions.observeForSelf } } });
+            }, options);
+          },
+        } });
+      },
+    });
+
+    try {
+      // Exercise the normal desktop Account Action placement at its platform boundary.
+      nativeTriageActionHost.enabled = true;
+      const open = (seed: unknown) => {
+        expect(seedAndOpenNewSession({ scope: draftScope, seed, pluginId: manifest.id, isCurrent: () => true,
+          createDraftId: () => draftId, navigateToNewSession: () => {} }).kind).toBe('opened');
+      };
+      if (scenario === 'agent') {
+        const callerSessionId = 'agent-session';
+        seedOwnedSession(callerSessionId);
+        const { createCurrentUiContributedActionRpcHandler } =
+          await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const declaration = installed.projection.actionsById[manifest.id + '/' + configuredActionId];
+        if (!declaration) throw new Error('Expected the configured Triage Action in the installing Account');
+        const receive = createCurrentUiContributedActionRpcHandler({
+          machineId: 'm1', ...scope, readProjection: () => installed.projection,
+          isCurrent: accountLifetime.isCurrent, execute: createDefaultActionExecutor().execute,
+        });
+        const entry = { entryRef, sourceInstanceId: configured.instance.sourceInstanceId };
+        newSessionPush.mockClear();
+        const opened = await receive({
+          v: 1, action: { pluginId: manifest.id, localId: configuredActionId }, surface: 'agent',
+          input: { v: 1, handoff: { task: 'fix', configuredActionId: 'custom-fix',
+            context: { kind: 'entry', entry }, evidence: [{ kind: 'entry', entry }],
+            sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose' } },
+          actionRequestId: 'agent-configured-triage', expectedContributorOccurrenceId: declaration.occurrenceId,
+          invokingAccountAction: { accountId: scope.accountId,
+            caller: { kind: 'session', sessionId: callerSessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' },
+        });
+        expect(opened, JSON.stringify(opened)).toMatchObject({
+          ok: true, result: { handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } },
+        });
+        const route = newSessionPush.mock.calls[0]?.[0];
+        expect(route).toMatchObject({ pathname: '/new', params: { draftAccountId: scope.accountId, draftId: expect.any(String) } });
+        if (!route || typeof route !== 'object' || !('params' in route) || !route.params || typeof route.params !== 'object'
+            || !('draftId' in route.params) || typeof route.params.draftId !== 'string') throw new Error('Expected the authored draft route');
+        draftId = route.params.draftId;
+        expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      } else if (plain) open({ prompt: 'Address this entry' });
+      else {
+        const authoring = {
+          entries: [],
+          linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: configured.instance },
+          ...(reviewCopy === undefined ? {} : {
+            creationReview: reviewCopy,
+            actionDefault: { pluginId: manifest.id, configuredActionId: 'custom-fix', label: 'Direct fix', launchMode: 'start' as const },
+          }),
+          promptText: scenario === 'docked-investigate' ? 'Investigate this entry'
+            : startsAnother ? 'Add instructions for this entry' : 'Fix this entry',
+          profileId: null,
+          checkoutIntent: 'none' as const,
+          placement: null,
+          candidates: [],
+        };
+        expect(await requestTriageNewSessionAuthoringV1({
+          version: () => ({ methods: ['openNewSession'] }),
+          openNewSession: async seed => {
+            if (!reviewCopy && scenario !== 'docked-fix-start') return open(seed);
+            const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+            const caller = { pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 };
+            const handler = createPluginOpenNewSessionHandler({
+              ...caller, accountLifetime, isCurrent: accountLifetime.isCurrent,
+              executeSelectedOperation: async () => { throw new Error('No preparation is requested'); },
+            });
+            newSessionPush.mockClear();
+            expect(await handler(seed)).toBeNull();
+            const route = newSessionPush.mock.calls[0]?.[0];
+            expect(route).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
+            draftId = (route as { params: { draftId: string } }).params.draftId;
+          },
+          selectActionInput: async () => { throw new Error('No preparation is requested'); },
+        }, authoring))
+          .toEqual({ status: 'seeded' });
+      }
+      expect(invocations).toEqual([]);
+      const postCreateAction = readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.postCreateAction;
+      expect(Boolean(postCreateAction)).toBe(!plain);
+      if (scenario === 'agent') {
+        expect(postCreateAction).toMatchObject({ pluginId: manifest.id, contributionLocalId: configuredActionId });
+      }
+      const createRequestId = 'triage-docked-create';
+      const operationId = 'triage-docked-spawn';
+      const presentedWithInvocationCounts: number[] = [];
+      const router = { push: vi.fn(), replace: vi.fn(() => presentedWithInvocationCounts.push(invocations.length)) };
+      const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
+      const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
+        setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
+      if (docked) {
+        const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
+        sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
+          const result = await terminal(input);
+          if (result.type !== 'success' || !input.observeSessionCommit) return result;
+          seedOwnedSession(result.sessionId);
+          const operation = { ...input.executionTarget, operationId };
+          actionOperationGetRpcSpy.mockResolvedValueOnce(ActionOperationGetV1ResponseSchema.parse({
+            kind: 'found', operation: {
+              version: 1, operationId, revision: 2, actionId: 'session.spawn_new', state: 'succeeded',
+              scope: { accountId: scope.accountId, machineId: input.executionTarget.machineId }, title: 'Create session',
+              requestId: createRequestId, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
+            },
+          }));
+          return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, operation, sessionId: result.sessionId };
+        });
+      }
+      const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
+        onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
+        ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
+          operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
+        }) } : {}),
+      });
+      const hook = await renderHook(() => useCreateNewSession(params as never), docked ? {
+        wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+      } : undefined);
+      try {
+        nativeSpawnReview.respond = reviewCopy !== undefined;
+        await act(async () => { await hook.getCurrent().handleCreateSession(docked && !startsAnother ? { afterSend: 'open' } : undefined); });
+        if (reviewCopy) {
+          expect(modalShowSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal',
+              title: reviewCopy.title, subtitle: expect.stringContaining(reviewCopy.body) }),
+            props: expect.objectContaining({ confirmLabel: reviewCopy.title }),
+          }));
+          // A dismissed review never creates a Session or consumes the draft's post-create link.
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(invocations).toEqual([]);
+          expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          return;
+        }
+        expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+        if (docked) expect(presentedWithInvocationCounts).toEqual([plain ? 0 : 1]);
+        if (plain) expect(actionOperationGetRpcSpy).toHaveBeenCalledWith({ operationId, waitForTerminal: true });
+        expect(invocations, JSON.stringify({ alerts: modalAlertSpy.mock.calls, confirms: modalConfirmSpy.mock.calls,
+          retainedIntent: Boolean(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction) }))
+          .toEqual(linksEntry || refused ? [{ sessionId: 'sess_new', accountScope: scope }] : []);
+        const rows = await collections.sessionLinks.query({
+          index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: ['sess_new'], order: 'asc',
+        });
+        expect(rows.rows).toHaveLength(linksEntry ? 1 : 0);
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.postCreateAction).toBeUndefined();
+        if (scenario === 'docked-fix-start') {
+          // Exercise the browser relay with the reloaded seed and the Session
+          // that actually settled. Only the final Account transport is a fixture.
+          if (!postCreateAction) throw new Error('Expected the host-authored post-create Action');
+          const { createUiAccountActionTransport } = await import('@/sync/ops/actions/accountActionTransport');
+          const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
+          const { bindPluginUiNewSessionPostCreateActionV1 } = await import('@happier-dev/protocol/plugins/ui');
+          const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+          const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+          const account = await captureLazyActionAccountContext(scope.serverId);
+          const receipt = { kind: 'accepted' };
+          const relay = vi.fn(async () => receipt);
+          const execute = createUiAccountActionTransport({
+            account, resolveFallbackMachineId: () => 'm1', transport: relay,
+          });
+          const { pluginId, contributionLocalId } = postCreateAction;
+          const input = bindPluginUiNewSessionPostCreateActionV1(postCreateAction.intent, 'sess_new');
+          const executeLink = (caller: Parameters<typeof createPluginActionCallerContext>[0]) => execute({
+            actionId: ACTION_INVOKE_ACTION_ID_V1, input,
+            context: { ...createPluginActionCallerContext(caller), surface: 'ui', serverId: account.serverId,
+              runtimeAccountId: scope.accountId, actionRequestId: linkRequestId },
+          });
+          try {
+            await expect(executeLink({ pluginId })).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+            expect(relay).not.toHaveBeenCalled();
+            await expect(executeLink({ pluginId, contributionLocalId })).resolves.toBe(receipt);
+            expect(relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+              accountId: scope.accountId, requestId: linkRequestId,
+              payload: expect.objectContaining({ input: expect.objectContaining({ sessionId: 'sess_new' }) }),
+              invocation: expect.objectContaining({ authority: 'account_automation',
+                caller: expect.objectContaining({ kind: 'plugin', pluginId, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }),
+              }),
+            }));
+          } finally {
+            account.dispose();
+          }
+        }
+        if (scenario === 'confirmation') expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({
+          chrome: expect.objectContaining({ testID: 'app-shell-transient-interaction-dialog' }),
+        }));
+        if (linksEntry || scenario === 'account-mismatch') {
+          expect(modalConfirmSpy).not.toHaveBeenCalled();
+          expect(modalShowSpy).not.toHaveBeenCalled();
+        }
+        if (scenario === 'account-mismatch') {
+          expect(modalAlertSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('action_account_scope_changed'), undefined);
+        }
+        if (refused) {
+          expect(linkRequestId).toBeTruthy();
+          expect(linkRequestId).not.toBe(createRequestId);
+          const notice = modalAlertSpy.mock.calls.find(([, message]) =>
+            typeof message === 'string' && message.includes('sessionLinksSourceInstanceUnavailable'));
+          expect(notice?.[1]).toContain(linkRequestId);
+        }
+      } finally {
+        await hook.unmount();
+      }
+    } finally {
+      nativeTriageActionHost.enabled = false;
+      await installed.dispose();
+    }
   });
 
   it('preserves the authored Team context and access in the final spawn payload', async () => {
@@ -1039,7 +1432,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await hook.unmount();
   });
 
-  it('retains canonical custody when unmounted while joining an accepted operation', async () => {
+  it.each(['unmount', 'edit'] as const)('retains canonical custody when the observer retires during an accepted operation (%s)', async (retire) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy } = await setupHarness();
     const requestId = 'request-owned-by-accepted-operation';
     const operationId = 'accepted-operation-observer';
@@ -1056,9 +1449,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const afterCreated = vi.fn();
     const onAfterCreatedSettled = vi.fn();
     const router = { push: vi.fn(), replace: vi.fn() };
-    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
-      router, launchUserAttemptId: requestId,
-    }) as any));
+    let launchIntentSignature = 'test-launch-intent';
+    const hook = await renderHook(() => {
+      const [isCreating, setIsCreating] = React.useState(false);
+      const creator = useCreateNewSession(buildCreateSessionHookParams({
+        router, launchUserAttemptId: requestId, launchIntentSignature, setIsCreating,
+      }) as any);
+      return { ...creator, isCreating };
+    });
     let createPromise: Promise<void> | undefined;
     try {
       await act(async () => {
@@ -1067,7 +1465,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       });
       await vi.waitFor(() => expect(actionOperationGetRpcSpy).toHaveBeenCalledWith({ operationId, waitForTerminal: true }));
       expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].creationKey).toBe(`manual:${requestId}`);
-      await hook.unmount();
+      expect(hook.getCurrent().isCreating).toBe(true);
+      if (retire === 'unmount') {
+        await hook.unmount();
+      } else {
+        launchIntentSignature = 'updated-launch-intent';
+        await hook.rerender();
+      }
       await act(async () => {
         operationReply.resolve(ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: { ...operation, revision: 2, state: 'succeeded', startedAt: 1, settledAt: 2,
           result: { type: 'success', disposition: 'created', sessionId: 'pending-created-session',
@@ -1081,9 +1485,12 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       expect(router.replace).not.toHaveBeenCalled();
       expect(modalAlertSpy).not.toHaveBeenCalled();
       expect(onAfterCreatedSettled).not.toHaveBeenCalledWith({ status: 'rejected' });
+      if (retire === 'edit') expect(hook.getCurrent().isCreating).toBe(false);
       const { readManualSessionSpawnOperation } = await import('@/sync/domains/session/spawn/manualSessionSpawnOperation');
       expect(readManualSessionSpawnOperation({ serverId: 'server-a', accountId: 'account-a' }, requestId))
-        .toMatchObject({ operationId, state: 'accepted' });
+        // The unmounted launcher consumed nothing (asserted above); the canonical record keeps the
+        // operation and mirrors its received terminal snapshot.
+        .toMatchObject({ operationId, state: 'succeeded' });
     } finally {
       await hook.unmount();
       operationReply.resolve({ kind: 'not_found' });
@@ -1202,6 +1609,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'newSession.actionMethodUnavailable',
+      undefined,
     );
     expect(await TokenStorage.removeCredentialsForServerUrl(
       activeServer.serverUrl,
@@ -1211,6 +1619,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
 
   it('carries agent mode through the strict V2 Action for staticAgentModes (Claude)', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, publishModeSpy, sendMessageSpy } = await setupHarness();
+    // Claude installs through its vendor's recipe: Create asks once before an Agent the Machine lacks.
+    modalConfirmSpy.mockResolvedValueOnce(true);
 
     let handleCreateSession: null | (() => Promise<void>) = null;
     const settings = { experiments: false } as unknown as Settings;
@@ -1265,6 +1675,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(publishModeSpy).not.toHaveBeenCalled();
     expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
       agentModeId: 'plan',
+      agentInstallConsent: { vendorRecipe: true },
     }));
     expect(sendMessageSpy).not.toHaveBeenCalled();
   });
@@ -1611,6 +2022,8 @@ describe('useCreateNewSession (installed Agent render-to-spawn parity)', () => {
 
   beforeEach(() => {
     modalAlertSpy.mockReset();
+    modalConfirmSpy.mockReset();
+    modalConfirmSpy.mockResolvedValue(false);
   });
 
   afterEach(() => {

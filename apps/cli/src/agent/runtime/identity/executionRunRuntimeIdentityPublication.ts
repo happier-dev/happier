@@ -21,6 +21,7 @@ export function buildExecutionRunRuntimeIdentityPublication(
 export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
   runtime: ExecutionRunHostRuntime;
   identity: EngineRuntimePublication;
+  modelContextWindowTokens?: number;
 }>): ExecutionRunHostRuntime {
   const hub = createNormalizedRuntimeEventPublicationHub<AgentMessage>({
     identity: params.identity,
@@ -33,8 +34,14 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
 
   return wrapExecutionRunHostRuntime({
     readPermissionCapability: () => params.runtime.permissionCapability,
+    readPendingPermissionRequests: () => params.runtime.readPendingPermissionRequests?.bind(params.runtime),
     readInteraction: () => params.runtime.interaction,
+    readExecuteAction: () => params.runtime.executeAction?.bind(params.runtime),
+    readToolNormalizationSource: () => params.runtime.toolNormalizationSource,
+    readStopOwnedProcesses: () => params.runtime.stopOwnedProcesses?.bind(params.runtime),
     readResumeSupport: (opts) => params.runtime.readResumeSupport(opts),
+    readPrepareInputBudget: () => params.runtime.prepareInputBudget?.bind(params.runtime),
+    readModelContextWindowTokens: () => () => params.modelContextWindowTokens,
     readProviderSessionId: () => params.runtime.readProviderSessionId?.bind(params.runtime),
     readCanContinueAfterCancellation: () => params.runtime.canContinueAfterCancellation?.bind(params.runtime),
     async provisionRuntime(opts) {
@@ -54,6 +61,7 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
     readRespondToPermission: () => params.runtime.permissionCapability === 'responds'
       ? params.runtime.respondToPermission
       : undefined,
+    readAbortPendingPermissionRequests: () => params.runtime.abortPendingPermissionRequests?.bind(params.runtime),
     readWaitForTurnCompletion: () => params.runtime.waitForTurnCompletion,
     readProbeTurnLiveness: () => params.runtime.probeTurnLiveness,
     async dispose() {

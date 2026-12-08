@@ -5,6 +5,8 @@ import {
   classifyChangedPaths,
   deriveVersionedComponentChanges,
   releaseTargets,
+  publishablePlugins,
+  versionedComponents,
 } from './component-registry.mjs';
 
 test('release target registry covers the local release CLI surface exactly', () => {
@@ -18,7 +20,19 @@ test('release target registry covers the local release CLI surface exactly', () 
     'server_runner',
     'plugin_sdk',
     'sdk',
+    ...publishablePlugins.map(({ id }) => `plugin:${id}`),
   ]);
+});
+
+test('opt-in plugins have independent release baselines and only their own sources select them', { skip: publishablePlugins.length === 0 && 'checkout has no opted-in plugins' }, () => {
+  for (const { id } of publishablePlugins) {
+    const key = `plugin:${id}`;
+    assert.equal(versionedComponents[key].baselineTagPrefix, `plugin-${id}-v`);
+    const own = classifyChangedPaths([`packages/plugins/${id}/src/index.ts`]);
+    assert.equal(deriveVersionedComponentChanges(own)[key], true);
+    assert.equal(own.ui_dependencies, false);
+    assert.equal(deriveVersionedComponentChanges(classifyChangedPaths(['packages/plugin-sdk/src/index.ts']))[key], false);
+  }
 });
 
 test('plugin SDK pair and public SDK each have a release component, while bundled protocol and agent changes are candidate-affecting', () => {
@@ -131,4 +145,16 @@ test('relay deployment changes produce the exact Iroh relay decision without an 
   const serverSource = classifyChangedPaths(['packages/relay-server/bin/happier-server.mjs']);
   assert.equal(serverSource.server, true);
   assert.equal(serverSource.iroh_relay, false);
+});
+
+test('SQLite helper changes select only the helper publication without version bumps', () => {
+  const classified = classifyChangedPaths(['deploy/sqlite-helper/Dockerfile']);
+  assert.equal(classified.sqlite_helper, true);
+  for (const [component, changed] of Object.entries(classified)) {
+    assert.equal(changed, component === 'sqlite_helper', component);
+  }
+  for (const [component, changed] of Object.entries(deriveVersionedComponentChanges(classified))) {
+    assert.equal(changed, false, component);
+  }
+  assert.equal(classifyChangedPaths(['deploy/iroh-relay/Dockerfile']).sqlite_helper, false);
 });

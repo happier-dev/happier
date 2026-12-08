@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
     bindAgentExternalSessionsManagedEndpoint: vi.fn(),
     managedEndpointRead: vi.fn(),
     updateSessionMarkerRunnerManagedProviderAuthority: vi.fn(),
+    findSessionMarkerTrackingKey: vi.fn(async ({ pid }: { pid: number }) => `pid-${pid}`),
     attachExactRunnerRetainedPluginGenerations: vi.fn(),
     readCurrentPluginImmutableGenerationIntegrityCurrentness: vi.fn(),
     readPrivateBearerFile: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock('@/daemon/agentRuntime/sessionBridgeAuthorization', () => ({
 vi.mock('@/daemon/sessionRegistry', () => ({
     updateSessionMarkerRunnerManagedProviderAuthority:
         mocks.updateSessionMarkerRunnerManagedProviderAuthority,
+    findSessionMarkerTrackingKey: mocks.findSessionMarkerTrackingKey,
 }));
 vi.mock('@/plugins/store/registry/generationCustodyRetirement', () => ({
     attachExactRunnerRetainedPluginGenerations:
@@ -416,6 +418,100 @@ describe('runner Agent session runtime source', () => {
         });
     });
 
+    it.each([false, true])('isolates restarted Session invocations and delayed close (early preparation=%s)', async early => {
+        const { createRunnerDaemonPluginServicesHost } = await import('@/daemon/agentRuntime/runnerDaemonPluginServicesHost');
+        const { createUnavailablePluginServices } = await import('@/plugins/runtime/invocation/services/unavailable');
+        const { decodeRunnerDaemonPluginServiceWireValueV1 } = await import('./agentRuntimeDaemonPluginServicesProtocol');
+        const { prepareRunnerDaemonPluginServices } = await vi.importActual<typeof import('./runnerDaemonPluginServices')>('./runnerDaemonPluginServices');
+        const services = createUnavailablePluginServices();
+        const disposed: string[] = [];
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ invocationId }) {
+            return { services, resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() { disposed.push(invocationId); }, authorizeOperation: () => true,
+                executeCurrentGlobalAction: services.actions.execute,
+                currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external };
+        } });
+        // The existing source fixture supplies retained loader/OS custody. Keep
+        // preparation, service protocol and daemon invocation lifecycle real.
+        mocks.createOperationServices.mockReturnValue(services);
+        mocks.bindManagedServices.mockReturnValue(services.managedServices);
+        mocks.prepareRunnerDaemonPluginServices.mockImplementation(prepareRunnerDaemonPluginServices);
+        mocks.dispatch.mockImplementation(async ({ operation }) => decodeRunnerDaemonPluginServiceWireValueV1(
+            (await host.dispatch({ sessionId: authority().sessionId, runner: authority().runner,
+                retainedAgent: authority().retainedAgent, operation })).value));
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        const old = new AbortController();
+        const current = new AbortController();
+        const session = { id: 'session-1', current: {} as never };
+        const open = (signal: AbortSignal) => source!.createInvocationServices({
+            pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'codex',
+            occurrenceId: 'immutable-generation-1', correlationId: session.id, cwd: '/repo', environment: {},
+            providerBindingActive: false, signal, session, isOccurrenceCurrent: () => true,
+        });
+        try {
+            if (early) {
+                await expect(source!.prepareManagedProviderBinding!({ sessionId: session.id, cwd: '/repo',
+                    environment: {}, signal: old.signal, session, readActiveTurnAdmissionWitness: () => witness })).resolves.toBeNull();
+            } else {
+                await open(old.signal);
+            }
+            const currentServices = await open(current.signal);
+            old.abort();
+            await vi.waitFor(() => expect(disposed).toHaveLength(1));
+            // Query through the newer service bag after the old close: it must
+            // still belong to its own lifetime, without resurrection/reprepare.
+            await expect(currentServices.sessions.external.capabilities()).resolves.toBeDefined();
+            expect(disposed).toHaveLength(1);
+            expect(mocks.prepareRunnerDaemonPluginServices).toHaveBeenCalledTimes(2);
+        } finally {
+            old.abort(); current.abort();
+            await source!.retire?.(); await host.dispose();
+        }
+    });
+
+    it('forwards connected-account observations through the admitted daemon service and surfaces refusal', async () => {
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        const observation = { kind: 'connected-account-identity-observed' as const, sequence: 1,
+            sessionId: 'session-1', emittedAtMs: 100, observedAtMs: 99,
+            service: { pluginId: 'happier.claude', localId: 'claude-subscription' },
+            nativeSessionId: 'native-1', providerOrganizationId: 'org-1' };
+        const requests: unknown[] = [];
+        mocks.dispatch.mockImplementation(async input => {
+            requests.push(AgentRuntimeDaemonServiceRequestV1Schema.parse(input.createRequest('B'.repeat(43))));
+            return { ok: true, result: { kind: 'connected_account.identity.observed' } };
+        });
+        try {
+            await source!.daemonTurnContributionsBridge!.observeConnectedAccountIdentity!(observation);
+            expect(requests).toEqual([expect.objectContaining({ context: expect.objectContaining({ sessionId: 'session-1' }),
+                operation: { kind: 'connected_account.identity.observe', observation } })]);
+            mocks.dispatch.mockResolvedValue({ ok: false, error: { code: 'agent_runtime_daemon_service_forbidden', message: 'refused' } });
+            await expect(source!.daemonTurnContributionsBridge!.observeConnectedAccountIdentity!(observation))
+                .rejects.toThrow('agent_runtime_daemon_service_forbidden');
+            let transportEntered!: (signal: AbortSignal) => void;
+            const entered = new Promise<AbortSignal>(resolve => { transportEntered = resolve; });
+            mocks.dispatch.mockImplementation(async input => await new Promise((resolve, reject) => {
+                if (!input.signal) throw new Error('Daemon read has no cancellation');
+                const signal = input.signal;
+                transportEntered(signal);
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            }));
+            const loopLifetime = new AbortController();
+            const pending = source!.daemonTurnContributionsBridge!.observeConnectedAccountIdentity!(observation, { signal: loopLifetime.signal });
+            const transportSignal = await entered;
+            const cancelled = expect(pending).rejects.toThrow('Runner loop ended');
+            loopLifetime.abort(new Error('Runner loop ended'));
+            await cancelled;
+            expect(transportSignal.aborted).toBe(true);
+        } finally { await source!.retire?.(); }
+    });
+
     it.each([false, true])('records an unsupported refusal read without private reads or dispatch (logging failed=%s)', async loggingFailed => {
         const source = await createRunnerAgentSessionRuntimeSource({
             happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',
@@ -428,7 +524,7 @@ describe('runner Agent session runtime source', () => {
         mocks.readAuthority.mockClear();
         mocks.readPrivateBearerFile.mockClear();
         try {
-            await expect(source!.daemonTurnContributionsBridge!.readTeamCredentialDenial!({
+            await expect(source!.daemonTurnContributionsBridge!.readTeamCredentialFailureEvidence!({
                 sessionId: 'session-1', turnId: 'turn-1',
             })).resolves.toBeNull();
             expect(mocks.dispatch).not.toHaveBeenCalled();
@@ -461,7 +557,11 @@ describe('runner Agent session runtime source', () => {
 
     it('loads only the retained factory leaf and keeps one local runtime across daemon authority rotation', async () => {
         const runtime = { sessions: { open: vi.fn() } };
-        const factory = vi.fn(async () => runtime);
+        const reported: string[] = [];
+        const factory = vi.fn(async () => {
+            reported.push('factory');
+            return runtime;
+        });
         const admissionRequests: unknown[] = [];
         mocks.loadFactory.mockResolvedValue(factory);
         mocks.dispatch.mockImplementation(async (input) => {
@@ -523,7 +623,10 @@ describe('runner Agent session runtime source', () => {
 
         const controller = new AbortController();
         const signal = controller.signal;
-        await expect(source!.createRuntime({ signal })).resolves.toBe(runtime);
+        const factoryInput = { signal, onFactoryInvoked: () => { reported.push('invoked'); } };
+        await expect(source!.createRuntime(factoryInput)).resolves.toBe(runtime);
+        await expect(source!.createRuntime(factoryInput)).resolves.toBe(runtime);
+        expect(reported).toEqual(['invoked', 'factory']);
         await source!.createInvocationServices({
             pluginId: 'happier.agent.codex',
             pluginVersion: '1.0.0',
@@ -545,7 +648,7 @@ describe('runner Agent session runtime source', () => {
             mocks.prepareRunnerDaemonPluginServices,
         ).toHaveBeenCalledWith(
             expect.objectContaining({
-                invocationId: 'session-1',
+                invocationId: expect.any(String),
                 signal,
                 readActiveTurnAdmissionWitness:
                     expect.any(Function),
@@ -629,6 +732,38 @@ describe('runner Agent session runtime source', () => {
             binding: developmentAuthority.retainedAgent,
             developmentOccurrenceId: 'occurrence:development-agent:current',
         }));
+    });
+
+    it('reports a development leaf that fails to evaluate as a plugin load failure naming its entry', async () => {
+        const { PluginModuleLoadError } = await import('@/plugins/runtime/moduleFailure');
+        const developmentAuthority = {
+            ...authority(),
+            retainedAgent: {
+                ...authority().retainedAgent,
+                pluginId: 'acme.development-agent',
+                agentId: 'acme.development-agent/codex',
+                sourceCustody: { kind: 'development' as const, registeredRootId: '/trusted/development/acme-agent' },
+                loadMode: 'source-ts' as const,
+            },
+        };
+        mocks.readAuthority.mockResolvedValue(developmentAuthority);
+        const evaluation = new TypeError('evaluation exploded');
+        mocks.loadFactory.mockRejectedValue(new PluginModuleLoadError('PLUGIN_DAEMON_MODULE_LOAD_FAILED',
+            "Failed to load plugin daemon entry '/trusted/development/acme-agent/src/index.ts': evaluation exploded", evaluation));
+
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+            occurrenceId: 'occurrence:development-agent:current',
+        });
+
+        const failure = await source!.createRuntime({ signal: new AbortController().signal }).catch((error: unknown) => error);
+        expect(failure).toMatchObject({
+            code: 'PLUGIN_DAEMON_MODULE_LOAD_FAILED',
+            message: expect.stringContaining('/trusted/development/acme-agent/src/index.ts'),
+            cause: evaluation,
+        });
     });
 
     it('does not mint runner-local currentness for a development authority without a daemon occurrence', async () => {
@@ -1246,6 +1381,7 @@ describe('runner Agent session runtime source', () => {
         expect(
             mocks.updateSessionMarkerRunnerManagedProviderAuthority,
         ).toHaveBeenCalledWith({
+            trackingKey: `pid-${process.pid}`,
             pid: process.pid,
             sessionId: 'session-1',
             processCommandHash: 'a'.repeat(64),
@@ -1323,6 +1459,7 @@ describe('runner Agent session runtime source', () => {
         expect(
             mocks.updateSessionMarkerRunnerManagedProviderAuthority,
         ).toHaveBeenLastCalledWith({
+            trackingKey: `pid-${process.pid}`,
             pid: process.pid,
             sessionId: 'session-1',
             processCommandHash: 'a'.repeat(64),
@@ -1930,6 +2067,8 @@ describe('runner Agent session runtime source', () => {
             agentId: 'ohMyPi',
             backendId: 'ohMyPi',
         });
+        expect(source?.agentContribution.id).toBe('ohMyPi');
+        expect(source?.agentContribution.identity).toEqual({ pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' });
         await expect(source?.prepareForSession?.({
             sessionId: 'session-1',
             signal: new AbortController().signal,
@@ -1938,6 +2077,7 @@ describe('runner Agent session runtime source', () => {
             agentId: 'ohMyPi',
             backendId: 'ohMyPi',
         });
+        expect(source?.agentContribution.id).toBe('ohMyPi');
     });
 
     it.each([
@@ -2289,24 +2429,17 @@ describe('runner Agent session runtime source', () => {
             },
         );
 
-        const services = new Map<string, Readonly<{
-            generation: string;
-            availability(): Readonly<{ status: 'unavailable' }>;
-        }>>();
         mocks.prepareRunnerDaemonPluginServices.mockImplementation(
             async (input) => {
                 const invocation = input as Readonly<{
                     invocationId: string;
                 }>;
-                const generation = invocation.invocationId
-                    .replace(/^invocation-/u, '');
                 const service = Object.freeze({
-                    generation,
+                    invocationId: invocation.invocationId,
                     availability: () => ({
                         status: 'unavailable' as const,
                     }),
                 });
-                services.set(generation, service);
                 return service;
             },
         );
@@ -2404,17 +2537,13 @@ describe('runner Agent session runtime source', () => {
             .toBe(3);
         expect(new Set([g1Services, g2Services, hServices]).size)
             .toBe(3);
-        expect([
+        expect(new Set([
             g1Services,
             g2Services,
             hServices,
         ].map((service) => (
-            service as unknown as Readonly<{ generation: string }>
-        ).generation)).toEqual([
-            'immutable-generation-g1',
-            'immutable-generation-g2',
-            'immutable-generation-h',
-        ]);
+            service as unknown as Readonly<{ invocationId: string }>
+        ).invocationId)).size).toBe(3);
 
         const g1Private = privateFacets.get(
             'immutable-generation-g1',
@@ -2492,26 +2621,29 @@ describe('runner Agent session runtime source', () => {
                 authorityFilePath:
                     '/tmp/happier-runner-source/authority.json',
             });
-        const signal = new AbortController().signal;
-        await source!.prepareForSession?.({
-            sessionId: 'session-1',
-            signal,
-        });
-        await expect(source!.createRuntime({ signal }))
-            .resolves.toBe(runtimeG);
+        const controller = new AbortController();
+        const signal = controller.signal;
+        await source!.prepareForSession?.({ sessionId: 'session-1', signal });
+        await expect(source!.createRuntime({ signal })).resolves.toBe(runtimeG);
 
         expect(source).not.toHaveProperty(
             'resolveTerminalGenerationTransition',
         );
         expect(factoryG).toHaveBeenCalledTimes(1);
+        controller.abort();
+        const nextSignal = new AbortController().signal;
+        await source!.prepareForSession?.({ sessionId: 'session-1', signal: nextSignal });
+        await expect(source!.createRuntime({ signal: nextSignal })).resolves.toBe(runtimeG);
+        expect(factoryG).toHaveBeenCalledTimes(2);
         expect(source!.identity.pluginVersion).toBe('1.0.0');
         expect(source!.identity.sourceCustody).toEqual({
             kind: 'managed',
             immutableGenerationId: 'immutable-generation-1',
             installSource: 'localPath',
         });
-        await expect(source!.createRuntime({ signal }))
+        await expect(source!.createRuntime({ signal: nextSignal }))
             .resolves.toBe(runtimeG);
-        expect(factoryG).toHaveBeenCalledTimes(1);
+        expect(factoryG).toHaveBeenCalledTimes(2);
+        await source!.retire?.();
     });
 });

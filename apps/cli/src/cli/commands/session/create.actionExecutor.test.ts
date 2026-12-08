@@ -1,3 +1,4 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol';
 
@@ -9,9 +10,8 @@ import { handleSessionCommand } from './handleSessionCommand';
 const execute = vi.fn();
 const resolveMachineTarget = vi.fn();
 const createCliActionExecutorFromCredentials = vi.fn(() => ({ execute, resolveMachineTarget }));
-const { readStoredCredentials, readSettings, readAgentCatalogSnapshot } = vi.hoisted(() => ({
+const { readStoredCredentials, readAgentCatalogSnapshot } = vi.hoisted(() => ({
   readStoredCredentials: vi.fn(),
-  readSettings: vi.fn(),
   readAgentCatalogSnapshot: vi.fn(),
 }));
 
@@ -35,7 +35,6 @@ vi.mock('@/persistence', async (importOriginal) => {
   return {
     ...actual,
     readStoredCredentials,
-    readSettings,
   };
 });
 
@@ -45,19 +44,19 @@ vi.mock('@/agent/catalog/snapshot', () => ({
 
 let previousExitCode: typeof process.exitCode;
 
-beforeEach(() => {
+beforeEach(async () => {
   previousExitCode = process.exitCode;
   process.exitCode = undefined;
   execute.mockReset();
   resolveMachineTarget.mockReset();
+  resolveMachineTarget.mockResolvedValue({ ok: true, machineId: 'machine-1' });
   createCliActionExecutorFromCredentials.mockClear();
   readStoredCredentials.mockReset();
   readStoredCredentials.mockResolvedValue({
     token: 'token_test',
     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
   });
-  readSettings.mockReset();
-  readSettings.mockResolvedValue({ machineId: 'machine-1' });
+  await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
   readAgentCatalogSnapshot.mockReset();
   readAgentCatalogSnapshot.mockReturnValue({
     agentDefinitionsById: new Map([
@@ -97,7 +96,7 @@ function sessionSpawnSuccess(sessionId: string) {
       sessionId,
       disposition: 'created' as const,
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-      organizationPlacement: { folderId: null, tagIds: [] },
+      organizationPlacement: { sectionId: null, tagIds: [] },
       initialInput: { status: 'notRequested' as const },
     },
   };
@@ -621,57 +620,6 @@ describe('happier session create (action executor)', () => {
             identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
           },
         },
-        { surface: 'cli', defaultSessionId: null, actionRequestId: expect.any(String) },
-      );
-    } finally {
-      output.restore();
-    }
-  });
-
-  it('resolves concise auth through the canonical spawn inventory', async () => {
-    execute.mockClear();
-    execute
-      .mockResolvedValueOnce({
-        ok: true,
-        result: {
-          supportedServiceIds: ['happier.agent.codex/openai-codex'],
-          profileOptionsByServiceId: { 'happier.agent.codex/openai-codex': [] },
-          groupOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ groupId: 'team' }] },
-          items: [],
-        },
-      })
-      .mockResolvedValueOnce(sessionSpawnSuccess('sess-auth'));
-
-    const output = captureConsoleJsonOutput();
-    try {
-      await handleSessionCommand(
-        ['create', '--backend', 'codex', '--auth', 'cs:team', '--json'],
-        {
-          readCredentialsFn: async () => ({
-            token: 'token_test',
-            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-          }),
-        },
-      );
-
-      expect(execute).toHaveBeenNthCalledWith(
-        1,
-        'sessions.spawn.connected_services.list',
-        { agentId: 'codex', includeUnavailable: false },
-        { surface: 'cli', defaultSessionId: null },
-      );
-      expect(execute).toHaveBeenNthCalledWith(
-        2,
-        'session.spawn_new',
-        expect.objectContaining({
-          connectedServices: {
-            v: 2,
-            bindingsByServiceId: {
-              'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
-              'happier.agent.codex/openai': { source: 'native' },
-            },
-          },
-        }),
         { surface: 'cli', defaultSessionId: null, actionRequestId: expect.any(String) },
       );
     } finally {

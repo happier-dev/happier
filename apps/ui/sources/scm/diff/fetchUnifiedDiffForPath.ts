@@ -1,10 +1,11 @@
-import type { ScmDiffArea } from '@happier-dev/protocol';
+import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
+import type { ScmLiveDiffFileRequest } from '@happier-dev/protocol/scm';
 
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
 import type { ScmDiffCache } from '@/scm/diffCache/scmDiffCache';
 
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
-import { isBinaryContent, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { buildAddedFileUnifiedDiff } from '@/scm/diff/fallbackUnifiedDiff';
 import { looksLikeUnifiedDiff } from '@/scm/diff/looksLikeUnifiedDiff';
 import { extractUnifiedDiffForSingleFile } from '@/scm/diff/extractUnifiedDiffForSingleFile';
@@ -15,13 +16,19 @@ export type UnifiedDiffInput = Readonly<{
     loadDiff: () => Promise<{ success: boolean; diff?: string; error?: string }>;
     diffArea: ScmDiffArea;
     path: string;
-    file: Pick<ScmFileStatus, 'status' | 'hasIncludedDelta' | 'isBinary'> | null;
+    file: Pick<ScmFileStatus, 'status' | 'hasIncludedDelta' | 'isBinary' | 'oldPath'> | null;
     normalizeError: (input: unknown) => string;
     fallbackError: string;
     diffCache?: ScmDiffCache | null;
     forceRefresh?: boolean;
     readFileForFallback: () => Promise<string | null>;
 }>;
+
+export function buildFileDiffRequest(input: Pick<UnifiedDiffInput, 'path' | 'diffArea' | 'file'>): ScmLiveDiffFileRequest {
+    return input.file?.oldPath
+        ? { renamed: { path: input.path, previousPath: input.file.oldPath }, area: input.diffArea }
+        : { path: input.path, area: input.diffArea };
+}
 
 export async function fetchUnifiedDiffForPath(input: UnifiedDiffInput): Promise<Readonly<{ success: true; diff: string; emptyFile?: true }> | Readonly<{ success: false; error: string }>> {
     const cache = input.diffCache === undefined ? scmDiffCache : input.diffCache;
@@ -41,7 +48,7 @@ export async function fetchUnifiedDiffForPath(input: UnifiedDiffInput): Promise<
     const canReadAddedContent = file?.status === 'untracked'
         || (file?.status === 'added' && file.hasIncludedDelta === false);
     const viewer = resolveFileViewerKind({ path: input.path, isBinaryContent: file?.isBinary });
-    if (!canReadAddedContent || (viewer.kind !== 'code' && viewer.kind !== 'markdown' && viewer.kind !== 'svg')) return response;
+    if (!canReadAddedContent || !isTextReadableFileViewerKind(viewer.kind)) return response;
     // Fallback reads have caller-owned preview bounds. Never cache a bounded/unavailable
     // read as backend truth, or share it with a caller using a different read policy.
     const decoded = await input.readFileForFallback();

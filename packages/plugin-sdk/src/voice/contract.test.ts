@@ -111,7 +111,7 @@ import type {
 
 describe('Voice author source contract', () => {
   it('publishes native Mini Voice composition from the actual /voice package entry', () => {
-    const voiceBarrel = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    const voiceBarrel = readFileSync(new URL('./index.public.ts', import.meta.url), 'utf8');
 
     expect(voiceBarrel).not.toMatch(/@(?:preview|experimental|stable|incubating)\b/u);
     expect(voiceBarrel).not.toContain('@happier-dev/plugin-sdk/protocol');
@@ -184,7 +184,7 @@ describe('Voice author source contract', () => {
     );
     const clientSource = readFileSync(new URL('./client.ts', import.meta.url), 'utf8');
     const projectionsSource = readFileSync(new URL('./projections.ts', import.meta.url), 'utf8');
-    const voiceSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    const voiceSource = readFileSync(new URL('./index.public.ts', import.meta.url), 'utf8');
     expect(activationSource).not.toMatch(/\bexport type PluginVoiceRealtimeConnection\b/u);
     expect(activationSource).not.toMatch(/\bPluginVoice[A-Z]\w*/u);
     expect(clientSource).not.toContain("from '../activation.js'");
@@ -210,8 +210,6 @@ describe('Voice author source contract', () => {
       'VoiceTranscriptCanonicalEvent',
       'VoiceConversationCapabilities',
       'VoiceConversationProviderRole',
-      'VoiceConversationToolCapabilities',
-      'VoiceConversationToolEffectCalls',
       'VoiceSpeechCatalogDeclaration',
       'VoiceSpeechInputMimeType',
       'VoiceSpeechProviderLimits',
@@ -241,8 +239,6 @@ describe('Voice author source contract', () => {
       'VoiceProviderRuntime',
       'VoiceConversationCapabilities',
       'VoiceConversationProviderRole',
-      'VoiceConversationToolCapabilities',
-      'VoiceConversationToolEffectCalls',
       'VoiceRealtimeJsonValue',
       'VoiceRealtimeToolCall',
       'VoiceRealtimeToolResult',
@@ -260,8 +256,6 @@ describe('Voice author source contract', () => {
     for (const clientType of [
       'VoiceConversationCapabilities',
       'VoiceConversationProviderRole',
-      'VoiceConversationToolCapabilities',
-      'VoiceConversationToolEffectCalls',
       'VoiceRealtimeJsonValue',
       'VoiceRealtimeToolCall',
       'VoiceRealtimeToolResult',
@@ -283,7 +277,7 @@ describe('Voice author source contract', () => {
   });
 
   it('projects the definePlugin voice declaration type through /voice', () => {
-    const voiceSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    const voiceSource = readFileSync(new URL('./index.public.ts', import.meta.url), 'utf8');
 
     expect(voiceSource).toContain(
       "export type { PluginVoiceProviderDefinition } from '../definePlugin.js';",
@@ -351,23 +345,6 @@ describe('Voice author source contract', () => {
       .toBe(CanonicalVoiceProviderContributionSchema.safeParse({}).success);
     expect(credentialSlotId).toBe('api_key');
     expectTypeOf(credentialSlotId).toEqualTypeOf<VoiceCredentialSlotId>();
-  });
-
-  it('projects Protocol-owned effectful tool custody closed by default', () => {
-    const provider = VoiceProviderContributionSchema.parse({
-      id: 'conversation',
-      title: 'Conversation',
-      kind: 'conversation',
-      roles: ['realtime_conversation'],
-      platforms: ['web'],
-      capabilities: { turn: { cancelResponse: false, bargeIn: false } },
-      client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
-    });
-    if (provider.kind !== 'conversation') throw new Error('Expected a conversation Voice provider');
-
-    expect(provider.capabilities).toMatchObject({
-      tools: { effectCalls: 'none' },
-    });
   });
 
   it('projects the canonical Voice header materialization request without a local structural alias', () => {
@@ -526,15 +503,20 @@ describe('Voice author source contract', () => {
     type ConnectionInput = Parameters<RealtimeVoiceProviderRuntime['createConnection']>[0];
     type PreparedSession = Extract<VoiceRealtimePreparation, { kind: 'prepared' }>['session'];
 
-    expectTypeOf<keyof ConnectionInput>().toEqualTypeOf<
-      'session' | 'attemptId' | 'mic' | 'interruption' | 'levels' | 'media' | 'tools' | 'ui' | 'signal' | 'execution' | 'credentials'
-    >();
+    // A provider consumes the public input structurally. Optional host additions
+    // must not require existing providers to enumerate a new key.
+    const connect = (runtime: RealtimeVoiceProviderRuntime, input: ConnectionInput) => runtime.createConnection({
+      session: input.session, attemptId: input.attemptId, mic: input.mic,
+      interruption: input.interruption, levels: input.levels, media: input.media,
+      tools: input.tools, ui: input.ui, signal: input.signal,
+      execution: input.execution, credentials: input.credentials,
+    });
+    expectTypeOf<ReturnType<typeof connect>>()
+      .toEqualTypeOf<ReturnType<RealtimeVoiceProviderRuntime['createConnection']>>();
     expectTypeOf<ConnectionInput['signal']>().toEqualTypeOf<AbortSignal>();
     expectTypeOf<ConnectionInput['session']>().toEqualTypeOf<PreparedSession>();
     expectTypeOf<keyof PreparedSession>()
-      .toEqualTypeOf<'config' | 'safeMetadata' | 'toolResultReplay' | 'initialContextDelivery' | 'inputCommitRequired'>();
-    expectTypeOf<PreparedSession['toolResultReplay']>()
-      .toEqualTypeOf<'none' | 'stable_ids' | undefined>();
+      .toEqualTypeOf<'config' | 'safeMetadata' | 'initialContextDelivery' | 'inputCommitRequired' | 'microphoneMode'>();
     expectTypeOf<ConnectionInput['ui']>().toEqualTypeOf<PluginUiHostApi>();
     expectTypeOf<ConnectionInput['media']>().toEqualTypeOf<VoiceConnectionMediaHost>();
     expectTypeOf<ConnectionInput['execution']>().toEqualTypeOf<VoiceProviderExecutionAuthority>();
@@ -577,7 +559,8 @@ describe('Voice author source contract', () => {
         connection: VoiceRealtimeConnection;
         enqueueOutput(base64Pcm16Le: string): boolean;
         clearOutput(): void;
-        waitForOutputDrain(signal: AbortSignal): Promise<void>;
+        waitForOutputDrain(signal: AbortSignal): Promise<import('./client.js').VoiceOutputDrainResult | void>;
+        captureOutputPlayback?(): import('./client.js').VoiceOutputPlayback;
       }>>();
     expectTypeOf<Parameters<ConnectionInput['media']['createPcmConnection']>[0]['output']>()
       .not.toHaveProperty('retainedOutputMaxMs');

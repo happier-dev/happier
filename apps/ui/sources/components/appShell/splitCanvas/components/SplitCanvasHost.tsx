@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useEntityDropDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
 import { useEntityDropTargetState } from '@/components/ui/treeDragDrop';
 import { SplitCanvasDivider, SPLIT_CANVAS_DIVIDER_SIZE_PX } from './SplitCanvasDivider';
@@ -30,11 +31,37 @@ function roundRatio(value: number): number {
 }
 
 type MinimumSize = Readonly<{ width: number; height: number }>;
+type LeafEdges = Readonly<{ left: boolean; right: boolean; top: boolean; bottom: boolean }>;
+const ALL_EDGES: LeafEdges = { left: true, right: true, top: true, bottom: true };
+type LeafRect = Readonly<{ x: number; y: number; width: number; height: number }>;
+/** A maximized leaf's layer: the whole host, from its origin. */
+const HOST_ORIGIN_RECT: LeafRect = { x: 0, y: 0, width: 0, height: 0 };
+
+/**
+ * The absolute frame of a layer over one leaf, offset by `inset` (its measured header). A side on the
+ * host's edge is held by the host, not by the rect: the rect comes from the host size measured after
+ * paint, so it lags a window resize, and a width drawn from it would keep the previous window's layout
+ * (a single phone-width leaf drawn 1060 px wide) until the next measurement lands.
+ */
+function leafLayerFrame(rect: LeafRect, edges: LeafEdges, inset: Readonly<{ x: number; y: number }> = { x: 0, y: 0 }) {
+    return {
+        position: 'absolute' as const,
+        left: rect.x + inset.x,
+        top: rect.y + inset.y,
+        ...(edges.right ? { right: 0 } : { width: Math.max(0, rect.width - inset.x) }),
+        ...(edges.bottom ? { bottom: 0 } : { height: Math.max(0, rect.height - inset.y) }),
+        minWidth: 0,
+        minHeight: 0,
+    };
+}
+
 type DividerSizes = Readonly<Record<SplitCanvasAxis, number>>;
 export type SplitCanvasRetainedLeafContentContext = Readonly<{
     leafId: string;
     isFocused: boolean;
     isVisible: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
 }>;
 export type SplitCanvasRetainedLeafContent = Readonly<{
     id: string;
@@ -46,6 +73,8 @@ type RenderLeaf<TLeafPayload> = (input: Readonly<{
     leaf: SplitCanvasLeafNode<TLeafPayload>;
     isFocused: boolean;
     isMaximized: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
     requestSplit: (direction: SplitCanvasDirection) => void;
 }>) => React.ReactNode;
 type SplitCanvasContentProps<TLeafPayload> =
@@ -150,12 +179,16 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             return next;
         });
     }, [props.state.root]);
-    const handleContentSlotLayout = React.useCallback((leafId: string, event: LayoutChangeEvent) => {
-        const { x, y } = event.nativeEvent.layout;
+    const handleContentSlotLayout = React.useCallback((leafId: string, { x, y }: Readonly<{ x: number; y: number }>) => {
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         setContentSlots(current => current[leafId]?.x === x && current[leafId]?.y === y ? current : { ...current, [leafId]: { x, y } });
     }, []);
     const renderLeaf = props.retainedLeafContents === undefined ? props.renderLeaf : props.renderLeafHeader;
+    // Members hold the newest dispatch through this stable handle, so a parent's new callback does not redraw every retained tab.
+    const dispatch = useEventCallback(props.dispatch);
+    // A retained member gets its layer once it is first presented and keeps it while it stays listed, so restoring
+    // many tabs mounts layers for the visited ones only (a never-presented layer would render nothing anyway).
+    const presentedMembers = React.useRef(new Set<string>());
     const [liveRatios, setLiveRatios] = React.useState<Readonly<Record<string, number>>>({});
     const publishLiveRatio = React.useCallback((splitId: string, ratio: number | null) => {
         setLiveRatios(current => {
@@ -266,15 +299,34 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         if (!host) leafSizesRef.current.delete(leafId);
     }, [splitCanvasDnD.registerLeafHost]);
 
+    // Edge contact follows the existing split topology, independent of pane size and live ratios.
+    const leafEdges = React.useMemo(() => {
+        const edges = new Map<string, LeafEdges>();
+        function visit(node: SplitCanvasNode<TLeafPayload>, at: LeafEdges): void {
+            if (node.kind === 'leaf') {
+                edges.set(node.id, at);
+                return;
+            }
+            const stacked = node.axis === 'column';
+            visit(node.first, { ...at, right: stacked && at.right, bottom: !stacked && at.bottom });
+            visit(node.second, { ...at, left: stacked && at.left, top: !stacked && at.top });
+        }
+        if (props.state.root) visit(props.state.root, ALL_EDGES);
+        return edges;
+    }, [props.state.root]);
+
     const renderLeafNode = React.useCallback((node: SplitCanvasLeafNode<TLeafPayload>): React.ReactNode => {
             const isFocused = props.state.focusedLeafId === node.id;
             const isMaximized = props.state.maximizedLeafId === node.id;
+            const edges = leafEdges.get(node.id);
             return (
                 <SplitCanvasLeafRenderer
                     key={node.id}
                     leaf={node}
                     isFocused={isFocused}
                     isMaximized={isMaximized}
+                    touchesLeftEdge={isMaximized || edges?.left === true}
+                    touchesRightEdge={isMaximized || edges?.right === true}
                     hasMultipleLeaves={hasMultipleLeaves}
                     flatChrome={props.chrome === 'flat'}
                     dispatch={props.dispatch}
@@ -288,7 +340,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                 />
             );
     }, [
-        hasMultipleLeaves, props.chrome, props.dispatch,
+        hasMultipleLeaves, leafEdges, props.chrome, props.dispatch,
         renderLeaf, props.retainedLeafContents, props.renderLeafLabel, props.state.focusedLeafId, props.state.maximizedLeafId,
         handleLeafLayout, registerLeafHost, handleSplitRequest, handleContentSlotLayout,
     ]);
@@ -327,6 +379,10 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     ]);
 
     if (!props.state.root) return null;
+    if (props.retainedLeafContents && presentedMembers.current.size > 0) {
+        const listed = new Set(props.retainedLeafContents.map(member => member.id));
+        for (const id of presentedMembers.current) if (!listed.has(id)) presentedMembers.current.delete(id);
+    }
     const leafRects = collectSplitCanvasLeafRects(props.state.root, { x: 0, y: 0, width: hostSize?.width ?? 0, height: hostSize?.height ?? 0 }, {
         dividerSizePx,
         resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx)),
@@ -346,46 +402,42 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                     if (!leaf) return null;
                     const visible = !props.state.maximizedLeafId || props.state.maximizedLeafId === leaf.id;
                     const maximized = props.state.maximizedLeafId === leaf.id;
-                    return <View key={leaf.id} pointerEvents={visible ? 'auto' : 'none'} style={{
-                        position: 'absolute', left: maximized ? 0 : rect.x, top: maximized ? 0 : rect.y,
-                        width: maximized ? hostSize?.width ?? 0 : rect.width,
-                        height: maximized ? hostSize?.height ?? 0 : rect.height,
-                        minWidth: 0, minHeight: 0,
-                    }}>
-                        <RetainedPanelSurface isActive={visible} mode="flow">{renderLeafNode(leaf)}</RetainedPanelSurface>
+                    return <View key={leaf.id} pointerEvents={visible ? 'auto' : 'none'} style={maximized
+                        ? leafLayerFrame(HOST_ORIGIN_RECT, ALL_EDGES)
+                        : leafLayerFrame(rect, leafEdges.get(leaf.id) ?? ALL_EDGES)}>
+                        <RetainedPanelSurface isActive={visible} mode="flow" suspendWhenHidden>{renderLeafNode(leaf)}</RetainedPanelSurface>
                     </View>;
                 })}
                 {props.retainedLeafContents?.map(member => {
                     const rect = leafRects.find(candidate => candidate.leafId === member.leafId);
                     if (!rect) return null;
                     const maximized = props.state.maximizedLeafId === member.leafId;
+                    const edges = leafEdges.get(member.leafId);
                     const slot = contentSlots[member.leafId];
                     const visible = Boolean(slot) && member.isActive && (!props.state.maximizedLeafId || maximized);
-                    // The shared frame has no content padding: the measured slot captures its header inset.
-                    const x = slot?.x ?? 0;
-                    const y = slot?.y ?? 0;
-                    return <View key={member.id} testID={`split-canvas-retained-content-${member.id}`}
-                        pointerEvents={visible ? 'auto' : 'none'} style={{
-                            position: 'absolute', left: (maximized ? 0 : rect.x) + x, top: (maximized ? 0 : rect.y) + y,
-                            width: Math.max(0, (maximized ? hostSize?.width ?? 0 : rect.width) - x),
-                            height: Math.max(0, (maximized ? hostSize?.height ?? 0 : rect.height) - y),
-                            minWidth: 0, minHeight: 0, overflow: 'hidden',
-                        }}>
-                        <RetainedPanelSurface isActive={visible} mode="flow">
-                            <SplitCanvasRetainedMemberRenderer id={member.id} leafId={member.leafId}
-                                isFocused={props.state.focusedLeafId === member.leafId} isVisible={visible}
-                                render={member.render} dispatch={props.dispatch} />
-                        </RetainedPanelSurface>
-                    </View>;
+                    if (visible) presentedMembers.current.add(member.id);
+                    else if (!presentedMembers.current.has(member.id)) return null;
+                    // A hidden member's body is `display: none`, so its frame is unobservable: it keeps one
+                    // resting frame and redraws only when it becomes visible (and on its own tab's changes).
+                    const frameRect = !visible ? HOST_ORIGIN_RECT : maximized ? HOST_ORIGIN_RECT : rect;
+                    const frameEdges = !visible || maximized ? ALL_EDGES : edges ?? ALL_EDGES;
+                    // The measured slot captures the header inset; the shared frame has no content padding.
+                    return <SplitCanvasRetainedMemberLayer key={member.id} member={member}
+                        x={frameRect.x} y={frameRect.y} width={frameRect.width} height={frameRect.height}
+                        edgeRight={frameEdges.right} edgeBottom={frameEdges.bottom}
+                        insetX={visible ? slot?.x ?? 0 : 0} insetY={visible ? slot?.y ?? 0 : 0}
+                        visible={visible}
+                        isFocused={visible && props.state.focusedLeafId === member.leafId}
+                        touchesLeftEdge={maximized || edges?.left === true}
+                        touchesRightEdge={maximized || edges?.right === true}
+                        dispatch={dispatch} />;
                 })}
                 {props.entityDrop ? leafRects.map(rect => {
                     if (props.state.maximizedLeafId && props.state.maximizedLeafId !== rect.leafId) return null;
                     const maximized = props.state.maximizedLeafId === rect.leafId;
-                    return <View key={`drop:${rect.leafId}`} pointerEvents="none" style={{
-                        position: 'absolute', left: maximized ? 0 : rect.x, top: maximized ? 0 : rect.y,
-                        width: maximized ? hostSize?.width ?? 0 : rect.width,
-                        height: maximized ? hostSize?.height ?? 0 : rect.height,
-                    }}>
+                    return <View key={`drop:${rect.leafId}`} pointerEvents="none" style={maximized
+                        ? leafLayerFrame(HOST_ORIGIN_RECT, ALL_EDGES)
+                        : leafLayerFrame(rect, leafEdges.get(rect.leafId) ?? ALL_EDGES)}>
                         <SplitCanvasEntityDropFeedback entityDrop={props.entityDrop!}
                             leafId={rect.leafId} isSplitOffered={isSplitOffered} />
                     </View>;
@@ -397,11 +449,50 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
 
 export const SplitCanvasHost = React.memo(SplitCanvasHostInner) as typeof SplitCanvasHostInner;
 
+/**
+ * One retained member's frame, memoized on the member object and its measured frame: a write to another tab
+ * leaves this member's layer and panel surface untouched (the host's retained list scales with open tabs).
+ */
+function SplitCanvasRetainedMemberLayerInner<TLeafPayload>(props: Readonly<{
+    member: SplitCanvasRetainedLeafContent;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    edgeRight: boolean;
+    edgeBottom: boolean;
+    insetX: number;
+    insetY: number;
+    visible: boolean;
+    isFocused: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
+    dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
+}>) {
+    const { member } = props;
+    return <View testID={`split-canvas-retained-content-${member.id}`}
+        pointerEvents={props.visible ? 'auto' : 'none'} style={[
+            leafLayerFrame({ x: props.x, y: props.y, width: props.width, height: props.height },
+                { ...ALL_EDGES, right: props.edgeRight, bottom: props.edgeBottom }, { x: props.insetX, y: props.insetY }),
+            { overflow: 'hidden' },
+        ]}>
+        <RetainedPanelSurface isActive={props.visible} mode="flow" suspendWhenHidden>
+            <SplitCanvasRetainedMemberRenderer id={member.id} leafId={member.leafId}
+                isFocused={props.isFocused} isVisible={props.visible}
+                touchesLeftEdge={props.touchesLeftEdge} touchesRightEdge={props.touchesRightEdge}
+                render={member.render} dispatch={props.dispatch} />
+        </RetainedPanelSurface>
+    </View>;
+}
+const SplitCanvasRetainedMemberLayer = React.memo(SplitCanvasRetainedMemberLayerInner) as typeof SplitCanvasRetainedMemberLayerInner;
+
 function SplitCanvasRetainedMemberRendererInner<TLeafPayload>(props: Readonly<{
     id: string;
     leafId: string;
     isFocused: boolean;
     isVisible: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
     render: SplitCanvasRetainedLeafContent['render'];
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
 }>) {
@@ -411,7 +502,8 @@ function SplitCanvasRetainedMemberRendererInner<TLeafPayload>(props: Readonly<{
     return <SplitCanvasLeafFrame leafId={`member:${props.id}`} isFocused={props.isFocused} isMaximized={false}
         quietChrome showControls={false} showFocusRing={false} onFocus={focus}
         onClose={() => {}} onToggleMaximize={() => {}}>
-        {props.render({ leafId: props.leafId, isFocused: props.isFocused, isVisible: props.isVisible })}
+        {props.render({ leafId: props.leafId, isFocused: props.isFocused, isVisible: props.isVisible,
+            touchesLeftEdge: props.touchesLeftEdge, touchesRightEdge: props.touchesRightEdge })}
     </SplitCanvasLeafFrame>;
 }
 const SplitCanvasRetainedMemberRenderer = React.memo(SplitCanvasRetainedMemberRendererInner) as typeof SplitCanvasRetainedMemberRendererInner;
@@ -420,18 +512,15 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
     leaf: SplitCanvasLeafNode<TLeafPayload>;
     isFocused: boolean;
     isMaximized: boolean;
+    touchesLeftEdge: boolean;
+    touchesRightEdge: boolean;
     hasMultipleLeaves: boolean;
     flatChrome: boolean;
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
-    renderLeaf: (input: Readonly<{
-        leaf: SplitCanvasLeafNode<TLeafPayload>;
-        isFocused: boolean;
-        isMaximized: boolean;
-        requestSplit: (direction: SplitCanvasDirection) => void;
-    }>) => React.ReactNode;
+    renderLeaf: RenderLeaf<TLeafPayload>;
     renderLeafLabel?: (leaf: SplitCanvasLeafNode<TLeafPayload>) => string;
     retainedContent: boolean;
-    onContentSlotLayout: (leafId: string, event: LayoutChangeEvent) => void;
+    onContentSlotLayout: (leafId: string, offset: Readonly<{ x: number; y: number }>) => void;
     onLeafLayout: (leafId: string, event: LayoutChangeEvent) => void;
     registerLeafHost: (leafId: string, host: SplitCanvasLeafHostRef | null) => void;
     onRequestSplit: (leafId: string, direction: SplitCanvasDirection) => void;
@@ -439,6 +528,13 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         props.onLeafLayout(props.leaf.id, event);
     }, [props.leaf.id, props.onLeafLayout]);
+
+    const contentSlotRef = React.useCallback((slot: unknown) => {
+        // A hidden desktop webview can lay out the slot before it delivers onLayout.
+        if (typeof HTMLElement === 'undefined' || !(slot instanceof HTMLElement) || !slot.ownerDocument.hidden) return;
+        if (slot.offsetParent !== slot.parentElement || slot.offsetWidth === 0 || slot.offsetHeight === 0) return;
+        props.onContentSlotLayout(props.leaf.id, { x: slot.offsetLeft, y: slot.offsetTop });
+    }, [props.leaf.id, props.onContentSlotLayout]);
 
     const handleHostRefChange = React.useCallback((host: SplitCanvasLeafHostRef | null) => {
         props.registerLeafHost(props.leaf.id, host);
@@ -459,7 +555,8 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
     const handleToggleMaximize = React.useCallback(() => {
         props.dispatch({ type: 'toggleMaximizeLeaf', leafId: props.leaf.id });
     }, [props.dispatch, props.leaf.id]);
-    const content = props.renderLeaf({ leaf: props.leaf, isFocused: props.isFocused, isMaximized: props.isMaximized, requestSplit });
+    const content = props.renderLeaf({ leaf: props.leaf, isFocused: props.isFocused, isMaximized: props.isMaximized,
+        touchesLeftEdge: props.touchesLeftEdge, touchesRightEdge: props.touchesRightEdge, requestSplit });
 
     return (
         <SplitCanvasLeafFrame
@@ -479,9 +576,9 @@ function SplitCanvasLeafRendererInner<TLeafPayload>(props: Readonly<{
         >
             <View style={leafContentContainerStyle}>
                 {props.retainedContent ? <View style={{ flexShrink: 0 }}>{content}</View> : content}
-                {props.retainedContent ? <View pointerEvents="none" testID={`split-canvas-content-slot-${props.leaf.id}`}
+                {props.retainedContent ? <View ref={contentSlotRef} pointerEvents="none" testID={`split-canvas-content-slot-${props.leaf.id}`}
                     style={{ flex: 1, minWidth: 0, minHeight: 0 }}
-                    onLayout={event => props.onContentSlotLayout(props.leaf.id, event)} /> : null}
+                    onLayout={event => props.onContentSlotLayout(props.leaf.id, event.nativeEvent.layout)} /> : null}
             </View>
         </SplitCanvasLeafFrame>
     );
@@ -537,7 +634,7 @@ const SplitCanvasRetainedBranch = React.memo(<TLeafPayload,>(props: Readonly<{
     }
 
     return (
-        <RetainedPanelSurface isActive={props.isActive} mode={props.mode}>
+        <RetainedPanelSurface isActive={props.isActive} mode={props.mode} suspendWhenHidden>
             <View testID={props.testID} style={props.containerStyle}>
                 {renderedSubtreeRef.current}
             </View>

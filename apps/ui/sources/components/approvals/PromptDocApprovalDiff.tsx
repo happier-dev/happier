@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 
-import { ToolDiffView } from '@/components/tools/shell/presentation/ToolDiffView';
+import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
@@ -11,6 +12,8 @@ import { t } from '@/text';
 import type { PromptDocUpdateApproval } from './promptDocApprovalModel';
 import { PROMPT_DOC_WRITE_RESULT_KEY } from './promptDocWriteResultCopy';
 export { readPromptDocUpdateApproval, type PromptDocUpdateApproval } from './promptDocApprovalModel';
+
+const PROSE_INLINE = { inline: true } as const;
 
 type CurrentDocument =
   | Readonly<{ status: 'loading' }>
@@ -23,7 +26,8 @@ type CurrentDocument =
 
 /**
  * The Agent's proposed instructions edit as a diff against the document as it is now (plan 61, lab
- * `b-work P`): context lines quiet, the change marked. When the document changed after the edit was
+ * `b-work P`): instructions are read, not code, so it is the diff viewer's prose face in one column —
+ * context lines quiet, the change marked where it happens. When the document changed after the edit was
  * reviewed, the card says so — approving would be refused by the reviewed-revision check, never
  * silently rebased. When it applies is said once beneath.
  */
@@ -31,7 +35,6 @@ export const PromptDocApprovalDiff = React.memo(function PromptDocApprovalDiff(
   props: Readonly<{
     request: PromptDocUpdateApproval;
     serverId: string | null;
-    sessionId?: string | null;
     testID?: string;
   }>,
 ): React.ReactElement {
@@ -40,6 +43,7 @@ export const PromptDocApprovalDiff = React.memo(function PromptDocApprovalDiff(
   const [current, setCurrent] = React.useState<CurrentDocument>({
     status: 'loading',
   });
+  const [readAttempt, setReadAttempt] = React.useState(0);
   React.useEffect(() => {
     const controller = new AbortController();
     setCurrent({ status: 'loading' });
@@ -76,7 +80,7 @@ export const PromptDocApprovalDiff = React.memo(function PromptDocApprovalDiff(
       }
     })();
     return () => controller.abort();
-  }, [artifactId, props.serverId]);
+  }, [artifactId, props.serverId, readAttempt]);
   const testID = props.testID ?? 'prompt-doc-approval-diff';
   const reviewed = props.request.expectedRevision;
   // A decided edit reads as its outcome. Only a still-pending review can be stale against a newer body:
@@ -97,20 +101,24 @@ export const PromptDocApprovalDiff = React.memo(function PromptDocApprovalDiff(
         </Text>
       ) : null}
       {current.status === 'ready' ? (
-        <ToolDiffView
-          sessionId={props.sessionId ?? null}
-          serverId={props.serverId}
+        <DiffViewer
+          mode="text"
+          face="prose"
+          prose={PROSE_INLINE}
+          testID={`${testID}.lines`}
           oldText={current.markdown}
           newText={props.request.markdown}
         />
       ) : current.status === 'loading' ? (
         <Text style={styles.quiet}>{t('sessionInstructions.loading')}</Text>
       ) : (
-        <ToolDiffView
-          sessionId={props.sessionId ?? null}
-          serverId={props.serverId}
-          oldText=""
-          newText={props.request.markdown}
+        <SurfaceStateCard
+          testID={`${testID}.unavailable`}
+          kind="error"
+          size="line"
+          title={t('artifacts.browser.loadFailedTitle')}
+          reason={t('artifacts.browser.loadFailedBody')}
+          action={{ label: t('common.retry'), onPress: () => setReadAttempt(attempt => attempt + 1) }}
         />
       )}
       {settled ? (
@@ -132,7 +140,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   container: { gap: theme.space.s8 },
   conflict: {
     ...Typography.variant('meta'),
-    color: theme.colors.state.warning.foreground,
+    color: theme.colors.state.warning.textForeground,
   },
   quiet: {
     ...Typography.variant('meta'),

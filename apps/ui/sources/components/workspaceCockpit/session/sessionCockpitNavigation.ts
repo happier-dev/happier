@@ -1,6 +1,7 @@
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 import {
+    resolveSessionPaneScreenRoutePath,
     resolveSessionRoutePathForSurface,
     type SessionMobileSurface,
 } from './sessionCockpitState';
@@ -46,9 +47,10 @@ export function resolveSessionDetailsFallbackHref(input: Readonly<{
         return input.fallbackHref;
     }
 
-    return resolveSessionRoutePathForSurface(input.sessionId, sourceSurface, {
-        serverId: input.serverId,
-    });
+    // The classic phone's Details page returns to the full-screen pane it was opened from.
+    return sourceSurface === 'browse' || sourceSurface === 'git' || sourceSurface === 'terminal'
+        ? resolveSessionPaneScreenRoutePath(input.sessionId, sourceSurface, { serverId: input.serverId })
+        : resolveSessionRoutePathForSurface(input.sessionId, sourceSurface, { serverId: input.serverId });
 }
 
 /**
@@ -69,4 +71,10 @@ export function buildSessionDestinationRouteHref(input: Readonly<{
     return input.cockpitEnabled
         ? resolveSessionRoutePathForSurface(input.sessionId, input.surface, { serverId: input.serverId, query })
         : buildScopedSessionRouteHref({ sessionId: input.sessionId, serverId: input.serverId, query: { ...query, right: input.rightTabId } });
+}
+
+export function buildSessionAutomationsRouteHref(input: Pick<
+    Parameters<typeof buildSessionDestinationRouteHref>[0], 'sessionId' | 'serverId' | 'cockpitEnabled' | 'query'
+>): string {
+    return buildSessionDestinationRouteHref({ ...input, surface: 'automations', rightTabId: 'automations' });
 }

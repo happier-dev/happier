@@ -44,7 +44,8 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         onRpc(method, input) {
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
-                transcript = ExecutionRunEnsureOrStartRequestSchema.parse(input).start?.transcript;
+                const start = ExecutionRunEnsureOrStartRequestSchema.parse(input).start;
+                if (start) transcript = start.transcript;
             }
         },
         async handleOtherRpc(method, input) {
@@ -95,7 +96,8 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
         async dispatch(method, input) {
             const result = await rpc.dispatch(method, input);
             if (options.bootstrapReceipt && (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
-                || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)) {
+                || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)
+                && ExecutionRunEnsureOrStartRequestSchema.parse(input).start) {
                 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
                 if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Missing bootstrap response');
                 return { ...result, preparedInstructionsFor: {
@@ -129,6 +131,10 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Streaming Account lifetime unavailable');
+    // The harness eagerly initializes a Run without a runtime callback. Retire
+    // it so this attempt observes a real bootstrap, rather than an Ensure-only
+    // adoption that cannot report newly delivered instructions.
+    if (options.bootstrapReceipt) await rpc.dispatch(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: 'streaming-run' });
     active = await fixture.activateLocalAgent(options.target ? { serverId: lifetime.scope.serverId, sessionId: target.id } : null);
     const { voiceAgentSessions: transport } = await import('@/voice/agent/voiceAgentSessions');
     const { VOICE_AGENT_GLOBAL_SESSION_ID: controlSessionId } = await import('@/voice/agent/voiceAgentGlobalSessionId');
@@ -193,6 +199,38 @@ async function mountAutomaticUiContext() {
 }
 
 describe('Voice streaming through retained initialization, execution transport and daemon RPC', () => {
+    it.each([true, false])('does not visit loaded transcript rows before an ordinary turn (streaming=%s)', async streaming => {
+        const f = await createStreamingFixture({ streaming });
+        let idReads = 0;
+        const messages = Array.from({ length: 2_000 }, (_, index): Message => ({
+            get id() { idReads += 1; return `historical-${index}`; },
+            kind: 'agent-text', text: 'Earlier answer.', seq: index + 1, localId: null, createdAt: index,
+        }));
+        f.storage.setState({ sessionMessages: { ...f.storage.getState().sessionMessages,
+            [f.fixture.sessionId]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            }),
+        } });
+        idReads = 0;
+        await expect(f.transport.sendTurn(f.controlSessionId, 'hello')).resolves.toEqual({
+            assistantText: 'assistant reply', actions: [],
+        });
+        expect(idReads).toBe(0);
+        expect(f.starts).toHaveLength(1);
+    });
+    it.each(['person', 'synthetic'] as const)('exposes only the active host turn origin to shared MCP Actions (%s)', async turnOrigin => {
+        const f = await createStreamingFixture();
+        const playHostText = async () => ({ status: 'completed' as const });
+        let readDuringTurn = false;
+        f.beforeRead(() => {
+            expect(f.transport.readVoiceAgentHandle(f.controlSessionId)?.toolTurnContext?.current).toEqual({ turnOrigin, playHostText });
+            readDuringTurn = true;
+        });
+        await f.transport.sendTurn(f.controlSessionId, 'hello', { turnOrigin, playHostText });
+        expect(readDuringTurn).toBe(true);
+        expect(f.transport.readVoiceAgentHandle(f.controlSessionId)?.toolTurnContext?.current).toBeUndefined();
+    });
     it('publishes actual bootstrap instruction delivery while the current local attempt connects', async () => {
         const { voiceConversationRuntimeMachine: machine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
         const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
@@ -339,7 +377,10 @@ describe('Voice streaming through retained initialization, execution transport a
         expect(payload).not.toContain(oldUpdate);
         expect(payload).not.toContain('PRIVATE_UI_ENTITY_SENTINEL');
         expect(payload.match(/CURRENT UI CONTEXT/g)).toHaveLength(1);
-        expect(f.starts[1]?.message).toBe('again');
+        expect(f.starts[1]?.displayMessage).toBe('again');
+        expect(f.starts[1]?.message).toContain('omit sessionId');
+        expect(f.starts[1]?.message).not.toContain('STREAMING_TARGET_SENTINEL');
+        expect(f.starts[1]?.message).not.toContain('CURRENT UI CONTEXT');
     });
 
     it('retains explicit attempt context after rejected start and retires it after acceptance', async () => {
@@ -378,18 +419,22 @@ describe('Voice streaming through retained initialization, execution transport a
         const afterRetirement = f.rpc.requests.length;
         await expect(f.transport.sendTurn(f.controlSessionId, 'recover')).resolves.toEqual({ assistantText: 'assistant reply', actions: [] });
         const recoveryRequests = f.rpc.requests.slice(afterRetirement);
-        const ensureIndex = recoveryRequests.findIndex(request =>
-            request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
-            || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1);
-        expect(ensureIndex).toBeGreaterThan(recoveryRequests.findIndex(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START));
-        expect(ensureIndex).toBeLessThan(recoveryRequests.map(request => request.method).lastIndexOf(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START));
-        expect(ExecutionRunEnsureOrStartRequestSchema.parse(recoveryRequests[ensureIndex]?.input).start?.intent).toBe('voice_agent');
+        const restartIndex = recoveryRequests.findIndex(request =>
+            (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+                || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)
+            && ExecutionRunEnsureOrStartRequestSchema.parse(request.input).start);
+        expect(restartIndex).toBeGreaterThan(recoveryRequests.findIndex(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START));
+        expect(restartIndex).toBeLessThan(recoveryRequests.map(request => request.method).lastIndexOf(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START));
+        expect(ExecutionRunEnsureOrStartRequestSchema.parse(recoveryRequests[restartIndex]?.input).start?.intent).toBe('voice_agent');
         expect(f.rpc.readRetainedRun()?.runId).toBe('streaming-run');
         await f.transport.sendTurn(f.controlSessionId, 'next');
         expect(f.starts[1]?.message).toBe(f.starts[0]?.message);
         expect(f.starts[1]?.message.match(/RECOVERED_ATTEMPT_SENTINEL/g)).toHaveLength(1);
         expect(f.starts[1]?.message.match(/THIS IS THE CURRENT TARGET SESSION/g)).toHaveLength(1);
-        expect(f.starts[2]?.message).toBe('next');
+        expect(f.starts[2]?.displayMessage).toBe('next');
+        expect(f.starts[2]?.message).toContain('omit sessionId');
+        expect(f.starts[2]?.message).not.toContain('RECOVERED_ATTEMPT_SENTINEL');
+        expect(f.starts[2]?.message).not.toContain('THIS IS THE CURRENT TARGET SESSION');
         expect(f.transport.isActive(f.controlSessionId)).toBe(true);
     });
 });

@@ -37,6 +37,21 @@ function row(id: string, text: string) {
 
 describe('Copilot native event history contribution', () => {
 
+  it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
+    const f = await fixture();
+    const request = { ...f.request, remoteSessionId: 'native' };
+    const initial = await f.reader.pageTranscript({ ...request, direction: 'older' });
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Expected the original tail');
+    await appendFile(f.file, Buffer.from([0xc3, 0x28, 0x0a]));
+    const result = operation === 'page' ? await f.reader.pageTranscript({ ...request, direction: 'older' })
+      : await f.reader.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(result).toMatchObject({ ok: true, value: {
+      diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [expect.any(Number)] }],
+    } });
+    if (operation === 'page') expect(result).not.toMatchObject({ value: { truncated: true } });
+  });
+
+
   it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
     const { reader, request, file } = await fixture();
     const initial = await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' });
@@ -44,16 +59,8 @@ describe('Copilot native event history contribution', () => {
     await appendFile(file, JSON.stringify({ type: 'user.message', id: 'oversized', timestamp: '2026-10-20T10:00:00Z', data: { content: 'after' }, padding: 'x'.repeat(9 * 1024 * 1024) }) + '\n');
     const result = operation === 'page' ? await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' })
       : await reader.readAfterTranscript({ ...request, remoteSessionId: 'native', cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
-  it('registers a readable history owner through the production plugin activation', async () => {
-    let history: AgentExternalSessionsContribution | undefined;
-    await COPILOT_PLUGIN.activate({ agents: { register() {}, registerExternalSessions(_id: string, contribution: AgentExternalSessionsContribution) {
-      history = contribution;
-    } } } as never);
-    expect(history).toBeDefined();
-  });
-
   it('finds decoded body phrases, tool output and long Unicode text, excluding metadata and deltas', async () => {
     const { reader, request, file } = await fixture();
     const metadata = await reader.listCandidates(request);

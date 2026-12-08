@@ -11,12 +11,13 @@ import {
 } from '@happier-dev/brand/planet';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { shadowLevelStyle } from '@/shadowElevation';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceEnergyIfMounted, useVoiceEnergyPresenceIfMounted } from '@/components/voice/light/useVoiceEnergy';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useHostActivelyViewedEffect, useHostActivelyViewedLayoutEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 import { VoiceMarkCanvas } from './VoiceMarkCanvas';
 import { resolveVoiceMarkGeometry } from './voiceMarkGeometry';
@@ -104,8 +105,8 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
     const reduced = useReducedMotionPreference() || props.preview !== undefined
         || (props.presentationOnly === true && props.still !== false);
     const presented = useLayoutPresentationActive();
-    const viewed = useHostActivelyViewed();
-    const animationActive = presented && viewed;
+    // Whether anyone views the app reaches the three animation effects below through the host watch, so a hide
+    // settles the mark without rendering it.
     const live = props.pose !== 'mic';
     const planetTheme = props.theme ?? (theme.dark ? 'dark' : 'light');
 
@@ -149,7 +150,8 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
     );
     const from = poses.displayed?.key === geometryKey ? poses.displayed.geometry : sourceGeometry;
     // Declared before the morph effect so a leave arriving with the return to `mic` claims it first.
-    React.useEffect(() => {
+    useHostActivelyViewedEffect((viewed) => {
+        const animationActive = presented && viewed;
         if (eventId === null || eventId === playedEventId.current) return;
         playedEventId.current = eventId;
         cancelAnimation(gather);
@@ -173,8 +175,9 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
             morph.value = 0;
             leave.value = 0;
         });
-    }, [animationActive, eventId, eventKind, gather, leave, morph, reduced]);
-    React.useEffect(() => {
+    }, [presented, eventId, eventKind, gather, leave, morph, reduced]);
+    useHostActivelyViewedEffect((viewed) => {
+        const animationActive = presented && viewed;
         const target = previewMorph ?? (live ? 1 : 0);
         if (reduced || !animationActive) {
             cancelAnimation(morph);
@@ -195,7 +198,7 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
         }
         // `eventId`: a newer fact can supersede a leave before it lands (its hand-back to the rest
         // glyph never runs). The morph settles from wherever the dots are instead of staying away.
-    }, [animationActive, eventId, gather, leave, live, morph, previewMorph, reduced]);
+    }, [presented, eventId, gather, leave, live, morph, previewMorph, reduced]);
     React.useLayoutEffect(() => {
         if (nextKey === planetLookKey(poses.to)) return;
         cancelAnimation(poseProgress);
@@ -209,9 +212,9 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
     // Restart only after React commits the captured geometry to both painters. Resetting in the
     // admission effect would briefly repaint the previous geometry at progress zero.
     const committedStart = React.useRef(poses.displayed);
-    React.useLayoutEffect(() => {
+    useHostActivelyViewedLayoutEffect((viewed) => {
         if (!poses.displayed) return;
-        if (reduced || !animationActive) {
+        if (reduced || !presented || !viewed) {
             committedStart.current = poses.displayed;
             cancelAnimation(poseProgress);
             poseProgress.value = 1;
@@ -221,7 +224,7 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
         committedStart.current = poses.displayed;
         poseProgress.value = 0;
         poseProgress.value = withTiming(1, POSE_TIMING);
-    }, [animationActive, poseProgress, poses.displayed, reduced]);
+    }, [presented, poseProgress, poses.displayed, reduced]);
 
     return (
         <View
@@ -243,8 +246,8 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
 });
 
 /**
- * The rest glyph: the app's line `waveform` icon in the composer's ordinary icon tint (VE-02, amended
- * 2026-10-10), never coloured and never dots. It hands over to the streaming dots early in the tap
+ * The rest glyph: the app's line `waveform` icon in the chrome glyph ink its neighbours use (VE-02,
+ * amended 2026-10-10; owner 11-10), never coloured and never dots. It hands over to the streaming dots early in the tap
  * and returns as End or a leave lands (Brand owns the timing); a settled planet asks nothing of it.
  */
 const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonly<{
@@ -253,7 +256,6 @@ const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonl
     leave: SharedValue<number>;
     testID?: string;
 }>) {
-    const { theme } = useUnistyles();
     const { morph, leave } = props;
     const shown = useAnimatedStyle(() => {
         const opacity = planetMarkRestGlyphOpacity(morph.value, leave.value);
@@ -262,7 +264,7 @@ const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonl
     return (
         <View pointerEvents="none" style={styles.rest}>
             <Animated.View testID={props.testID} style={shown}>
-                <Icon name="waveform" size={Math.max(16, Math.round(props.size * 0.62))} color={theme.colors.button.secondary.tint} />
+                <ChromeGlyph name="waveform" size={Math.max(16, Math.round(props.size * 0.62))} />
             </Animated.View>
         </View>
     );

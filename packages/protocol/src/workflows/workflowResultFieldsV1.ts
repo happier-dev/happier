@@ -14,7 +14,7 @@ import type { WorkflowResultContract } from './workflowV1.js';
  * where each property is Yes/No (`boolean`), Text (`string`), Number
  * (`number`), Choice (`string` + non-empty unique string `enum`) or List
  * (`array` of `boolean`/`string`/`number` items), optionally with `title` and
- * `description`. Anything else projects to `advanced` and is never rewritten
+ * `description`, with text length constraints preserved. Anything else projects to `advanced` and is never rewritten
  * by the builder: the projection is exact, so `build(project(x))` equals `x`
  * for every projectable contract.
  */
@@ -46,6 +46,9 @@ export type WorkflowResultField = Readonly<{
   choices?: readonly string[];
   /** List item type. */
   itemType?: WorkflowResultListItemType;
+  /** Imported text constraints remain attached through named-field edits. */
+  minLength?: number;
+  maxLength?: number;
 }>;
 
 export type WorkflowResultFieldsProjection =
@@ -64,7 +67,7 @@ const ROOT_KEYS = new Set([
   'required',
   'additionalProperties',
 ]);
-const FIELD_KEYS = new Set(['type', 'title', 'description', 'enum', 'items']);
+const FIELD_KEYS = new Set(['type', 'title', 'description', 'enum', 'items', 'minLength', 'maxLength']);
 
 /** One authoring rule for the editor and definition edits; retained other keys stay advanced. */
 export function isWorkflowResultFieldNameValid(name: string): boolean {
@@ -105,6 +108,7 @@ function projectField(
   if (Object.keys(schema).some((key) => !FIELD_KEYS.has(key))) return null;
   if (schema.title !== undefined && typeof schema.title !== 'string')
     return null;
+  if (schema.type !== 'string' && (schema.minLength !== undefined || schema.maxLength !== undefined)) return null;
   const base = {
     name,
     required,
@@ -112,10 +116,13 @@ function projectField(
       ? {}
       : { description: schema.description }),
     ...(schema.title === undefined ? {} : { title: schema.title }),
+    ...(schema.minLength === undefined ? {} : { minLength: schema.minLength }),
+    ...(schema.maxLength === undefined ? {} : { maxLength: schema.maxLength }),
   };
   if (schema.type === 'array') {
     if (schema.enum !== undefined || schema.items === undefined) return null;
     const items = schema.items;
+    if (Array.isArray(items)) return null;
     if (Object.keys(items).some((key) => key !== 'type')) return null;
     const itemType = readScalarType(items.type);
     return itemType === null ? null : { ...base, type: 'list', itemType };
@@ -159,8 +166,9 @@ export function projectWorkflowResultFields(
     return { kind: 'advanced' };
   const properties = schema.properties ?? {};
   const required = schema.required ?? [];
+  const requiredSet = new Set(required);
   if (
-    new Set(required).size !== required.length ||
+    requiredSet.size !== required.length ||
     required.some((name) => !Object.hasOwn(properties, name))
   ) {
     return { kind: 'advanced' };
@@ -168,7 +176,7 @@ export function projectWorkflowResultFields(
   const fields: WorkflowResultField[] = [];
   for (const [name, property] of Object.entries(properties)) {
     if (!isWorkflowResultFieldNameValid(name)) return { kind: 'advanced' };
-    const field = projectField(name, property, required.includes(name));
+    const field = projectField(name, property, requiredSet.has(name));
     if (field === null) return { kind: 'advanced' };
     fields.push(field);
   }
@@ -190,6 +198,8 @@ export function buildWorkflowResultFieldsContract(
 ): Extract<WorkflowResultContract, { kind: 'json' }> {
   const properties = Object.fromEntries(fields.map((field): [string, PluginJsonSchemaV2] => {
     const described = {
+      ...(field.minLength === undefined || (field.type !== 'text' && field.type !== 'choice') ? {} : { minLength: field.minLength }),
+      ...(field.maxLength === undefined || (field.type !== 'text' && field.type !== 'choice') ? {} : { maxLength: field.maxLength }),
       ...(field.title === undefined ? {} : { title: field.title }),
       ...(field.description === undefined || field.description === ''
         ? {}
@@ -233,3 +243,10 @@ export function readWorkflowClosedResultFieldNames(
     ? new Set(projection.fields.map((field) => field.name))
     : null;
 }
+
+/**
+ * A Session step's result is read from the reply as the transcript writer stored it, with registered
+ * secret values masked. When that stored reply no longer decodes and carries the mask, the step fails
+ * with this cause: a registered secret value equalled part of the reply (an option, a word or a digit).
+ */
+export const WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE = 'session_reply_secret_masked';

@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import {
+  defineAccountCollection,
+  type PluginAccountCollectionForDefinition,
+  type PluginCollectionRow,
+} from '@happier-dev/plugin-sdk/collections';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import {
@@ -188,24 +192,29 @@ function computeCheckpointRowId(parts: readonly string[]): string {
     .digest('base64url');
 }
 
+type CheckpointIdentity = Readonly<{
+  automationId: string;
+  triggerId: string;
+  eventRef: Readonly<{ pluginId: string; localId: string }>;
+  sourceSelectorId: string;
+}>;
+
+function checkpointSourcePrefix(input: CheckpointIdentity): readonly string[] {
+  return [
+    input.triggerId,
+    input.eventRef.pluginId,
+    input.eventRef.localId,
+    input.sourceSelectorId,
+  ];
+}
+
 /**
  * One opaque checkpoint key per Automation trigger occurrence stream.
  * Provider reads may be coalesced process-locally, but mutable cursor and
  * retry/history-gap custody must remain independently owned by each trigger.
  */
-export function createGithubAutomationEventCheckpointRowId(input: Readonly<{
-  automationId: string;
-  triggerId: string;
-  eventRef: Readonly<{ pluginId: string; localId: string }>;
-  sourceSelectorId: string;
-}>): string {
-  return computeCheckpointRowId([
-    input.automationId,
-    input.triggerId,
-    input.eventRef.pluginId,
-    input.eventRef.localId,
-    input.sourceSelectorId,
-  ]);
+export function createGithubAutomationEventCheckpointRowId(input: CheckpointIdentity): string {
+  return computeCheckpointRowId([input.automationId, ...checkpointSourcePrefix(input)]);
 }
 
 export function isGithubAutomationEventCheckpointRowV1(value: unknown): value is GithubAutomationEventCheckpointRowV1 {
@@ -350,6 +359,7 @@ export const GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION = defineAccountCollec
     // would add no lookup authority and would exceed Collections' four-field
     // compound-index contract once the exact qualified Event and selector are
     // included.
+    // Keep this order aligned with checkpointSourcePrefix.
     fields: [
       { field: GITHUB_AUTOMATION_EVENT_CHECKPOINT_FIELD.triggerId, direction: 'asc' },
       { field: GITHUB_AUTOMATION_EVENT_CHECKPOINT_FIELD.eventPluginId, direction: 'asc' },
@@ -368,3 +378,27 @@ export const GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION = defineAccountCollec
   migrationArtifact: { artifactId: 'github-collection-migrations', exportName: 'collectionMigrations' },
   quota: { maxRowEncodedBytes: MAX_CHECKPOINT_ROW_ENCODED_BYTES },
 });
+
+export type StoredGithubAutomationEventCheckpointRowV1 = PluginCollectionRow<Readonly<Record<string, JsonValue>>>;
+
+export async function queryGithubAutomationEventCheckpointGroup(
+  collection: PluginAccountCollectionForDefinition<typeof GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION>,
+  members: readonly CheckpointIdentity[],
+  signal: AbortSignal,
+): Promise<ReadonlyMap<string, StoredGithubAutomationEventCheckpointRowV1>> {
+  const rows = new Map<string, StoredGithubAutomationEventCheckpointRowV1>();
+  const prefixes = members.map(checkpointSourcePrefix);
+  let cursor: string | undefined;
+  do {
+    const page = await collection.query({
+      index: GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID.byAutomationEventSource,
+      prefixes,
+      order: 'asc',
+      limit: members.length,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, { signal });
+    for (const row of page.rows) rows.set(row.rowId, row);
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return rows;
+}

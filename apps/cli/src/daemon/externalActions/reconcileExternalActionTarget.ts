@@ -1,37 +1,60 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
-import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId } from '@happier-dev/protocol/actions';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
+import { readActionMachineSelectorIdsV1, readActionSessionSelectorIdsV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { PluginSettingsAdministrationActionIdV1Schema, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isManagedAccountNativeControlInvocationV1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { readManagedMachine } from '@/machines/managed/readManagedMachine';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
+import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import type { StoredCredentials } from '@/persistence';
 
-/**
- * The external ingress has one deliberately bounded selector vocabulary. It
- * reads canonical *parsed* Action input, never raw passthrough fields, so a
- * caller cannot steer placement through an incidental similarly named value.
- * New selector-shaped Action input must extend this owner and its architecture
- * test rather than gaining a route-local exception.
- */
-const NESTED_SESSION_SELECTOR_ACTION_IDS = new Set<ActionId>([
-  'session.continue_with_replay',
-]);
+export { readActionMachineSelectorIdsV1 as readMachineSelectorIds };
 
-// Only declared execution targets participate. Other nested Machine ids can
-// describe SOURCE data, reviewed evidence, or a resource on another Machine.
-const NESTED_MACHINE_SELECTOR_FIELDS: Readonly<Partial<Record<ActionId, string>>> = {
-  'session.spawn_new': 'executionTarget',
-  'projects.worker.status': 'destination',
-  'daemon.filesystem.copy': 'destination',
-  'projects.inspect': 'workspace',
-  'projects.manifest.update': 'workspace',
-  'projects.prepare': 'workspace',
-  'artifact.publish_from_file': 'workspace',
-  'peerMediation.observability.subscribe': 'scope',
-  'peerMediation.observability.unsubscribe': 'scope',
-};
+/** Retained controls and image cleanup select their existing native executor. */
+export async function resolveManagedControlControllerTarget(input: Readonly<{
+  actionId: string;
+  rawInput: unknown;
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  authorization?: ExternalActionExecutionAuthorizationV1;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ kind: 'machine'; machineId: string }> | null> {
+  if (input.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1) {
+    const { resolveCliMachinePresetArchiveExecutionTarget } = await import('@/machines/managed/accountPresetArchive');
+    const parsed = MachinePresetActionInputSchemasV1[MACHINE_PRESET_ARCHIVE_ACTION_ID_V1].safeParse(input.rawInput);
+    return parsed.success ? await resolveCliMachinePresetArchiveExecutionTarget(parsed.data, {
+      credentials: input.credentials, serverUrl: input.serverHttpBaseUrl, authorization: input.authorization, signal: input.signal,
+    }) : null;
+  }
+  if (!isManagedRetainedControlInvocation(input.actionId, input.rawInput)) return null;
+  const parsed = ManagedMachineActionInputSchemasV1[input.actionId].safeParse(input.rawInput);
+  if (!parsed.success) return null;
+  const machine = await readManagedMachine({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    homeId: parsed.data.homeId,
+    managedId: 'managedMachineId' in parsed.data ? parsed.data.managedMachineId : parsed.data.managedId,
+    ...(input.authorization ? { authorization: input.authorization } : {}),
+    ...(input.signal ? { signal: input.signal } : {}) });
+  return machine.controller ? { kind: 'machine', machineId: machine.controller.machineId } : null;
+}
+
+/** The installed provisioner registry and native managed lifecycle belong to the daemon. */
+export function requiresManagedMachineDaemonIngress(actionId: ActionId,
+  placement: ReturnType<typeof resolveActionExecutionPlacementForInput> | null,
+  controlControllerTarget?: Readonly<{ kind: 'machine'; machineId: string }> | null,
+  originalCliInput?: unknown): boolean {
+  return placement === 'machine' && MANAGED_MACHINE_ACTION_IDS_V1.some(id => id === actionId)
+    || controlControllerTarget != null
+    || originalCliInput !== undefined && placement === 'account'
+      && (isManagedAccountNativeControlInvocationV1(actionId, originalCliInput)
+        || readManagedProvisionerCredentialRootRoleV1(actionId) !== null);
+}
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -45,48 +68,34 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-function parseActionTargetInput(actionId: ActionId, input: unknown) {
+function parseActionTargetInput({ actionId, rawInput, context }: Readonly<{
+  actionId: ActionId;
+  rawInput: unknown;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
+}>) {
   // Target selection precedes Session inheritance and creation admission. Read
   // the same strict authoring shape without resolving either launch choice here.
-  const schema = actionId === 'session.spawn_new'
-    ? SessionSpawnNewAgentAuthoringInputV2Schema : getActionSpec(actionId).inputSchema;
-  return schema.safeParse(input);
+  if (actionId === 'session.spawn_new') return SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(rawInput);
+  const spec = getActionSpec(actionId);
+  // Session tool proposals reach placement before approval supplies effect operands.
+  const schema = context?.surface === 'agent' || context?.surface === 'mcp'
+    ? callerInputSchema(spec, context) : spec.inputSchema;
+  return schema.safeParse(rawInput);
 }
 
-function readSessionSelectorIds(
-  actionId: ActionId,
-  input: Readonly<Record<string, unknown>>,
-): readonly string[] {
-  const selectors = [
-    readNonEmptyString(input.sessionId),
-    readNonEmptyString(input.parentSessionId),
-  ];
-  if (NESTED_SESSION_SELECTOR_ACTION_IDS.has(actionId)) {
-    selectors.push(readNonEmptyString(asRecord(input.replay)?.previousSessionId));
-  }
-  return selectors.filter((selector): selector is string => selector !== null);
-}
-
-/** Reads semantic routing selectors from schema-admitted Action input only. */
-export function readMachineSelectorIds(actionId: ActionId, input: Readonly<Record<string, unknown>>): readonly string[] {
-  const acquire = actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.safeParse(input) : null;
-  const controllerMachineId = acquire?.success ? resolveManagedAcquireReviewV1(acquire.data).controller.machineId
-    : actionId === 'machines.provisioners.check' || actionId === 'machines.provisioners.options'
-      ? readNonEmptyString(asRecord(input.controller)?.machineId) : null;
-  const nestedField = NESTED_MACHINE_SELECTOR_FIELDS[actionId];
-  const settingsActionId = PluginSettingsAdministrationActionIdV1Schema.safeParse(actionId);
-  const settingsTarget = settingsActionId.success
-    ? resolvePluginSettingsAdministrationTargetV1(settingsActionId.data, input) : null;
-  const selectors = [
-    controllerMachineId,
-    // Key preparation executes on the explicitly selected trusted key holder.
-    // Its qualified machineId addresses the managed Resource, not that holder.
-    actionId === 'machines.access.prepareKeys' ? null : readNonEmptyString(input.machineId),
-    nestedField ? readNonEmptyString(asRecord(input[nestedField])?.machineId) : null,
-    settingsTarget?.kind === 'daemon' ? settingsTarget.machineId : null,
-    readLocalServiceControlActionRequest(actionId, input)?.target.machineId ?? null,
-  ];
-  return selectors.filter((selector): selector is string => selector !== null);
+/** Preserve an explicit semantic Machine before a caller considers automatic placement. */
+export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
+  actionId: ActionId;
+  rawInput: unknown;
+  target: ExternalActionTargetV1 | undefined;
+  fallbackMachineId?: string;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
+}>): ReturnType<typeof resolveExternalActionMachineTarget> | null {
+  const parsed = parseActionTargetInput(input);
+  if (!parsed.success) return null;
+  if (readActionMachineSelectorIdsV1(input.actionId, asRecord(parsed.data) ?? {}).length === 0
+    && !input.fallbackMachineId && !input.target) return null;
+  return resolveExternalActionMachineTarget({ ...input, rawInput: parsed.data });
 }
 
 function isTitleOnlySessionOpen(
@@ -99,8 +108,8 @@ function isTitleOnlySessionOpen(
     && readNonEmptyString(input.sessionTitle) !== null;
 }
 
-function targetNotLocal(): ActionExecuteResult {
-  return { ok: false, errorCode: 'target_not_local', error: 'target_not_local' };
+function targetNotLocal(phase: 'target_machine_selection' | 'target_machine_locality' | 'target_session_selection'): ActionExecuteResult {
+  return { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase } };
 }
 
 function targetRequired(): ActionExecuteResult {
@@ -116,6 +125,10 @@ export type ExternalActionTargetReconciliation =
         'defaultSessionId' | 'executionRunTargetMachineId'
       >;
       executionRunRequiresMachineTarget: boolean;
+      /** The exact Session target supplies placement when the Action has no Session operand. */
+      sessionPlacementFromTarget?: true;
+      /** Present only after schema-admitted input has reached placement classification. */
+      executionPlacement?: ReturnType<typeof resolveActionExecutionPlacementForInput>;
     }>
   | Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }>;
 
@@ -131,9 +144,12 @@ export function reconcileExternalActionTarget(input: Readonly<{
   rawInput: unknown;
   target: ExternalActionTargetV1 | undefined;
   currentMachineId: string;
+  /** Exact Session already selected by the requesting host. Never read from Action input. */
+  selectedSessionId?: string;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
-  const parsed = parseActionTargetInput(input.actionId, input.rawInput);
+  const parsed = parseActionTargetInput(input);
 
   // The canonical executor owns malformed Action input errors. Do not create a
   // second parser/error vocabulary at ingress; only route validated input.
@@ -169,10 +185,10 @@ export function reconcileExternalActionTarget(input: Readonly<{
     }
   }
 
-  const sessionSelectorIds = readSessionSelectorIds(input.actionId, parsedInput);
+  const sessionSelectorIds = readActionSessionSelectorIdsV1(input.actionId, parsedInput);
   const distinctSessionSelectorIds = [...new Set(sessionSelectorIds)];
   if (distinctSessionSelectorIds.length > 1) {
-    return { kind: 'rejected', execution: targetNotLocal() };
+    return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
   }
 
   if (isTitleOnlySessionOpen(input.actionId, parsedInput, sessionSelectorIds)) {
@@ -180,38 +196,49 @@ export function reconcileExternalActionTarget(input: Readonly<{
   }
 
   const isExecutionRun = input.actionId.startsWith('execution.run.');
-  const executionPlacement = resolveActionExecutionPlacementForInput(spec, parsed.data);
+  const executionPlacement = resolveActionExecutionPlacementForInput(spec, parsed.data, input.context?.actionCaller, input.context?.surface ?? 'api');
   const canDeriveSessionTarget = executionPlacement === 'session' || executionPlacement === 'client' || isExecutionRun;
   // `action.invoke` is machine-placed so account- and machine-scoped
   // contributions can run without a Session. Its nested plugin input is never
   // a routing selector, but an explicit envelope Session target is already
   // host-owned route metadata and may establish the invocation context.
   const isContributedActionInvocation = input.actionId === 'action.invoke';
-  const bindsEnvelopeSession = isContributedActionInvocation || executionPlacement === 'client' || input.actionId.startsWith('computer.');
+  // Approval reads and decisions address an Artifact, while the envelope Session
+  // constrains its visibility/subject at the canonical approval executor.
+  const isSessionBoundApproval = isApprovalRequestObservationActionIdV1(input.actionId)
+    || input.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval
+    || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionSelectorId = distinctSessionSelectorIds[0] ?? null;
+  const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;
+  const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId
+    ? { kind: 'session' as const, sessionId: input.selectedSessionId }
+    : input.target;
 
-  if (executionPlacement === 'machine') {
-    const machineSelectorIds = readMachineSelectorIds(input.actionId, parsedInput);
+  if (executionPlacement === 'machine' || sessionPlacementFromTarget && target?.kind === 'session' && input.currentMachineId) {
+    const machineSelectorIds = readActionMachineSelectorIdsV1(input.actionId, parsedInput);
     if (machineSelectorIds.some((machineId) => machineId !== input.currentMachineId)) {
-      return { kind: 'rejected', execution: targetNotLocal() };
+      return { kind: 'rejected', execution: targetNotLocal('target_machine_locality') };
     }
   }
 
-  if (input.target?.kind === 'session') {
+  if (target?.kind === 'session') {
     if (!canDeriveSessionTarget && !bindsEnvelopeSession) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (!bindsEnvelopeSession && !sessionSelectorId) {
+    if (!bindsEnvelopeSession && !sessionSelectorId && !sessionPlacementFromTarget) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (sessionSelectorId && sessionSelectorId !== input.target.sessionId) {
-      return { kind: 'rejected', execution: targetNotLocal() };
+    if (sessionSelectorId && sessionSelectorId !== target.sessionId
+      || input.selectedSessionId && input.selectedSessionId !== target.sessionId) {
+      return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
     }
     return {
       kind: 'ready',
-      target: input.target,
-      context: { defaultSessionId: input.target.sessionId },
+      target,
+      context: { defaultSessionId: target.sessionId },
       executionRunRequiresMachineTarget: false,
+      ...(sessionPlacementFromTarget ? { sessionPlacementFromTarget: true } : {}),
     };
   }
 
@@ -235,6 +262,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
     target: input.target,
     context: {},
     executionRunRequiresMachineTarget: isExecutionRun,
+    executionPlacement,
   };
 }
 
@@ -246,6 +274,7 @@ export function resolveExternalActionMachineTarget(input: Readonly<{
   fallbackMachineId?: string | null;
   /** Authenticated receiving-Machine or linked-Session ownership; input cannot retarget it. */
   ownerMachineId?: string | null;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): Readonly<{ kind: 'ready'; machineId: string }> | Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }> {
   // Selection has not dispatched Start, so a refusal proves no Run was created.
   const reject = (execution: ActionExecuteResult): Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }> => ({
@@ -254,17 +283,18 @@ export function resolveExternalActionMachineTarget(input: Readonly<{
       ? { ...execution, details: withExecutionRunStartFailureDetails(execution.details, 'noRunCreated') }
       : execution,
   });
-  const parsed = parseActionTargetInput(input.actionId, input.rawInput);
-  if (!parsed.success) return reject({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
-  const machineIds = readMachineSelectorIds(input.actionId, asRecord(parsed.data) ?? {});
+  const parsed = parseActionTargetInput(input);
+  if (!parsed.success) return reject(actionInputValidationFailure(parsed.error));
+  const machineIds = readActionMachineSelectorIdsV1(input.actionId, asRecord(parsed.data) ?? {});
   const explicitMachineId = input.target?.kind === 'machine' ? input.target.machineId : null;
   const distinctMachineIds = new Set([...machineIds, ...(explicitMachineId ? [explicitMachineId] : [])]);
-  if (distinctMachineIds.size > 1) return reject(targetNotLocal());
+  if (distinctMachineIds.size > 1) return reject(targetNotLocal('target_machine_selection'));
   const machineId = input.ownerMachineId ?? machineIds[0] ?? explicitMachineId ?? readNonEmptyString(input.fallbackMachineId);
   if (!machineId) return reject(targetRequired());
-  if (explicitMachineId && explicitMachineId !== machineId) return reject(targetNotLocal());
+  if (explicitMachineId && explicitMachineId !== machineId) return reject(targetNotLocal('target_machine_selection'));
   const reconciliation = reconcileExternalActionTarget({
     actionId: input.actionId, rawInput: parsed.data, target: input.target, currentMachineId: machineId,
+    ...(input.context ? { context: input.context } : {}),
   });
   return reconciliation.kind === 'rejected' ? reject(reconciliation.execution) : { kind: 'ready', machineId };
 }

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
-import { TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
+import { TriageActivityAgentProvider, TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../../azureDevopsContracts.js';
@@ -37,6 +39,7 @@ const ROUTING_TOKEN = FIXTURE.detailInput.observation.locator.routingToken ?? ''
 
 const recorded: { action: unknown; input: unknown }[] = [];
 const mounted: PluginUiTestkit[] = [];
+type MountedFixture = PluginUiTestkit & { controls: ReturnType<typeof createPluginUiActionControlTestHost> };
 
 let nextResult: JsonValue = { kind: 'unavailable', failure: { class: 'transient', code: 'unset' } };
 let nextActionError: unknown | null = null;
@@ -49,6 +52,8 @@ let completedMutations = 0;
  * hold one. Every other action still settles into `nextResult`.
  */
 let readResults: Readonly<Record<string, JsonValue>> = {};
+/** Further proposals the linked review returns after the fixture's own one. */
+let extraProposals: readonly Readonly<Record<string, unknown>>[] = [];
 
 /** One Azure review thread, as its published projection publishes it. */
 const THREADS_RESULT = {
@@ -133,7 +138,7 @@ const ABANDONED_INPUT = {
     ...FIXTURE.detailInput.observation,
     snapshot: {
       ...FIXTURE.detailInput.observation.snapshot,
-      state: { presentation: 'closed', nativeLabel: 'Abandoned' },
+      state: { presentation: 'closed' },
     },
   },
 } as unknown as JsonValue;
@@ -179,30 +184,62 @@ const REVIEW_INPUT = {
   linkedSessions: [{ sessionId: 'session-azure-review', displayTitle: 'Review this pull request' }],
 } as unknown as JsonValue;
 
+function PageFrame({ children }: Readonly<{ children: React.ReactNode }>) {
+  const [refreshGeneration, setRefreshGeneration] = React.useState(0);
+  return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
+    <Button title="Refresh page" onPress={() => setRefreshGeneration(value => value + 1)} />
+    {children}
+  </TriageActivityAgentProvider>;
+}
+
 async function mountDetail(
   launchInput: JsonValue = FIXTURE.detailInput as unknown as JsonValue,
-): Promise<PluginUiTestkit> {
+  navigation?: Array<PluginUiPageNavigationV1 | null>,
+): Promise<MountedFixture> {
+  const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
+    recorded.push({ action, input });
+    if (nextActionError !== null) return { ok: false, errorCode: nextActionError.diagnostics?.some(diagnostic => diagnostic.code === 'plugin_action_current_intent_rejected') ? 'approval_rejected' : nextActionError.code, error: nextActionError.message,
+      ...(nextActionError.details === undefined ? {} : { details: nextActionError.details }) };
+    return { ok: true, result: nextResult };
+  });
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-160', mountNonce: 'fixture-mount-160' },
       authorPlugin: { id: AZURE_DEVOPS_PLUGIN_ID, version: '0.0.0' },
-      surface: (context) => (
-        <TriagePostMutationCompletionProvider
+      surface: defineUiSurface((context) => {
+        const body = renderSurface(context);
+        // The SDK element is opaque across its boundary; this RNW host requires a React element.
+        if (body !== null && !React.isValidElement(body)) throw new Error('Expected a native Azure DevOps surface');
+        return <TriagePostMutationCompletionProvider
           onComplete={async () => { completedMutations += 1; }}
         >
-          {renderSurface(context)}
-        </TriagePostMutationCompletionProvider>
-      ),
+          <PageFrame>{body}</PageFrame>
+        </TriagePostMutationCompletionProvider>;
+      }),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput,
       handlers: {
+        actionControl: controls.handler,
+        ...(navigation === undefined ? {} : { setPageNavigation: ({ navigation: descriptor }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(descriptor); } }),
         executeAction: async ({ action, input }) => {
+          if (typeof action !== 'string' && Object.values(AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
+            throw new Error('A press write must execute through the host Action control.');
+          }
+          if (action === 'shell.column.set') {
+            const descriptor = navigation?.at(-1);
+            if (!descriptor) throw new Error('Expected the published page navigation');
+            await fixture.updateSurface(createSurfaceContextFixture({ page: { columnVisible: true,
+              navigation: { pageKind: descriptor.pageKind, presentation: 'top',
+                tabIds: descriptor.items.map(item => item.value), request: (input as { tab: string }).tab },
+            } }));
+            return null;
+          }
           recorded.push({ action, input });
           if (nextActionError !== null) throw nextActionError;
           if (action === 'reviews.comments.list') {
-            return { items: [REVIEW_PROPOSAL], cursor: null } as JsonValue;
+            return { items: [REVIEW_PROPOSAL, ...extraProposals.map((extra) => ({ ...REVIEW_PROPOSAL, ...extra }))], cursor: null } as JsonValue;
           }
           const localId = (action as Readonly<{ localId?: string }>).localId ?? '';
           return readResults[localId] ?? nextResult;
@@ -211,7 +248,7 @@ async function mountDetail(
     });
   });
   mounted.push(fixture);
-  return fixture;
+  return { ...fixture, controls };
 }
 
 /** Only the writes; the root's own iteration read is not what these cases are about. */
@@ -225,17 +262,70 @@ function recordedWrites(): { action: unknown; input: unknown }[] {
 afterEach(async () => {
   recorded.splice(0);
   readResults = {};
+  extraProposals = [];
   nextActionError = null;
   completedMutations = 0;
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
+
+const FILES_LIST = 'ul[aria-label="Files this Azure DevOps pull-request iteration changes"]';
+
+/** A file row of the shared Files frame; its path is drawn middle-ellipsized, so it is read from the list's text. */
+async function expectFile(path: string): Promise<void> {
+  for (let turn = 0; turn < 20 && !(document.querySelector(FILES_LIST)?.textContent ?? '').includes(path); turn += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  expect(document.querySelector(FILES_LIST)?.textContent ?? '').toContain(path);
+}
+
 describe('the mounted Azure DevOps pull-request writes', () => {
+  it('publishes direct page Items and changes real provider panels through saved top order and the phone host', async () => {
+    readResults = {
+      [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readIterations]: ITERATIONS_RESULT,
+      [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listIterationChanges]: CHANGES_RESULT,
+      [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies]: POLICIES_RESULT,
+    };
+    const navigation: Array<PluginUiPageNavigationV1 | null> = [];
+    const { panel: _panel, ...direct } = FIXTURE.detailInput;
+    const fixture = await mountDetail(direct as unknown as JsonValue, navigation);
+    const pageKind = { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: 'triage-pull-request-detail/pull-request' };
+    expect(navigation.at(-1)).toMatchObject({ pageKind, value: 'overview' });
+    const ids = () => recorded.map(entry => (entry.action as { localId?: string }).localId);
+    expect(ids()).not.toContain(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listIterationChanges);
+    expect(ids()).not.toContain(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies);
+    await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ page: { columnVisible: true,
+      navigation: { pageKind, presentation: 'top', tabIds: ['files', 'overview', 'policies'] },
+    } })); });
+    expect((await fixture.getAllByRole('tab')).map(tab => tab.name)).toEqual(['Files', 'Overview', 'Policies']);
+    await act(async () => { await fixture.press(await fixture.getByRole('tab', { name: 'Files' })); });
+    await expectFile('/src/retained.ts');
+    expect(ids()).not.toContain(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies);
+    await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ platform: 'ios', page: { columnVisible: true,
+      navigation: { pageKind, presentation: 'bottom', tabIds: [], request: 'policies' },
+    } })); });
+    expect(await fixture.queryAllByRole('tab')).toHaveLength(0);
+    expect(navigation.at(-1)).toMatchObject({ value: 'policies' });
+    await expect(fixture.getByText('Required reviewers')).resolves.toBeDefined();
+    expect(ids().filter(id => id === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listIterationChanges)).toHaveLength(1);
+    expect(ids().filter(id => id === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readPolicies)).toHaveLength(1);
+    await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ platform: 'ios', page: { columnVisible: true } })); });
+    expect((await fixture.getAllByRole('tab')).map(tab => tab.name)).toEqual(['Overview', 'Activity', 'Files', 'Policies']);
+    await expect(fixture.getByText('Required reviewers')).resolves.toBeDefined();
+  });
+
+  it('keeps embedded source panels host-hidden without publishing another page catalog', async () => {
+    const navigation: Array<PluginUiPageNavigationV1 | null> = [];
+    const fixture = await mountDetail({ ...FIXTURE.detailInput, panel: 'overview' } as unknown as JsonValue, navigation);
+    expect(navigation).toEqual([]);
+    expect(await fixture.queryAllByRole('tab')).toHaveLength(0);
+  });
+
   it('hands an applied write to the target-owned re-observation seam', async () => {
     nextResult = { kind: 'applied', observation: FIXTURE.getResult as unknown as JsonValue } as JsonValue;
     const detail = await mountDetail();
 
-    await detail.press(await detail.getByRole('button', { name: 'Abandon' }));
+    await act(async () => detail.controls.press('Abandon'));
 
     expect(completedMutations).toBe(1);
   });
@@ -247,7 +337,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
       message: 'The Action timed out after dispatch.',
     });
 
-    await detail.press(await detail.getByRole('button', { name: 'Abandon' }));
+    await act(async () => detail.controls.press('Abandon'));
 
     expect(completedMutations).toBe(1);
     expect(recordedWrites()).toHaveLength(1);
@@ -257,7 +347,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
     nextResult = { kind: 'applied', observation: FIXTURE.getResult as unknown as JsonValue } as JsonValue;
     const detail = await mountDetail();
 
-    await detail.press(await detail.getByRole('button', { name: 'Abandon' }));
+    await act(async () => detail.controls.press('Abandon'));
 
     expect(recordedWrites()).toEqual([{
       action: {
@@ -270,12 +360,14 @@ describe('the mounted Azure DevOps pull-request writes', () => {
 
   it('sends the branch decision the user made with the merge source they were shown', async () => {
     nextResult = { kind: 'applied', observation: FIXTURE.getResult as unknown as JsonValue } as JsonValue;
-    const detail = await mountDetail();
+    // Public Triage observations retain the review snapshot, not process-local fold evidence.
+    const { nativeRevision: _foldRevision, ...observation } = FIXTURE.detailInput.observation;
+    const detail = await mountDetail({ ...FIXTURE.detailInput, observation } as unknown as JsonValue);
 
     await detail.press(await detail.getByRole('switch', {
       name: 'Delete the source branch after completing',
     }));
-    await detail.press(await detail.getByRole('button', { name: 'Complete' }));
+    await act(async () => detail.controls.press('Complete'));
 
     expect(recordedWrites()).toEqual([{
       action: {
@@ -287,7 +379,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
         instance: FIXTURE.detailInput.instance,
         localRef: LOCAL_REF,
         routingToken: ROUTING_TOKEN,
-        observedSourceCommitId: FIXTURE.detailInput.observation.nativeRevision,
+        observedSourceCommitId: FIXTURE.detailInput.observation.snapshot.reviewRevision?.nativeRevision,
         deleteSourceBranch: true,
       },
     }]);
@@ -306,7 +398,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
     await expect(detail.getByRole('switch', {
       name: 'Delete the source branch after completing',
     })).resolves.toMatchObject({ state: { checked: false } });
-    await detail.press(await detail.getByRole('button', { name: 'Complete' }));
+    await act(async () => detail.controls.press('Complete'));
 
     const writes = recordedWrites();
     expect(writes).toHaveLength(1);
@@ -321,7 +413,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
     } as JsonValue;
     const detail = await mountDetail();
 
-    await detail.press(await detail.getByRole('button', { name: 'Abandon' }));
+    await act(async () => detail.controls.press('Abandon'));
 
     await expect(detail.queryByText(
       'Nothing was written: this pull request is no longer active.',
@@ -330,11 +422,14 @@ describe('the mounted Azure DevOps pull-request writes', () => {
   });
 
   it('refuses to offer a completion Azure DevOps gave it no merge source for', async () => {
-    const { nativeRevision: _omitted, ...observation } = FIXTURE.detailInput.observation;
-    const detail = await mountDetail({ ...FIXTURE.detailInput, observation } as unknown as JsonValue);
+    const { reviewRevision: _omitted, ...snapshot } = FIXTURE.detailInput.observation.snapshot;
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      observation: { ...FIXTURE.detailInput.observation, snapshot },
+    } as unknown as JsonValue);
 
-    await expect(detail.getByRole('button', { name: 'Complete' })).resolves.toMatchObject({
-      state: { disabled: true },
+    await expect(Promise.resolve(detail.controls.presentation('Complete'))).resolves.toMatchObject({
+      disabled: true,
     });
     await expect(detail.queryByText(
       'Azure DevOps did not report the merge source commit of this pull request, so it cannot be completed from here.',
@@ -383,7 +478,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
     nextResult = result as unknown as JsonValue;
     const detail = await mountDetail();
 
-    await detail.press(await detail.getByRole('button', { name: 'Abandon' }));
+    await act(async () => detail.controls.press('Abandon'));
 
     expect(document.body.textContent).toContain(sentence as string);
     expect(document.body.textContent).not.toContain('azure-unreachable');
@@ -397,7 +492,7 @@ describe('the mounted Azure DevOps pull-request writes', () => {
     } as unknown as JsonValue;
     const detail = await mountDetail();
 
-    await detail.press(await detail.getByRole('button', { name: 'Complete' }));
+    await act(async () => detail.controls.press('Complete'));
 
     await expect(detail.queryByText(
       'Auto-complete is on, so Azure DevOps completes this pull request when its policies pass.',
@@ -414,20 +509,20 @@ describe('the mounted Azure DevOps pull-request writes', () => {
       },
     } as unknown as JsonValue);
 
-    await expect(detail.queryByRole('button', { name: 'Complete' })).resolves.toBeUndefined();
-    await expect(detail.queryByRole('button', { name: 'Abandon' })).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Complete'))).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Abandon'))).resolves.toBeUndefined();
     // A completed pull request is `resolved`, and reactivating it would be offering to undo a
     // merge that already landed. Only the abandoned label offers Reactivate.
-    await expect(detail.queryByRole('button', { name: 'Reactivate' })).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Reactivate'))).resolves.toBeUndefined();
   });
 });
 
 describe('the mounted Azure DevOps reactivation', () => {
-  it('offers Reactivate on an abandoned pull request and sends the exact entry', async () => {
+  it('offers Reactivate on a closed pull request without a native label and sends the exact entry', async () => {
     nextResult = { kind: 'applied', observation: FIXTURE.getResult as unknown as JsonValue } as JsonValue;
     const detail = await mountDetail(ABANDONED_INPUT);
 
-    await detail.press(await detail.getByRole('button', { name: 'Reactivate' }));
+    await act(async () => detail.controls.press('Reactivate'));
 
     expect(recordedWrites()).toEqual([{
       action: {
@@ -445,9 +540,9 @@ describe('the mounted Azure DevOps reactivation', () => {
 
     // Completion, abandonment and review requests all require an ACTIVE pull request, so offering
     // any of them here would be offering a control Azure could only refuse.
-    await expect(detail.queryByRole('button', { name: 'Complete' })).resolves.toBeUndefined();
-    await expect(detail.queryByRole('button', { name: 'Abandon' })).resolves.toBeUndefined();
-    await expect(detail.queryByRole('button', { name: 'Request review' })).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Complete'))).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Abandon'))).resolves.toBeUndefined();
+    await expect(Promise.resolve(detail.controls.presentation('Request review'))).resolves.toBeUndefined();
   });
 
   it('says a reactivation refusal wrote nothing, in the words of the gate that refused', async () => {
@@ -458,7 +553,7 @@ describe('the mounted Azure DevOps reactivation', () => {
     } as JsonValue;
     const detail = await mountDetail(ABANDONED_INPUT);
 
-    await detail.press(await detail.getByRole('button', { name: 'Reactivate' }));
+    await act(async () => detail.controls.press('Reactivate'));
 
     // NOT "no longer active": that sentence would name the very state the reader pressed
     // Reactivate about.
@@ -481,8 +576,8 @@ describe('the mounted Azure DevOps review request', () => {
     // The semantic UI harness can press, and only press — it cannot type — so what the wire
     // carries for a named reviewer is proven at the Action in `triage/mutationActions.test.ts`
     // and by `readReviewerIds` below. What this case owns is that an unnamed request never leaves.
-    await expect(detail.getByRole('button', { name: 'Request review' })).resolves.toMatchObject({
-      state: { disabled: true },
+    await expect(Promise.resolve(detail.controls.presentation('Request review'))).resolves.toMatchObject({
+      disabled: true,
     });
     expect(recordedWrites()).toHaveLength(0);
   });
@@ -506,9 +601,11 @@ describe('the mounted Azure DevOps review publication', () => {
 
     await expect(detail.getByRole('checkbox', { name: 'Please keep this branch explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
-    await detail.press(await detail.getByRole('button', { name: 'Publish as new thread' }));
+    await act(async () => detail.controls.press('Publish as new thread'));
 
     const revision = FIXTURE.detailInput.observation.snapshot.reviewRevision;
+    const binding = FIXTURE.detailInput.instance.binding;
+    if (!('account' in binding)) throw new Error('Expected the connected Account fixture');
     expect(recordedWrites().at(-1)).toMatchObject({
       action: {
         pluginId: AZURE_DEVOPS_PLUGIN_ID,
@@ -522,7 +619,7 @@ describe('the mounted Azure DevOps review publication', () => {
         publicationPlan: {
           target: {
             providerId: 'azure-devops',
-            configuredAccountId: FIXTURE.detailInput.instance.binding.account.accountId,
+            configuredAccountId: binding.account.accountId,
             entryRef: {
               sourceId: `${AZURE_DEVOPS_PLUGIN_ID}/azure-devops-forge`,
               kindId: LOCAL_REF.kindId,
@@ -543,6 +640,31 @@ describe('the mounted Azure DevOps review publication', () => {
     });
   });
 
+  it('starts with the shared selection (nits unchecked) and posts the shared summary', async () => {
+    extraProposals = [{
+      id: 'azure-review-comment-nit',
+      body: 'Spelling in the comment.',
+      finding: { id: 'finding-nit', severity: 'nit', category: 'style', title: 'Spelling in the comment', summary: 'Spelling.' },
+    }];
+    const detail = await mountDetail(REVIEW_INPUT);
+    await expect(detail.findByRole('checkbox', { name: 'Spelling in the comment.' }))
+      .resolves.toMatchObject({ state: { checked: false } });
+    await expect(detail.getByRole('checkbox', { name: 'Please keep this branch explicit.' }))
+      .resolves.toMatchObject({ state: { checked: true } });
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'Comment' })));
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Review summary"]');
+    expect(field).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Keep the branch named before merging.');
+      field!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => detail.controls.press('Submit review'));
+    const submitted = recordedWrites().at(-1) as { input: { publicationPlan: { entries: { happierCommentId: string }[]; verdict: { body: string } } } };
+    expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['azure-review-comment-1']);
+    expect(submitted.input.publicationPlan.verdict.body).toContain('Keep the branch named before merging.');
+    expect(submitted.input.publicationPlan.verdict.body).toContain('Reviewed with Happier');
+  });
+
   it('replies to the exact rendered thread and latest parent comment with an unversioned plan', async () => {
     readResults = { [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads]: THREADS_RESULT };
     const detail = await mountDetail(REVIEW_INPUT);
@@ -550,7 +672,7 @@ describe('the mounted Azure DevOps review publication', () => {
     await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
     await detail.press(await detail.getByRole('button', { name: 'Reply to thread 7' }));
     await detail.press(await detail.getByRole('radio', { name: 'Please keep this branch explicit.' }));
-    await detail.press(await detail.getByRole('button', { name: 'Publish reply' }));
+    await act(async () => detail.controls.press('Publish reply'));
 
     expect(recordedWrites().at(-1)).toMatchObject({
       action: {
@@ -589,7 +711,7 @@ describe('the mounted Azure DevOps review publication', () => {
     } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
 
-    await detail.press(await detail.getByRole('button', { name: 'Submit review' }));
+    await act(async () => detail.controls.press('Submit review'));
 
     await expect(detail.queryByText(
       '1/1 comments published; 0 unconfirmed; 0 failed; 0 not attempted. Verdict: uncertain.',
@@ -620,7 +742,7 @@ describe('the mounted Azure DevOps review publication', () => {
     } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
 
-    await detail.press(await detail.getByRole('button', { name: 'Submit review' }));
+    await act(async () => detail.controls.press('Submit review'));
 
     await expect(detail.queryByText(
       '1/1 comments published; 0 unconfirmed; 0 failed; 0 not attempted. Verdict: failed. The review summary was published.',
@@ -632,13 +754,13 @@ describe('the mounted Azure DevOps review publication', () => {
     nextResult = { kind: 'unexpected-publication-result' } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
 
-    await detail.press(await detail.getByRole('button', { name: 'Publish as new thread' }));
+    await act(async () => detail.controls.press('Publish as new thread'));
 
     await expect(detail.queryByText(
       'This build could not read what Azure DevOps answered.',
     )).resolves.toBeDefined();
-    await expect(detail.getByRole('button', { name: 'Publish as new thread' })).resolves.toMatchObject({
-      state: { disabled: true },
+    await expect(Promise.resolve(detail.controls.presentation('Publish as new thread'))).resolves.toMatchObject({
+      disabled: true,
     });
     expect(completedMutations).toBe(1);
   });
@@ -653,7 +775,7 @@ describe('the mounted Azure DevOps thread status', () => {
     await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
     await detail.press(await detail.getByRole('button', { name: 'Set the status of thread 7' }));
     await detail.press(await detail.getByRole('radio', { name: 'Fixed' }));
-    await detail.press(await detail.getByRole('button', { name: 'Set status' }));
+    await act(async () => detail.controls.press('Set status'));
 
     expect(recordedWrites()).toEqual([{
       action: {
@@ -684,8 +806,8 @@ describe('the mounted Azure DevOps thread status', () => {
 
     // Azure's six requestable statuses are all real intents and none of them is a safe guess, so
     // the control arrives unselected rather than pre-armed with one.
-    await expect(detail.getByRole('button', { name: 'Set status' })).resolves.toMatchObject({
-      state: { disabled: true },
+    await expect(Promise.resolve(detail.controls.presentation('Set status'))).resolves.toMatchObject({
+      disabled: true,
     });
     expect(recordedWrites()).toHaveLength(0);
   });
@@ -698,7 +820,7 @@ describe('the mounted Azure DevOps thread status', () => {
     await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
     await detail.press(await detail.getByRole('button', { name: 'Set the status of thread 7' }));
     await detail.press(await detail.getByRole('radio', { name: 'Fixed' }));
-    await detail.press(await detail.getByRole('button', { name: 'Set status' }));
+    await act(async () => detail.controls.press('Set status'));
 
     // A `200` whose confirming read disagrees is a silently ignored property, and it is reported
     // rather than presented as done.
@@ -709,7 +831,7 @@ describe('the mounted Azure DevOps thread status', () => {
 });
 
 describe('the mounted Azure DevOps detail read presentation', () => {
-  it('refreshes the shared iteration snapshot and commits through one Activity gesture', async () => {
+  it('refreshes the shared iteration snapshot, commits and threads through the Activity stream\'s one re-read', async () => {
     readResults = {
       [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readIterations]: ITERATIONS_RESULT,
       [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits]: COMMITS_RESULT,
@@ -719,7 +841,7 @@ describe('the mounted Azure DevOps detail read presentation', () => {
     await expect(detail.queryByText('Current change')).resolves.toBeDefined();
 
     await detail.press(await detail.getByRole('button', {
-      name: 'Re-read the commits from Azure DevOps',
+      name: 'Refresh page',
     }));
 
     const reads = recorded.map(({ action }) => (
@@ -729,6 +851,11 @@ describe('the mounted Azure DevOps detail read presentation', () => {
       .toHaveLength(2);
     expect(reads.filter((id) => id === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits))
       .toHaveLength(2);
+    expect(reads.filter((id) => id === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads))
+      .toHaveLength(2);
+    // The page owns the one refresh; Activity leaves no second refresh beside its collections.
+    await expect(detail.queryByRole('button', { name: 'Re-read this activity from Azure DevOps' })).resolves.toBeUndefined();
+    await expect(detail.queryByRole('button', { name: 'Re-read the threads from Azure DevOps' })).resolves.toBeUndefined();
   });
 
   it('keeps last-known-good policy rows and names a failed warm refresh inline', async () => {
@@ -746,7 +873,7 @@ describe('the mounted Azure DevOps detail read presentation', () => {
     }));
 
     await expect(detail.queryByText('approved · required')).resolves.toBeDefined();
-    await expect(detail.queryByText('Showing the last details Azure DevOps returned'))
+    await expect(detail.queryByText('Showing what was read so far'))
       .resolves.toBeDefined();
   });
 
@@ -758,11 +885,11 @@ describe('the mounted Azure DevOps detail read presentation', () => {
     };
     const detail = await mountDetail();
     await detail.press(await detail.getByRole('tab', { name: 'Files' }));
-    await expect(detail.queryByText('/src/retained.ts')).resolves.toBeDefined();
+    await expectFile('/src/retained.ts');
     await detail.press(await detail.getByRole('tab', { name: 'Policies' }));
     await detail.press(await detail.getByRole('tab', { name: 'Files' }));
 
-    await expect(detail.queryByText('/src/retained.ts')).resolves.toBeDefined();
+    await expectFile('/src/retained.ts');
     expect(recorded.filter(({ action }) => (
       (action as Readonly<{ localId?: string }>).localId
         === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listIterationChanges

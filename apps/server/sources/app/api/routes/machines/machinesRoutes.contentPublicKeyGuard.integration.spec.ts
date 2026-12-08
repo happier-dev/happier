@@ -21,7 +21,7 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
         binding = createSignedAccountContentBinding();
         accountId = (await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } })).id;
         incumbent = await db.machine.create({ data: { id: "m1", accountId, metadata: "meta-old", metadataVersion: 1,
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes }), active: true } });
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes }), active: true } });
     });
     afterEach(async () => { await db.machine.deleteMany(); await db.accountChange.deleteMany(); await db.account.deleteMany(); });
     afterAll(async () => { if (harness) await harness.close(); });
@@ -62,6 +62,18 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
             dataEncryptionKey: Buffer.from(incumbent.dataEncryptionKey!).toString("base64") } });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(incumbent);
     });
+
+    it.each([[1, 105], [1, 73], [2, 1169]])(
+        "refuses an envelope with tag %i and length %i on Machine creation before PQ admission",
+        async (tag, length) => {
+            const envelope = Buffer.alloc(length);
+            envelope[0] = tag;
+            const response = await invoke({ ...proposal(), id: "m2", dataEncryptionKey: envelope.toString("base64"),
+                contentPublicKey: Buffer.from(binding.contentPublicKey).toString("base64") });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
+        },
+    );
 
     it("rejects encrypted machine content for a keyless plaintext account before mutation", async () => {
         await makePlain();

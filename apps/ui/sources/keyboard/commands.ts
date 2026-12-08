@@ -1,6 +1,60 @@
 import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKey, KeybindingRule } from './types';
+import { canonicalKeyboardCommandId } from './commandAliases';
+import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { defaultAppDestinationKeyboardCommands, readAppDestinationKeyboardCommand } from './appDestinationCommands';
+import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
+
+/** Session panel commands share their destination and title across Settings, palette and tab controls. */
+export const sessionPanelKeyboardCommands = RIGHT_SIDEBAR_DESTINATION_METADATA.map(tab => ({
+    id: `session.panel.${tab.id}.open` as const,
+    tabId: tab.id,
+    settingsTitleKey: tab.titleKey,
+}));
+
+/** Focus-owned triage commands share discovery between Keyboard settings and Search. */
+export const triageKeyboardCommands: readonly KeyboardCommand[] = [
+    ...([
+        ['settle', 'inbox.work.rows.settle', 'e'],
+        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['read.toggle', 'inbox.work.rows.toggleRead', 'u'],
+        ['archive', 'sessionInfo.archiveSession', '#'],
+    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
+        id: `inbox.item.${verb}`, settingsTitleKey,
+        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, conflictScope: 'inbox' })),
+        when: context => !context.isEditableTarget && !context.isInteractiveTarget,
+    })),
+    ...([
+        ['settle', 'inbox.work.rows.settle', 'e'],
+        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['toggleRead', 'inbox.work.rows.toggleRead', 'u'],
+        ['archive', 'sessionInfo.archiveSession', '#'],
+        ['open', 'common.open', 'Enter'],
+    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
+        id: `sessions.triage.${verb}`, settingsTitleKey,
+        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, platforms: ['web'], conflictScope: 'sessionListSelection' })),
+        when: context => !context.isEditableTarget,
+    })),
+];
 
 export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
+    ...PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, titleKey }): KeyboardCommand => ({
+        id,
+        settingsTitleKey: titleKey,
+        allowInEditable: true,
+        nativeConsumable: true,
+    })),
+    { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
+    { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
+    ...triageKeyboardCommands,
+    ...DERIVED_KEYBOARD_COMMAND_METADATA.filter(command => canonicalKeyboardCommandId(command.id) === command.id).map((command): KeyboardCommand => ({
+        id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
+        ...('title' in command ? { settingsTitle: command.title } : {}),
+    })),
+    ...sessionPanelKeyboardCommands.map(({ id, settingsTitleKey }): KeyboardCommand => ({ id, settingsTitleKey })),
+    { id: 'sessionList.source.toggle', settingsTitleKey: 'settingsKeyboard.commands.sessionListSourceToggle' },
     {
         id: 'sessionList.filter.open',
         settingsTitleKey: 'settingsKeyboard.commands.sessionListFilterOpen',
@@ -19,7 +73,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'code.goToDefinition',
         settingsTitleKey: 'actionPresentation.titles.code_definition_get',
-        defaultBinding: { binding: 'F12', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'F12', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'F12', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+D', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'code.findReferences',
@@ -27,6 +85,19 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Shift+F12', allowInEditable: true, nativeConsumable: true },
     },
     { id: 'code.showInfo', settingsTitleKey: 'actionPresentation.titles.code_hover_get' },
+    ...([
+        ['code.goToTypeDefinition', 'goToTypeDefinition', 'Mod+F12'],
+        ['code.goToImplementation', 'goToImplementation', 'Mod+Shift+F12'],
+        ['code.peekReferences', 'peekReferences', 'Alt+F12'],
+        ['code.suggest', 'suggest', 'Mod+Space'],
+        ['code.signatureHelp', 'signatureHelp', 'Mod+Shift+Space'],
+        ['code.format', 'formatDocument', 'Alt+Shift+F'],
+        ['code.expandSelection', 'expandSelection', 'Alt+Shift+ArrowRight'],
+        ['code.shrinkSelection', 'shrinkSelection', 'Alt+Shift+ArrowLeft'],
+    ] as const).map(([id, title, binding]): KeyboardCommand => ({ id, settingsTitleKey: `files.pane.menu.${title}`,
+        defaultBinding: { binding, allowInEditable: true, nativeConsumable: true } })),
+    { id: 'code.formatSelection', settingsTitleKey: 'files.pane.menu.formatSelection' },
+    { id: 'code.organizeImports', settingsTitleKey: 'files.pane.menu.organizeImports' },
     {
         id: 'code.problem.next',
         settingsTitleKey: 'settingsKeyboard.commands.codeProblemNext',
@@ -37,7 +108,16 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         settingsTitleKey: 'settingsKeyboard.commands.codeProblemPrevious',
         defaultBinding: { binding: 'Shift+F8', allowInEditable: true, nativeConsumable: true },
     },
-    { id: 'code.showProblems', settingsTitleKey: 'actionPresentation.titles.code_diagnostics_list' },
+    {
+        id: 'code.showProblems',
+        settingsTitleKey: 'actionPresentation.titles.code_diagnostics_list',
+        defaultBindings: [
+            { binding: 'Mod+Shift+M', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+M', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+M', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
+    },
+    { id: 'code.checkProjectProblems', settingsTitleKey: 'files.pane.intelligence.checkWholeProject' },
     { id: 'code.restart', settingsTitleKey: 'actionPresentation.titles.code_restart' },
     {
         id: 'code.rename',
@@ -57,10 +137,71 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         ['media.fit', 'mediaFit', '0'],
         ['media.actualSize', 'mediaActualSize', '1'],
         ['media.playPause', 'mediaPlayPause', 'Space'],
+        ['media.annotate', 'mediaAnnotate', 'e'],
     ] as const).map(([id, title, binding]): KeyboardCommand => ({
         id, settingsTitleKey: `settingsKeyboard.commands.${title}`,
+        ...(id === 'media.annotate' ? { singleKeyScope: 'focused' as const } : {}),
         defaultBindings: (id === 'media.zoomIn' ? [binding, 'NumpadAdd'] : [binding])
             .map(binding => ({ binding, conflictScope: 'mediaStage', nativeConsumable: true })),
+        when: context => !context.isEditableTarget,
+    })),
+    {
+        id: 'screenCapture.chooseSession',
+        singleKeyScope: 'focused',
+        settingsTitleKey: 'screenCapture.window.chooseSession',
+        // The Capture window lives only in the desktop app, where no browser owns ⌘K (MIS §2), so the default is the desktop host's.
+        defaultBinding: { binding: 'Mod+K', webHost: 'desktop', allowInEditable: true, conflictScope: 'captureWindow', nativeConsumable: true },
+    },
+    {
+        id: 'screenCapture.recording.playPause',
+        singleKeyScope: 'focused',
+        settingsTitleKey: 'settingsKeyboard.commands.mediaPlayPause',
+        defaultBinding: { binding: 'Space', nativeConsumable: true },
+        when: context => !context.isEditableTarget,
+    },
+    {
+        id: 'screenCapture.copy',
+        singleKeyScope: 'focused',
+        settingsTitleKey: 'screenCapture.window.copy',
+        defaultBinding: { binding: 'Mod+C', nativeConsumable: true },
+        when: context => !context.isEditableTarget,
+    },
+    ...([
+        ['annotation.select', 'annotationSelect', 'v'],
+        ['annotation.arrow', 'annotationArrow', 'a'],
+        ['annotation.rectangle', 'annotationRectangle', 'r'],
+        ['annotation.ellipse', 'annotationEllipse', 'o'],
+        ['annotation.freehand', 'annotationFreehand', 'd'],
+        ['annotation.highlighter', 'annotationHighlighter', 'h'],
+        ['annotation.step', 'annotationStep', 'n'],
+        ['annotation.element', 'annotationElement', 'p'],
+        ['annotation.crop', 'annotationCrop', 'c'],
+        ['annotation.cropApply', 'annotationCrop', 'Enter'],
+        ['annotation.text', 'annotationText', 't'],
+        ['annotation.blur', 'annotationBlur', 'b'],
+        ['annotation.undo', 'annotationUndo', 'Mod+z'],
+        ['annotation.redo', 'annotationRedo', 'Mod+Shift+z'],
+        ['annotation.delete', 'annotationDelete', 'Delete'],
+        ['annotation.duplicate', 'annotationDuplicate', 'Mod+d'],
+        ['annotation.nextMark', 'annotationNextMark', 'Tab'],
+        ['annotation.previousMark', 'annotationPreviousMark', 'Shift+Tab'],
+        ['annotation.nudgeLeft', 'annotationNudge', 'ArrowLeft'],
+        ['annotation.nudgeRight', 'annotationNudge', 'ArrowRight'],
+        ['annotation.nudgeUp', 'annotationNudge', 'ArrowUp'],
+        ['annotation.nudgeDown', 'annotationNudge', 'ArrowDown'],
+        ['annotation.nudgeLeftLarge', 'annotationNudge', 'Shift+ArrowLeft'],
+        ['annotation.nudgeRightLarge', 'annotationNudge', 'Shift+ArrowRight'],
+        ['annotation.nudgeUpLarge', 'annotationNudge', 'Shift+ArrowUp'],
+        ['annotation.nudgeDownLarge', 'annotationNudge', 'Shift+ArrowDown'],
+    ] as const).map(([id, title, binding]): KeyboardCommand => ({
+        id, settingsTitleKey: `settingsKeyboard.commands.${title}`,
+        singleKeyScope: 'focused',
+        defaultBindings: (id === 'annotation.delete' ? [binding, 'Backspace'] : [binding])
+            .flatMap((binding): KeybindingRule[] => id === 'annotation.duplicate' ? [
+                { binding, blockedSurfaces: ['web'], conflictScope: 'imageAnnotator', nativeConsumable: true },
+                { binding, platforms: ['web'], webHost: 'desktop', conflictScope: 'imageAnnotator', nativeConsumable: true },
+                { binding: 'Mod+Alt+d', platforms: ['web'], webHost: 'browser', conflictScope: 'imageAnnotator' },
+            ] : [{ binding, conflictScope: 'imageAnnotator', nativeConsumable: true }]),
         when: context => !context.isEditableTarget,
     })),
     { id: 'shell.column.toggle', settingsTitleKey: 'settingsKeyboard.commands.shellColumnToggle', defaultBindings: [
@@ -87,13 +228,13 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         { binding: 'F6', blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Ctrl+F6', platforms: ['windows', 'linux'], blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'F6', platforms: ['web'], webHost: 'desktop', nativeConsumable: true },
-        { binding: 'Alt+F6', platforms: ['web'], webHost: 'browser' },
+        { binding: 'Mod+Alt+Shift+F', platforms: ['web'], webHost: 'browser' },
     ], when: context => !context.isEditableTarget },
     { id: 'panes.region.previous', settingsTitleKey: 'settingsKeyboard.commands.panesRegionPrevious', defaultBindings: [
         { binding: 'Shift+F6', blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Ctrl+Shift+F6', platforms: ['windows', 'linux'], blockedSurfaces: ['web'], nativeConsumable: true },
         { binding: 'Shift+F6', platforms: ['web'], webHost: 'desktop', nativeConsumable: true },
-        { binding: 'Alt+Shift+F6', platforms: ['web'], webHost: 'browser' },
+        { binding: 'Mod+Alt+Shift+Z', platforms: ['web'], webHost: 'browser' },
     ], when: context => !context.isEditableTarget },
     { id: 'review.change.next', settingsTitleKey: 'settingsKeyboard.commands.reviewChangeNext',
         defaultBinding: { binding: 'j', conflictScope: 'review', nativeConsumable: true }, when: context => !context.isEditableTarget },
@@ -142,11 +283,9 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         },
         when: context => !context.isEditableTarget,
     },
-    // Browser chrome (UB-6). Guest<->host policy: these are HOST shortcuts and fire only while the
-    // app chrome owns the keyboard. A page loaded in the in-app browser lives in a separate frame
-    // or a native child webview, so its key events never reach this document's listener and it can
-    // never be hijacked by them; equally, none of these steal a key from the page while it is
-    // focused. `when: !isEditableTarget` keeps them out of the address bar and any other field.
+    // Browser chrome (UB-6). Embedded engines receive only the active browser command signatures
+    // from the keyboard owner and return matching chords to this same dispatcher. Address and
+    // navigation commands also work from a guest field; unrelated page keys stay with the guest.
     //
     // On the `web` surface (which includes the Tauri desktop app, whose bundle is the web bundle)
     // Mod+L / Mod+R / Mod+[ / Mod+] belong to the HOST browser and are listed in
@@ -155,37 +294,38 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'browser.address.focus',
         settingsTitleKey: 'settingsKeyboard.commands.browserAddressFocus',
         defaultBindings: [
-            { binding: 'Alt+L', platforms: ['web'] },
-            { binding: 'Mod+L', blockedSurfaces: ['web'] },
+            { binding: 'Mod+L', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Alt+L', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+L', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
         ],
-        when: (context) => !context.isEditableTarget,
+        allowInEditable: true,
     },
     {
         id: 'browser.back',
+        allowInEditable: true,
         settingsTitleKey: 'settingsKeyboard.commands.browserBack',
         defaultBindings: [
-            { binding: 'Alt+[', platforms: ['web'] },
-            { binding: 'Mod+[', blockedSurfaces: ['web'] },
+            { binding: 'Alt+[', platforms: ['web'], nativeConsumable: true },
+            { binding: 'Mod+[', blockedSurfaces: ['web'], nativeConsumable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'browser.forward',
+        allowInEditable: true,
         settingsTitleKey: 'settingsKeyboard.commands.browserForward',
         defaultBindings: [
-            { binding: 'Alt+]', platforms: ['web'] },
-            { binding: 'Mod+]', blockedSurfaces: ['web'] },
+            { binding: 'Alt+]', platforms: ['web'], nativeConsumable: true },
+            { binding: 'Mod+]', blockedSurfaces: ['web'], nativeConsumable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'browser.reload',
+        allowInEditable: true,
         settingsTitleKey: 'settingsKeyboard.commands.browserReload',
         defaultBindings: [
-            { binding: 'Alt+R', platforms: ['web'] },
-            { binding: 'Mod+R', blockedSurfaces: ['web'] },
+            { binding: 'Alt+R', platforms: ['web'], nativeConsumable: true },
+            { binding: 'Mod+R', blockedSurfaces: ['web'], nativeConsumable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'composer.abortConfirm',
@@ -230,18 +370,45 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Mod+Shift+Enter', allowInEditable: true, nativeConsumable: true },
     },
     {
+        // New-session composer only: sends the other way round from the "After sending" setting. It
+        // shares its default key with composer.sendInterrupt, which only a Session composer handles.
+        id: 'composer.sendAlternateAfterSend',
+        settingsTitleKey: 'settingsKeyboard.commands.composerSendAlternateAfterSend',
+        defaultBinding: { binding: 'Mod+Shift+Enter', allowInEditable: true, nativeConsumable: true, conflictScope: 'newSessionComposer' },
+    },
+    {
         id: 'commandPalette.open',
         settingsTitleKey: 'settingsKeyboard.commands.commandPaletteOpen',
+        // Cmd/Ctrl+K everywhere: browsers let a page take it (only their search-field focus yields). Alt+K stays on the web.
         defaultBindings: [
-            { binding: 'Alt+K', platforms: ['web'] },
-            { binding: 'Mod+K', nativeConsumable: true, blockedSurfaces: ['web'] },
+            { binding: 'Mod+K', nativeConsumable: true, allowInEditable: true },
+            { binding: 'Mod+Shift+P', nativeConsumable: true, allowInEditable: true },
+            { binding: 'Alt+K', platforms: ['web'], allowInEditable: false },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'mode.cycle',
         settingsTitleKey: 'settingsKeyboard.commands.modeCycle',
-        defaultBinding: { binding: 'Alt+Shift+M', allowInEditable: true },
+        when: context => context.isComposerTarget === true,
+        defaultBindings: [
+            { binding: 'Shift+Tab', allowInEditable: true, nativeConsumable: true, conflictScope: 'composer' },
+            { binding: 'Alt+Shift+M', allowInEditable: true, nativeConsumable: true, conflictScope: 'composer' },
+        ],
+    },
+    {
+        id: 'session.model.choose',
+        settingsTitleKey: 'settingsKeyboard.commands.sessionModelChoose',
+        defaultBinding: { binding: 'Mod+Alt+/', allowInEditable: true, nativeConsumable: true, conflictScope: 'composer' },
+    },
+    {
+        id: 'permission.open',
+        settingsTitleKey: 'settingsKeyboard.commands.permissionOpen',
+        defaultBinding: { binding: 'Mod+Alt+A', allowInEditable: true, nativeConsumable: true, conflictScope: 'composer' },
+    },
+    {
+        id: 'composer.attachFile',
+        settingsTitleKey: 'settingsKeyboard.commands.composerAttachFile',
+        defaultBinding: { binding: 'Mod+Shift+U', allowInEditable: true, nativeConsumable: true, conflictScope: 'composer' },
     },
     {
         id: 'search.textInFiles',
@@ -280,7 +447,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'search.symbols',
         settingsTitleKey: 'settingsKeyboard.commands.searchSymbols',
-        defaultBinding: { binding: 'Mod+Shift+O', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+O', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+O', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+O', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'find.open', settingsTitleKey: 'settingsKeyboard.commands.findOpen',
@@ -290,6 +461,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'find.next', settingsTitleKey: 'settingsKeyboard.commands.findNext',
         defaultBindings: [
             { binding: 'Mod+G', allowInEditable: true, nativeConsumable: true },
+            { binding: 'F3', allowInEditable: true, nativeConsumable: true },
             { binding: 'Enter', allowInEditable: true, nativeConsumable: true, conflictScope: 'findInput' },
         ],
     },
@@ -297,6 +469,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'find.previous', settingsTitleKey: 'settingsKeyboard.commands.findPrevious',
         defaultBindings: [
             { binding: 'Mod+Shift+G', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Shift+F3', allowInEditable: true, nativeConsumable: true },
             { binding: 'Shift+Enter', allowInEditable: true, nativeConsumable: true, conflictScope: 'findInput' },
         ],
     },
@@ -314,19 +487,30 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'session.new',
         settingsTitleKey: 'settingsKeyboard.commands.sessionNew',
         defaultBindings: [
-            { binding: 'Alt+N', platforms: ['web'] },
-            { binding: 'Mod+Shift+N', blockedSurfaces: ['web'] },
+            // Alt+letter types a character on many layouts, so only the Mod chord works while typing.
+            { binding: 'Alt+N', platforms: ['web'], allowInEditable: false },
+            { binding: 'Mod+Shift+N', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
+    { id: 'workspace.recent.open', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesOpen', allowInEditable: true },
+    { id: 'workspace.recent.next', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesNext',
+        defaultBindings: [
+            { binding: 'Alt+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Ctrl+Tab', platforms: ['web'], webHost: 'desktop', allowInEditable: true },
+        ] },
+    { id: 'workspace.recent.previous', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesPrevious',
+        defaultBindings: [
+            { binding: 'Alt+PageUp', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Alt+Shift+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Ctrl+Shift+Tab', platforms: ['web'], webHost: 'desktop', allowInEditable: true },
+        ] },
     {
         id: 'session.mru.next',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruNext',
+        allowRepeat: true,
         defaultBindings: [
-            { binding: 'Alt+PageDown', platforms: ['web'] },
-            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.pending.next',
@@ -339,11 +523,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.mru.previous',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruPrevious',
+        allowRepeat: true,
         defaultBindings: [
-            { binding: 'Alt+PageUp', platforms: ['web'] },
-            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'sessions.row.moveUp',
@@ -360,7 +543,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'sessions.row.moveToFolder',
         settingsTitleKey: 'settingsKeyboard.commands.sessionsRowMoveToFolder',
-        defaultBinding: { binding: 'Alt+Shift+F' },
+        defaultBinding: { binding: 'Alt+Shift+G' },
         when: (context) => !context.isEditableTarget,
     },
     {
@@ -405,72 +588,161 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Alt+Backspace' },
         when: (context) => !context.isEditableTarget,
     },
+    {
+        id: 'workspace.history.back',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceHistoryBack',
+        defaultBindings: [
+            { binding: 'Ctrl+-', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Alt+Shift+[', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.history.forward',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceHistoryForward',
+        defaultBindings: [
+            { binding: 'Ctrl+Shift+-', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Alt+Shift+]', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.tab.next',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceTabNext',
+        defaultBindings: [
+            { binding: 'Ctrl+PageDown', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.tab.previous',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceTabPrevious',
+        defaultBindings: [
+            { binding: 'Ctrl+PageUp', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+PageUp', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
     // These tab commands also work while editing. Browser-reserved chords remain visible in the
     // shared conflict diagnostics; dispatch can only act on events the host delivers to the app.
     {
         id: 'workspace.tab.new',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabNew',
-        defaultBinding: { binding: 'Mod+T', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+T', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+T', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Y', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.close',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabClose',
-        defaultBinding: { binding: 'Mod+W', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+W', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+W', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+W', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.closeAll',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabCloseAll',
-        defaultBinding: { binding: 'Mod+Shift+W', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+W', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+W', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+W', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.reopen',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabReopen',
-        defaultBinding: { binding: 'Mod+Shift+T', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+Shift+T', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Shift+T', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+Shift+Y', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select1',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect1',
-        defaultBinding: { binding: 'Mod+1', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+1', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+1', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+1', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select2',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect2',
-        defaultBinding: { binding: 'Mod+2', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+2', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+2', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+2', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select3',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect3',
-        defaultBinding: { binding: 'Mod+3', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+3', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+3', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+3', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select4',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect4',
-        defaultBinding: { binding: 'Mod+4', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+4', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+4', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+4', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select5',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect5',
-        defaultBinding: { binding: 'Mod+5', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+5', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+5', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+5', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select6',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect6',
-        defaultBinding: { binding: 'Mod+6', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+6', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+6', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+6', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select7',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect7',
-        defaultBinding: { binding: 'Mod+7', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+7', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+7', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+7', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select8',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect8',
-        defaultBinding: { binding: 'Mod+8', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+8', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+8', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+8', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
     },
     {
         id: 'workspace.tab.select9',
         settingsTitleKey: 'settingsKeyboard.commands.workspaceTabSelect9',
-        defaultBinding: { binding: 'Mod+9', allowInEditable: true, nativeConsumable: true },
+        defaultBindings: [
+            { binding: 'Mod+9', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+9', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+9', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+        ],
+    },
+    {
+        id: 'sideChat.switcher.open',
+        settingsTitleKey: 'sideChat.openSwitcher',
+        defaultBinding: { binding: 'Mod+Shift+Y', allowInEditable: true, nativeConsumable: true },
     },
     // Jump to a terminal (terminal lab B4): the command palette in its Terminals scope. Like the
     // palette itself, the web surface (which includes the desktop app) uses Alt because the host
@@ -503,8 +775,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusDown',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusDown',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['web'], conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowDown', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+J', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+J', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowDown', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -512,8 +786,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusLeft',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusLeft',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['web'], conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowLeft', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+H', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+H', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowLeft', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -521,8 +797,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusRight',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusRight',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['web'], conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowRight', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+L', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+L', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowRight', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -530,8 +808,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusUp',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusUp',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['web'], conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowUp', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+K', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+K', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowUp', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -568,14 +848,23 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.visible.next',
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisibleNext',
-        defaultBinding: { binding: 'Alt+ArrowDown', conflictScope: 'sessionNavigation' },
-        when: (context) => !context.isEditableTarget,
+        allowRepeat: true,
+        defaultBindings: [
+            // Option+arrows retain native paragraph movement; keep saved Alt-arrow bindings non-editable too.
+            { binding: 'Alt+ArrowDown', platforms: ['macos', 'ios', 'android'], allowInEditable: false, conflictScope: 'sessionNavigation' },
+            { binding: 'Alt+ArrowDown', platforms: ['windows', 'linux'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+            { binding: 'Ctrl+Alt+PageDown', platforms: ['macos'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+        ],
     },
     {
         id: 'session.visible.previous',
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisiblePrevious',
-        defaultBinding: { binding: 'Alt+ArrowUp', conflictScope: 'sessionNavigation' },
-        when: (context) => !context.isEditableTarget,
+        allowRepeat: true,
+        defaultBindings: [
+            { binding: 'Alt+ArrowUp', platforms: ['macos', 'ios', 'android'], allowInEditable: false, conflictScope: 'sessionNavigation' },
+            { binding: 'Alt+ArrowUp', platforms: ['windows', 'linux'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+            { binding: 'Ctrl+Alt+PageUp', platforms: ['macos'], allowInEditable: true, conflictScope: 'sessionNavigation' },
+        ],
     },
     {
         id: 'settings.open',
@@ -631,6 +920,36 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Home' },
         when: (context) => !context.isEditableTarget,
     },
+    // The transcript message cursor (#1031). Mod+Up enters it from the composer; the rest are registered only
+    // while a message holds the cursor, so plain arrows, Escape and letters stay with whatever else has focus.
+    {
+        id: 'transcript.message.focusLast',
+        settingsTitleKey: 'settingsKeyboard.commands.transcriptMessageFocusLast',
+        defaultBinding: { binding: 'Mod+ArrowUp', allowInEditable: true, nativeConsumable: true },
+    },
+    ...([
+        ['transcript.message.previous', 'transcriptMessagePrevious', ['ArrowUp']],
+        ['transcript.message.next', 'transcriptMessageNext', ['ArrowDown']],
+        ['transcript.message.exit', 'transcriptMessageExit', ['Escape', 'Mod+ArrowDown']],
+        ['transcript.message.copy', 'transcriptMessageCopy', ['c']],
+        ['transcript.message.pin', 'transcriptMessagePin', ['p']],
+        ['transcript.message.select', 'transcriptMessageSelect', ['x']],
+        ['transcript.message.fork', 'transcriptMessageFork', ['f']],
+        ['transcript.message.readAloud', 'transcriptMessageReadAloud', ['s']],
+        // Unbound by default: rollback has no confirmation, and the rest are rarer. Each is bindable.
+        ['transcript.message.rollback', 'transcriptMessageRollback', []],
+        ['transcript.message.savePrompt', 'transcriptMessageSavePrompt', []],
+        ['transcript.message.saveDecision', 'transcriptMessageSaveDecision', []],
+        ['transcript.message.discuss', 'transcriptMessageDiscuss', []],
+        ['transcript.message.secondOpinion', 'transcriptMessageSecondOpinion', []],
+        ['transcript.message.makeRepeatable', 'transcriptMessageMakeRepeatable', []],
+    ] as const).map(([id, titleKey, bindings]): KeyboardCommand => ({
+        id, settingsTitleKey: `settingsKeyboard.commands.${titleKey}`,
+        // The focused message owns its letters, as a focused editor does, whatever the single-key preference.
+        singleKeyScope: 'focused',
+        defaultBindings: (bindings as readonly string[]).map(binding => ({ binding, conflictScope: 'messageCursor', nativeConsumable: true })),
+        when: context => !context.isEditableTarget,
+    })),
     {
         id: 'files.editor.change.next',
         settingsTitleKey: 'settingsKeyboard.commands.reviewChangeNext',
@@ -683,15 +1002,81 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
             conflictScope: 'workflowEditor',
         },
     },
+    // Run in the Database Console. The Console's Run control registers it while mounted and its editor forwards it, so
+    // it fires with the caret in the statement. Like `workflow.run`, it has its own conflict scope: the Session composer's
+    // Mod+Enter is not reachable from the Console page.
+    {
+        id: 'database.console.run',
+        settingsTitleKey: 'settingsKeyboard.commands.databaseConsoleRun',
+        defaultBinding: {
+            binding: 'Mod+Enter',
+            allowInEditable: true,
+            nativeConsumable: true,
+            conflictScope: 'databaseConsole',
+        },
+    },
 ];
 
+/** The keyboard command that presses a mounted plugin Action control; only the Console's Run has one. */
+export function readActionControlKeyboardCommandId(qualifiedActionId: string): 'database.console.run' | undefined {
+    return qualifiedActionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1 ? 'database.console.run' : undefined;
+}
+
+const keyboardCommandsById: ReadonlyMap<string, KeyboardCommand> = new Map(defaultKeyboardCommands.map(command => [command.id, command]));
+
+/** A contributed plugin Action's shortcut id is `action:` + its qualified `<pluginId>/actions/<localId>` id. */
+function readPluginActionKeyboardCommandIdentity(commandId: string) {
+    return commandId.startsWith('action:') ? parseQualifiedPluginActionId(commandId.slice('action:'.length)) : null;
+}
+
+/** Whether any configured shortcut can run a contributed plugin Action without the palette shown. */
+export function hasBoundPluginActionKeyboardShortcut(overrides: Readonly<Record<string, readonly KeybindingRule[]>>): boolean {
+    return Object.entries(overrides).some(([commandId, rules]) => rules.length > 0
+        && readPluginActionKeyboardCommandIdentity(commandId) !== null);
+}
+
+/** Configured plugin commands use the same durable identity grammar as other Action preferences. */
+export function getKeyboardCommand(commandId: string): KeyboardCommand | undefined {
+    commandId = canonicalKeyboardCommandId(commandId);
+    const command = keyboardCommandsById.get(commandId);
+    if (command) return command;
+    const destinationCommand = readAppDestinationKeyboardCommand(commandId);
+    if (destinationCommand) return destinationCommand;
+    const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
+    if (catalogAction) return { id: catalogAction.id, settingsTitleKey: catalogAction.titleKey,
+        settingsTitle: catalogAction.title, nativeConsumable: true, allowInEditable: true };
+    const definitionId = readSavedWorkflowKeyboardCommandId(commandId);
+    if (definitionId !== null) return { id: `workflow:${encodeURIComponent(definitionId)}`, settingsTitleKey: 'workflows.start.workflow',
+        settingsTitle: definitionId, nativeConsumable: true, allowInEditable: true };
+    const identity = readPluginActionKeyboardCommandIdentity(commandId);
+    if (!identity) return undefined;
+    const qualifiedId = formatQualifiedPluginActionId(identity);
+    return { id: `action:${qualifiedId}`, settingsTitleKey: 'settingsKeyboard.groupApp', settingsTitle: qualifiedId,
+        nativeConsumable: true, allowInEditable: true };
+}
+
+/** Saved plugin preferences remain configurable even while their contribution is unavailable. */
+export function resolveKeyboardCommands(
+    overrides: Readonly<Record<string, readonly KeybindingRule[]>> = {},
+    contributions: readonly KeyboardCommand[] = [],
+): readonly KeyboardCommand[] {
+    const commands: Map<string, KeyboardCommand> = new Map([...defaultKeyboardCommands, ...defaultAppDestinationKeyboardCommands].map(command => [command.id, command]));
+    for (const id of Object.keys(overrides)) {
+        if (commands.has(id)) continue;
+        const command = getKeyboardCommand(id);
+        if (command) commands.set(command.id, command);
+    }
+    for (const command of contributions) commands.set(command.id, { ...commands.get(command.id), ...command });
+    return Array.from(commands.values());
+}
+
 export function getDefaultKeybinding(commandId: KeyboardCommandId): KeybindingRule | undefined {
-    const command = defaultKeyboardCommands.find((entry) => entry.id === commandId);
+    const command = getKeyboardCommand(commandId);
     return command?.defaultBindings?.[0] ?? command?.defaultBinding;
 }
 
 export function getKeyboardCommandSettingsTitleKey(commandId: KeyboardCommandId): KeyboardCommandSettingsTitleKey {
-    const titleKey = defaultKeyboardCommands.find((command) => command.id === commandId)?.settingsTitleKey;
+    const titleKey = getKeyboardCommand(commandId)?.settingsTitleKey;
     if (!titleKey) {
         throw new Error(`Keyboard command ${commandId} is missing settings title metadata.`);
     }

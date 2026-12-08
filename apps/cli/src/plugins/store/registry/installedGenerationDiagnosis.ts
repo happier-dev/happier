@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
-import { readPluginManifest } from '@/plugins/manifest/read';
+import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '@/plugins/manifest/read';
+import type { PluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import type { PluginStorePaths } from '../paths';
 import {
   ContainedGenerationFileError,
@@ -29,6 +30,7 @@ export type InstalledPluginGenerationDiagnostic = Readonly<{
     | 'plugin_installed_generation_manifest_unloadable';
   message: string;
   relativePath?: string;
+  details?: Readonly<{ cause: PluginModuleFailureCause }>;
 }>;
 
 /**
@@ -107,6 +109,7 @@ async function inspectManifestLoadability(
       ),
       manifestAuthority: 'external',
       sourceProvenance: generation.record.sourceProvenance,
+      registryPackageName: await readAdmittedGenerationNpmPackageName(generation),
     });
   } catch (error) {
     return Object.freeze([Object.freeze({
@@ -160,6 +163,7 @@ export async function diagnoseInstalledPluginGenerations(input: Readonly<{
         diagnostics: Object.freeze([Object.freeze({
           code: 'plugin_installed_generation_unavailable' as const,
           message: rejected.message,
+          ...(rejected.cause ? { details: { cause: rejected.cause } } : {}),
         })]),
         repair: 'reinstall' as const,
       }));

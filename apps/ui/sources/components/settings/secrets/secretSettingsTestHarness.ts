@@ -1,22 +1,32 @@
 import { vi, type Mock } from 'vitest';
 import {
-    AccountSettingsStoredContentEnvelopeSchema,
-    AccountSettingsV2UpdateResponseSchema,
+    AccountSettingsStoredContentEnvelopeSchema} from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import {
+    AccountSettingsV2UpdateResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import {
+    SessionOrganizationSnapshotResponseSchema} from '@happier-dev/protocol/sessions/organization/snapshot';
+import {
     SavedSecretCatalogEntryV1Schema,
-    SavedSecretResourceEnvelopeRepairInputV1Schema,
     SavedSecretResourceMaterialV1Schema,
-    SharedSavedSecretDeleteInputV1Schema,
-    SharedSavedSecretCreateInputV1Schema,
-    SharedSavedSecretUpdateInputV1Schema,
-    computeAccountEncryptionMigrateKeyFingerprintV1,
-    computeContentPublicKeyFingerprint,
-    sealAccountScopedBlobCiphertext,
-    sealSavedSecretResourceStoredContentV1,
-    openSavedSecretResourceStoredContentV1,
-    tryWriteServerEnabledBitInPlace,
     type SavedSecretResourceEnvelopeCensusRecipientV1,
     type SavedSecretResourceMaterialV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import {
+    SavedSecretResourceEnvelopeRepairInputV1Schema,
+    SharedSavedSecretDeleteInputV1Schema,
+    SharedSavedSecretCreateInputV1Schema,
+    SharedSavedSecretUpdateInputV1Schema} from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import {
+    computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import {
+    computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import {
+    sealAccountScopedBlobCiphertext} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+    sealSavedSecretResourceStoredContentV1,
+    openSavedSecretResourceStoredContentV1} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import {
+    tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -28,7 +38,9 @@ import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
-import { normalizeAccountSettingsForServerStorage, openAccountSettingsStoredContent, type OpenedAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
+import { normalizeAccountSettingsForLocalStorage, normalizeAccountSettingsForServerStorage, openAccountSettingsStoredContent, type OpenedAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
+import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
+import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -43,6 +55,12 @@ import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/co
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { AccountSettingsV2HistoryListResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 
 export type SecretSettingsTestHarness = {
     credentials: AuthCredentials;
@@ -64,10 +82,11 @@ export type SecretSettingsTestHarness = {
     subscribe(listener: () => void): () => void;
     setRejectSettingsWrites(next: boolean): void;
     setLosePromotionResponse(next: boolean): void;
+    setLoseCreationResponse(next: boolean): void;
     replaceSettings(next: Settings, options?: Readonly<{ version?: number; publish?: boolean }>): void;
     readonly persistedSettings: Settings;
     readonly persistedRawSettings: OpenedAccountSettingsStoredContent['raw'];
-    addOwnerResource(resourceMode?: 'plain' | 'e2ee'): Promise<{
+    addOwnerResource(resourceMode?: 'plain' | 'e2ee', resourceId?: string): Promise<{
         entry: ReturnType<typeof SavedSecretCatalogEntryV1Schema.parse>;
         resourceDataKey: Uint8Array;
     }>;
@@ -85,12 +104,16 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     sharedEnabled?: boolean;
     plaintextStorageEnabled?: boolean;
     settings?: Settings;
+    /** Initial Home revision, including a fresh Account's version zero. */
+    settingsVersion?: number;
     /** Retained/future HTTP source bodies are intentionally wider than the UI projection. */
     rawSettings?: Readonly<Record<string, unknown>>;
     rejectSettingsWrites?: boolean;
     approvalRequired?: boolean;
     connectedPurposes?: ConnectedPurposeCatalogV1;
     voiceEnabled?: boolean;
+    /** Additional Home HTTP routes, installed before Account restoration starts its readers. */
+    handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
 }> = {}): Promise<SecretSettingsTestHarness> {
     await loadSyncSingletonForTests();
     const mode = options.mode ?? 'plain';
@@ -100,8 +123,10 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         ? { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }
         : { token };
     const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : null;
+    const serverUrl = `https://secrets-${crypto.randomUUID()}.example.test`;
+    const serverIdentityId = options.serverIdentityId ?? `srv_secret_${crypto.randomUUID()}`;
     const features = options.features ?? createRootLayoutFeaturesResponse({ capabilities: {
-        serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
+        serverIdentity: { serverIdentityId },
     } });
     if (options.voiceEnabled !== undefined && !tryWriteServerEnabledBitInPlace(features, 'voice', options.voiceEnabled)) {
         throw new Error('Voice feature fixture is not writable');
@@ -117,16 +142,18 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         id: 'personal-a', name: 'Personal', kind: 'token',
         encryptedValue: { _isSecretValue: true, value: 'value' }, createdAt: 1, updatedAt: 1,
     }] : [] });
-    const raw = options.rawSettings ?? normalizeAccountSettingsForServerStorage({ raw: settings, mode,
-        settingsSecretsKey: null, normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value;
+    // Seed the synthetic Home's incoming document. Client write admission runs
+    // only after restoration has established this device's real local custody.
+    const raw = options.rawSettings ?? normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(settings));
     let settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
-        t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
             material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
             payload: raw, randomBytes: getRandomBytes }),
     } : { t: 'plain', v: raw });
-    let settingsVersion = 1;
+    let settingsVersion = options.settingsVersion ?? 1;
     let referenceGuardRevision = 3;
     let losePromotionResponse = false;
+    let loseCreationResponse = false;
     let rejectSettingsWrites = options.rejectSettingsWrites ?? false;
     const resources: SavedSecretResourceMaterialV1[] = [];
     const recipients: SavedSecretResourceEnvelopeCensusRecipientV1[] = [];
@@ -143,15 +170,38 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const handleRequest = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
         const url = new URL(String(input));
         const path = url.pathname;
+        const additionalResponse = await options.handleRequest?.(`${path}${url.search}`, init);
+        if (additionalResponse) return additionalResponse;
         const purposeResponse = purposes ? await purposes.handle(input, init) : null;
         if (purposeResponse) return purposeResponse;
         const artifactResponse = artifacts.handle(`${path}${url.search}`, init);
         if (artifactResponse) return await artifactResponse;
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+        if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+        if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            return Response.json(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+                availabilityCursor: 0, snapshots: [], releases: [], inventoryComplete: true,
+            }));
+        }
+        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+            return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                availabilityCursor: 0, pluginIds: [], nextCursor: null, intentReads: [], failedPluginIds: [],
+            }));
+        }
         if (path === '/v1/account/profile') return new Headers(init?.headers).get('Authorization') === `Bearer ${token}`
             ? Response.json(AccountProfileSchema.parse({ id: accountId }))
             : Response.json({ error: 'Not authenticated' }, { status: 401 });
         if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
+        if (path === machinePresetActionEndpointPathV1('machines.presets.list')) {
+            return Response.json(ManagedMachinePresetListResultV1Schema.parse({ kind: 'listed', presets: [] }));
+        }
+        if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+            return Response.json(ManagedListOutputV1Schema.parse({ machines: [] }));
+        }
+        if (path === '/v2/session-organization') return Response.json(SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
+            schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+        } }));
         if (path.startsWith('/v1/account/authoring-memory/')) return Response.json({ status: 'absent' });
         if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
@@ -188,6 +238,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             return Response.json({ success: true, version: settingsVersion });
         }
         if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources });
+        if (path === '/v1/account/saved-secrets/resources' && (!init?.method || init.method === 'GET')) {
+            return Response.json({ resources: resources.map(resource => resource.entry) });
+        }
         if (path === '/v1/account/saved-secrets/resources' && init?.method === 'POST') {
             const body=SharedSavedSecretCreateInputV1Schema.parse(JSON.parse(String(init.body)));
             creations.push(body);
@@ -197,8 +250,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     recipientContentPublicKeyFingerprint:ownerEnvelope.recipientContentPublicKeyFingerprint}:null,
                 entry:{ref:`happier:shared-secret:v1:${body.resourceId}`,source:'shared_resource',relationship:'owner',ownerAccountId:accountId,
                     name:body.displayName,kind:body.kind,encryptionMode:body.encryptionMode,revision:1,materialStatus:'ready',
-                    audience:{accounts:[],teams:[],groups:[]},capabilities:{use:true,rename:true,rotate:true,manageAccess:true,delete:true}},
+                    audience:{accounts:[],teams:[],groups:[]},capabilities:{use:true,reveal:true,rename:true,rotate:true,manageAccess:true,delete:true}},
             }));
+            if (loseCreationResponse) throw new TypeError('Response lost after accepting resource creation');
             return Response.json({resourceId:body.resourceId,revision:1});
         }
         if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(catalogRows.get(path) ?? { status: 'listed', rows: [], nextCursor: null,
@@ -226,7 +280,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                         relationship: 'owner', ownerAccountId: accountId, name: content.name, kind: content.kind,
                         encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
                         audience: { accounts: [], teams: [], groups: [] },
-                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                        capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 }));
             }
             promotions.push(input);
@@ -295,30 +349,49 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         settingsRequest: (url, init) => request(url, init),
     }) : null;
     const connection = await restoreServerAccountForTest({
-        serverUrl: `https://secrets-${crypto.randomUUID()}.example.test`, accountId, credentials, request,
-        ...(options.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : {}),
+        serverUrl, accountId, credentials, request,
+        serverIdentityId,
         credentialScope: 'restored-home',
     });
     const { sync } = await import('@/sync/sync');
+    // Finish the real cursor/Settings bootstrap before admitting a catalog read.
+    await sync.awaitBootstrapForegroundAcquisition();
     const queue = Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync;
     await queue.awaitQueue();
     const scope = { serverId: connection.serverId, accountId };
-    storage.setState({ settings, settingsScope: scope, settingsVersion });
+    const keys = await resolveSettingsSecretsKeySet({ credentials, scope });
+    if (!keys) throw new Error('Secret Settings fixture could not initialize local secret custody');
+    const localSettings = (source: Settings) => normalizeAccountSettingsForLocalStorage({ raw: source, mode,
+        settingsSecretsKey: keys.writeKey, settingsSecretsReadKeys: keys.readKeys,
+        normalizeServerRaw: normalizeVoiceSettingsServerDelta });
+    storage.setState({ settings: localSettings(settings), settingsScope: scope, settingsVersion });
     return {
         credentials, encryption, scope, request, resources, recipients, updates, creations, deletes, repairs, settingsWrites, promotions, catalogRows, artifacts, purposes,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         setRejectSettingsWrites(next: boolean) { rejectSettingsWrites = next; },
         setLosePromotionResponse(next: boolean) { losePromotionResponse = next; },
+        setLoseCreationResponse(next: boolean) { loseCreationResponse = next; },
         replaceSettings(next: Settings, options?: Readonly<{ version?: number; publish?: boolean }>) {
+            const previousVersion = settingsVersion;
             settingsVersion = options?.version ?? settingsVersion;
             const nextRaw = normalizeAccountSettingsForServerStorage({ raw: next, mode,
-                settingsSecretsKey: null, normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value;
+                settingsSecretsKey: keys.writeKey, settingsSecretsReadKeys: keys.readKeys,
+                normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value;
             settingsContent = AccountSettingsStoredContentEnvelopeSchema.parse(encryption ? {
-                t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
                     material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
                     payload: nextRaw, randomBytes: getRandomBytes }),
             } : { t: 'plain', v: nextRaw });
-            if (options?.publish !== false) storage.setState({ settings: next, settingsVersion, settingsScope: scope });
+            if (options?.publish !== false) {
+                if (options?.version !== undefined && options.version > previousVersion) {
+                    // Incoming revisions use the same scope, ordering and
+                    // unchanged-key reconciliation as real server settings.
+                    storage.getState().applySettingsForScope(scope, localSettings(next), settingsVersion);
+                } else {
+                    // Retain same-version fixture setup; it is not server ingress.
+                    storage.setState({ settings: localSettings(next), settingsVersion, settingsScope: scope });
+                }
+            }
             notify();
         },
         get persistedSettings() {
@@ -327,7 +400,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         get persistedRawSettings() {
             return openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw;
         },
-        async addOwnerResource(resourceMode: 'plain' | 'e2ee' = mode) {
+        async addOwnerResource(resourceMode: 'plain' | 'e2ee' = mode, resourceId = 'resource-a') {
             const resourceDataKey = getRandomBytes(32);
             if (resourceMode === 'e2ee' && !encryption) throw new Error('E2EE fixture requires actual Account material');
             const recipientEnvelope = encryption && resourceMode === 'e2ee' ? {
@@ -336,14 +409,14 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             } : null;
             const content = { v: 1 as const, name: 'Shared token', kind: 'token' as const, value: 'shared-value' };
             const storedContent = resourceMode === 'plain'
-                ? sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: 'resource-a', content })
-                : sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId: 'resource-a', content, resourceDataKey, randomBytes: getRandomBytes });
-            const entry = SavedSecretCatalogEntryV1Schema.parse({ ref: 'happier:shared-secret:v1:resource-a',
+                ? sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId, content })
+                : sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, content, resourceDataKey, randomBytes: getRandomBytes });
+            const entry = SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${resourceId}`,
                 source: 'shared_resource', relationship: 'owner', name: content.name, kind: content.kind,
                 encryptionMode: resourceMode, ownerAccountId: accountId, revision: 3, materialStatus: 'ready',
-                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true },
             });
-            resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'resource-a', encryptionMode: resourceMode, entry, storedContent, recipientEnvelope }));
+            resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId, encryptionMode: resourceMode, entry, storedContent, recipientEnvelope }));
             notify();
             return { entry, resourceDataKey };
         },

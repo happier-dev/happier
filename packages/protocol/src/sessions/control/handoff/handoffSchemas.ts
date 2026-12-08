@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import {
   ExternalSessionAgentIdSchema,
   ExternalSessionsSourceSchema,
@@ -7,6 +7,7 @@ import {
 import { RuntimeDescriptorV1Schema } from '../../metadata/runtimeDescriptorV1.js';
 import { AgentExecutionTargetV1Schema } from '../../../agents/executionTargetV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
+import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 
 import {
   SessionHandoffStorageModeSchema,
@@ -23,6 +24,7 @@ import {
   SessionHandoffPrepareTargetFailureCodeSchema,
   SessionHandoffPrepareTargetFailureSchema,
   SessionHandoffProgressWarningCodeSchema,
+  SessionHandoffTargetImportFailureDetailsV1Schema,
   SessionHandoffStatusSchema,
   SessionHandoffWorkspacePreflightSummarySchema,
 } from './handoffStatus.js';
@@ -252,6 +254,7 @@ export const SessionHandoffStartRequestSchema = lazyZodSchema(() => z.looseObjec
     /** Host-derived Account Home scope for daemon-owned relationship creation. */
     accountServerId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH))),
     sessionStorageMode: SessionHandoffStorageModeSchema,
+    targetSessionStorageMode: z.optional(SessionHandoffStorageModeSchema),
     stateTransfer: z.optional(SessionHandoffStateTransferSchema),
     preferredTransportStrategies: z.readonly(z
       .array(SessionHandoffTransportStrategySchema).check(z.minLength(1), z.maxLength(MAX_PREFERRED_TRANSPORT_STRATEGIES))),
@@ -322,6 +325,7 @@ export const SessionHandoffPrepareTargetPrivateRequestV1Schema = lazyZodSchema((
 
 export const SessionHandoffPrepareTargetResultGetRequestSchema = lazyZodSchema(() => z.strictObject({
     handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+    observe: z.optional(z.strictObject({ after: z.optional(SessionHandoffStatusSchema) })),
   }));
 export type SessionHandoffPrepareTargetResultGetRequest = z.infer<typeof SessionHandoffPrepareTargetResultGetRequestSchema>;
 
@@ -413,21 +417,33 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
       'reconciliation_required',
       'workspace_sync_update_required',
       'handoff_existing_state_update_required',
+      'transport_unavailable',
+      'handoff_admission_mismatch',
     ]),
     error: z
       .string().check(z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    details: z.optional(z.pick(SessionHandoffTargetImportFailureDetailsV1Schema, { diagnostics: true })),
   }),
   z.strictObject({
     ok: z.literal(false),
     errorCode: SessionHandoffPrepareTargetFailureCodeSchema,
     error: z
       .string().check(z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
+    details: z.optional(z.pick(SessionHandoffTargetImportFailureDetailsV1Schema, { diagnostics: true })),
   }),
 ]));
+
+export const SessionHandoffPrepareTargetObservationV3Schema = lazyZodSchema(() => z.strictObject({
+  handoffId: z.string().check(z.minLength(1), z.maxLength(MAX_HANDOFF_ID_LENGTH)),
+  status: SessionHandoffStatusSchema,
+}));
 
 export const SessionHandoffPrepareTargetResultGetResponseSchema = lazyZodSchema(() => z.union([
   SessionHandoffPrepareTargetResultGetSuccessResponseSchema,
   SessionHandoffPrepareTargetResultGetFailureResponseSchema,
+  SessionHandoffPrepareTargetObservationV3Schema,
 ]));
 export type SessionHandoffPrepareTargetResultGetResponse = z.infer<typeof SessionHandoffPrepareTargetResultGetResponseSchema>;
 

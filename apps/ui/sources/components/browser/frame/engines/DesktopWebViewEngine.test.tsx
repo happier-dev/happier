@@ -18,11 +18,16 @@ import type {
 } from '@/sync/domains/browser/adapters/desktopWebViewBridge';
 
 import { DesktopWebViewEngine, type DesktopWebViewEngineBridge } from './DesktopWebViewEngine';
+import { LocalPreviewTarget } from '../../adapters/LocalPreviewTarget.web';
 import { buildInjectedBrowserDiagnosticsScript } from '@/components/browser/adapters/diagnostics';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent, type BrowserViewLifecycleSignal } from '@/sync/domains/browser/control/lifecycle';
+import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
+import { storage } from '@/sync/domains/state/storage';
+import { applyBrowserDiagnosticEvents, createBrowserDiagnosticsUiStore, selectBrowserDiagnosticsForView } from '@/sync/domains/browser/diagnostics/store';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -139,6 +144,116 @@ function createBridge() {
 describe('DesktopWebViewEngine', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('returns address focus from a guest field through the configured keyboard owner and releases hidden views', async () => {
+        const host = new JSDOM('<input id="address">', { url: 'https://host.test' });
+        const guest = new JSDOM('<input id="page-field">', { url: 'https://page.test', runScripts: 'outside-only' });
+        const originalSettings = storage.getState().settings;
+        vi.stubGlobal('window', host.window);
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        vi.stubGlobal('isTauri', true);
+        storage.setState({ settings: { ...originalSettings,
+            keyboardShortcutOverridesV1: { 'browser.address.focus': [{ binding: 'Mod+Shift+Y' }] },
+            keyboardShortcutDisabledCommandIdsV1: [],
+        } });
+        const address = host.window.document.querySelector('input')!;
+        const bridge = createBridge();
+        // Wry evaluation and IPC are the OS boundary; the guest reporter, engine and keyboard owner run together.
+        Reflect.set(guest.window, 'ipc', { postMessage: (raw: string) => {
+            const message = JSON.parse(raw) as Extract<DesktopBrowserViewEvent, { kind: 'keyboardShortcut' }>;
+            bridge.subscribe.mock.calls[0]?.[1]({ kind: 'keyboardShortcut', event: message.event });
+        } });
+        bridge.evalScript.mockImplementation(async ({ script }) => {
+            guest.window.eval(script);
+            return { ok: true, availability: availableDesktopWebView };
+        });
+        const element = (lifecycleState: 'visible' | 'hidden') => <KeyboardShortcutProvider handlers={{
+            'browser.address.focus': () => { address.focus(); },
+        }}><DesktopWebViewEngine view={createExternalDesktopView()} profileId="profile_1"
+            testID="native-shortcut" bridge={bridge} lifecycleState={lifecycleState} /></KeyboardShortcutProvider>;
+        const press = (key: string, shiftKey = false) => {
+            address.blur();
+            const event = new guest.window.KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`,
+                metaKey: true, shiftKey, bubbles: true, cancelable: true });
+            guest.window.document.querySelector('input')!.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        const screen = await renderScreen(element('visible'));
+        try {
+            await flushHookEffects();
+            expect(press('l')).toBe(false);
+            expect(press('y', true)).toBe(true);
+            expect(host.window.document.activeElement).toBe(address);
+            await screen.update(element('hidden'));
+            expect(press('y', true)).toBe(false);
+            expect(host.window.document.activeElement).not.toBe(address);
+        } finally {
+            await screen.unmount();
+            storage.setState({ settings: originalSettings });
+            vi.unstubAllGlobals();
+            guest.window.close();
+            host.window.close();
+        }
+    });
+
+    it('publishes native bounds only after the view has opened', async () => {
+        vi.useFakeTimers();
+        const bridge = createBridge();
+        const opened = createDeferred<DesktopBrowserCommandResult>();
+        bridge.openView.mockImplementation(() => opened.promise);
+        const screen = await renderScreen(<DesktopWebViewEngine view={createExternalDesktopView()}
+            profileId="profile_1" testID="opening-native" bridge={bridge} />, {
+            createNodeMock: () => ({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 640, height: 480 }) }),
+        });
+        try {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(bridge.setBounds).not.toHaveBeenCalled();
+            await act(async () => opened.resolve({ ok: true, availability: availableDesktopWebView }));
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ visible: true }));
+            await act(async () => bridge.emitNativeEvent('pageInfoChanged', { loadingState: 'crashed' }));
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(bridge.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }));
+        } finally {
+            await screen.unmount();
+            vi.useRealTimers();
+        }
+    });
+
+    it('settles native preview connection failure with the typed transport reason and recovers on a fresh load', async () => {
+        const bridge = createBridge();
+        const view = createExternalDesktopView({
+            target: { kind: 'localServicePreview', targetId: 'preview_1', machineId: 'machine_1' },
+            adapterKind: 'localPreview',
+        });
+        let state = { ...createBrowserControlState(), viewsById: { [view.viewId]: view } };
+        const onLifecycle = (signal: BrowserViewLifecycleSignal) => {
+            const event = browserViewLifecycleEvent(view, signal);
+            if (event) state = applyBrowserControlEvent(state, event);
+        };
+        const screen = await renderScreen(<LocalPreviewTarget view={view} title="Preview" url="https://example.com/next"
+            profileId="profile_1" testID="native-preview-failure" bridge={bridge} onLifecycle={onLifecycle} />);
+        await flushHookEffects();
+        expect(bridge.openView).toHaveBeenCalledWith(expect.objectContaining({ localPreview: true }));
+        bridge.emitNativeEvent('pageInfoChanged', {
+            loadingState: 'failed',
+            requestedUrl: 'https://example.com/next',
+            currentUrl: 'https://example.com/',
+            lastError: { url: 'https://example.com/next', reason: 'webview_load_failed' },
+        });
+        await flushHookEffects();
+        expect(state.viewsById[view.viewId]).toMatchObject({
+            loadingState: 'failed', lastError: 'preview_transport_unavailable',
+        });
+        // Failure settles without retrying either the document or its native page-info read.
+        expect(bridge.navigateView).not.toHaveBeenCalled();
+        expect(bridge.readPageInfo).toHaveBeenCalledTimes(1);
+        bridge.emitNativeEvent('pageInfoChanged', { loadingState: 'loading', lastError: undefined });
+        bridge.emitNativeEvent('pageInfoChanged', { loadingState: 'finished', lastError: undefined });
+        await flushHookEffects();
+        expect(state.viewsById[view.viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
+        await screen.unmount();
     });
 
     it('preserves the native capture generation across same-document URL changes', async () => {
@@ -429,6 +544,32 @@ describe('DesktopWebViewEngine', () => {
         }
     });
 
+    it('reports native buffer loss even when no collector envelope survived', async () => {
+        const bridge = createBridge();
+        const onEvents = vi.fn();
+        bridge.drainDiagnostics.mockResolvedValue({ ok: true, availability: availableDesktopWebView,
+            messages: [], droppedMessageCount: 3 });
+        const screen = await renderScreen(<DesktopWebViewEngine view={createExternalDesktopView()}
+            profileId="profile_external_1" testID="native-buffer-loss" bridge={bridge}
+            diagnostics={{ browserSessionId: 'browser_session_1', viewId: 'view_external_1', navigationGeneration: 0,
+                collectorId: 'desktop_collector_1', nonce: 'desktop_nonce_1', collectorVersion: '1.0.0', onEvents }} />);
+        try {
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            const events = onEvents.mock.calls.flatMap(([events]) => events);
+            expect(events).toContainEqual(expect.objectContaining({
+                kind: 'collector.degraded', fidelity: 'nativeCallback',
+                data: { reasonCode: 'native_buffer_overflow', droppedMessageCount: 3 },
+            }));
+            const state = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events });
+            const projection = selectBrowserDiagnosticsForView(state, createExternalDesktopView());
+            expect(projection.families.find(family => family.family === 'pageInfo')).toMatchObject({
+                status: 'stale', reasonCode: 'native_buffer_overflow',
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens, bounds, navigates, omits the occluded in-frame devtools button, emits page-info diagnostics, and closes the native view', async () => {
         const bridge = createBridge();
         const onDiagnosticsEvents = vi.fn();
@@ -587,10 +728,9 @@ describe('DesktopWebViewEngine', () => {
 
         expect(bridge.closeView).not.toHaveBeenCalled();
 
-        // A genuine unmount while hide-latched is the tab/split-canvas owner's teardown, not the
-        // engine's — so the engine still does not close here.
+        // Hidden is retained only while mounted; a recovery-card replacement releases the guest.
         await screen.unmount();
-        expect(bridge.closeView).not.toHaveBeenCalled();
+        expect(bridge.closeView).toHaveBeenCalledOnce();
     });
 
     it('keeps the native view mounted when page-info diagnostics are unavailable after open succeeds', async () => {
@@ -920,7 +1060,7 @@ describe('DesktopWebViewEngine', () => {
                 navigationGeneration: 0,
                 tier: 'injectedPage',
                 expression: 'document.title',
-                timeoutMs: 2_000,
+
                 objectGroupId: 'group_1',
                 diagnosticsInteractionEnabled: true,
             },

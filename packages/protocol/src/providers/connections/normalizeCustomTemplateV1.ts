@@ -1,6 +1,6 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
-import type { ProviderWireProtocol } from '../capabilities/v1.js';
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, type ProviderWireProtocol } from '../capabilities/v1.js';
 import { BundledProviderCatalogParserV1Schema, type BundledProviderCatalogParserV1 } from '../catalog/descriptorV1.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { CustomProviderTemplateV1Schema, type CustomProviderTemplateV1 } from './customTemplateV1.js';
@@ -12,14 +12,13 @@ import { CustomProviderTemplateV1Schema, type CustomProviderTemplateV1 } from '.
  * a Provider plugin declares any protocol it speaks through
  * `ProviderWireProtocolSchema`, which is open. A custom template is authored by
  * a person against an API-compatible endpoint, so the form offers the protocols
- * a person can actually fill in a base URL and models path for. Widen this list
- * when the authoring UI grows a picker for a protocol contributed by an
- * installed Agent plugin's `acceptsProtocols`.
+ * a person can configure for a current runtime.
  */
 export const CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1 = Object.freeze([
   'openai-chat',
   'openai-responses',
   'anthropic',
+  OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1,
 ] as const);
 export const CustomProviderAuthoringProtocolV1Schema = z.enum(
   CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1,
@@ -60,6 +59,14 @@ export function defaultCustomProviderCatalogParserV1(
   return protocol === 'anthropic' ? 'anthropic-models' : 'openai-models';
 }
 
+export function defaultCustomProviderModelsPathV1(
+  protocol: CustomProviderAuthoringProtocolV1,
+  baseUrl: string,
+): string {
+  if (protocol === 'anthropic') return '/v1/models?limit=1000';
+  return `${new URL(baseUrl).pathname.replace(/\/+$/u, '')}/models`;
+}
+
 export const CustomProviderSimpleFormV1Schema = z.strictObject({
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   protocol: CustomProviderAuthoringProtocolV1Schema,
@@ -77,9 +84,6 @@ export const CustomProviderSimpleFormV1Schema = z.strictObject({
   }
   if (value.credentialStyle !== 'custom-header' && value.credentialStyle !== 'custom-header-bearer' && value.credentialHeader) {
     ctx.addIssue({ code: 'custom', path: ['credentialHeader'], message: 'credentialHeader is only valid with custom-header credentials' });
-  }
-  if (value.catalog === 'probe' && !value.modelsPath) {
-    ctx.addIssue({ code: 'custom', path: ['modelsPath'], message: 'A models path is required for probe catalogs' });
   }
 }));
 export type CustomProviderSimpleFormV1 = z.infer<typeof CustomProviderSimpleFormV1Schema>;
@@ -101,7 +105,7 @@ const CustomProviderAdvancedEndpointFormV1Schema = z.strictObject({
 
 export const CustomProviderAdvancedFormV1Schema = z.strictObject({
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-  endpoints: z.array(CustomProviderAdvancedEndpointFormV1Schema).check(z.minLength(1), z.maxLength(3)),
+  endpoints: z.array(CustomProviderAdvancedEndpointFormV1Schema).check(z.minLength(1), z.maxLength(CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1.length)),
   probes: z.array(z.strictObject({
     protocol: CustomProviderAuthoringProtocolV1Schema,
     path: ProviderOriginRelativePathSchema,
@@ -218,7 +222,7 @@ export function normalizeCustomProviderTemplateV1(input: CustomProviderSimpleFor
     }],
     probes: form.catalog === 'manual' ? [] : [{
       protocol: form.protocol,
-      path: form.modelsPath!,
+      path: form.modelsPath ?? defaultCustomProviderModelsPathV1(form.protocol, form.baseUrl),
       parser: form.catalogParser ?? defaultCustomProviderCatalogParserV1(form.protocol),
     }],
   });

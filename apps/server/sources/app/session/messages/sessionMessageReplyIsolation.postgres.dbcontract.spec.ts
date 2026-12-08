@@ -119,7 +119,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Session reply i
         const sourcePublisher = kind === 'source-release' ? await publisher(source) : null;
         const machineSocket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             verifiedMachineInstallationId: machine.installationId } }), { handshake: { auth: { token: await auth.createToken(account.id,
-            undefined, { kind: 'account', authority: 'present_user' }) } } });
+            undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } } });
         machineUpdateHandler(account.id, machineSocket as never, machineOptions);
         const fulfill = () => targetPublisher!(SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, { v: 1, sessionId: target.id,
             requestSessionId: target.id, requestLocalId: localId,

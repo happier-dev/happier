@@ -2,8 +2,6 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type {
-  PluginOperationAvailability } from '@happier-dev/plugin-sdk';
-import type {
   SessionEvent,
   SessionSummary,
   SessionWatchEvent,
@@ -16,6 +14,7 @@ import type {
 import type { SubagentsService } from '@happier-dev/plugin-sdk/sessions/subagents';
 import type { AgentSessionSubagentObservationPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -23,6 +22,7 @@ import type { StoredCredentials } from '@/persistence';
 import { tryDecryptSessionOwnerMetadata, tryDecryptSessionPresentationMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   fetchSessionById,
+  fetchSessionRecordsBatch,
   fetchSessionsPage,
   type RawSessionListRow,
   type RawSessionRecord,
@@ -32,10 +32,22 @@ import type { HostExternalSessionsAuthorService } from '@/session/external/priva
 import type { PluginSubagentsHostService } from '@/session/subagents/pluginSubagentsService';
 import { getSessionTranscript } from './getSessionTranscript';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { hasPluginSessionAccess, projectPluginSessionAccessIdentity } from '@happier-dev/protocol/sessions/pluginAccess';
 import type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
+import { projectPluginSessionPlacement } from './pluginSessionDestination';
+import { readSessionProjectedTurnStatus } from '@/session/query/detectSessionTurnInFlight';
+import { observePluginSessionInventory, pluginSessionRuntimeAvailability as runtimeAvailability,
+  type ObservedPluginSession } from './pluginSessionsInventoryObservation';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCurrentMessageActionReferenceRowV1, resolveServerMessageActionReferenceV1 } from '@/api/session/messageActionReference';
+import { configuration } from '@/configuration';
+import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
+import { normalizeSessionMediaMimeType, sniffSessionMediaMimeType } from '@/session/media/mime';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { messageAttachmentToStructuredImageInput, sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { SessionImageReadReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 export type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
 
 const CURSOR_PREFIX = 'plugin_sessions_v1_';
@@ -44,7 +56,7 @@ const MAX_PAGE_LIMIT = 100;
 const MAX_SCAN_PAGES = 1_000;
 const MAX_INVENTORY_ITEMS = 100_000;
 const MAX_CURSOR_ENTRIES = 128;
-const DEFAULT_WATCH_POLL_INTERVAL_MS = 1_000;
+const SESSION_MESSAGE_WATCH_RETRY_INTERVAL_MS = 1_000;
 const SESSION_MESSAGE_WATCH_PAGE_LIMIT = 100;
 
 type StoragePolicy = SessionSummary['storagePolicy'];
@@ -98,9 +110,12 @@ export function readPluginSessionsSubagentObservation(
 
 export type PluginSessionsInventoryParams = Readonly<{
   credentials: StoredCredentials;
+  /** Captured public Home URL; never a process-local HTTP carrier. */
+  serverUrl?: string;
   signal: AbortSignal;
   readCredentials?: () => Promise<StoredCredentials | null>;
   currentSessionId: string | null;
+  allowCurrentSessionImageRead?: boolean;
   /** Required final authority; an omitted binding must never become ambient Session access. */
   sessionScopes: readonly PluginSessionAccessScope[];
   isCurrent: () => boolean;
@@ -111,15 +126,24 @@ export type PluginSessionsInventoryParams = Readonly<{
     cursor?: string;
     limit?: number;
     archivedOnly?: boolean;
+    signal?: AbortSignal;
   }>) => Promise<{ sessions: RawSessionListRow[]; nextCursor: string | null; hasNext: boolean }>;
   fetchById?: (params: Readonly<{
     token: string;
     sessionId: string;
     serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+    signal?: AbortSignal;
   }>) => Promise<RawSessionRecord | null>;
+  /** Watch reads: every Session id one feed delivery changed, in one read. Missing ids map to null. */
+  fetchByIds?: (params: Readonly<{
+    token: string;
+    sessionIds: readonly string[];
+    serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+    signal?: AbortSignal;
+  }>) => Promise<ReadonlyMap<string, RawSessionRecord | null>>;
   /** The daemon's already-retained snapshot for this exact Home. */
   resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
-  watchPollIntervalMs?: number;
+  messageWatchRetryIntervalMs?: number;
   executeMessageAction: (params: Readonly<{
     sessionId: string;
     request: SessionSendRequest;
@@ -212,15 +236,6 @@ function readTitle(metadata: Record<string, unknown> | null): string | undefined
   return readMetadataString(summary as Record<string, unknown>, 'text');
 }
 
-function runtimeAvailability(state: SessionSummary['state']): PluginOperationAvailability {
-  return state === 'active' || state === 'idle'
-    ? Object.freeze({ status: 'available' as const })
-    : Object.freeze({
-        status: 'unavailable' as const,
-        code: state === 'archived' ? 'session_archived' : 'session_runtime_inactive',
-      });
-}
-
 function sessionState(raw: RawSessionListRow | RawSessionRecord): SessionSummary['state'] {
   if (typeof raw.archivedAt === 'number') return 'archived';
   return raw.active ? 'active' : 'stopped';
@@ -253,6 +268,7 @@ function projectSessionSummary(params: Readonly<{
     ...(projectId ? { projectId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(ownerMetadata ? { hasAttestedContext: ownerMetadata.system?.attestedContext !== undefined } : {}),
+    ...(params.raw.botPausedAt != null ? { botPausedAt: params.raw.botPausedAt } : {}),
     state,
     runtimeAvailability: runtimeAvailability(state),
     storagePolicy: params.storagePolicy,
@@ -276,6 +292,50 @@ function hasSessionAccess(
   access: PluginSessionAccess,
 ): boolean {
   return hasPluginSessionAccess({ scopes, session: summary, access });
+}
+
+async function scanSessionInventory(input: Readonly<{
+  query: InventoryQuery;
+  credentials: StoredCredentials;
+  storagePolicy: StoragePolicy;
+  accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  fetchPage: NonNullable<PluginSessionsInventoryParams['fetchPage']>;
+  accepts: (summary: SessionSummary) => boolean;
+  signal?: AbortSignal;
+  assertCurrent: () => void;
+}>): Promise<readonly ObservedPluginSession[]> {
+  const items: ObservedPluginSession[] = [];
+  const seen = new Set<string>();
+  const phases: readonly InventoryPhase[] = input.query.state === 'archived'
+    ? ['archived'] : input.query.state ? ['unarchived'] : ['unarchived', 'archived'];
+  let pages = 0;
+  for (const phase of phases) {
+    let upstream: string | undefined;
+    do {
+      assertNotAborted(input.signal);
+      input.assertCurrent();
+      if (++pages > MAX_SCAN_PAGES) {
+        throw pluginError('plugin_sessions_inventory_too_large', 'Plugin session inventory scan exceeded its page bound');
+      }
+      const page = await callInventoryBoundary(() => input.fetchPage({ token: input.credentials.token,
+        ...(upstream ? { cursor: upstream } : {}), limit: MAX_PAGE_LIMIT,
+        ...(phase === 'archived' ? { archivedOnly: true } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+      assertNotAborted(input.signal);
+      input.assertCurrent();
+      for (const raw of page.sessions) {
+        if (seen.has(raw.id)) throw pluginError('plugin_sessions_inventory_invalid', 'Session inventory contained a duplicate identity');
+        seen.add(raw.id);
+        const item = projectSessionSummary({ credentials: input.credentials, raw, storagePolicy: input.storagePolicy,
+          accountEncryptionMode: input.accountEncryptionMode });
+        if (input.accepts(item)) items.push({ item, activeAt: raw.activeAt });
+        if (seen.size > MAX_INVENTORY_ITEMS) {
+          throw pluginError('plugin_sessions_inventory_too_large', 'Plugin session inventory exceeded its item bound');
+        }
+      }
+      upstream = page.hasNext && page.nextCursor ? page.nextCursor : undefined;
+    } while (upstream);
+  }
+  return Object.freeze(items);
 }
 
 function projectSessionMessageEvent(item: SemanticTranscriptItem): Extract<SessionEvent, { kind: 'message' }> | null {
@@ -327,13 +387,16 @@ export function createPluginSessionsInventory(
   params: PluginSessionsInventoryParams,
 ): SessionsService {
   const fetchPage = params.fetchPage ?? (async (request) => await fetchSessionsPage(request));
-  const fetchById = params.fetchById ?? (async (request) => await fetchSessionById(request));
+  const fetchById = params.fetchById ?? (async (request) => await fetchSessionById({ ...request, reason: 'session-query' }));
+  const fetchByIds = params.fetchByIds ?? (async (request) => await fetchSessionRecordsBatch(request));
+  const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot;
   const readStoragePolicy = params.readStoragePolicy
-    ?? (async () => readStoragePolicyFromSnapshot(params.resolveServerFeaturesSnapshot?.()));
+    ?? (async () => readStoragePolicyFromSnapshot(resolveServerFeaturesSnapshot?.()));
+  // The mode only projects read summaries here, so reads borrow the held, push-updated observation.
   const readAccountEncryptionCurrentness = params.readAccountEncryptionCurrentness
     ?? (async (credentials: StoredCredentials) =>
-      await fetchAccountEncryptionCurrentness({ token: credentials.token }));
-  const pollIntervalMs = Math.max(1, Math.floor(params.watchPollIntervalMs ?? DEFAULT_WATCH_POLL_INTERVAL_MS));
+      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
+  const messageRetryIntervalMs = Math.max(1, Math.floor(params.messageWatchRetryIntervalMs ?? SESSION_MESSAGE_WATCH_RETRY_INTERVAL_MS));
   const cursors = new Map<string, CursorSnapshot>();
 
   const isOccurrenceCurrent = (): boolean => {
@@ -405,12 +468,12 @@ export function createPluginSessionsInventory(
       credentials,
       raw,
       summary: raw
-        ? projectSessionSummary({
+        ? Object.freeze({ ...projectSessionSummary({
           credentials,
           raw,
           storagePolicy,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
-        })
+        }), ...projectPluginSessionPlacement({ sessionId: raw.id, serverUrl: params.serverUrl, serverFeaturesSnapshot }) })
         : null,
     });
   };
@@ -552,6 +615,49 @@ export function createPluginSessionsInventory(
       },
     });
     const guardedMedia: SessionHandle['media'] = Object.freeze({
+      ...(params.allowCurrentSessionImageRead && sessionId === params.currentSessionId ? {
+        async readImagePixels(
+          media: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[0],
+          options?: Parameters<NonNullable<SessionHandle['media']['readImagePixels']>>[1],
+        ) {
+          const invalid = () => pluginError('plugin_session_media_unavailable', 'The image is unavailable in this Session');
+          const parsed = SessionImageReadReferenceV1Schema.safeParse(media);
+          if (!parsed.success) throw invalid();
+          const selected = parsed.data;
+          if (('message' in selected ? selected.message.sessionId : selected.file?.sessionId) !== sessionId) throw invalid();
+          const signal = options?.signal;
+          const { credentials, raw, accountMode } = await readAuthorizedSession(sessionId, 'read', signal);
+          if (raw.encryptionMode !== accountMode) throw invalid();
+          const metadata = tryDecryptSessionPresentationMetadataView({ credentials, rawSession: raw, accountEncryptionMode: accountMode });
+          if (typeof metadata?.path !== 'string') throw invalid();
+          const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
+            const reference = selected.message;
+            const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
+            if (admitted.status !== 'available') throw invalid();
+            const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
+              reference, durableMessage: admitted.message, signal });
+            return row?.observedRevision === reference.observedRevision
+              ? messageAttachmentToStructuredImageInput(row.decryptedContent, selected.attachmentId) : undefined;
+          }) : sessionMediaToStructuredImageInput(selected);
+          if (!image) throw invalid();
+          const verified = await verifySessionStructuredImageInput({ cwd: metadata.path, sessionId, image,
+            maxBytes: configuration.filesUploadMaxFileBytes });
+          if (verified.status !== 'verified') throw invalid();
+          const pixels = await decodeSessionMediaImagePixels(verified.bytes);
+          assertNotAborted(options?.signal);
+          assertGenerationCurrent();
+          return pixels;
+        },
+      } : {}),
+      ...(media?.publishToolResultMedia ? {
+        async publishToolResultMedia(
+          ...args: Parameters<NonNullable<SessionHandle['media']['publishToolResultMedia']>>
+        ) {
+          const [request, options] = args;
+          await assertSessionAccess(sessionId, 'control', options?.signal);
+          await media.publishToolResultMedia!(request, options);
+        },
+      } : {}),
       async registerSourceRoot(
         ...args: Parameters<SessionHandle['media']['registerSourceRoot']>
       ) {
@@ -649,6 +755,7 @@ export function createPluginSessionsInventory(
         let cursor = '0';
         let lastDeliveredSequence = -1;
         let previousSnapshot: string | undefined;
+        let previousActivity: Extract<SessionEvent, { kind: 'activity' }>['activity']['state'] | undefined;
         const isWatching = () => !signal.aborted && isOccurrenceCurrent();
         const close = () => { void source?.close().catch(() => undefined); };
         signal.addEventListener('abort', close, { once: true });
@@ -684,11 +791,25 @@ export function createPluginSessionsInventory(
                   emit({ kind: 'changed', sequence: session.raw.seq, summary: session.summary });
                 }
                 previousSnapshot = snapshot;
+                // Liveness alone is not work: only the canonical turn projection
+                // makes a running Session active, including turns without output.
+                const activity = session.summary.state === 'stopped' || session.summary.state === 'archived'
+                  ? 'stopped'
+                  : readSessionProjectedTurnStatus(session.raw.latestTurnStatus) === 'in_progress' ? 'active' : 'idle';
+                if (previousActivity !== activity) {
+                  emit({ kind: 'activity', sequence: session.raw.seq, activity: {
+                    state: activity,
+                    observedAtMs: session.raw.latestTurnStatusObservedAt ?? session.raw.updatedAt,
+                  } });
+                  previousActivity = activity;
+                }
                 let hasMore: boolean;
                 do {
                   const page = await getSessionTranscript({
                     credentials: session.credentials,
                     idOrPrefix: sessionId,
+                    // The first page reuses this wake's fresh summary read; later pages of the same wake too.
+                    session: session.raw,
                     limit: SESSION_MESSAGE_WATCH_PAGE_LIMIT,
                     cursor,
                     direction: 'after',
@@ -728,7 +849,7 @@ export function createPluginSessionsInventory(
                 if (readAuthenticationStatus(error) !== null) return;
                 // Keep the frontier and reuse this observation owner's recovery
                 // cadence only after a failed read. Healthy watches stay parked.
-                retryAt = Date.now() + pollIntervalMs;
+                retryAt = Date.now() + messageRetryIntervalMs;
               }
               if (!isWatching()) return;
               const changed = await source.waitForChange(revision, { deadlineMs: retryAt, signal });
@@ -776,52 +897,10 @@ export function createPluginSessionsInventory(
     ]);
     assertNotAborted(signal);
     assertGenerationCurrent();
-    const items: SessionSummary[] = [];
-    const seen = new Set<string>();
-    const phases: readonly InventoryPhase[] = query.state === 'archived'
-      ? ['archived']
-      : query.state
-        ? ['unarchived']
-        : ['unarchived', 'archived'];
-    let pages = 0;
-    for (const phase of phases) {
-      let upstream: string | undefined;
-      do {
-        assertNotAborted(signal);
-        if (++pages > MAX_SCAN_PAGES) {
-          throw pluginError('plugin_sessions_inventory_too_large', 'Plugin session inventory scan exceeded its page bound');
-        }
-        const page = await callInventoryBoundary(async () => await fetchPage({
-          token: credentials.token,
-          ...(upstream ? { cursor: upstream } : {}),
-          limit: MAX_PAGE_LIMIT,
-          ...(phase === 'archived' ? { archivedOnly: true } : {}),
-        }));
-        assertNotAborted(signal);
-        assertGenerationCurrent();
-        for (const raw of page.sessions) {
-          if (seen.has(raw.id)) {
-            throw pluginError('plugin_sessions_inventory_invalid', 'Session inventory contained a duplicate identity');
-          }
-          seen.add(raw.id);
-          const summary = projectSessionSummary({
-            credentials,
-            raw,
-            storagePolicy,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-          });
-          if (
-            hasSessionAccess(params.sessionScopes, summary, 'read')
-            && matchesQuery(summary, query)
-          ) items.push(summary);
-          if (seen.size > MAX_INVENTORY_ITEMS) {
-            throw pluginError('plugin_sessions_inventory_too_large', 'Plugin session inventory exceeded its item bound');
-          }
-        }
-        upstream = page.hasNext && page.nextCursor ? page.nextCursor : undefined;
-      } while (upstream);
-    }
-    return Object.freeze(items);
+    const rows = await scanSessionInventory({ query, credentials, storagePolicy,
+      accountEncryptionMode: accountEncryptionCurrentness.mode, fetchPage, signal, assertCurrent: assertGenerationCurrent,
+      accepts: summary => hasSessionAccess(params.sessionScopes, summary, 'read') && matchesQuery(summary, query) });
+    return Object.freeze(rows.map(row => row.item));
   };
 
   const readCursor = (raw: string, query: InventoryQuery, currentCredentialKey: string): CursorSnapshot => {
@@ -885,12 +964,6 @@ export function createPluginSessionsInventory(
     });
   };
 
-  const loadAll = async (query: InventoryQuery): Promise<readonly SessionSummary[]> => {
-    assertDeclaredSessionAccess('read');
-    const credentials = await readCurrentCredentials();
-    return await scanInventory(query, credentials);
-  };
-
   const get = async (id: string, options?: { signal?: AbortSignal }): Promise<SessionHandle | null> => {
     assertNotAborted(options?.signal);
     assertGenerationCurrent();
@@ -906,47 +979,98 @@ export function createPluginSessionsInventory(
     assertGenerationCurrent();
     assertDeclaredSessionAccess('read');
     const query = normalizeQuery(rawQuery);
+    const sessionId = normalizeFilter(rawQuery.sessionId);
+    if (rawQuery.sessionId !== undefined && sessionId === undefined) {
+      throw pluginError('plugin_session_id_invalid', 'Session id is required');
+    }
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
     let revision = 0;
-    let previous = new Map<string, SessionSummary>();
-    const emit = (event: SessionWatchEventInput) => {
+    let initialized = false;
+    const previous = new Map<string, SessionSummary>();
+    const lifetime = new AbortController();
+    const signal = combineAbortSignals(params.signal, lifetime.signal);
+    const serverBaseUrl = resolveServerHttpBaseUrl();
+    let subscription: Disposable | undefined;
+    let delivery = Promise.resolve();
+    const dispose = () => {
       if (disposed) return;
+      disposed = true;
+      lifetime.abort();
+      params.signal.removeEventListener('abort', dispose);
+      subscription?.dispose();
+      previous.clear();
+    };
+    const emit = (event: SessionWatchEventInput) => {
+      if (disposed || !isOccurrenceCurrent()) return;
       try {
         listener(Object.freeze({ ...event, revision: String(++revision) }) as SessionWatchEvent);
       } catch {
-        // Plugin listeners cannot take down the host-owned watch loop.
+        // Plugin listeners cannot take down the host-owned observation.
       }
     };
-    const poll = async (): Promise<void> => {
-      if (disposed || !isOccurrenceCurrent()) return;
-      try {
-        const items = await loadAll(query);
-        if (disposed || !isOccurrenceCurrent()) return;
-        const next = new Map(items.map((item) => [item.id, item] as const));
-        if (revision === 0) {
-          emit({ kind: 'snapshot', items });
-        } else {
-          for (const item of items) {
-            if (JSON.stringify(previous.get(item.id)) !== JSON.stringify(item)) emit({ kind: 'upserted', item });
-          }
-          for (const id of previous.keys()) {
-            if (!next.has(id)) emit({ kind: 'removed', id });
-          }
-        }
-        previous = next;
-      } catch {
-        if (!disposed && isOccurrenceCurrent()) emit({ kind: 'resyncRequired' });
-      }
-      if (!disposed && isOccurrenceCurrent()) timer = setTimeout(() => void poll(), pollIntervalMs);
+    const accepts = (item: SessionSummary) => hasSessionAccess(params.sessionScopes, item, 'read') && matchesQuery(item, query);
+    const applyUpsert = (item: SessionSummary) => {
+      if (accepts(item)) {
+        previous.set(item.id, item); emit({ kind: 'upserted', item });
+      } else if (previous.delete(item.id)) emit({ kind: 'removed', id: item.id });
     };
-    void poll();
-    return Object.freeze({
-      dispose() {
-        disposed = true;
-        if (timer) clearTimeout(timer);
-      },
-    });
+    params.signal.addEventListener('abort', dispose, { once: true });
+    void (async () => {
+      const credentials = await readCurrentCredentials(signal);
+      if (disposed) return;
+      const loadMany = async (sessionIds: readonly string[], accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'], signal: AbortSignal) => {
+        const serverFeaturesSnapshot = resolveServerFeaturesSnapshot?.();
+        const [raws, storagePolicy] = await Promise.all([
+          callInventoryBoundary(() => fetchByIds({ token: credentials.token, sessionIds, signal,
+            ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) })), callInventoryBoundary(readStoragePolicy),
+        ]);
+        assertNotAborted(signal);
+        return new Map(sessionIds.map(id => {
+          const raw = raws.get(id);
+          return [id, raw ? { item: projectSessionSummary({ credentials, raw, storagePolicy, accountEncryptionMode }), activeAt: raw.activeAt } : null] as const;
+        }));
+      };
+      subscription = observePluginSessionInventory({ credentials, serverBaseUrl, sessionId,
+        async loadSnapshot(accountEncryptionMode, signal) {
+          if (sessionId !== undefined) {
+            const row = (await loadMany([sessionId], accountEncryptionMode, signal)).get(sessionId);
+            return row ? [row] : [];
+          }
+          const storagePolicy = await callInventoryBoundary(readStoragePolicy);
+          return await scanSessionInventory({ query: {}, credentials, storagePolicy, accountEncryptionMode,
+            fetchPage, signal, assertCurrent: () => assertNotAborted(signal), accepts: () => true });
+        },
+        loadMany,
+      }, (event, isCurrent) => {
+        delivery = delivery.then(async () => {
+          if (disposed) return;
+          if (!isOccurrenceCurrent()) { dispose(); return; }
+          if (event.kind === 'resyncRequired') { emit(event); return; }
+          const current = await readCurrentCredentials(signal);
+          if (current.token !== credentials.token || !isDeepStrictEqual(current.encryption, credentials.encryption)) {
+            emit({ kind: 'resyncRequired' }); dispose(); return;
+          }
+          if (!isCurrent() || disposed) return;
+          if (event.kind === 'snapshot') {
+            const items = event.items.filter(accepts);
+            if (!initialized) {
+              for (const item of items) previous.set(item.id, item);
+              initialized = true;
+              emit({ kind: 'snapshot', items: Object.freeze(items) });
+            } else {
+              // Only real recovery snapshots need membership reconciliation. The
+              // producer keeps equal row identities, so this needs no signatures.
+              const present = new Set(items.map(item => item.id));
+              for (const item of items) if (previous.get(item.id) !== item) applyUpsert(item);
+              for (const id of previous.keys()) if (!present.has(id)) { previous.delete(id); emit({ kind: 'removed', id }); }
+            }
+          } else if (event.kind === 'upserted') applyUpsert(event.item);
+          else if (previous.delete(event.id)) emit(event);
+        }).catch(() => { if (!disposed) { emit({ kind: 'resyncRequired' }); dispose(); } });
+      });
+      if (disposed) subscription.dispose();
+    })().catch(() => { if (!disposed) { emit({ kind: 'resyncRequired' }); dispose(); } });
+    return Object.freeze({ dispose });
   };
 
   const currentService = params.currentSessionId === null || params.sessionScopes.length === 0
@@ -955,8 +1079,23 @@ export function createPluginSessionsInventory(
   const current = currentService
     ? Object.freeze({ ...currentService.handle, ...currentService.currentCapability })
     : null;
+  const decodeImagePixels: NonNullable<SessionsService['decodeImagePixels']> = async (image, options) => {
+    assertNotAborted(options?.signal);
+    assertGenerationCurrent();
+    const invalid = () => pluginError('plugin_session_media_unavailable', 'The upload is not a supported image or exceeds the upload limit');
+    const length = readCanonicalPaddedBase64DecodedLength(image.base64);
+    if (!length || length > configuration.filesUploadMaxFileBytes) throw invalid();
+    const mimeType = normalizeSessionMediaMimeType(image.mimeType);
+    const bytes = Buffer.from(image.base64, 'base64');
+    if (!mimeType || sniffSessionMediaMimeType(bytes) !== mimeType) throw invalid();
+    const pixels = await decodeSessionMediaImagePixels(bytes).catch(() => { throw invalid(); });
+    assertNotAborted(options?.signal);
+    assertGenerationCurrent();
+    return pixels;
+  };
   const sessions = Object.freeze({
     current,
+    decodeImagePixels,
     list,
     get,
     watch,

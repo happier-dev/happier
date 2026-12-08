@@ -29,6 +29,17 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
         reasoningControls: 'supported',
       },
     },
+    {
+      id: 'openrouter-anthropic',
+      protocol: 'anthropic',
+      baseUrl: 'https://openrouter.ai/api',
+      capabilities: {
+        streaming: 'supported',
+        toolRoundTrips: 'supported',
+        statefulResponses: 'unsupported',
+        reasoningControls: 'unknown',
+      },
+    },
   ],
   credential: {
     kind: 'apiKey',
@@ -37,7 +48,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     keyUrl: 'https://openrouter.ai/keys',
     transports: [{
       id: 'openrouter-http-bearer',
-      protocols: ['openai-chat', 'openai-responses'],
+      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
       uses: ['probe', 'runtime'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],
@@ -47,4 +58,18 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     manualModelPolicy: 'allowed',
     probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models', parser: 'openai-models' }],
   },
+  usageSources: [
+    { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/key', parser: 'openrouter-key-usage' },
+    { id: 'account-credits', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/credits', parser: 'openrouter-account-credits',
+      billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: 'https://openrouter.ai/settings/management-keys',
+        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
+  ],
+  quotaTelemetry: {
+    headers: ['retry-after', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset'],
+    errorFields: {
+      '429': ['message', 'metadata.headers', 'metadata.previous_errors', 'metadata.raw'],
+      '402': ['message'],
+    },
+  },
+  requestCost: { endpointTemplateIds: ['openrouter-openai-chat'] },
 } satisfies ProviderContributionV1;

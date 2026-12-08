@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { TeamDirectorySource } from "@prisma/client";
+import type { Prisma, TeamDirectorySource } from "@prisma/client";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { parseTeamIdentityConnectionDocuments } from "@/app/auth/providers/managed/identityProviderDocuments";
 import { resolveStoredGitHubDirectoryReadiness } from "@/app/integrations/github/githubManagedDirectory";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
@@ -20,7 +20,7 @@ import {
     WORKOS_DIRECTORY_SYNC_TARGET_MS,
 } from "./directorySourceProjection";
 import { acquireExternalSourceAccountAdmissionInTx, revokeExternalSourceFactsInTx } from "../memberships/externalFacts";
-import { isDirectorySourceAllowedInTx, isDirectorySourceKindAllowedInTx } from "./directorySourcePolicy";
+import { isDirectorySourceAllowedInTx, isDirectorySourceKindAllowedInTx, readAllowedDirectorySourceKindsInTx } from "./directorySourcePolicy";
 import type { ExpectedDirectorySourceCurrentness } from "./directorySourcePolicy";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { acquireTeamMutationLockInTx } from "../actorContext";
@@ -283,6 +283,146 @@ export async function createDirectorySourceInTx(
     }
 }
 
+const DIRECTORY_SOURCE_KINDS = ["workos_directory", "github_organization"] as const;
+
+function directorySourceDueWhere(
+    now: Date,
+    kinds: readonly TeamDirectoryBindingConfigV1["kind"][],
+): Prisma.TeamDirectorySourceWhereInput {
+    const fullReconcileDueBefore = new Date(now.getTime() - DIRECTORY_FULL_RECONCILE_TARGET_MS);
+    const workosIncrementalDueBefore = new Date(now.getTime() - WORKOS_DIRECTORY_SYNC_TARGET_MS);
+    const githubFullDueBefore = new Date(now.getTime() - GITHUB_DIRECTORY_SYNC_TARGET_MS);
+    return {
+        AND: [
+            { kind: { in: [...kinds] } },
+            { OR: [{ retryNotBefore: null }, { retryNotBefore: { lte: now } }] },
+            { OR: [
+                { state: "initializing" },
+                {
+                    state: "active",
+                    activeReconcileRunId: { not: null },
+                },
+                {
+                    state: { in: ["active", "needs_attention"] },
+                    manualSyncRequestedAt: { not: null },
+                    // An explicit Retry of a source parked on a
+                    // non-retryable failure buys exactly one attempt:
+                    // it is due only while no claim has consumed it.
+                    OR: [
+                        retryableDirectoryErrorWhere(),
+                        { lastAttemptAt: null },
+                        { manualSyncRequestedAt: { gt: db.teamDirectorySource.fields.lastAttemptAt } },
+                    ],
+                },
+                {
+                    state: "needs_attention",
+                    ...retryableDirectoryErrorWhere(),
+                },
+                {
+                    state: "active",
+                    kind: "workos_directory",
+                    AND: [retryableDirectoryErrorWhere()],
+                    OR: [
+                        { lastFullReconcileAt: null },
+                        { lastFullReconcileAt: { lte: fullReconcileDueBefore } },
+                        { lastSuccessAt: null },
+                        { lastSuccessAt: { lte: workosIncrementalDueBefore } },
+                    ],
+                },
+                {
+                    state: "active",
+                    kind: "github_organization",
+                    AND: [retryableDirectoryErrorWhere()],
+                    OR: [
+                        { lastSuccessAt: null },
+                        { lastSuccessAt: { lte: githubFullDueBefore } },
+                    ],
+                },
+            ] },
+        ],
+    };
+}
+
+/** A scheduling hint only; the locked selector and claim still decide admission. */
+export async function hasDirectorySourceDueForSync(params: Readonly<{ now?: Date }> = {}): Promise<boolean> {
+    return await db.teamDirectorySource.findFirst({
+        where: directorySourceDueWhere(params.now ?? new Date(), DIRECTORY_SOURCE_KINDS),
+        select: { id: true },
+    }) !== null;
+}
+
+/**
+ * Returns the earliest timestamp at which any non-paused directory source will
+ * become due for sync, or `null` when no source is scheduled (empty table, all
+ * paused, or all parked on non-retryable errors). The worker parks with zero
+ * timers when this returns `null` and wakes on the next mutation nudge.
+ */
+export async function readNextDirectorySourceDueAt(params: Readonly<{ now?: Date }> = {}): Promise<Date | null> {
+    const now = params.now ?? new Date();
+    const nowMs = now.getTime();
+    const sources = await db.teamDirectorySource.findMany({
+        where: {
+            kind: { in: [...DIRECTORY_SOURCE_KINDS] },
+            state: { not: "paused" },
+        },
+        select: {
+            kind: true,
+            state: true,
+            activeReconcileRunId: true,
+            manualSyncRequestedAt: true,
+            lastAttemptAt: true,
+            lastSuccessAt: true,
+            lastFullReconcileAt: true,
+            lastErrorCode: true,
+            retryNotBefore: true,
+        },
+    });
+    if (sources.length === 0) return null;
+
+    const allowedKinds = new Set(await inReadSnapshot((tx) => readAllowedDirectorySourceKindsInTx(tx, DIRECTORY_SOURCE_KINDS)));
+    if (allowedKinds.size === 0) return null;
+
+    let earliestMs = Number.POSITIVE_INFINITY;
+    for (const source of sources) {
+        if (!allowedKinds.has(source.kind as TeamDirectoryBindingConfigV1["kind"])) continue;
+        const retryable = source.lastErrorCode === null || isDirectoryErrorRetryable(source.lastErrorCode);
+        let baseDueAtMs: number | null = null;
+        if (source.state === "initializing") {
+            baseDueAtMs = nowMs;
+        } else if (source.state === "active" && source.activeReconcileRunId !== null) {
+            baseDueAtMs = nowMs;
+        } else if (
+            (source.state === "active" || source.state === "needs_attention")
+            && source.manualSyncRequestedAt !== null
+            && (retryable || source.lastAttemptAt === null || source.manualSyncRequestedAt.getTime() > source.lastAttemptAt.getTime())
+        ) {
+            baseDueAtMs = nowMs;
+        } else if (!retryable) {
+            baseDueAtMs = null;
+        } else if (source.state === "needs_attention") {
+            baseDueAtMs = nowMs;
+        } else if (source.state === "active" && source.kind === "workos_directory") {
+            const fullDueAtMs = source.lastFullReconcileAt
+                ? source.lastFullReconcileAt.getTime() + DIRECTORY_FULL_RECONCILE_TARGET_MS
+                : nowMs;
+            const incrementalDueAtMs = source.lastSuccessAt
+                ? source.lastSuccessAt.getTime() + WORKOS_DIRECTORY_SYNC_TARGET_MS
+                : nowMs;
+            baseDueAtMs = Math.min(fullDueAtMs, incrementalDueAtMs);
+        } else if (source.state === "active" && source.kind === "github_organization") {
+            baseDueAtMs = source.lastSuccessAt
+                ? source.lastSuccessAt.getTime() + GITHUB_DIRECTORY_SYNC_TARGET_MS
+                : nowMs;
+        }
+        if (baseDueAtMs === null) continue;
+        const effectiveDueAtMs = source.retryNotBefore
+            ? Math.max(baseDueAtMs, source.retryNotBefore.getTime())
+            : baseDueAtMs;
+        if (effectiveDueAtMs < earliestMs) earliestMs = effectiveDueAtMs;
+    }
+    return Number.isFinite(earliestMs) ? new Date(earliestMs) : null;
+}
+
 /**
  * Select the oldest runnable source. The durable manual request is only one
  * way a source becomes due; it does not create a separate in-memory queue or
@@ -293,65 +433,11 @@ export async function findNextDirectorySourceDueForSync(params: Readonly<{
 }> = {}): Promise<Readonly<{ id: string; mode: "full" | "incremental" }> | null> {
     const now = params.now ?? new Date();
     const fullReconcileDueBefore = new Date(now.getTime() - DIRECTORY_FULL_RECONCILE_TARGET_MS);
-    const workosIncrementalDueBefore = new Date(now.getTime() - WORKOS_DIRECTORY_SYNC_TARGET_MS);
-    const githubFullDueBefore = new Date(now.getTime() - GITHUB_DIRECTORY_SYNC_TARGET_MS);
-    const candidate = await inTx(async (tx) => {
-        const allowedKinds = (["workos_directory", "github_organization"] as const);
-        const runnableKinds: typeof allowedKinds[number][] = [];
-        for (const kind of allowedKinds) {
-            if (await isDirectorySourceKindAllowedInTx(tx, kind)) runnableKinds.push(kind);
-        }
+    const candidate = await inReadSnapshot(async (tx) => {
+        const runnableKinds = await readAllowedDirectorySourceKindsInTx(tx, DIRECTORY_SOURCE_KINDS);
         if (runnableKinds.length === 0) return null;
         return await tx.teamDirectorySource.findFirst({
-            where: {
-                AND: [
-                    { kind: { in: runnableKinds } },
-                    { OR: [{ retryNotBefore: null }, { retryNotBefore: { lte: now } }] },
-                    { OR: [
-                        { state: "initializing" },
-                        {
-                            state: "active",
-                            activeReconcileRunId: { not: null },
-                        },
-                        {
-                            state: { in: ["active", "needs_attention"] },
-                            manualSyncRequestedAt: { not: null },
-                            // An explicit Retry of a source parked on a
-                            // non-retryable failure buys exactly one attempt:
-                            // it is due only while no claim has consumed it.
-                            OR: [
-                                retryableDirectoryErrorWhere(),
-                                { lastAttemptAt: null },
-                                { manualSyncRequestedAt: { gt: db.teamDirectorySource.fields.lastAttemptAt } },
-                            ],
-                        },
-                        {
-                            state: "needs_attention",
-                            ...retryableDirectoryErrorWhere(),
-                        },
-                        {
-                            state: "active",
-                            kind: "workos_directory",
-                            AND: [retryableDirectoryErrorWhere()],
-                            OR: [
-                                { lastFullReconcileAt: null },
-                                { lastFullReconcileAt: { lte: fullReconcileDueBefore } },
-                                { lastSuccessAt: null },
-                                { lastSuccessAt: { lte: workosIncrementalDueBefore } },
-                            ],
-                        },
-                        {
-                            state: "active",
-                            kind: "github_organization",
-                            AND: [retryableDirectoryErrorWhere()],
-                            OR: [
-                                { lastSuccessAt: null },
-                                { lastSuccessAt: { lte: githubFullDueBefore } },
-                            ],
-                        },
-                    ] },
-                ],
-            },
+            where: directorySourceDueWhere(now, runnableKinds),
             orderBy: [{ lastAttemptAt: "asc" }, { id: "asc" }],
             select: {
                 id: true,
@@ -646,9 +732,10 @@ export async function markActiveWorkosDirectoryPollFailed(params: Readonly<{
                 // source active would make those incomplete rows authoritative
                 // as soon as the run fence is cleared. Reuse the existing
                 // needs-attention -> full-reconcile recovery path for that
-                // exact case. A one-shot incremental failure has staged no
-                // partial rows and can remain active for its ordinary retry.
-                ...(params.reconcileRunId !== undefined ? { state: "needs_attention" as const } : {}),
+                // exact case. A source identity mismatch also needs operator
+                // repair even when the failed event staged no rows.
+                ...(params.reconcileRunId !== undefined || params.errorCode === "directory_source_identity_mismatch"
+                    ? { state: "needs_attention" as const } : {}),
                 activeReconcileRunId: null,
                 activeReconcileStartedAt: null,
                 lastErrorCode: params.errorCode,

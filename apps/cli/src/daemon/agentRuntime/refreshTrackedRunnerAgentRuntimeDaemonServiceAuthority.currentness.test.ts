@@ -17,7 +17,7 @@ vi.mock('@/daemon/sessionRegistry', async (importOriginal) => ({
 
 import type { TrackedSession } from '@/daemon/types';
 import type {
-  updateSessionMarkerRunnerManagedDependencyRetention,
+  updateSessionMarkerRunnerAgentCustody,
   updateSessionMarkerRunnerManagedProviderAuthority,
 } from '@/daemon/sessionRegistry';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -29,6 +29,7 @@ import {
 import {
   refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority,
 } from './refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 function retainedAgent() {
   return createAgentSessionRunnerFactoryBinding({
@@ -84,7 +85,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       const tracked: TrackedSession = {
         startedBy: 'daemon',
-        pid: 4261,
+        trackingKey: legacyPidSessionTrackingKey(4261), pid: 4261,
         sessionRunnerPid: 4262,
         happySessionId: 'session-reattached',
         processStartTimeMs: 12_345,
@@ -106,8 +107,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
         resolveCurrentRetainedAgent: async () => {
           throw new Error('Reattached runner must retain its pinned Agent');
         },
-        persistRunnerAgentSourceCustody: async () => true,
-        persistRunnerManagedDependencyRetention: async () => true,
+        persistRunnerAgentCustody: async () => true,
         attachRunnerRetainedPluginGenerations: async ({ attach }) => await attach(),
         readProcessIdentityByPidFn: async (pid) => ({
           pid,
@@ -146,7 +146,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       const tracked: TrackedSession = {
         startedBy: 'daemon',
-        pid: 4251,
+        trackingKey: legacyPidSessionTrackingKey(4251), pid: 4251,
         sessionRunnerPid: 4252,
         runnerProcessIdentity: { pid: 4252, processStartTimeMs: 23_345, processCommandHash },
         happySessionId: 'session-final-currentness',
@@ -183,8 +183,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
           sessionId: 'session-final-currentness',
           tracked,
           resolveCurrentRetainedAgent: async () => retainedAgent(),
-          persistRunnerAgentSourceCustody: async () => true,
-          persistRunnerManagedDependencyRetention: async () => true,
+          persistRunnerAgentCustody: async () => true,
           attachRunnerRetainedPluginGenerations: async ({ attach }) =>
             await attach(),
           readProcessIdentityByPidFn: async (pid) => ({
@@ -234,7 +233,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       const tracked: TrackedSession = {
         startedBy: 'daemon',
-        pid: 4351,
+        trackingKey: legacyPidSessionTrackingKey(4351), pid: 4351,
         sessionRunnerPid: 4352,
         runnerProcessIdentity: { pid: 4352, processStartTimeMs: 23_445, processCommandHash },
         happySessionId: 'session-retained-p-final-currentness',
@@ -277,7 +276,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       };
       let retainedPRevision = 0;
       let retainedPRevocationInjected = false;
-      const persistRunnerManagedDependencyRetention = vi.fn(
+      const persistRunnerAgentCustody = vi.fn(
         async () => true,
       );
 
@@ -289,8 +288,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
           sessionId: 'session-retained-p-final-currentness',
           tracked,
           resolveCurrentRetainedAgent: async () => retainedAgent(),
-          persistRunnerAgentSourceCustody: async () => true,
-          persistRunnerManagedDependencyRetention,
+          persistRunnerAgentCustody,
           attachRunnerRetainedPluginGenerations: async ({ attach }) =>
             await attach(),
           readProcessIdentityByPidFn: async (pid) => ({
@@ -317,7 +315,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       ).rejects.toThrow(/retained Provider authority is hard-revoked/i);
 
       expect(retainedPRevocationInjected).toBe(true);
-      expect(persistRunnerManagedDependencyRetention).not.toHaveBeenCalled();
+      expect(persistRunnerAgentCustody).not.toHaveBeenCalled();
       expect(tracked.agentRuntimeDaemonServiceCapabilityHash).toBeUndefined();
       await expect(access(authorityPath)).rejects.toMatchObject({
         code: 'ENOENT',
@@ -344,7 +342,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       const tracked: TrackedSession = {
         startedBy: 'daemon',
-        pid: 4353,
+        trackingKey: legacyPidSessionTrackingKey(4353), pid: 4353,
         sessionRunnerPid: 4354,
         runnerProcessIdentity: { pid: 4354, processStartTimeMs: 23_446, processCommandHash },
         happySessionId: 'session-retained-p-post-attachment-currentness',
@@ -356,6 +354,11 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
         agentRuntimeDaemonServiceAdmittedInputId: 'input-retained-p',
         agentRuntimeDaemonServiceAdmittedUserMessageSeq: 8,
         agentRuntimeDaemonServiceAdmittedUserMessageSeqs: [8],
+        agentRuntimeDaemonServiceNativeRealtimeAdmission: {
+          admission: { admissionId: 'native-input', occurrenceId: 'native-occurrence', attemptId: 'native-attempt' },
+          runner: { pid: 4354, processStartTimeMs: 23_446, processCommandHash, snapshotIdentity: 'version:1.2.3' },
+          sourceCustody: retainedAgent().sourceCustody,
+        },
         runnerManagedDependencyRetentionV1: {
           v: 1,
           adoptedManagedProviderAuthority: {
@@ -392,9 +395,9 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       let retainedPRevision = 0;
       let retainedPRevocationInjected = false;
       let persistedRetainedP = false;
-      const persistRunnerManagedDependencyRetention = vi.fn(async (
+      const persistRunnerAgentCustody = vi.fn(async (
         input: Parameters<
-          typeof updateSessionMarkerRunnerManagedDependencyRetention
+          typeof updateSessionMarkerRunnerAgentCustody
         >[0],
       ) => {
         persistedRetainedP = input.retention
@@ -424,8 +427,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
           sessionId: 'session-retained-p-post-attachment-currentness',
           tracked,
           resolveCurrentRetainedAgent: async () => retainedAgent(),
-          persistRunnerAgentSourceCustody: async () => true,
-          persistRunnerManagedDependencyRetention,
+          persistRunnerAgentCustody,
           attachRunnerRetainedPluginGenerations: async ({ attach }) =>
             await attach(),
           readProcessIdentityByPidFn: async (pid) => ({
@@ -440,7 +442,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       ).rejects.toThrow(/hard-revoked/i);
 
       expect(retainedPRevocationInjected).toBe(true);
-      expect(persistRunnerManagedDependencyRetention).toHaveBeenCalledOnce();
+      expect(persistRunnerAgentCustody).toHaveBeenCalledOnce();
       expect(
         boundaries.updateSessionMarkerRunnerManagedProviderAuthority,
       ).toHaveBeenCalledOnce();
@@ -448,6 +450,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
         boundaries.updateSessionMarkerRunnerManagedProviderAuthority,
       ).toHaveBeenCalledWith({
         pid: 4354,
+        trackingKey: tracked.trackingKey,
         sessionId: 'session-retained-p-post-attachment-currentness',
         processCommandHash,
         processStartTimeMs: 23_446,
@@ -465,6 +468,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       expect(persistedRetainedP).toBe(false);
       expect(tracked.agentRuntimeDaemonServiceCapabilityHash).toBeUndefined();
+      expect(tracked.agentRuntimeDaemonServiceNativeRealtimeAdmission).toBeUndefined();
       expect(tracked.agentRuntimeDaemonServiceAdmittedTurnId).toBeUndefined();
       expect(tracked.agentRuntimeDaemonServiceAdmittedInputId).toBeUndefined();
       expect(tracked.agentRuntimeDaemonServiceAdmittedUserMessageSeq)
@@ -500,7 +504,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       });
       const tracked: TrackedSession = {
         startedBy: 'daemon',
-        pid: 4355,
+        trackingKey: legacyPidSessionTrackingKey(4355), pid: 4355,
         sessionRunnerPid: 4356,
         runnerProcessIdentity: { pid: 4356, processStartTimeMs: 23_447, processCommandHash },
         happySessionId: 'session-retained-p-final-read-unavailable',
@@ -548,9 +552,9 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
       let retainedPRevisionReads = 0;
       let retentionPersisted = false;
       let persistedRetainedP = false;
-      const persistRunnerManagedDependencyRetention = vi.fn(async (
+      const persistRunnerAgentCustody = vi.fn(async (
         input: Parameters<
-          typeof updateSessionMarkerRunnerManagedDependencyRetention
+          typeof updateSessionMarkerRunnerAgentCustody
         >[0],
       ) => {
         persistedRetainedP = input.retention
@@ -578,8 +582,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority currentness', (
         sessionId: 'session-retained-p-final-read-unavailable',
         tracked,
         resolveCurrentRetainedAgent: async () => retainedAgent(),
-        persistRunnerAgentSourceCustody: async () => true,
-        persistRunnerManagedDependencyRetention,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations: async ({ attach }) =>
           await attach(),
         readProcessIdentityByPidFn: async (pid) => ({

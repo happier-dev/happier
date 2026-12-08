@@ -1,9 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
 import { getMachineLiveStreamPayloadDecodedByteLength } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { isMachineLiveStreamTerminalReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
-import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { MachineLiveStreamStartRequestV1Schema, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { validateMachineLiveStreamControlLeaseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type { DaemonMachineLiveStreamRelayStartResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import type { ActionExecutorContext, MachineLiveStreamControlLeaseV1, MachineLiveStreamControlSourceV1, MachineLiveStreamCaptureSourceKindV1, MachineLiveStreamControlV1, MachineLiveStreamFrameV1, MachineLiveStreamRelayEnvelopeV1, MachineLiveStreamReceiptV1, MachineLiveStreamStartRequestV1 } from '@happier-dev/protocol';
+import type { MachineContentCodec } from '@/api/machine/machineStoredContent';
+import { logger } from '@/ui/logger';
 
 import { startMachineLiveStreamFramePump } from './framePump';
 import {
@@ -13,6 +17,7 @@ import {
     type MachineLiveStreamCaptureStartResult,
 } from './captureAdapter';
 import { createMachineLiveStreamSession } from './session';
+import { findRouteGrantTrustRoot, verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '../verifyRouteGrantSignature';
 import {
     createDaemonPeerMediationFlowEvent,
     type DaemonPeerMediationObservabilityEmitter,
@@ -20,15 +25,25 @@ import {
 } from '../observability/events';
 
 export type MachineLiveStreamRelayTerminator = Readonly<{
-    start: (startRequest: MachineLiveStreamStartRequestV1, callerAuthority?: ActionExecutorContext['authority']) => Promise<
-        Readonly<{ ok: true; streamId: string } | { ok: false; reasonCode: string }>
+    start: (startRequest: MachineLiveStreamStartRequestV1, callerAuthority?: ActionExecutorContext['authority'], sessionBrowserContent?: MachineContentCodec) => Promise<
+        DaemonMachineLiveStreamRelayStartResponseV1['result']
     >;
     applyControl: (envelope: MachineLiveStreamRelayEnvelopeV1) => Readonly<{ ok: true } | { ok: false; reasonCode: string }>;
     stop: (streamId: string) => Promise<void>;
     dispose: () => Promise<void>;
+    getContentCodec: (streamId: string) => MachineContentCodec | undefined;
 }>;
 
-type ActiveRelayStream = {
+// Lifetime scalars updated at the socket handoff, after asynchronous sealing.
+export type MachineLiveStreamProducerEgress = {
+    producerFramesEmitted: number | null;
+    producerMaxEgressAgeMs: number | null;
+    producerMaxEgressAgeSequence: number | null;
+};
+
+type ActiveRelayStream = MachineLiveStreamProducerEgress & {
+    contentCodec?: MachineContentCodec;
+    captureLifetime: AbortController;
     captureSession: MachineLiveStreamCaptureSession | null;
     controlSource: MachineLiveStreamControlSourceV1 | null;
     controlSourceKind: MachineLiveStreamCaptureSourceKindV1 | undefined;
@@ -102,6 +117,8 @@ function startEnvelope(startRequest: MachineLiveStreamStartRequestV1): MachineLi
 // Renewal changes authorization time only. Capture identity, routing, codec and admitted caps
 // are immutable for an active stream; the authenticated server ingress verifies the signature.
 function hasSameRenewalScope(previous: MachineLiveStreamStartRequestV1, next: MachineLiveStreamStartRequestV1): boolean {
+    const previousAuthorization = previous.authorization?.payload;
+    const nextAuthorization = next.authorization?.payload;
     const fields = [
         'streamId', 'streamFamily', 'sourceId', 'routeKind', 'sourceMachineId', 'targetMachineId',
         'viewerSocketId', 'codecId', 'maxBitrateBps', 'maxFramesPerSecond',
@@ -109,14 +126,24 @@ function hasSameRenewalScope(previous: MachineLiveStreamStartRequestV1, next: Ma
     ] as const;
     return fields.every((field) => previous[field] === next[field])
         && JSON.stringify(previous.viewerCodecs) === JSON.stringify(next.viewerCodecs)
-        && previous.authorization?.payload.accountId === next.authorization?.payload.accountId;
+        && previousAuthorization?.accountId === nextAuthorization?.accountId
+        && previousAuthorization?.v === nextAuthorization?.v
+        && (previousAuthorization?.v !== 2 || (nextAuthorization?.v === 2
+            && previousAuthorization.viewerAccountId === nextAuthorization.viewerAccountId
+            && previousAuthorization.sourceMachineInstallationId === nextAuthorization.sourceMachineInstallationId
+            && isDeepStrictEqual(previousAuthorization.personalSourceAdmission, nextAuthorization.personalSourceAdmission)
+            && isDeepStrictEqual(previousAuthorization.sessionBrowserAccess, nextAuthorization.sessionBrowserAccess)));
 }
 
 export function createMachineLiveStreamRelayTerminator(input: Readonly<{
     machineId: string;
+    accountId?: string | null;
+    sourceMachineInstallationId?: string;
+    resolveRelayAuthorizationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
     captureAdapter?: MachineLiveStreamCaptureAdapter;
     nowMs: () => number;
-    emitEnvelope: (envelope: MachineLiveStreamRelayEnvelopeV1) => void;
+    emitEnvelope: (envelope: MachineLiveStreamRelayEnvelopeV1, producerEgress?: MachineLiveStreamProducerEgress) => void;
+    getFramePayloadByteLimit?: (envelope: MachineLiveStreamRelayEnvelopeV1, maxFrameBytes: number) => number;
     readActiveControlLease?: (leaseInput: Readonly<{
         streamId: string;
         sourceId: string;
@@ -133,6 +160,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
         startRequest: MachineLiveStreamStartRequestV1;
         reasonCode?: string;
         bytesOut?: number;
+        producerEgress?: MachineLiveStreamProducerEgress;
     }>): void {
         input.observability?.emit(createDaemonPeerMediationFlowEvent({
             accountId: inputEvent.startRequest.authorization?.payload.accountId ?? 'unknown',
@@ -150,6 +178,11 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                 streamFamily: inputEvent.startRequest.streamFamily,
                 targetMachineId: inputEvent.startRequest.targetMachineId,
                 routeKind: inputEvent.startRequest.routeKind,
+                ...(inputEvent.producerEgress ? {
+                    producerFramesEmitted: inputEvent.producerEgress.producerFramesEmitted,
+                    producerMaxEgressAgeMs: inputEvent.producerEgress.producerMaxEgressAgeMs,
+                    producerMaxEgressAgeSequence: inputEvent.producerEgress.producerMaxEgressAgeSequence,
+                } : {}),
             },
         }));
     }
@@ -163,6 +196,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
         const active = closeInput.active;
         if (active.closedReason !== null) return;
         active.closedReason = closeInput.reasonCode ?? 'stream_stopped';
+        active.captureLifetime.abort();
         if (activeStreams.get(active.startRequest.streamId) === active) {
             activeStreams.delete(active.startRequest.streamId);
         }
@@ -188,11 +222,18 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
         } catch {
             reasonCode ??= 'capture_stop_failed';
         }
+        logger.infoFile('[DAEMON] Live stream producer closed', {
+            streamId: active.startRequest.streamId,
+            producerFramesEmitted: active.producerFramesEmitted,
+            producerMaxEgressAgeMs: active.producerMaxEgressAgeMs,
+            producerMaxEgressAgeSequence: active.producerMaxEgressAgeSequence,
+        });
         emitObservability({
             kind: closeInput.observabilityKind,
             startRequest: active.startRequest,
             ...(reasonCode ? { reasonCode } : {}),
             bytesOut: active.bytesOut,
+            producerEgress: active,
         });
     };
 
@@ -217,7 +258,8 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
     }
 
     return {
-        start: async (startRequest, callerAuthority = 'account_automation') => {
+        getContentCodec: streamId => activeStreams.get(streamId)?.contentCodec,
+        start: async (startRequest, callerAuthority = 'account_automation', sessionBrowserContent) => {
             if (disposed) {
                 emitObservability({ kind: 'flow.denied', startRequest, reasonCode: 'relay_disposed' });
                 return { ok: false, reasonCode: 'relay_disposed' };
@@ -230,6 +272,21 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                 emitObservability({ kind: 'flow.denied', startRequest, reasonCode: 'source_machine_mismatch' });
                 return { ok: false, reasonCode: 'source_machine_mismatch' };
             }
+            const authorization = startRequest.authorization;
+            if (authorization?.payload.v === 2) {
+                if (authorization.payload.accountId !== input.accountId
+                    || authorization.payload.sourceMachineInstallationId !== input.sourceMachineInstallationId) {
+                    return { ok: false, reasonCode: 'capture_source_denied' };
+                }
+                const publicKey = findRouteGrantTrustRoot(input.resolveRelayAuthorizationTrustRoots?.() ?? [],
+                    authorization.signature.keyId, input.nowMs());
+                if (!publicKey || !verifyRouteGrantSignature({ publicKey,
+                    signingInput: createMachineLiveStreamRelayAuthorizationSigningInputV1(authorization.payload),
+                    signatureBase64Url: authorization.signature.valueBase64Url,
+                })) return { ok: false, reasonCode: 'grant_bad_signature' };
+            }
+            const sessionBrowserAccess = authorization?.payload.v === 2 ? authorization.payload.sessionBrowserAccess : undefined;
+            if (sessionBrowserAccess && !sessionBrowserContent) return { ok: false, reasonCode: 'stream_encryption_material_unavailable' };
 
             const captureAdapter = input.captureAdapter;
             if (!captureAdapter) {
@@ -278,7 +335,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                     sourceMachineId: active.startRequest.sourceMachineId,
                     targetMachineId: active.startRequest.targetMachineId,
                     ...viewerSocketIdEcho(active.startRequest), frame,
-                }));
+                }), active);
             };
 
             const receiveReceipt = (receipt: MachineLiveStreamReceiptV1): void => {
@@ -323,6 +380,8 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
             });
 
             const active: ActiveRelayStream = {
+                ...(sessionBrowserAccess ? { contentCodec: sessionBrowserContent } : {}),
+                captureLifetime: new AbortController(),
                 captureSession: null,
                 controlSourceKind: undefined,
                 controlSource: null,
@@ -336,6 +395,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                     ? session.session.startedAtMs + startRequest.maxDurationMs : Number.POSITIVE_INFINITY,
                 expiresAtMs: session.session.expiresAtMs,
                 expiryTimer: null, closedReason: null, bytesOut: 0,
+                producerFramesEmitted: null, producerMaxEgressAgeMs: null, producerMaxEgressAgeSequence: null,
             };
             activeStreams.set(session.session.streamId, active);
             scheduleExpiry(active);
@@ -344,6 +404,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
             try {
                 capture = await captureAdapter.start({
                     callerAuthority,
+                    signal: active.captureLifetime.signal,
                     streamId: session.session.streamId,
                     streamFamily: startRequest.streamFamily,
                     sourceMachineId: startRequest.sourceMachineId,
@@ -353,6 +414,12 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                     startedAtMs: session.session.startedAtMs,
                     expiresAtMs: session.session.expiresAtMs,
                     nowMs: input.nowMs,
+                    ...(input.getFramePayloadByteLimit && startRequest.maxFrameBytes !== undefined ? {
+                        getFramePayloadByteLimit: (frame: MachineLiveStreamFrameV1) => input.getFramePayloadByteLimit?.(frameEnvelope({
+                            sourceMachineId: startRequest.sourceMachineId, targetMachineId: startRequest.targetMachineId,
+                            ...viewerSocketIdEcho(startRequest), frame,
+                        }), startRequest.maxFrameBytes!),
+                    } : {}),
                     offerFrame: (frame) => {
                         if (active.closedReason !== null || expireStream(active)) {
                             return { ok: false, reasonCode: 'stream_closed' };
@@ -370,7 +437,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                 await closeActiveStream({
                     active, observabilityKind: 'flow.errored', reasonCode: capture.reasonCode,
                 });
-                return { ok: false, reasonCode: active.closedReason ?? capture.reasonCode };
+                return { ...capture, reasonCode: active.closedReason ?? capture.reasonCode };
             }
             if (active.closedReason !== null || expireStream(active)) {
                 try {

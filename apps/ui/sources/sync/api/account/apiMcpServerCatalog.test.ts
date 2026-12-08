@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
@@ -11,6 +11,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -35,6 +36,8 @@ describe('MCP row HTTP inventory boundary', () => {
         let version = 7;
         let row: unknown = { status: 'absent' };
         let initialized: ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse> | null = null;
+        let settingsReadsBeforeInitialization = 0;
+        let activationWrites = 0;
         setRuntimeFetch(async (url, init) => {
             const parsed = new URL(String(url));
             expect(parsed.origin).toBe(new URL(home.serverUrl).origin);
@@ -43,6 +46,7 @@ describe('MCP row HTTP inventory boundary', () => {
             if (parsed.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }));
             if (parsed.pathname === '/v2/account/settings') {
                 if (init?.method === 'POST') {
+                    activationWrites += 1;
                     const input = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
                     if (input.expectedVersion !== version) return Response.json({ success: false, error: 'version-mismatch',
                         currentVersion: version, currentContent: { t: 'plain', v: raw } });
@@ -54,6 +58,7 @@ describe('MCP row HTTP inventory boundary', () => {
             }
             if (parsed.pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
                 if (init?.method === 'POST') {
+                    activationWrites += 1;
                     initialized = McpServerCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
                     expect(initialized).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: version });
                     row = { status: 'present', revision: 0, content: initialized.content };
@@ -78,9 +83,39 @@ describe('MCP row HTTP inventory boundary', () => {
         });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const context = await captureLazyActionAccountContext(home.id);
+        const request: typeof context.request = (path, init, options) => {
+            if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET' && !initialized) {
+                settingsReadsBeforeInitialization += 1;
+            }
+            return context.request(path, init, options);
+        };
         try {
-            expect(await readMcpServerCatalogInContext(context)).toMatchObject({ status: 'ready', authority: 'active', revision: 0, catalog });
+            const readContext = { ...context, request: lendAccountEncryptionObservation(request, context.request) };
+            const active = { status: 'ready', authority: 'active', revision: 0, catalog };
+            if (sourceKind === 'literal') {
+                vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+                const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+                type Snapshot = Awaited<ReturnType<typeof readMcpServerCatalogInContext>>;
+                let onReady!: (snapshot: Snapshot) => void;
+                const publication = new Promise<Snapshot>(resolve => { onReady = resolve; });
+                const read = readMcpServerCatalogInContext(readContext, undefined, { onReady });
+                try {
+                    const snapshot = await Promise.race([publication, read]);
+                    expect(activationWrites).toBe(0);
+                    expect(snapshot).toMatchObject({ status: 'ready', authority: 'inactive', revision: 'absent', catalog });
+                } finally {
+                    finishLaunchCurtain();
+                    vi.unstubAllGlobals();
+                    await read;
+                }
+                expect(await read).toMatchObject(active);
+                expect(activationWrites).toBe(3);
+            } else {
+                expect(await readMcpServerCatalogInContext(readContext)).toMatchObject(active);
+            }
             expect(initialized).toMatchObject({ content: { t: 'plain', v: catalog } });
+            // Legacy sources also reread their Settings head after writing the extracted strict policy.
+            expect(settingsReadsBeforeInitialization).toBe(sourceKind === 'fresh' ? 1 : 2);
             expect(raw.unrelatedSource).toEqual(unrelatedSource);
             expect(raw.mcpServersStrictMode).toBe(sourceKind === 'fresh' ? undefined : true);
         } finally { context.dispose(); resetRuntimeFetch(); }
@@ -137,6 +172,42 @@ describe('MCP row HTTP inventory boundary', () => {
                 change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } } }, context }))
                 .toEqual({ ok: true, result: { ok: false, code: 'conflict' } });
             expect(catalog.bindings[0]?.enabled).toBe(false);
+        } finally { owner.dispose(); await account.dispose(); }
+    });
+
+    it('checks retained-source maintenance on a foreign Settings write from the socket copy, without a full Settings GET', async () => {
+        const catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
+        let settingsGets = 0;
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://mcp-socket-copy.example.test',
+            accountId: 'mcp-socket-copy', request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/health') return Response.json({});
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 8 }));
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (path === '/v2/account/settings') {
+                    if ((init?.method ?? 'GET') === 'GET') settingsGets++;
+                    return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+                }
+                if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+                if (path === '/v1/artifacts') return Response.json([]);
+                if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 3, content: { t: 'plain', v: catalog } });
+                return Response.json({ error: 'not_found' }, { status: 404 });
+            } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { handleUpdateAccountSocketUpdate } = await import('@/sync/engine/account/syncAccount');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const owner = await captureLazyActionAccountContext(account.home.id);
+        try {
+            // Another device writes Settings; the socket delivers the whole new document.
+            await handleUpdateAccountSocketUpdate({ accountUpdate: { settingsV2: { content: { t: 'plain', v: { analyticsOptOut: true } }, version: 8 } },
+                updateCreatedAt: 1, currentProfile: { ...profileDefaults }, encryption: null, credentials: account.credentials,
+                settingsScope: { serverId: owner.serverId, accountId: owner.accountId },
+                applyProfile: () => {}, applySettings: () => {}, applySettingsForScope: () => {}, log: { log: () => {} } });
+            settingsGets = 0;
+            // A maintenance wake (published read) runs source maintenance to completion before returning.
+            expect(await readMcpServerCatalogInContext(owner, undefined, { onReady: () => {} })).toMatchObject({ status: 'ready', authority: 'active', revision: 3 });
+            expect(settingsGets).toBe(0);
         } finally { owner.dispose(); await account.dispose(); }
     });
 

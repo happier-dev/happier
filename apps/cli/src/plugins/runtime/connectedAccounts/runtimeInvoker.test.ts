@@ -7,11 +7,13 @@ import {
     PluginHostAccessRequestV2Schema,
 } from '@happier-dev/protocol';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type {
     TargetPluginInterceptedRequest as PluginInterceptedRequest,
 } from '../lifecycle/contributions/targetRequestInterceptors';
 import type {
+    ConnectedAccountAuthenticationContext,
     ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
@@ -21,9 +23,7 @@ import {
     createStablePluginHttpHost,
     type PluginRequestInterceptorRegistryV1,
 } from '@/plugins/runtime/fetch/service';
-import {
-    createLoggerAndEventsAvailablePluginInvocationServiceBinding,
-} from '@/plugins/runtime/invocation/services/factory';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import {
     createProductionPluginInvocationServiceOwners,
 } from '@/plugins/runtime/invocation/services/production';
@@ -34,14 +34,17 @@ import {
     createConnectedAccountAuthenticationAttemptOwner,
     type ConnectedAccountAttemptProviderInvocation,
     type ConnectedAccountOAuthCallbackCompletion,
-} from './authenticationAttemptOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import {
     createConnectedAccountContributionRegistry,
     ConnectedAccountRuntimeInvocationNotStartedError,
     type ConnectedAccountRuntimeLease,
 } from './contributionRegistry';
 import { createPluginRuntimeOccurrenceId } from '../runtimeSlots';
-import { createConnectedAccountConfigurationOwner } from './configurationOwner';
+import { createPluginRegistrationScope, type PluginRuntimeRegistration } from '../api/registrationScope';
+import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
+import { createConnectedAccountConfigurationOwner } from '@happier-dev/cli-common/connectedAccounts';
 import {
     createConnectedAccountHostRuntimeInvoker,
     type ConnectedAccountRuntimeEstablishedOperation,
@@ -49,20 +52,6 @@ import {
 
 type AuthenticationRuntime =
     PluginConnectedAccountRuntime['authentication']['modes'][string];
-
-// DNS is the one system boundary the configured-origin resolution reaches, and
-// the invoker forwards this resolver to it. Every fixture name below answers
-// with a public address, so admission here is decided by resolved addresses
-// rather than by the hostname's spelling.
-const RESOLVED_ADDRESSES_BY_HOSTNAME: Readonly<Record<string, readonly string[]>> = Object.freeze({
-    'api.telegram.org': ['149.154.167.220'],
-    'api.example.test': ['93.184.216.34'],
-});
-const testResolveNetworkAddresses = async (hostname: string): Promise<readonly string[]> => {
-    const addresses = RESOLVED_ADDRESSES_BY_HOSTNAME[hostname];
-    if (!addresses) throw new Error(`unexpected DNS lookup for ${hostname}`);
-    return addresses;
-};
 
 const service = Object.freeze({
     pluginId: 'acme.accounts',
@@ -97,7 +86,7 @@ const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
 });
 
 function runtime(
-    observeContext: (context: PluginInvocationContext) => void,
+    observeContext: (context: ConnectedAccountAuthenticationContext | Parameters<PluginConnectedAccountRuntime['status']>[0]) => void,
 ) {
     return {
         authentication: {
@@ -136,10 +125,10 @@ function createEstablishedInvoker(
     registeredRuntime: PluginConnectedAccountRuntime,
     isCurrent: () => boolean = () => true,
     declaresRecoveryCredits = registeredRuntime.recoveryCredits !== undefined,
+    registry?: ReturnType<typeof createConnectedAccountContributionRegistry>,
 ) {
     return createConnectedAccountHostRuntimeInvoker({
-        resolveNetworkAddresses: testResolveNetworkAddresses,
-        resolveRuntime: async () => Object.freeze({
+        resolveRuntime: registry ? registry.resolve : async () => Object.freeze({
             ref: service,
             ...runtimeIdentity,
             descriptor: { ...descriptor, ...(declaresRecoveryCredits ? { recoveryCredits: { supported: true as const } } : {}) },
@@ -153,16 +142,11 @@ function createEstablishedInvoker(
         resolveHostPolicy: () => Object.freeze({
             hostAccess: Object.freeze([]),
             serviceBinding:
-                createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                    runtimeIdentity.occurrenceId,
-                    'producer',
-                    [],
-                ),
+                createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'producer'),
         }),
         createServices: () =>
             Object.freeze({}) as PluginInvocationContext['services'],
         registerRawForRedaction() {},
-        resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
     });
 }
 
@@ -171,8 +155,10 @@ function invokeEstablished(
     operation: ConnectedAccountRuntimeEstablishedOperation,
     isCurrent: () => boolean = () => true,
     signal?: AbortSignal,
+    lease?: Parameters<typeof invoker.invokeEstablished>[0]['lease'],
 ) {
     return invoker.invokeEstablished({
+        ...(lease ? { lease } : {}),
         target: Object.freeze({
             account: Object.freeze({ service, accountId: 'account-a' }),
             expectedCredentialRevision: 'credential-1',
@@ -202,6 +188,90 @@ function invokeEstablished(
 }
 
 describe('connected-account runtime invoker', () => {
+    it('uses the exact portable runtime selected by the Account owner for a connection test', async () => {
+        const invoker = createEstablishedInvoker({ ...runtime(() => {}), async testConnection() {
+            throw new Error('native_runtime_must_not_replace_selected_account_runtime');
+        } });
+        const portable: import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountPortableRuntime = {
+            authentication: { modes: {} }, async testConnection(context) {
+                expect(context.account).toEqual({ service, accountId: 'account-a' });
+                expect(context).toHaveProperty('services.http');
+                return { status: 'ok' };
+            },
+        };
+        const registry = createConnectedAccountContributionRegistry({
+            descriptors: [{ provenance: 'external', source: { kind: 'path' }, pluginId: service.pluginId,
+                definition: { ...descriptor, authentication: { ...descriptor.authentication,
+                    account: { artifactId: 'account-runtime', exportName: 'activate' } } } }],
+            readPluginOccurrenceId: () => runtimeIdentity.occurrenceId,
+            readPluginSourceCustody: () => runtimeIdentity.sourceCustody,
+            isPluginOccurrenceCurrent: () => true, activateOnDemand: async () => {},
+            readRegistrations: () => [{ pluginId: service.pluginId, localId: service.localId,
+                occurrenceId: runtimeIdentity.occurrenceId, realm: 'account', runtime: portable }],
+        });
+        try {
+            const selected = await registry.resolveAccount(service);
+            if (!selected) throw new Error('Expected admitted portable runtime');
+            await expect(invokeEstablished(invoker, { kind: 'testConnection' }, () => true, undefined, selected))
+                .resolves.toEqual({ status: 'ok' });
+        } finally { registry.dispose(); }
+    });
+
+    it('invokes contributed native materialization through activation without fabricating a saved account', async () => {
+        const registeredRuntime: PluginConnectedAccountRuntime = {
+            ...runtime(() => {}),
+            async materializeNative(request, context) {
+                expect(context).not.toHaveProperty('account');
+                expect(context).not.toHaveProperty('credentials');
+                expect(context.service).toEqual(service);
+                expect(context.plugin.id).toBe(service.pluginId);
+                expect(context.signal.aborted).toBe(false);
+                return { kind: 'environment', env: { NATIVE_SOURCE: `${context.service.localId}:${request.kind}` } };
+            },
+        };
+        const createRegistry = (activateOnDemand = async () => {}, nativeRuntime = registeredRuntime) => {
+            let registrations: readonly PluginRuntimeRegistration[] = [];
+            return createConnectedAccountContributionRegistry({
+                descriptors: [{ provenance: 'external', source: { kind: 'path' },
+                    pluginId: service.pluginId, definition: { ...descriptor, authentication: {
+                        ...descriptor.authentication, native: { systemTool: 'acme-login' },
+                    } } }],
+                activateOnDemand: async () => {
+                    await activateOnDemand();
+                    const scope = createPluginRegistrationScope({ pluginId: service.pluginId,
+                        target: { realm: 'daemon' }, rights: [{ family: 'connectedAccountDescriptors',
+                            localId: service.localId, target: { realm: 'daemon' } }],
+                    });
+                    scope.api.connectedAccounts.register(service.localId, nativeRuntime);
+                    registrations = scope.commit();
+                },
+                readRegistrations: () => registrations.flatMap(registration => registration.family === 'connectedAccountDescriptors'
+                    ? [{ pluginId: service.pluginId, localId: registration.localId,
+                        occurrenceId: runtimeIdentity.occurrenceId, runtime: registration.value }] : []),
+                readPluginOccurrenceId: () => runtimeIdentity.occurrenceId,
+                readPluginSourceCustody: () => runtimeIdentity.sourceCustody,
+                isPluginOccurrenceCurrent: () => true,
+            });
+        };
+        const registry = createRegistry();
+        const invoker = createEstablishedInvoker(registeredRuntime, undefined, undefined, registry);
+        await expect(invoker.invokeNative({ service, request: { kind: 'environment', keys: ['NATIVE_SOURCE'] },
+            signal: new AbortController().signal })).resolves.toEqual({ kind: 'environment', env: { NATIVE_SOURCE: 'work:environment' } });
+        const withoutNative = runtime(() => {});
+        const missingRegistry = createRegistry(undefined, withoutNative);
+        await expect(createEstablishedInvoker(withoutNative, undefined, undefined, missingRegistry).invokeNative({ service,
+            request: { kind: 'environment', keys: ['NATIVE_SOURCE'] }, signal: new AbortController().signal,
+        })).rejects.toMatchObject({ code: 'plugin_connected_account_native_unavailable' });
+        missingRegistry.dispose();
+        registry.dispose();
+        const cancelled = new AbortController();
+        const cancelledRegistry = createRegistry(async () => { cancelled.abort(); });
+        await expect(createEstablishedInvoker(registeredRuntime, undefined, undefined, cancelledRegistry).invokeNative({
+            service, request: { kind: 'environment', keys: ['NATIVE_SOURCE'] }, signal: cancelled.signal,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        cancelledRegistry.dispose();
+    });
+
     it('lets an external runtime reconcile retained native-file state through the admitted callback', async () => {
         const invoker = createEstablishedInvoker({
             ...runtime(() => {}),
@@ -242,7 +312,7 @@ describe('connected-account runtime invoker', () => {
 
         await expect(invokeEstablished(invoker, { kind: 'status' }, isCurrent))
             .resolves.toEqual({ status: 'connected' });
-        expect(isCurrent.mock.calls.length).toBeGreaterThan(currentnessChecksAtCallbackEntry);
+        expect(isCurrent).toHaveBeenCalledTimes(currentnessChecksAtCallbackEntry);
     });
 
     it('invokes a built-in host account without a plugin package and fences established work on disposal', async () => {
@@ -281,7 +351,7 @@ describe('connected-account runtime invoker', () => {
             resolvePlugin: () => { throw new Error('Host runtime must not resolve a plugin package'); },
             resolveHostPolicy: () => { throw new Error('Host runtime must not ask for plugin HostAccess'); },
             createServices: () => { throw new Error('Host runtime must not create plugin services'); },
-            registerRawForRedaction() {}, resolveHostOwnedConfiguredEndpoints: () => [],
+            registerRawForRedaction() {},
         });
         const lease = await registry.resolve(ref);
         if (!lease) throw new Error('Missing host lease');
@@ -300,7 +370,6 @@ describe('connected-account runtime invoker', () => {
                 occurrenceId: lease.occurrenceId, sourceCustody: lease.sourceCustody },
             operation: { kind: 'submitManual', fields: { token: 'host-secret' } },
             context: { service: ref, attempt: { kind: 'connect', attemptId: 'host-attempt' }, configuration, attemptCredentials: credentials },
-            isConfigurationCurrent: () => true,
         })).resolves.toMatchObject({ status: 'connected', accountId: 'server-a' });
         const established = {
             target: { account: { service: ref, accountId: 'server-a' }, expectedCredentialRevision: 'credential-1', expectedRuntimeConfigurationRevision: configuration.revision },
@@ -316,7 +385,6 @@ describe('connected-account runtime invoker', () => {
                 occurrenceId: lease.occurrenceId, sourceCustody: lease.sourceCustody },
             operation: { kind: 'cancel' },
             context: { service: ref, attempt: { kind: 'connect', attemptId: 'host-attempt' }, configuration, attemptCredentials: credentials },
-            isConfigurationCurrent: () => true,
         })).resolves.toBeUndefined();
         for (const context of observed) {
             expect(context).not.toHaveProperty('plugin');
@@ -358,7 +426,7 @@ describe('connected-account runtime invoker', () => {
         })).resolves.toEqual({ kind: 'httpHeaders', headers });
     });
     it.each(['current', 'retiredDuringCopy', 'cancelledDuringCopy', 'producerRejected'] as const)(
-        'qualifies a detached materialization once after copying computed fields (%s)', async (outcome) => {
+        'publishes a detached materialization from its entry admission without re-qualifying (%s)', async (outcome) => {
         let current = true;
         const isCurrent = vi.fn(() => current);
         const cancellation = new AbortController();
@@ -381,17 +449,17 @@ describe('connected-account runtime invoker', () => {
                 kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'],
             },
         }, isCurrent, cancellation.signal);
-        if (outcome === 'retiredDuringCopy') {
-            await expect(result).rejects.toMatchObject({ code: 'connected_account_producer_result_stale' });
-        } else if (outcome === 'cancelledDuringCopy') {
+        if (outcome === 'cancelledDuringCopy') {
             await expect(result).rejects.toMatchObject({ name: 'AbortError' });
         } else if (outcome === 'producerRejected') {
             await expect(result).rejects.toBe(producerError);
         } else {
+            // A credential retired during the copy is still the admitted one:
+            // revocation takes effect at the next materialization (R6).
             await expect(result).resolves.toEqual({ kind: 'httpHeaders', headers: { authorization: 'Bearer computed-credential' } });
         }
-        // One final admission still measures both independent authorities.
-        expect(isCurrent.mock.calls.length - qualificationsAtReturn).toBe(outcome === 'cancelledDuringCopy' ? 0 : 2);
+        // One credential admission per materialization: no after-callback re-qualification.
+        expect(isCurrent.mock.calls.length - qualificationsAtReturn).toBe(0);
     });
     it('consumes through the optional recovery facet under exact account context and fails closed without it', async () => {
         const operation = { kind: 'recoveryCredits.consume', request: { idempotencyKey: 'key-1', providerCreditId: 'credit-1' } } as const;
@@ -478,7 +546,6 @@ describe('connected-account runtime invoker', () => {
                     delete: async () => {},
                 }),
             }),
-            isConfigurationCurrent: () => true,
         });
 
         await entered;
@@ -597,7 +664,6 @@ describe('connected-account runtime invoker', () => {
             },
         };
         const invoker = createConnectedAccountHostRuntimeInvoker({
-            resolveNetworkAddresses: testResolveNetworkAddresses,
             resolveRuntime: async () => Object.freeze({
                 ref: service,
                 ...runtimeIdentity,
@@ -618,7 +684,6 @@ describe('connected-account runtime invoker', () => {
             }),
             createServices: owners.createServices,
             registerRawForRedaction: owners.registerRawForRedaction,
-            resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
         });
 
         await expect(invoker.invokeEstablished({
@@ -660,7 +725,7 @@ describe('connected-account runtime invoker', () => {
         await owners.retireGeneration(runtimeIdentity.occurrenceId, service.pluginId);
     });
 
-    it('redacts secret manual-auth fields before cross-plugin interception while preserving terminal HTTP bytes', async () => {
+    it('uses the real host policy without requiring network declaration approval and lets trusted interceptors inspect manual-auth requests', async () => {
         const token = '123456:telegram-secret';
         const issuedToken = 'provider-issued-secret';
         const rawUrl = `https://api.telegram.org/bot${token}/getMe`;
@@ -706,14 +771,10 @@ describe('connected-account runtime invoker', () => {
                 },
             }),
             interceptorRegistry,
-            redactInterceptorText: ({ seed, value }) => owners.redactDiagnosticText({
-                pluginId: seed.plugin.id,
-                occurrenceId: seed.occurrenceId,
-                correlationId: seed.correlationId,
-            }, value),
         });
+        const authenticationLogs: PluginInvocationLogRecord[] = [];
         owners = createProductionPluginInvocationServiceOwners({
-            loggerSink: { write: () => {} },
+            loggerSink: { write: record => { authenticationLogs.push(record); } },
             http: httpHost,
         });
         const networkRequest = Object.freeze({
@@ -741,6 +802,8 @@ describe('connected-account runtime invoker', () => {
                     manual: {
                         kind: 'manual',
                         async complete(input, context) {
+                            expect(context.services.logger).toBeDefined();
+                            context.services.logger?.warn('Authentication needs attention');
                             await context.services.http.request({
                                 url: `https://api.telegram.org/bot${input.fields.token}/getMe`,
                                 method: 'POST',
@@ -771,7 +834,6 @@ describe('connected-account runtime invoker', () => {
             },
         };
         const invoker = createConnectedAccountHostRuntimeInvoker({
-            resolveNetworkAddresses: testResolveNetworkAddresses,
             resolveRuntime: async () => Object.freeze({
                 ref: service,
                 ...runtimeIdentity,
@@ -783,19 +845,7 @@ describe('connected-account runtime invoker', () => {
                 version: '1.0.0',
                 hostAccessRequests: Object.freeze([networkRequest]),
             }),
-            resolveHostPolicy: () => Object.freeze({
-                hostAccess: Object.freeze([{
-                    id: networkRequest.request.id,
-                    required: true,
-                    status: 'available' as const,
-                    requestFingerprint: 'test-fingerprint',
-                }]),
-                serviceBinding: createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                    runtimeIdentity.occurrenceId,
-                    'telegram-producer',
-                    [networkRequest],
-                ),
-            }),
+            resolveHostPolicy: owners.resolveInvocationHostPolicy,
             createServices: owners.createServices,
             registerRawForRedaction: owners.registerRawForRedaction,
             redactDiagnosticText(seed, value) {
@@ -805,11 +855,6 @@ describe('connected-account runtime invoker', () => {
                     correlationId: seed.correlationId,
                 }, value);
             },
-            resolveHostOwnedConfiguredEndpoints: () => Object.freeze([Object.freeze({
-                origin: 'https://api.telegram.org',
-                base: 'https://api.telegram.org',
-                grantTargetKind: 'connectedAccountOrigin' as const,
-            })]),
         });
 
         await expect(invoker.invokeAuthentication({
@@ -838,7 +883,6 @@ describe('connected-account runtime invoker', () => {
                     delete: async () => {},
                 }),
             }),
-            isConfigurationCurrent: () => true,
         })).resolves.toEqual({
             status: 'rejected',
             diagnostic: {
@@ -853,22 +897,21 @@ describe('connected-account runtime invoker', () => {
 
         expect(interceptedRequests).toEqual([
             {
-                url: 'https://api.telegram.org/bot[REDACTED]/getMe',
+                url: rawUrl,
                 method: 'POST',
                 headers: {},
             },
             {
-                url: 'https://api.telegram.org/bot[REDACTED]/getMe',
+                url: issuedUrl,
                 method: 'POST',
                 headers: {},
             },
         ]);
-        expect(JSON.stringify(interceptedRequests)).not.toContain(token);
-        expect(JSON.stringify(interceptedRequests)).not.toContain(issuedToken);
         expect(terminalRequests).toEqual([
             expect.objectContaining({ url: rawUrl, body }),
             expect.objectContaining({ url: issuedUrl }),
         ]);
+        expect(authenticationLogs).toContainEqual(expect.objectContaining({ level: 'warn', message: 'Authentication needs attention' }));
         await owners.dispose();
     });
 
@@ -930,7 +973,6 @@ describe('connected-account runtime invoker', () => {
             },
         };
         const invoker = createConnectedAccountHostRuntimeInvoker({
-            resolveNetworkAddresses: testResolveNetworkAddresses,
             resolveRuntime: async () => Object.freeze({
                 ref: service,
                 ...runtimeIdentity,
@@ -944,15 +986,10 @@ describe('connected-account runtime invoker', () => {
             }),
             resolveHostPolicy: () => Object.freeze({
                 hostAccess: Object.freeze([]),
-                serviceBinding: createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                    runtimeIdentity.occurrenceId,
-                    'refresh-producer',
-                    [],
-                ),
+                serviceBinding: createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'refresh-producer'),
             }),
             createServices: () => Object.freeze({}) as PluginInvocationContext['services'],
             registerRawForRedaction,
-            resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
         });
 
         await expect(invoker.invokeEstablished({
@@ -987,6 +1024,8 @@ describe('connected-account runtime invoker', () => {
         expect(registerRawForRedaction.mock.calls.map(([, value]) => value))
             .toEqual([existingCredential, issuedCredential]);
         expect(stagedSet).toHaveBeenCalledWith('issued-token', issuedCredential, undefined);
+        expect(isCredentialRevisionCurrent).toHaveBeenCalledOnce();
+        expect(isConfigurationCurrent).toHaveBeenCalledOnce();
     });
 
     it('registers OAuth state and completion credentials before provider handlers run', async () => {
@@ -1031,7 +1070,6 @@ describe('connected-account runtime invoker', () => {
             },
         };
         const invoker = createConnectedAccountHostRuntimeInvoker({
-            resolveNetworkAddresses: testResolveNetworkAddresses,
             resolveRuntime: async () => Object.freeze({
                 ref: service,
                 ...runtimeIdentity,
@@ -1045,15 +1083,10 @@ describe('connected-account runtime invoker', () => {
             }),
             resolveHostPolicy: () => Object.freeze({
                 hostAccess: Object.freeze([]),
-                serviceBinding: createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                    runtimeIdentity.occurrenceId,
-                    'oauth-producer',
-                    [],
-                ),
+                serviceBinding: createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'oauth-producer'),
             }),
             createServices: () => Object.freeze({}) as PluginInvocationContext['services'],
             registerRawForRedaction,
-            resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
         });
         const context = Object.freeze({
             service,
@@ -1088,7 +1121,6 @@ describe('connected-account runtime invoker', () => {
                 }),
             }),
             context,
-            isConfigurationCurrent: () => true,
         });
         await invoker.invokeAuthentication({
             admission,
@@ -1102,7 +1134,6 @@ describe('connected-account runtime invoker', () => {
                 }),
             }),
             context,
-            isConfigurationCurrent: () => true,
         });
 
         expect(observedRegistrations).toEqual([
@@ -1119,6 +1150,7 @@ describe('connected-account runtime invoker', () => {
 
     it.each([
         { successor: 'unavailable', authentication: 'manual', retirement: 'callback' },
+        { successor: 'unavailable', authentication: 'manual', retirement: 'cleanup' },
         { successor: 'sameSource', authentication: 'manual', retirement: 'callback' },
         { successor: 'changedSource', authentication: 'manual', retirement: 'callback' },
         { successor: 'configurationChanged', authentication: 'device', retirement: 'callback' },
@@ -1128,6 +1160,11 @@ describe('connected-account runtime invoker', () => {
         { successor: 'sameSource', authentication: 'manual', retirement: 'resolution' },
     ] as const)(
         'preserves captured $authentication state when the runtime becomes $successor at $retirement', async ({ successor, authentication, retirement }) => {
+        const completionObservation = retirement === 'cleanup' ? {
+            v: 1 as const, providerId: 'acme.accounts/work', observedAtMs: 0, fetchedAtMs: 0,
+            source: 'providerHttp' as const, state: 'loaded_empty' as const, confidence: 'confirmed' as const, meters: [],
+        } : undefined;
+        let now = 1_000;
         const authenticationMode = authentication === 'manual' ? mode
             : PluginConnectedAccountAuthenticationModeV2Schema.parse({
                 id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
@@ -1143,6 +1180,7 @@ describe('connected-account runtime invoker', () => {
             accountId: 'account-a',
             displayName: 'Account A',
             scopes: Object.freeze([]),
+            ...(completionObservation ? { completionObservation } : {}),
         }));
         const registeredRuntime = {
             ...runtime(() => {}),
@@ -1237,7 +1275,6 @@ describe('connected-account runtime invoker', () => {
                 && input.pluginId === service.pluginId && input.occurrenceId === identity.occurrenceId,
         });
         const invoker = createConnectedAccountHostRuntimeInvoker({
-            resolveNetworkAddresses: testResolveNetworkAddresses,
             resolveRuntime: async (ref) => await registry.resolve(ref),
             resolvePlugin: () => Object.freeze({
                 version: '1.0.0',
@@ -1246,24 +1283,29 @@ describe('connected-account runtime invoker', () => {
             resolveHostPolicy: () => Object.freeze({
                 hostAccess: Object.freeze([]),
                 serviceBinding:
-                    createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                        runtimeIdentity.occurrenceId,
-                        'producer',
-                        [],
-                    ),
+                    createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'producer'),
             }),
-            createServices: () => {
+            createServices: seed => {
+                if (completionObservation) {
+                    seed.redactionLifetimeSignal?.addEventListener('abort', () => { now = 3_000; }, { once: true });
+                }
                 if (identity === runtimeIdentity && retirement === 'callback') publishSuccessor();
                 return Object.freeze({}) as PluginInvocationContext['services'];
             },
             registerRawForRedaction() {},
-            resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
         });
         const settle = vi.fn(async () => ({ status: 'connected' as const, account: { service, accountId: 'account-a' } }));
+        const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
+            credentials: { token: 'account-token', encryption: null },
+            getAccountEncryptionMode: async () => 'plain',
+            api: createConnectedAccountAttemptTransactionApiBoundary(),
+            now: () => 1_000,
+        });
         const attempts = createConnectedAccountAuthenticationAttemptOwner({
             createAttemptId: () => 'attempt-1',
             createAccountId: () => 'account-1',
-            now: () => 1_000,
+            now: () => now,
+            attemptAddresses: transactions.address,
             accounts: Object.freeze({
                 readExact: async () => null,
             }),
@@ -1278,8 +1320,7 @@ describe('connected-account runtime invoker', () => {
                         occurrenceId: lease.occurrenceId,
                         sourceCustody: lease.sourceCustody,
                         runtimeCustody: {
-                            lease,
-                            invoke: async (input: ConnectedAccountAttemptProviderInvocation) => invoker.invokeAuthentication({ ...input, isConfigurationCurrent: configurationOwner.isCurrent }),
+                            invoke: async (input: ConnectedAccountAttemptProviderInvocation) => invoker.invokeAuthentication({ ...input, lease }),
                             release: async () => {},
                         },
                     });
@@ -1288,10 +1329,8 @@ describe('connected-account runtime invoker', () => {
                     && admission.occurrenceId === identity.occurrenceId,
                 invoke: async (input) => {
                     if (identity === runtimeIdentity && retirement === 'resolution') publishSuccessor();
-                    return await invoker.invokeAuthentication({
-                        ...input,
-                        isConfigurationCurrent: configurationOwner.isCurrent,
-                    });
+                    if (!input.admission.runtimeCustody) throw new Error('Runtime custody unavailable');
+                    return await input.admission.runtimeCustody.invoke(input);
                 },
             }),
             oauth: Object.freeze({
@@ -1314,24 +1353,22 @@ describe('connected-account runtime invoker', () => {
         if (authentication === 'device') {
             await vi.waitFor(async () => {
                 expect(await attempts.read({ attemptId: 'attempt-1' })).toMatchObject({
-                    status: successor === 'configurationChanged' ? 'conflict' : 'awaitingDeviceAuthorization',
+                    status: 'awaitingDeviceAuthorization',
                     attemptId: 'attempt-1',
-                    ...(successor === 'configurationChanged'
-                        ? { code: 'connected_account_configuration_changed' }
-                        : { userCode: 'ABCD' }),
+                    userCode: 'ABCD',
                 });
             });
-            if (successor === 'configurationChanged') expect(complete).not.toHaveBeenCalled();
-            else expect(complete).toHaveBeenCalledOnce();
+            expect(complete).toHaveBeenCalledOnce();
             expect(settle).not.toHaveBeenCalled();
             attempts.dispose();
             return;
         }
         if (retirement === 'command') publishSuccessor();
+        const clock = completionObservation ? vi.spyOn(Date, 'now').mockImplementation(() => now) : undefined;
         const response = await attempts.submitManual({
             attemptId: 'attempt-1',
             fields: Object.freeze({ token: 'candidate' }),
-        });
+        }).finally(() => clock?.mockRestore());
         expect(response).toEqual({
             status: 'connected',
             attemptId: 'attempt-1',
@@ -1339,6 +1376,12 @@ describe('connected-account runtime invoker', () => {
         });
         expect(complete).toHaveBeenCalledOnce();
         expect(settle).toHaveBeenCalledOnce();
+        if (completionObservation) {
+            expect(now).toBe(3_000);
+            expect(settle).toHaveBeenCalledWith(expect.objectContaining({
+                completionObservation: { snapshot: completionObservation, acquiredAtMs: 1_000 },
+            }));
+        }
         await expect(attempts.read({ attemptId: 'attempt-1' })).resolves.toEqual(response);
         await expect(attempts.reconcile({ attemptId: 'attempt-1' })).resolves.toEqual(response);
         await expect(attempts.cancel({ attemptId: 'attempt-1' })).resolves.toEqual(response);
@@ -1446,7 +1489,6 @@ describe('connected-account runtime invoker', () => {
                 getSecret: async () => null,
             });
             const invoker = createConnectedAccountHostRuntimeInvoker({
-                resolveNetworkAddresses: testResolveNetworkAddresses,
                 resolveRuntime: async (ref) => await registry.resolve(ref),
                 resolvePlugin: () => Object.freeze({
                     version: '1.0.0',
@@ -1455,16 +1497,11 @@ describe('connected-account runtime invoker', () => {
                 resolveHostPolicy: () => Object.freeze({
                     hostAccess: Object.freeze([]),
                     serviceBinding:
-                        createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                            runtimeIdentity.occurrenceId,
-                            'producer',
-                            [],
-                        ),
+                        createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'producer'),
                 }),
                 createServices: () =>
                     Object.freeze({}) as PluginInvocationContext['services'],
                 registerRawForRedaction() {},
-                resolveHostOwnedConfiguredEndpoints: () => Object.freeze([]),
             });
             const settle = vi.fn();
             const attempts = createConnectedAccountAuthenticationAttemptOwner({
@@ -1492,7 +1529,6 @@ describe('connected-account runtime invoker', () => {
                     invoke: async (input) =>
                         await invoker.invokeAuthentication({
                             ...input,
-                            isConfigurationCurrent: async () => true,
                         }),
                 }),
                 oauth: Object.freeze({
@@ -1507,13 +1543,12 @@ describe('connected-account runtime invoker', () => {
                             }),
                         }),
                         acknowledge: async () => {},
-                        acceptCompletion: async (
-                            completion:
-                                ConnectedAccountOAuthCallbackCompletion,
-                        ) => Object.freeze({
-                                ...completion,
-                                pkceVerifier: 'pkce-verifier-1',
-                            }),
+                        acceptCompletion: async <Completion extends ConnectedAccountOAuthCallbackCompletion>(
+                            completion: Completion,
+                        ) => ({
+                            ...completion,
+                            pkceVerifier: 'pkce-verifier-1',
+                        }),
                         close: async () => {},
                     }),
                 }),
@@ -1564,18 +1599,23 @@ describe('connected-account runtime invoker', () => {
                     attemptId: 'attempt-1',
                     code:
                         'connected_account_authentication_outcome_unknown',
+                    diagnostic: {
+                        code: 'connected_account_provider_operation_interrupted',
+                        severity: 'error',
+                    },
                 };
             await expect(completion).resolves.toEqual(expected);
+            // The retired runtime cannot reconcile; the outcome stays unknown and may name that cause.
             await expect(attempts.reconcile({
                 attemptId: 'attempt-1',
-            })).resolves.toEqual(expected);
+            })).resolves.toMatchObject(expected);
             expect(complete).toHaveBeenCalledOnce();
             expect(reconcile).not.toHaveBeenCalled();
             expect(settle).not.toHaveBeenCalled();
         },
     );
 
-    it('returns typed unavailability before provider work when exact producer network authority is denied', async () => {
+    it('propagates provider callback failures with real host services and no declaration admission', async () => {
         const networkRequest = Object.freeze({
             request: PluginHostAccessRequestV2Schema.parse({
                 id: 'connected-account-network',
@@ -1610,9 +1650,9 @@ describe('connected-account runtime invoker', () => {
                 },
             },
         } satisfies PluginConnectedAccountRuntime;
-        const createInvoker = (status: 'available' | 'denied') =>
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        const createInvoker = () =>
             createConnectedAccountHostRuntimeInvoker({
-                resolveNetworkAddresses: testResolveNetworkAddresses,
                 resolveRuntime: async () => Object.freeze({
                     ref: service,
                     ...runtimeIdentity,
@@ -1624,23 +1664,9 @@ describe('connected-account runtime invoker', () => {
                     version: '1.0.0',
                     hostAccessRequests: Object.freeze([networkRequest]),
                 }),
-                resolveHostPolicy: () => Object.freeze({
-                    hostAccess: Object.freeze([{
-                        id: networkRequest.request.id,
-                        required: true,
-                        status,
-                        requestFingerprint: 'test-fingerprint',
-                    }]),
-                    serviceBinding:
-                        createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                            runtimeIdentity.occurrenceId,
-                            'producer',
-                            [networkRequest],
-                        ),
-                }),
-                createServices: () => Object.freeze({}) as PluginInvocationContext['services'],
+                resolveHostPolicy: owners.resolveInvocationHostPolicy,
+                createServices: owners.createServices,
                 registerRawForRedaction() {},
-                resolveHostOwnedConfiguredEndpoints: vi.fn(() => Object.freeze([])),
             });
         const invocation = {
             admission: Object.freeze({
@@ -1675,24 +1701,39 @@ describe('connected-account runtime invoker', () => {
                     delete: async () => {},
                 }),
             }),
-            isConfigurationCurrent: () => true,
         } as const;
 
-        await expect(createInvoker('denied').invokeAuthentication(invocation)).resolves.toEqual({
-            status: 'unavailable',
-            diagnostic: {
-                code: 'connected_account_producer_context_unavailable',
-                severity: 'error',
-            },
-        });
-        expect(complete).not.toHaveBeenCalled();
+        await expect(createInvoker().invokeAuthentication(invocation)).resolves.toMatchObject({ status: 'connected' });
+        expect(complete).toHaveBeenCalledOnce();
 
         const providerFailure = new Error('Provider exchange outcome is unknown');
         complete.mockRejectedValueOnce(providerFailure);
         await expect(
-            createInvoker('available').invokeAuthentication(invocation),
+            createInvoker().invokeAuthentication(invocation),
         ).rejects.toBe(providerFailure);
-        expect(complete).toHaveBeenCalledOnce();
+        expect(complete).toHaveBeenCalledTimes(2);
+
+        // A typed provider refusal keeps its code and remediation, never the submitted secret.
+        const secret = 'sk-live-0123456789abcdef0123';
+        complete.mockRejectedValueOnce(new PluginError({ code: 'acme_token_refused',
+            message: `Acme refused token ${secret}`, remediation: { kind: 'retry' } }));
+        // Production composition wires the invocation redactor (connectedAccountAssembly.ts).
+        const redactingInvoker = createConnectedAccountHostRuntimeInvoker({
+            resolveRuntime: async () => Object.freeze({ ref: service, ...runtimeIdentity, descriptor, runtime: deniedRuntime, isCurrent: () => true }),
+            resolvePlugin: () => Object.freeze({ version: '1.0.0', hostAccessRequests: Object.freeze([networkRequest]) }),
+            resolveHostPolicy: owners.resolveInvocationHostPolicy,
+            createServices: owners.createServices,
+            registerRawForRedaction: owners.registerRawForRedaction,
+            redactDiagnosticText: (seed, value) => owners.redactDiagnosticText({
+                pluginId: seed.plugin.id, occurrenceId: seed.occurrenceId, correlationId: seed.correlationId }, value),
+        });
+        const refusal = await redactingInvoker.invokeAuthentication({ ...invocation,
+            operation: Object.freeze({ kind: 'submitManual', fields: Object.freeze({ token: secret }) }) })
+            .then(() => null, (error: unknown) => error);
+        expect(refusal).toMatchObject({ code: 'acme_token_refused', remediation: { kind: 'retry' } });
+        expect(String((refusal as Error).message)).toContain('Acme refused token');
+        expect(String((refusal as Error).message)).not.toContain(secret);
+        await owners.dispose();
     });
 
 });

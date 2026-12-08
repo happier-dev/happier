@@ -1,20 +1,21 @@
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import fastify from 'fastify';
 
 import { accountSettingsParse, type ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { SpawnSessionOptions, SpawnSessionResult } from '@/rpc/handlers/registerSessionHandlers';
+import type { RpcHandler } from '@/api/rpc/types';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
-import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { removeTempDir } from '@/testkit/fs/tempDir';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import type { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { logger } from '@/ui/logger';
 import { pruneLogs } from '@/utils/logs/pruneLogs';
 import {
@@ -23,14 +24,16 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 // The real logger prunes during import, before beforeAll can isolate its directory.
-const { privateLogsRoot, privateLogsDir } = await vi.hoisted(async () => {
+const { privateLogsRoot, privateLogsDir, privateServerDir, privateSettingsFile } = await vi.hoisted(async () => {
   const { createTempDir } = await import('@/testkit/fs/tempDir');
   const { mkdir } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const privateLogsRoot = await createTempDir('happier-follow-lifecycle-logs-');
   const privateLogsDir = join(privateLogsRoot, 'logs');
+  const privateServerDir = join(privateLogsRoot, 'server');
+  const privateSettingsFile = join(privateLogsRoot, 'settings.json');
   await mkdir(privateLogsDir);
-  return { privateLogsRoot, privateLogsDir };
+  return { privateLogsRoot, privateLogsDir, privateServerDir, privateSettingsFile };
 });
 
 const {
@@ -39,7 +42,6 @@ const {
   commitSessionStoredMessageMock,
   updateSessionMetadataWithRetryMock,
   dispatchActivityNotificationAsyncMock,
-  resolveTranscriptRefreshBindingMock,
   fetchAccountEncryptionCurrentnessMock,
 } = vi.hoisted(() => ({
   readCredentialsMock: vi.fn(),
@@ -50,20 +52,18 @@ const {
     attemptedChannels: 1,
     deliveredChannels: 1,
   })),
-  resolveTranscriptRefreshBindingMock: vi.fn(),
   fetchAccountEncryptionCurrentnessMock: vi.fn(),
-}));
-
-vi.mock('@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding', () => ({
-  resolveExternalSessionTranscriptRefreshBinding: resolveTranscriptRefreshBindingMock,
 }));
 
 vi.mock('@/configuration', () => ({
   configuration: {
-    activeServerDir: '/tmp/happier-test-active-server',
+    activeServerDir: privateServerDir,
     activeServerId: 'external-session-follow-test',
-    happyHomeDir: '/tmp/happier-test-home',
+    apiServerUrl: 'http://127.0.0.1:0',
+    serverUrl: 'http://127.0.0.1:0',
+    happyHomeDir: privateLogsRoot,
     logsDir: privateLogsDir,
+    settingsFile: privateSettingsFile,
     publicReleaseRing: 'stable',
     isDaemonProcess: false,
   },
@@ -73,7 +73,8 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness: fetchAccountEncryptionCurrentnessMock,
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: readCredentialsMock,
   readStoredCredentials: readCredentialsMock,
 }));
@@ -131,11 +132,6 @@ function createClaudeLinkedSessionV1(input: Readonly<{
   projectId: string;
   remoteSessionId: string;
   linkedAtMs?: number;
-  followPolicyV1?: Readonly<{
-    v: 1;
-    policy: 'background_follow';
-    updatedAtMs: number;
-  }>;
 }>) {
   return {
     v: 1 as const,
@@ -162,7 +158,6 @@ function createClaudeLinkedSessionV1(input: Readonly<{
       projectId: input.projectId,
     },
     linkedAtMs: input.linkedAtMs ?? 1_700_000_000_000,
-    ...(input.followPolicyV1 ? { followPolicyV1: input.followPolicyV1 } : {}),
   };
 }
 
@@ -183,32 +178,52 @@ async function waitForExpectation(assertion: () => void | Promise<void>, timeout
 
 describe('registerMachineExternalSessionsRpcHandlers', () => {
   let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
+  let installation: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
+
+  async function registerFollowHandlers(options: Pick<
+    Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0],
+    'emitExternalSessionTranscriptUpdate'
+  > = {}) {
+    const registered = new Map<string, RpcHandler>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: RpcHandler) => {
+        registered.set(method, handler);
+      },
+    } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0]['rpcHandlerManager'];
+    installation = registerMachineExternalSessionsRpcHandlers({
+      ...options,
+      deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(privateServerDir, 'refresh-key.json') }),
+      rpcHandlerManager,
+      statusDemand: {
+        machineId: 'm1',
+        channel: {
+          onExternalSessionStatusDemand: () => () => {},
+          onConnectionStateChange: () => () => {},
+        },
+      },
+    });
+    await installation.connectivityResource?.resume();
+    return registered;
+  }
+
+  afterEach(async () => {
+    await installation?.dispose();
+    installation = undefined;
+  });
 
   beforeAll(async () => {
-    const pluginIds = new Set([
+    const pluginIds = [
       'happier.agent.claude',
       'happier.agent.opencode',
       // OpenCode declares these Connected Account descriptor dependencies.
       'happier.agent.codex',
       'happier.voice.openai',
-    ]);
-    const bundled = loadCurrentBundledPluginLocatorResult();
-    const inputs = projectLoadedPluginContributes({
-      loadResult: {
-        loadedPlugins: bundled.loadedPlugins.filter((plugin) => pluginIds.has(plugin.pluginId)),
-        diagnosticsByPluginId: {},
-      },
-      provenance: 'first_party',
-    });
-    const contributes = createResolvedContributionRegistry({
-      ...inputs,
-      agents: resolveBuiltInContributions().agents.filter((agent) => pluginIds.has(agent.pluginId ?? '')),
-    });
+    ];
+    const contributes = createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds }));
     runtimeFixture = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
       runtimeOptions: { contributes },
     });
-
   });
 
   afterAll(async () => {
@@ -220,23 +235,26 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    readCredentialsMock.mockReset().mockResolvedValue({
+      token: 'token-direct',
+      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
+    });
+    fetchSessionByIdMock.mockReset();
+    // Model the Home's persisted metadata so the daemon can reconcile its policy write.
+    updateSessionMetadataWithRetryMock.mockReset().mockImplementation(async (
+      { sessionId, updater }: Parameters<typeof updateSessionMetadataWithRetry>[0],
+    ) => {
+      const session = await fetchSessionByIdMock({ sessionId });
+      const metadata = await updater(JSON.parse(session.metadata));
+      const version = session.metadataVersion + 1;
+      fetchSessionByIdMock.mockResolvedValue({
+        ...session,
+        metadata: JSON.stringify(metadata),
+        metadataVersion: version,
+      });
+      return { version, metadata };
+    });
     vi.unstubAllEnvs();
-    resolveTranscriptRefreshBindingMock.mockImplementation(async ({ sessionId }) => ({
-      v: 1,
-      machineId: 'm1',
-      sessionId,
-      link: { generation: 'link-1', remoteSessionId: 'sess-push' },
-      source: {
-        qualifiedIdentity: {
-          v: 1,
-          agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
-          source: { kind: 'claudeConfig', contractVersion: 1 },
-        },
-        generation: 'source-1',
-      },
-      sourceCustody: { kind: 'development', registeredRootId: 'source-root-1' },
-      cursorIdentity: `external_session_cursor_binding_v1:${'a'.repeat(64)}`,
-    }));
     resetActiveAccountSettingsSnapshotForTests();
     setActiveAccountSettingsSnapshot({
       source: 'network',
@@ -272,10 +290,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'happy-session-1',
       metadataVersion: 1,
@@ -291,14 +305,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const attachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH);
     const detachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH);
@@ -339,10 +346,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_policy',
       metadataVersion: 7,
@@ -358,28 +361,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-policy',
-          remoteSessionId: 'sess-claude-policy',
-        }),
-      }),
-    }));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(handler).toBeDefined();
@@ -396,23 +379,14 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     expect(res.ok).toBe(true);
     expect(res.enabled).toBe(true);
     expect(res.leaseActive).toBe(true);
-    expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
-    const metadataUpdateArgs = updateSessionMetadataWithRetryMock.mock.calls[0]?.[0];
-    const updatedMetadata = metadataUpdateArgs?.updater?.({
-      path: '',
-      machineId: 'm1',
-      flavor: 'claude',
-      externalSessionV1: createClaudeLinkedSessionV1({
-        configDir,
-        projectId: 'proj-policy',
-        remoteSessionId: 'sess-claude-policy',
-      }),
-    });
+    const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_policy' });
+    const updatedMetadata = JSON.parse(session.metadata);
     expect(updatedMetadata.externalSessionV1.followPolicyV1).toEqual({
       v: 1,
       policy: 'background_follow',
       updatedAtMs: expect.any(Number),
     });
+    expect(updatedMetadata.externalSessionV1.followStatusV1).toMatchObject({ status: 'active', reason: 'background_follow' });
     expect(updatedMetadata.externalSessionV1.lastKnownActivityAtMs).toBeUndefined();
   });
 
@@ -428,10 +402,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_policy_archived',
       archivedAt: 1_000,
@@ -448,27 +418,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-policy-archived',
-          remoteSessionId: 'sess-claude-policy-archived',
-        }),
-      }),
-    }));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-    const installation = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     try {
       const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
@@ -493,17 +444,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         leaseActive: false,
       }));
       expect(updateSessionMetadataWithRetryMock).toHaveBeenCalledTimes(1);
-      const metadataUpdateArgs = updateSessionMetadataWithRetryMock.mock.calls[0]?.[0];
-      const updatedMetadata = metadataUpdateArgs?.updater?.({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-policy-archived',
-          remoteSessionId: 'sess-claude-policy-archived',
-        }),
-      });
+      const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_policy_archived' });
+      const updatedMetadata = JSON.parse(session.metadata);
       expect(updatedMetadata.externalSessionV1.followPolicyV1).toEqual({
         v: 1,
         policy: 'background_follow',
@@ -511,7 +453,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       });
       expect(commitSessionStoredMessageMock).not.toHaveBeenCalled();
     } finally {
-      await installation.dispose();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -529,10 +470,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_policy_fail',
       metadataVersion: 7,
@@ -550,14 +487,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     });
 	    updateSessionMetadataWithRetryMock.mockRejectedValueOnce(new Error('persist failed; token=abc123'));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(handler).toBeDefined();
@@ -577,11 +507,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
 	    expect(res.error).not.toContain('token=abc123');
 	  });
 
-  it('returns an error without persisting follow policy when provider admission is unavailable', async () => {
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
+  it('retains the requested policy when the admitted provider cannot acquire a live follow lease', async () => {
+    const source = { kind: 'opencodeServer', managedEndpoint: true, directory: '/tmp/workspace' } as const;
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_opencode_policy',
       metadataVersion: 3,
@@ -595,31 +522,37 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
           agentId: 'opencode',
           machineId: 'm1',
           remoteSessionId: 'remote-open',
-          source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+          source,
+          qualifiedIdentity: {
+            v: 1,
+            agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            source: { kind: 'opencodeServer', contractVersion: 1 },
+          },
           linkedAtMs: Date.now(),
         },
       }),
     });
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(handler).toBeDefined();
 
+    const home = fastify();
+    home.get('/v1/account/plugin-settings/happier.agent.opencode', async () => ({ status: 'absent' }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    await home.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'http://127.0.0.1:0' });
     const res = await handler!({
       machineId: 'm1',
       sessionId: 'sess_happy_opencode_policy',
       agentId: 'opencode',
       remoteSessionId: 'remote-open',
-      source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+      source,
       enabled: true,
+    }).finally(async () => {
+      restoreHttp();
+      await home.close();
     });
 
     expect(res).toEqual(expect.objectContaining({
@@ -628,7 +561,13 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       error: 'agent_unavailable',
       retryable: true,
     }));
-    expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+    const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_opencode_policy' });
+    const metadata = JSON.parse(session.metadata);
+    expect(metadata.externalSessionV1).toMatchObject({
+      followPolicyV1: { policy: 'background_follow' },
+      followStatusV1: { status: 'error' },
+    });
+    expect(commitSessionStoredMessageMock).not.toHaveBeenCalled();
   });
 
   it('fails the follow-policy RPC when persisted metadata update fails', async () => {
@@ -644,10 +583,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
-    readCredentialsMock.mockResolvedValueOnce({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_policy_fail',
       metadataVersion: 7,
@@ -665,14 +600,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     });
     updateSessionMetadataWithRetryMock.mockRejectedValueOnce(new Error('metadata write failed'));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const handler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(handler).toBeDefined();
@@ -699,15 +627,11 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     await mkdir(sessionDir, { recursive: true });
     await writeFile(
       sessionFile,
-      jsonlLine({ type: 'assistant', uuid: 'a1', message: { model: 'm', content: [] } }),
+      jsonlLine({ type: 'assistant', uuid: 'a1', parentUuid: null, sessionId: 'sess-background', timestamp: new Date().toISOString(), message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'initial reply' }] } }),
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
-    readCredentialsMock.mockResolvedValue({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_background',
       metadataVersion: 7,
@@ -723,28 +647,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background',
-          remoteSessionId: 'sess-background',
-        }),
-      }),
-    }));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const policyHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     expect(policyHandler).toBeDefined();
@@ -762,28 +666,14 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
 
     await appendFile(
       sessionFile,
-      jsonlLine({ type: 'assistant', uuid: 'a2', message: { model: 'm', content: [{ type: 'text', text: 'background delta' }] } }),
+      jsonlLine({ type: 'assistant', uuid: 'a2', parentUuid: 'a1', sessionId: 'sess-background', timestamp: new Date().toISOString(), message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'background delta' }] } }),
       'utf8',
     );
 
-    await waitForExpectation(() => {
+    await waitForExpectation(async () => {
       expect(updateSessionMetadataWithRetryMock).toHaveBeenCalled();
-      const latestCall = updateSessionMetadataWithRetryMock.mock.calls.at(-1)?.[0];
-      const updated = latestCall?.updater?.({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background',
-          remoteSessionId: 'sess-background',
-          followPolicyV1: {
-            v: 1,
-            policy: 'background_follow',
-            updatedAtMs: Date.now(),
-          },
-        }),
-      });
+      const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_background' });
+      const updated = JSON.parse(session.metadata);
       expect(updated.externalSessionV1.followPolicyV1).toEqual(expect.objectContaining({
         policy: 'background_follow',
       }));
@@ -810,10 +700,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     vi.stubEnv('HAPPIER_EXTERNAL_SESSIONS_ATTACH_LEASE_TTL_MS', '1000');
     vi.stubEnv('HAPPIER_CLAUDE_JSONL_SESSION_STORE_DETACHED_GRACE_MS', '250');
 
-    readCredentialsMock.mockResolvedValue({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_background_expiry',
       metadataVersion: 7,
@@ -829,28 +715,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background-expiry',
-          remoteSessionId: 'sess-background-expiry',
-        }),
-      }),
-    }));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const attachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH);
     const policyHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
@@ -886,24 +752,10 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
 
-    await waitForExpectation(() => {
+    await waitForExpectation(async () => {
       expect(updateSessionMetadataWithRetryMock.mock.calls.length).toBeGreaterThan(metadataCallCountBeforeExpiry);
-      const latestCall = updateSessionMetadataWithRetryMock.mock.calls.at(-1)?.[0];
-      const updated = latestCall?.updater?.({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background-expiry',
-          remoteSessionId: 'sess-background-expiry',
-          followPolicyV1: {
-            v: 1,
-            policy: 'background_follow',
-            updatedAtMs: Date.now(),
-          },
-        }),
-      });
+      const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_background_expiry' });
+      const updated = JSON.parse(session.metadata);
       expect(updated.externalSessionAttentionV1).toEqual(expect.objectContaining({
         observedProgressToken: expect.any(String),
         observedAtMs: expect.any(Number),
@@ -924,10 +776,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
-    readCredentialsMock.mockResolvedValue({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_background_expiry',
       metadataVersion: 7,
@@ -943,33 +791,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background-expiry',
-          remoteSessionId: 'sess-background-expiry',
-          followPolicyV1: {
-            v: 1,
-            policy: 'background_follow',
-            updatedAtMs: Date.now(),
-          },
-        }),
-      }),
-    }));
 
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager });
+    const registered = await registerFollowHandlers();
 
     const attachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH);
     const policyHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
@@ -1009,24 +832,10 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
 
-    await waitForExpectation(() => {
+    await waitForExpectation(async () => {
       expect(updateSessionMetadataWithRetryMock).toHaveBeenCalled();
-      const latestCall = updateSessionMetadataWithRetryMock.mock.calls.at(-1)?.[0];
-      const updated = latestCall?.updater?.({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-background-expiry',
-          remoteSessionId: 'sess-background-expiry',
-          followPolicyV1: {
-            v: 1,
-            policy: 'background_follow',
-            updatedAtMs: Date.now(),
-          },
-        }),
-      });
+      const session = await fetchSessionByIdMock({ sessionId: 'sess_happy_background_expiry' });
+      const updated = JSON.parse(session.metadata);
       expect(updated.externalSessionV1.lastKnownActivityAtMs).toEqual(expect.any(Number));
       expect(updated.externalSessionAttentionV1).toEqual(expect.objectContaining({
         observedProgressToken: expect.any(String),
@@ -1046,10 +855,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
-    readCredentialsMock.mockResolvedValue({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'happy-session-push',
       metadataVersion: 7,
@@ -1068,17 +873,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     const emitExternalSessionTranscriptUpdate = vi.fn(
       async (_payload: ExternalSessionTranscriptInvalidationV1) => {},
     );
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({
-      rpcHandlerManager,
-      emitExternalSessionTranscriptUpdate,
-    } as any);
+    const registered = await registerFollowHandlers({ emitExternalSessionTranscriptUpdate });
 
     const attachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH);
     const detachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_DETACH);
@@ -1139,15 +934,11 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     await mkdir(sessionDir, { recursive: true });
     await writeFile(
       sessionFile,
-      jsonlLine({ type: 'assistant', uuid: 'a1', message: { model: 'm', content: [] } }),
+      jsonlLine({ type: 'assistant', uuid: 'a1', parentUuid: null, sessionId: 'sess-attached-suppression', timestamp: new Date().toISOString(), message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'initial reply' }] } }),
       'utf8',
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
-    readCredentialsMock.mockResolvedValue({
-      token: 'token-direct',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
-    });
     fetchSessionByIdMock.mockResolvedValue({
       id: 'sess_happy_attached_suppression',
       metadataVersion: 7,
@@ -1163,34 +954,11 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
         }),
       }),
     });
-    updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }: { updater: (current: Record<string, unknown>) => Record<string, unknown> }) => ({
-      version: 8,
-      metadata: updater({
-        path: '',
-        machineId: 'm1',
-        flavor: 'claude',
-        externalSessionV1: createClaudeLinkedSessionV1({
-          configDir,
-          projectId: 'proj-attached-suppression',
-          remoteSessionId: 'sess-attached-suppression',
-        }),
-      }),
-    }));
 
     const emitExternalSessionTranscriptUpdate = vi.fn(
       async (_payload: ExternalSessionTranscriptInvalidationV1) => {},
     );
-    const registered = new Map<string, (params: any) => Promise<any>>();
-    const rpcHandlerManager = {
-      registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
-        registered.set(method, handler);
-      },
-    } as any;
-
-    registerMachineExternalSessionsRpcHandlers({
-      rpcHandlerManager,
-      emitExternalSessionTranscriptUpdate,
-    } as any);
+    const registered = await registerFollowHandlers({ emitExternalSessionTranscriptUpdate });
 
     const policyHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET);
     const attachHandler = registered.get(RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH);
@@ -1229,7 +997,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
 
     await appendFile(
       sessionFile,
-      jsonlLine({ type: 'assistant', uuid: 'a2', message: { model: 'm', content: [{ type: 'text', text: 'attached suppression delta' }] } }),
+      jsonlLine({ type: 'assistant', uuid: 'a2', parentUuid: 'a1', sessionId: 'sess-attached-suppression', timestamp: new Date().toISOString(), message: { role: 'assistant', model: 'm', content: [{ type: 'text', text: 'attached suppression delta' }] } }),
       'utf8',
     );
 

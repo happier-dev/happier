@@ -29,8 +29,10 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } f
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
-import { createProjectNativeEnvironmentIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 // Only the OS process and authenticated HTTP transport are substituted.
 // Preparation, final Exec authorization, PTY custody, Actions, operation owner,
@@ -59,7 +61,8 @@ describe('finite Project command Workflow completion', () => {
     await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
   });
 
-  it.each(['setup', 'script', 'consent'] as const)('retains accepted script custody through the real %s boundary', async failedPhase => {
+  it.each(['setup', 'script', 'consent', 'script-without-context-home'] as const)('retains accepted script custody through the real %s boundary', async scenario => {
+    const failedPhase = scenario === 'script-without-context-home' ? 'script' : scenario;
     expect(getActionSpec('projects.script.run').operation).toBeDefined();
     const root = await mkdtemp(join(tmpdir(), 'happier-finite-workflow-'));
     roots.push(root);
@@ -76,11 +79,8 @@ describe('finite Project command Workflow completion', () => {
       requester: { credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: 'https://requester.example' },
       purpose: 'setup', platform: { os: 'linux', arch: 'x64' }, successHomeDir: join(root, 'completed'),
       nativeIo: { resolveTool: async () => null } } satisfies ProjectSetupPreparationInput;
-    const reviewed = await reviewProjectSetupEffect(preparation);
-    if (reviewed.kind !== 'reviewed') throw new Error(reviewed.code);
     let trustRevision = 1;
-    let trustContent: ProjectTrustContentV1 = { t: 'plain', v: { project: preparation.projectAssociation.project,
-      reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
+    let trustContent: ProjectTrustContentV1;
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       const reply = (data: unknown) => ({ status: 200, data, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
@@ -103,12 +103,21 @@ describe('finite Project command Workflow completion', () => {
         trustContent = mutation.content;
         return { status: 200, data: { status: 'updated', revision: ++trustRevision, cursor: 1 } };
       }
+      if (String(url).endsWith('/project-rows/read')) {
+        const request = ProjectAccountRowReadRequestV1Schema.parse(body);
+        if (request.key.kind === 'project-organization') return { status: 200,
+          data: ProjectAccountRowReadResponseV1Schema.parse({ status: 'absent' }) };
+      }
       const key = { kind: 'workspace-ref', serverId: 'home', id: workspace.id };
       const row = { key, revision: 1, content: { t: 'plain', v: { key, value: workspace } } };
       // An exact Workspace address reads its one row; only a census lists.
       return { status: 200, data: String(url).endsWith('/project-rows/read')
         ? { status: 'present', row } : { status: 'listed', coverage: 'complete', rows: [row] } };
     });
+    const reviewed = await reviewProjectSetupEffect(preparation);
+    if (reviewed.kind !== 'reviewed') throw new Error(reviewed.code);
+    trustContent = { t: 'plain', v: { project: preparation.projectAssociation.project,
+      reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
     const processes: FinitePty[] = [];
     let stopRequests = 0;
     const provider: PtyProvider = { spawn() { const process = new FinitePty(); processes.push(process); return process; } };
@@ -117,7 +126,7 @@ describe('finite Project command Workflow completion', () => {
       // The OS boundary fixture has no surviving descendants after exit.
       probeProcessGroup: () => 'absent',
       config: { bufferMaxBytes: 100000, bufferMaxEvents: 1000,
-        bufferRetentionMs: 600000, urlParseBufferLimit: 32768, maxWriteChunkBytes: 16384, defaultCols: 80, defaultRows: 24 } });
+        urlParseBufferLimit: 32768, maxWriteChunkBytes: 16384, defaultCols: 80, defaultRows: 24 } });
     managers.push(terminals);
     let operationSequence = 0;
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId, resolveAccountId: async () => 'account',
@@ -136,7 +145,7 @@ describe('finite Project command Workflow completion', () => {
       operationRuntime: operations, workerAdmission, resolveWorkspaceExecutionConfig: async () => config,
       nativeIo: preparation.nativeIo, terminalSessions: terminals, platform: 'linux' as const, arch: 'x64',
       hostEnvironment: { NODE_ENV: 'test' as const, SHELL: '/bin/bash' }, successHomeDir: preparation.successHomeDir,
-      environmentIo: createProjectNativeEnvironmentIoForHost({ resolveTool: async () => null }),
+      environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }),
     };
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'projects.script.run': ['agent', 'api'] } });
     const keys = tweetnacl.sign.keyPair();
@@ -158,7 +167,8 @@ describe('finite Project command Workflow completion', () => {
         return createCliActionExecutorHarness({ mode: 'plain', ctx: null, token: runtime.credentials.token, credentials: runtime.credentials,
           sessionId: 'cli-global', serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
           actionsSettingsProvider: { getActionsSettings: () => settings },
-        }, { projectAction: createProjectFiniteAction(runtime, ingress) }).executor;
+        }, { projectAction: createProjectFiniteAction({ ...runtime,
+          requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: 'home' }) }, ingress) }).executor;
       } });
     const machineAdmission = { actorAccountId: 'account', custodianAccountId: 'account', machineId,
       installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
@@ -193,11 +203,13 @@ describe('finite Project command Workflow completion', () => {
           ...(options?.localActionContext?.actionRequestId ? { requestId: options.localActionContext.actionRequestId } : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
         }) } });
-    const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
+    // The production Workflow context carries no Home id; the admitted Action input selects it.
+    const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+      ...(scenario === 'script-without-context-home' ? {} : { serverId: 'home' }),
       actionsSettings: settings };
     const store = createInMemoryWorkflowCoordinatorStore();
     let downstream = false;
-    const coordinator = createTestWorkflowCoordinator({ store, isAcceptedAuthorizationCurrent: async () => true,
+    const coordinator = createTestWorkflowCoordinator({ store,
       resolveWorkspace: createCoordinatorWorkspaceResolver({ store,
         projectWorkspace: { machineId, directory: root, checkoutRootPath: root },
         scm: createGitWorkflowWorkspaceTestDependencies() }),
@@ -311,10 +323,12 @@ describe('finite Project command Workflow completion', () => {
       expect(terminals.getCustody(scriptOperation.domainRef.terminalId)).toMatchObject({ rootPath: root,
         requesterAccountId: 'account', installationId: 'installation' });
       expect(downstream).toBe(false);
-      processes[1]!.exit(7);
+      processes[1]!.exit(scenario === 'script-without-context-home' ? 23 : 7);
     }
     const errorCode = failedPhase === 'setup' ? 'project_setup_step_failed' : 'project_command_step_failed';
-    expect(await executing).toMatchObject({ state: 'failed', reason: errorCode });
+    expect(await executing).toMatchObject({ state: 'interrupted', reason: errorCode });
+    expect(store.list().find(row => row.blockId === 'script')).toMatchObject({ lifecycle: 'failed', reason: errorCode,
+      execution: { awaitedOperations: [{ operationId: 'finite' }] } });
     expect(await waiting).toMatchObject({ ok: true, result: { disposition: 'matched', snapshot: { state: 'failed',
       error: { errorCode }, domainRef: { kind: 'projectCommand', purpose: failedPhase, terminalId: expect.any(String) } } } });
     expect(downstream).toBe(false);

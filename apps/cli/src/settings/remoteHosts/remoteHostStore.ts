@@ -1,3 +1,5 @@
+import type { RemoteHostWorkspaceBindingV1 } from '@happier-dev/cli-common/ssh';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -11,7 +13,6 @@ import { SavedSecretCatalogReferenceCensusV1Schema, type SharedSavedSecretCreate
   type SavedSecretCatalogReferenceCensusV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -24,10 +25,10 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
+import { acquireSavedSecretMaterializerForOperation, readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { prepareSavedSecretResourceCreateForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createSavedSecretMaterializerFromSnapshotV1, readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 
 type SaveInput = RemoteHostActionInputByIdV1['remote_hosts.save'];
 type Address = RemoteHostActionInputByIdV1['remote_hosts.delete'];
@@ -43,7 +44,7 @@ export function createCliRemoteHostStore(input: Readonly<{ credentials: StoredCr
   return createCapturedStore({ ...input, serverHttpBaseUrl: resolveServerHttpBaseUrl(), assertCurrent: () => {
     input.signal?.throwIfAborted();
     if (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken) {
-      throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     }
   } });
 }
@@ -56,9 +57,9 @@ export function createCliRemoteHostStoreForOperation(input: Readonly<{
   return createCapturedStore({ credentials: operationContext.credentials, serverHttpBaseUrl: operationContext.serverHttpBaseUrl,
     operationContext, signal: input.signal, assertCurrent: () => {
       input.signal?.throwIfAborted();
-      if (!scopeKey || operationContext.readSnapshot()?.scopeKey !== scopeKey) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      if (!scopeKey || operationContext.readSnapshot()?.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     }, verifyCurrent: async () => {
-      if (!await operationContext.isCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      if (!await operationContext.isCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     } });
 }
 
@@ -86,10 +87,10 @@ function createCapturedStore(input: Readonly<{
     }
     return response.data;
   };
-  const readStorageContext = async () => {
+  const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base,
-      authorizationHeaders: headers, signal: input.signal, shouldContinue: () => { assertCurrent(); return true; } });
+      authorizationHeaders: headers, usage, signal: input.signal, shouldContinue: () => { assertCurrent(); return true; } });
     await verifyCurrent();
     admittedStorage = context;
     return context;
@@ -144,14 +145,14 @@ function createCapturedStore(input: Readonly<{
     if (!admitted) throw new Error('remote_host_account_unavailable');
     const accountId = readAccountIdFromToken(input.credentials.token);
     if (!accountId) throw new Error('remote_host_account_unavailable');
-    const keys = admitted.mode === 'plain' ? [] : deriveSettingsSecretsReadKeysForCredentials(input.credentials);
+    const custody = admitted.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(input.credentials);
     try {
       const resources: SharedSavedSecretCreateInputV1[] = [];
       const record = { v: 1 as const, hosts: hosts.map(host => {
         const { passwordEnc, identityPrivateKeyEnc, ...ssh } = host.ssh;
         const credential = (slot: 'password' | 'identityPrivateKey', material: typeof passwordEnc) => {
           if (material == null) return null;
-          const value = decryptSecretValueWithKeysV1(material, keys);
+          const value = readAccountSettingsSecretValue(material, custody);
           if (value === null) throw new Error('remote_host_secret_unavailable');
           const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'remote-host-ssh-credential', hostId: host.id, slot } });
           resources.push(prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
@@ -164,16 +165,15 @@ function createCapturedStore(input: Readonly<{
         } });
       }) };
       return { record, resources, referencedSavedSecretRevisions: resources.map(resource => ({ resourceId: resource.resourceId, revision: 1 })), dispose() {} };
-    } finally { keys.forEach(key => key.fill(0)); }
+    } finally { custody.settingsSecretsReadKeys.forEach(key => key.fill(0)); }
   };
   const verifySource = async (source: Source, hosts: readonly RemoteHostRecordV1[]): Promise<boolean> => {
     if (!Object.prototype.hasOwnProperty.call(source.raw, 'remoteHostsV1')) return true;
-    const retained = readRetainedRemoteHostCatalogV1(source.raw.remoteHostsV1 ?? []);
+    const retained = readRetainedRemoteHostCatalogV1(source.raw.remoteHostsV1);
     if (retained.status !== 'ready') return false;
     const refs = refsFor(hosts);
     const { context, snapshot } = await readReferences(refs);
-    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => context.readSnapshot() === snapshot });
-    const keys = snapshot.settingsSecretsReadKeys;
+    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: context });
     for (const legacy of retained.hosts) {
       const current = hosts.find(host => host.id === legacy.id);
       if (!current) return false;
@@ -183,7 +183,7 @@ function createCapturedStore(input: Readonly<{
         const ref = current.ssh[slot === 'password' ? 'passwordSecretRef' : 'identityPrivateKeySecretRef'];
         if (!ref) return false;
         const destination = materializer.resolve(ref);
-        const sourceValue = decryptSecretValueWithKeysV1(old, keys);
+        const sourceValue = readAccountSettingsSecretValue(old, snapshot);
         if (destination.status !== 'ready' || sourceValue === null || destination.value !== sourceValue) return false;
       }
     }
@@ -216,7 +216,7 @@ function createCapturedStore(input: Readonly<{
           expectedScopeKey, operationContext: context, signal: input.signal, refreshCatalog: true,
         }));
         await verifyCurrent();
-        const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => context.readSnapshot() === snapshot });
+        const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: context });
         savedSecretRecovery = { accountId, source: freshSource,
           resources: snapshot.savedSecretResources ?? [], resolveResourceValue: resourceId => {
             const value = materializer.resolve(formatSharedSavedSecretRefV1(resourceId));
@@ -235,11 +235,37 @@ function createCapturedStore(input: Readonly<{
       readRow, readSource, prepareSource, mutateCatalog, verifySource, cleanupSource });
   };
   const readCatalogForOperation = async (): Promise<RemoteHostCatalogSnapshotV1> => {
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     const destination = await loadRemoteHostCatalogV1({ ...admitted, signal: input.signal, readRow });
     const catalog = destination.status === 'ready' && destination.revision === 'absent' ? await readCatalog() : destination;
     const current = await readStorageContext();
     return current.mode === admitted.mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
+  };
+  const readWorkspaceSshBinding = async (hostId: string,
+    establishSshHostTrust: (connection: Pick<RemoteHostWorkspaceBindingV1, 'target' | 'port'>) => Promise<string>,
+    secretSources: Parameters<typeof acquireSavedSecretMaterializerForOperation>[0]['secretSources'],
+    registerRawForRedaction?: (value: string) => void,
+  ): Promise<Uint8Array> => {
+    const unavailable = () => Object.assign(new Error('The Remote Host SSH binding is unavailable'), { code: 'credential_unavailable' });
+    const catalog = await readCatalogForOperation();
+    const ssh = catalog.status === 'ready' ? catalog.hosts.find(host => host.id === hostId)?.ssh : undefined;
+    if (!ssh || ssh.authMode === 'agent') throw unavailable();
+    const ref = ssh.authMode === 'password' ? ssh.passwordSecretRef : ssh.identityPrivateKeySecretRef;
+    if (!ref) throw unavailable();
+    const connection = { target: ssh.target, ...(ssh.port == null ? {} : { port: ssh.port }) };
+    const knownHostsPath = await establishSshHostTrust(connection);
+    const { context, snapshot } = await readReferences([ref]);
+    try {
+      const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, operationContext: context,
+        references: [{ ref }], signal: input.signal, secretSources });
+      const secret = materializer.resolve(ref);
+      if (secret.status !== 'ready') throw unavailable();
+      registerRawForRedaction?.(secret.value);
+      const binding: RemoteHostWorkspaceBindingV1 = { v: 1, ...connection, authMode: ssh.authMode, knownHostsPath, credential: secret.value };
+      return new TextEncoder().encode(JSON.stringify(binding));
+    } finally {
+      if (!input.operationContext) context.withdrawCatalog();
+    }
   };
   const mutateHosts = async (value: SaveInput | Address, remove: boolean): Promise<MutationResult> => {
     const hostId = 'host' in value ? value.host.id : value.hostId;
@@ -261,7 +287,7 @@ function createCapturedStore(input: Readonly<{
       let referencedSavedSecretRevisions: { resourceId: string; revision: number }[] = [];
       if (refs.length) {
         const { context, snapshot } = await readReferences(refs, proofs);
-        const revisions = readSavedSecretRevisionsFromSnapshotV1(snapshot, refs, { isCurrent: () => context.readSnapshot() === snapshot });
+        const revisions = readSavedSecretRevisionsFromSnapshotV1(snapshot, refs, { operationContext: context });
         if (revisions.status !== 'ready') return { status: 'unavailable', reason: 'remote_host_reference_unavailable' };
         referencedSavedSecretRevisions = [...new Map([...revisions.resourcesByRef.values()].map(proof => [proof.resourceId, proof] as const)).values()];
       }
@@ -285,7 +311,7 @@ function createCapturedStore(input: Readonly<{
         : { status: 'unavailable', reason: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'remote_host_operation_failed' };
     }
   };
-  return { assertCurrent, readRow, readStorageContext, readCatalog, readCatalogForOperation,
+  return { assertCurrent, readRow, readStorageContext, readCatalog, readCatalogForOperation, readWorkspaceSshBinding,
     saveHost: (value: SaveInput) => mutateHosts(value, false), removeHost: (value: Address) => mutateHosts(value, true) };
 }
 

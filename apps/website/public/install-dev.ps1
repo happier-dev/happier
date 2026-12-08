@@ -21,6 +21,7 @@ param(
   [string] $Channel = $(if ($env:HAPPIER_CHANNEL) { $env:HAPPIER_CHANNEL } else { "dev" }),
   [string] $Version = $(if ($env:HAPPIER_INSTALL_VERSION) { $env:HAPPIER_INSTALL_VERSION } else { "" }),
   [switch] $SetupRelay,
+  [switch] $Uninstall,
   [switch] $WithDaemon,
   [switch] $WithoutDaemon,
   [string] $Run = $(if ($env:HAPPIER_INSTALLER_RUN_ACTION) { $env:HAPPIER_INSTALLER_RUN_ACTION } else { "" }),
@@ -47,11 +48,15 @@ if ($env:HAPPIER_INSTALLER_SETUP_RELAY -and $env:HAPPIER_INSTALLER_SETUP_RELAY -
 }
 
 $InstallerAction = if ($env:HAPPIER_INSTALLER_ACTION) { ([string]$env:HAPPIER_INSTALLER_ACTION).Trim().ToLowerInvariant() } else { "install" }
+if ($Uninstall.IsPresent) { $InstallerAction = "uninstall" }
 if ($InstallerAction -eq "reinstall") {
   $InstallerAction = "install"
 }
-if ($InstallerAction -ne "install" -and $InstallerAction -ne "payload-reversion") {
-  throw "Unsupported HAPPIER_INSTALLER_ACTION '$InstallerAction' for install.ps1. Expected install or payload-reversion."
+if ($InstallerAction -ne "install" -and $InstallerAction -ne "payload-reversion" -and $InstallerAction -ne "uninstall") {
+  throw "Unsupported HAPPIER_INSTALLER_ACTION '$InstallerAction' for install.ps1. Expected install, payload-reversion, or uninstall."
+}
+if ($InstallerAction -eq "uninstall" -and ($SetupRelay -or $Run)) {
+  throw "-Uninstall cannot be combined with -SetupRelay or -Run."
 }
 if ($Version -and $Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') {
   throw "Invalid install version '$Version'. Expected a release version such as 0.2.1."
@@ -66,9 +71,10 @@ function Normalize-Channel {
   switch ($value) {
     "stable" { return "stable" }
     "preview" { return "preview" }
+    "alpha" { return "alpha" }
     "dev" { return "publicdev" }
     "publicdev" { return "publicdev" }
-    default { throw "Invalid HAPPIER_CHANNEL '$Raw'. Expected stable, preview, or dev." }
+    default { throw "Invalid HAPPIER_CHANNEL '$Raw'. Expected stable, preview, dev, or alpha." }
   }
 }
 
@@ -124,13 +130,16 @@ $MinisignPubKeyUrl = if ($env:HAPPIER_MINISIGN_PUBKEY_URL) { $env:HAPPIER_MINISI
 
 function Resolve-CliShimName {
   if ($Channel -eq "preview") { return "hprev" }
+  if ($Channel -eq "alpha") { return "halpha" }
   if ($Channel -eq "publicdev") { return "hdev" }
   return "happier"
 }
 
 function Resolve-CliInstallRootName {
-  if ($Channel -eq "preview") { return "cli-preview" }
-  if ($Channel -eq "publicdev") { return "cli-dev" }
+  param ([string] $ReleaseChannel = $Channel)
+  if ($ReleaseChannel -eq "preview") { return "cli-preview" }
+  if ($ReleaseChannel -eq "alpha") { return "cli-alpha" }
+  if ($ReleaseChannel -eq "publicdev") { return "cli-dev" }
   return "cli"
 }
 
@@ -383,7 +392,7 @@ function Test-InstallerDefaultChannelMatchesSelectedChannel {
   return $Channel -eq "stable"
 }
 
-function Sync-InstallerCliPayloadReversionShim {
+function Sync-InstallerCliShim {
   param (
     [Parameter(Mandatory = $true)] [string] $ShimName,
     [Parameter(Mandatory = $true)] [string] $BinaryPath
@@ -456,9 +465,9 @@ function Invoke-InstallerCliPayloadReversion {
         Remove-Item -Path (Join-Path $installRoot "previous.version") -Force -ErrorAction SilentlyContinue
       }
 
-      Sync-InstallerCliPayloadReversionShim -ShimName $shimName -BinaryPath $previousBinary
+      Sync-InstallerCliShim -ShimName $shimName -BinaryPath $previousBinary
       if ($syncDefaultShim) {
-        Sync-InstallerCliPayloadReversionShim -ShimName "happier" -BinaryPath $previousBinary
+        Sync-InstallerCliShim -ShimName "happier" -BinaryPath $previousBinary
       }
 
       if ($legacyCurrentBackupPath) {
@@ -488,9 +497,9 @@ function Invoke-InstallerCliPayloadReversion {
           $restoredBinaryPath = Join-Path (Join-Path $installRoot "current") "happier.exe"
         }
         if ($restoredBinaryPath -and (Test-Path $restoredBinaryPath -PathType Leaf)) {
-          Sync-InstallerCliPayloadReversionShim -ShimName $shimName -BinaryPath $restoredBinaryPath
+          Sync-InstallerCliShim -ShimName $shimName -BinaryPath $restoredBinaryPath
           if ($syncDefaultShim) {
-            Sync-InstallerCliPayloadReversionShim -ShimName "happier" -BinaryPath $restoredBinaryPath
+            Sync-InstallerCliShim -ShimName "happier" -BinaryPath $restoredBinaryPath
           }
         }
         else {
@@ -747,6 +756,15 @@ function Write-InstallerHeader {
   $script:InstallerHeaderShown = $true
 }
 
+function Write-InstallerStage {
+  param (
+    [Parameter(Mandatory = $true)] [string] $Name
+  )
+
+  # The terminal's own foreground stays readable on dark and light backgrounds.
+  Write-Host ("[{0}]" -f $Name)
+}
+
 function Write-InstallerBullet {
   param (
     [Parameter(Mandatory = $true)] [string] $Text,
@@ -880,7 +898,9 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
   $previousInstallerDaemonServiceStrategy = $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY
   try {
     $channelLabel = if ($Channel -eq "publicdev") { "dev" } else { $Channel }
-    $env:HAPPIER_HOME_DIR = $HomeDir
+    if ($Channel -ne "alpha" -or $previousHomeDir) {
+      $env:HAPPIER_HOME_DIR = $HomeDir
+    }
     if ($null -eq $previousNoninteractive) {
       Remove-Item Env:HAPPIER_NONINTERACTIVE -ErrorAction SilentlyContinue
     }
@@ -1029,7 +1049,9 @@ function Invoke-InstallerCommandWithDaemonServiceContextCapturingOutputWithTimeo
 
   try {
     $channelLabel = if ($Channel -eq "publicdev") { "dev" } else { $Channel }
-    $env:HAPPIER_HOME_DIR = $HomeDir
+    if ($Channel -ne "alpha" -or $previousHomeDir) {
+      $env:HAPPIER_HOME_DIR = $HomeDir
+    }
     if ($null -eq $previousNoninteractive) {
       Remove-Item Env:HAPPIER_NONINTERACTIVE -ErrorAction SilentlyContinue
     }
@@ -1609,6 +1631,14 @@ function Invoke-PostInstallAction {
   $requiredSubcommand = $null
   $argsToPass = @()
   switch ($runValue) {
+    "home-create" {
+      $argsToPass = @("home", "create") + $RunArgs
+      $requiredSubcommand = "home"
+    }
+    "machine-enroll" {
+      $argsToPass = @("machine", "enroll") + $RunArgs
+      $requiredSubcommand = "machine"
+    }
     "setup-relay" {
       $argsToPass = @("relay", "host", "install") + $setupRelayDefaultArgs + $RunArgs
       $requiredSubcommand = "relay"
@@ -1638,7 +1668,7 @@ function Invoke-PostInstallAction {
       $requiredSubcommand = "providers"
     }
     default {
-      throw "Unknown -Run action '$Run'. Expected one of: setup-relay, setup, auth-login, service-install, providers-setup."
+      throw "Unknown -Run action '$Run'. Expected one of: home-create, machine-enroll, setup-relay, setup, auth-login, service-install, providers-setup."
     }
   }
 
@@ -1683,6 +1713,124 @@ function Invoke-InstallerSetupCommand {
       Remove-Item Env:HAPPIER_INSTALLER_WELCOME_SHOWN -ErrorAction SilentlyContinue
     }
   }
+}
+
+function Sync-InstallerPath {
+  param ([switch] $Remove)
+
+  if ($NoPathUpdate -ne "1") {
+    $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
+    if ($Remove) {
+      $normalizedBinDir = $BinDir.Replace('/', '\').TrimEnd([char]92)
+      $updatedPathEntries = @($userPath -split ';' | Where-Object { $_.Trim().Replace('/', '\').TrimEnd([char]92) -ne $normalizedBinDir })
+      $updatedProcessPath = @($env:Path -split ';' | Where-Object { $_.Trim().Replace('/', '\').TrimEnd([char]92) -ne $normalizedBinDir }) -join ';'
+    }
+    else {
+      $pathEntries = @()
+      if ($userPath) {
+        $pathEntries = @(
+          $userPath -split ';' |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and $_ -ne $LegacyBinDir -and $_ -ne $BinDir }
+        )
+      }
+      $updatedPathEntries = @($BinDir) + $pathEntries
+      $machinePath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
+      $machinePathEntries = @()
+      if ($machinePath) {
+        $machinePathEntries = @(
+          $machinePath -split ';' |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and $updatedPathEntries -notcontains $_ }
+        )
+      }
+      $processPathEntries = @($updatedPathEntries) + @($machinePathEntries)
+      $updatedProcessPath = ($processPathEntries -join ';')
+    }
+    [Environment]::SetEnvironmentVariable("Path", ($updatedPathEntries -join ';'), [EnvironmentVariableTarget]::User)
+    $env:Path = $updatedProcessPath
+  }
+}
+
+function Invoke-InstallerCliUninstall {
+  $installRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $InstallDir (Resolve-CliInstallRootName)))
+  $mutationLockPath = Enter-InstallerPayloadMutationLock -InstallRoot $installRoot
+  try {
+    $shimName = Resolve-CliShimName
+    $removesDefault = Test-InstallerDefaultChannelMatchesSelectedChannel
+    $cliPath = Join-Path $installRoot "current\happier.exe"
+    if (-not (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+      $cliPath = Join-Path $BinDir "$shimName.exe"
+      if (($shimName -eq "happier" -and -not $removesDefault) -or -not (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+        throw "The selected managed CLI is unavailable. Reinstall this channel before uninstalling so its background services can be removed safely."
+      }
+    }
+
+    # Older CLIs ignore unknown flags. Require the advertised selector before
+    # --all so they can never remove another installation's background services.
+    $helpOutput = @(Invoke-InstallerCommandWithDaemonServiceContext -CliPath $cliPath -CommandArgs @("service", "uninstall", "--help", "--json") -HomeDir $DaemonServiceStateHomeDir) -join "`n"
+    if ($script:LastInstallerCommandExitCode -ne 0) {
+      throw "Could not inspect background service uninstall support. The managed CLI has been retained."
+    }
+    $helpPayload = $helpOutput | ConvertFrom-Json
+    if (@($helpPayload.flags) -cnotcontains "--install-root") {
+      throw "This CLI cannot safely target background services by installation. Update this channel before uninstalling."
+    }
+    Invoke-InstallerCommandWithDaemonServiceContext -CliPath $cliPath -CommandArgs @("service", "uninstall", "--all", "--install-root", $installRoot, "--yes") -HomeDir $DaemonServiceStateHomeDir
+    if ($script:LastInstallerCommandExitCode -ne 0) {
+      throw "Background service uninstall failed (exit $script:LastInstallerCommandExitCode). The managed CLI has been retained."
+    }
+
+    # The CLI child has exited, so Windows no longer holds its executable open.
+    if (Test-Path -LiteralPath $installRoot) {
+      Remove-Item -LiteralPath $installRoot -Recurse -Force
+    }
+    $shimNames = @($shimName)
+    if ($removesDefault) { $shimNames += "happier" }
+    foreach ($name in @($shimNames | Select-Object -Unique)) {
+      if ($name -eq "happier" -and -not $removesDefault) { continue }
+      $shimPath = Join-Path $BinDir "$name.exe"
+      if (Test-Path -LiteralPath $shimPath) { Remove-Item -LiteralPath $shimPath -Force }
+    }
+    if ($removesDefault) {
+      $markerPath = Join-Path $InstallDir "default-cli-release-channel.json"
+      $fallbackChannel = $null
+      foreach ($candidate in @("stable", "preview", "publicdev", "alpha")) {
+        $candidateRoot = Join-Path $InstallDir (Resolve-CliInstallRootName -ReleaseChannel $candidate)
+        $candidateBinary = Join-Path $candidateRoot "current\happier.exe"
+        if (Test-Path -LiteralPath $candidateBinary -PathType Leaf) {
+          Sync-InstallerCliShim -ShimName "happier" -BinaryPath $candidateBinary
+          $fallbackChannel = $candidate
+          break
+        }
+      }
+      if ($fallbackChannel) {
+        Write-InstallerMarkerFileAtomic -Path $markerPath -Value (@{ releaseChannel = $fallbackChannel } | ConvertTo-Json -Compress)
+      }
+      elseif (Test-Path -LiteralPath $markerPath) {
+        Remove-Item -LiteralPath $markerPath -Force
+      }
+    }
+
+    # The bin directory is shared by channels and other managed components.
+    # Keep its PATH exposure while any remaining entry still needs it.
+    if (-not (Test-Path -LiteralPath $BinDir) -or @(Get-ChildItem -LiteralPath $BinDir -Force).Count -eq 0) {
+      Sync-InstallerPath -Remove
+    }
+    $desktopOwnershipPath = "${installRoot}.desktop-ownership.json"
+    if (Test-Path -LiteralPath $desktopOwnershipPath) {
+      Remove-Item -LiteralPath $desktopOwnershipPath -Force
+    }
+    Write-Host "Uninstalled $shimName. User data remains in $DaemonServiceStateHomeDir."
+  }
+  finally {
+    Exit-InstallerPayloadMutationLock -LockPath $mutationLockPath
+  }
+}
+
+if ($InstallerAction -eq "uninstall") {
+  Invoke-InstallerCliUninstall
+  exit 0
 }
 
 if ($InstallerAction -eq "payload-reversion") {
@@ -1815,8 +1963,8 @@ function Resolve-InstallerRequestedVersionPattern {
 }
 
 function Resolve-InstallerDefaultVersionPattern {
-  if ($Channel -eq 'preview') {
-    return '[^-]+-preview(?:\.[0-9A-Za-z.+-]+)?'
+  if ($Channel -eq 'preview' -or $Channel -eq 'alpha') {
+    return "[^-]+-${Channel}(?:\.[0-9A-Za-z.+-]+)?"
   }
   if ($Channel -eq 'publicdev') {
     return '[^-]+-dev(?:\.[0-9A-Za-z.+-]+)?'
@@ -2236,6 +2384,9 @@ function Test-InstallerLockHygieneDaemonServiceLabelInScope {
     $leafLabel = $leafLabel.Substring($lastSeparatorIndex + 1)
   }
 
+  if ($Channel -eq "alpha") {
+    return $leafLabel -eq "happier-daemon-alpha" -or $leafLabel.StartsWith("happier-daemon-alpha.")
+  }
   return $leafLabel -eq "happier-daemon" -or $leafLabel.StartsWith("happier-daemon.")
 }
 
@@ -2268,7 +2419,11 @@ function Get-InstallerLockHygieneMatchNeedles {
   $managedBinDir = Join-Path $InstallHomeDir "bin"
   $shimName = Resolve-CliShimName
 
-  $candidates = @(
+  $candidates = if ($Channel -eq "alpha") { @(
+    $cliInstallRoot
+    (Join-Path $managedBinDir "$shimName.exe")
+    (Join-Path $managedBinDir "$shimName")
+  ) } else { @(
     $InstallHomeDir
     $cliInstallRoot
     $versionsRoot
@@ -2278,7 +2433,7 @@ function Get-InstallerLockHygieneMatchNeedles {
     (Join-Path $managedBinDir "happier.exe")
     (Join-Path $managedBinDir "hprev.exe")
     (Join-Path $managedBinDir "hdev.exe")
-  )
+  ) }
 
   $needles = New-Object System.Collections.Generic.List[string]
   foreach ($candidate in $candidates) {
@@ -2312,8 +2467,8 @@ function Get-InstallerScopedHappierProcesses {
     [Parameter(Mandatory = $true)] [string[]] $MatchNeedles
   )
 
-  $happierProcessNames = @("happier", "hprev", "hdev")
-  $processes = Get-CimInstance Win32_Process -Filter "Name='happier.exe' OR Name='hprev.exe' OR Name='hdev.exe'" -ErrorAction SilentlyContinue
+  $happierProcessNames = @("happier", "hprev", "hdev", "halpha")
+  $processes = Get-CimInstance Win32_Process -Filter "Name='happier.exe' OR Name='hprev.exe' OR Name='hdev.exe' OR Name='halpha.exe'" -ErrorAction SilentlyContinue
   if (-not $processes) {
     return @()
   }
@@ -2611,10 +2766,14 @@ function Invoke-InstallerPayloadPromotionWithTimeout {
 `$previousHappyHomeDir = `$env:HAPPIER_HOME_DIR
 `$previousSkipPayloadOwnerStopCommands = `$env:HAPPIER_CLI_SKIP_PAYLOAD_OWNER_STOP_COMMANDS
 `$previousSkipInstallPayloadMigration = `$env:HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION
+`$previousCliPackageRoot = `$env:HAPPIER_CLI_PACKAGE_ROOT
 try {
   `$env:HAPPIER_HOME_DIR = '$(& $escapeSingleQuotedLiteral $InstallHomeDir)'
   `$env:HAPPIER_CLI_SKIP_PAYLOAD_OWNER_STOP_COMMANDS = '1'
   `$env:HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION = '1'
+  # The copied Node runtime loads the original payload's graph. Older compiled
+  # CLIs ignore this variable and keep their existing argument contract.
+  `$env:HAPPIER_CLI_PACKAGE_ROOT = '$(& $escapeSingleQuotedLiteral $PayloadRoot)'
   & '$(& $escapeSingleQuotedLiteral $runnerBinaryPath)' self __install-payload --component happier-cli --payload-root '$(& $escapeSingleQuotedLiteral $PayloadRoot)' --version '$(& $escapeSingleQuotedLiteral $Version)' --channel '$(& $escapeSingleQuotedLiteral $ChannelValue)'
   `$exitCode = `$LASTEXITCODE
   if (`$null -eq `$exitCode) {
@@ -2640,6 +2799,12 @@ finally {
   }
   else {
     `$env:HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION = `$previousSkipInstallPayloadMigration
+  }
+  if (`$null -eq `$previousCliPackageRoot) {
+    Remove-Item Env:HAPPIER_CLI_PACKAGE_ROOT -ErrorAction SilentlyContinue
+  }
+  else {
+    `$env:HAPPIER_CLI_PACKAGE_ROOT = `$previousCliPackageRoot
   }
 }
 "@
@@ -2701,8 +2866,13 @@ function Ensure-Minisign {
   }
 
   $extractDir = Join-Path $TempRoot "minisign-extract"
-  New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-  Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+  # The archive cmdlet can bind a three-argument ExtractToDirectory overload that
+  # .NET Framework lacks; replace any previous extraction and use the two-argument API.
+  if (Test-Path -LiteralPath $extractDir) {
+    Remove-Item -LiteralPath $extractDir -Recurse -Force
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
   # Windows PowerShell 5.1 can return $null for RuntimeInformation::OSArchitecture,
   # so fall back to the OS-reported architecture (W6432 is set for 32-bit hosts on 64-bit Windows).
   $osArchitecture = [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
@@ -2772,7 +2942,7 @@ function Resolve-MinisignPublicKey {
 
 Write-InstallerHeader
 
-$tag = if ($Version) { "cli-v$Version" } elseif ($Channel -eq "preview") { "cli-preview" } elseif ($Channel -eq "publicdev") { "cli-dev" } else { "cli-stable" }
+$tag = if ($Version) { "cli-v$Version" } else { "cli-$(Get-InstallerDisplayChannelLabel -Value $Channel)" }
 Write-InstallerHeader
 Write-InstallerStage -Name "Download"
 if (-not $ReleaseAssetsDir) {
@@ -2787,7 +2957,7 @@ if (-not $ReleaseAssetsDir) {
     if ($Channel -eq "publicdev") {
       throw "No dev releases found for Happier CLI."
     }
-    throw "No preview releases found for Happier CLI."
+    throw "No $Channel releases found for Happier CLI."
   }
 }
 else {
@@ -2811,14 +2981,14 @@ if (-not $signatureAsset) {
   throw "Unable to locate minisign signature asset on release tag $tag."
 }
 
-$assetPattern = if (-not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview")) {
+$assetPattern = if (-not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview" -or $Channel -eq "alpha")) {
   '^happier-windows-x64\.tar\.gz$'
 }
 else {
   "^happier-v${resolvedVersionPattern}-windows-x64\.tar\.gz$"
 }
 $asset = Resolve-InstallerAsset -Release $release -Pattern $assetPattern
-if (-not $asset -and -not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview")) {
+if (-not $asset -and -not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview" -or $Channel -eq "alpha")) {
   $asset = Resolve-InstallerAsset -Release $release -Pattern "^happier-v${resolvedVersionPattern}-windows-x64\.tar\.gz$"
 }
 if (-not $asset) {
@@ -2921,39 +3091,24 @@ try {
       throw "Payload promotion failed."
     }
   }
+  # Explicit terminal installation takes responsibility even when the payload
+  # predates Desktop ownership tracking and used the legacy direct-copy fallback.
+  $desktopOwnershipPath = Join-Path $InstallDir "$((Resolve-CliInstallRootName)).desktop-ownership.json"
+  if (Test-Path -LiteralPath $desktopOwnershipPath) {
+    Remove-Item -LiteralPath $desktopOwnershipPath -Force
+  }
   if ($LegacyBinDir -ne $BinDir) {
     Remove-Item -Path (Join-Path $LegacyBinDir "happier.exe") -Force -ErrorAction SilentlyContinue
   }
 
   # New terminals and the background service must read the same credentials.
   # Persist the resolved state home, which may differ from the binary install dir.
-  [Environment]::SetEnvironmentVariable("HAPPIER_HOME_DIR", $DaemonServiceStateHomeDir, [EnvironmentVariableTarget]::User)
-  $env:HAPPIER_HOME_DIR = $DaemonServiceStateHomeDir
-
-  if ($NoPathUpdate -ne "1") {
-    $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
-    $pathEntries = @()
-    if ($userPath) {
-      $pathEntries = @(
-        $userPath -split ';' |
-          ForEach-Object { $_.Trim() } |
-          Where-Object { $_ -and $_ -ne $LegacyBinDir -and $_ -ne $BinDir }
-      )
-    }
-    $updatedPathEntries = @($BinDir) + $pathEntries
-    [Environment]::SetEnvironmentVariable("Path", ($updatedPathEntries -join ';'), [EnvironmentVariableTarget]::User)
-    $machinePath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
-    $machinePathEntries = @()
-    if ($machinePath) {
-      $machinePathEntries = @(
-        $machinePath -split ';' |
-          ForEach-Object { $_.Trim() } |
-          Where-Object { $_ -and $updatedPathEntries -notcontains $_ }
-      )
-    }
-    $processPathEntries = @($updatedPathEntries) + @($machinePathEntries)
-    $env:Path = ($processPathEntries -join ';')
+  if ($Channel -ne "alpha") {
+    [Environment]::SetEnvironmentVariable("HAPPIER_HOME_DIR", $DaemonServiceStateHomeDir, [EnvironmentVariableTarget]::User)
+    $env:HAPPIER_HOME_DIR = $DaemonServiceStateHomeDir
   }
+
+  Sync-InstallerPath
 
   $invoker = Resolve-InstalledCliInvoker
   if (-not $invoker) {

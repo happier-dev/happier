@@ -1,7 +1,8 @@
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text';
 import type { Href } from 'expo-router';
-import type { ConnectedAccountServiceKey, ConnectedServiceId } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { PluginAgentAcpDefinitionV2 } from '@happier-dev/protocol';
 
 import {
     AGENT_IDS as SHARED_AGENT_IDS,
@@ -9,10 +10,10 @@ import {
     isBundledAgentId,
     resolveAgentIdFromFlavor,
     resolveAgentIdFromSessionMetadata,
+    resolveBundledAgentIdFromContributionIdentity,
     type AgentCore as SharedAgentCore,
     type AgentId,
     type AgentModelConfig,
-    type PermissionIntent,
     type AgentSessionStorage,
     type AgentToolsDelivery,
     type AgentToolsSupportLevel,
@@ -20,8 +21,9 @@ import {
     type SessionMetadataAgentId,
     type VendorResumeIdField,
 } from '@happier-dev/agents';
+export { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 
-import { BUNDLED_CANONICAL_AGENTS_CORE } from './generatedBundledPluginEntries';
+import { BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS, type BundledAgentDeclaration } from './generatedBundledPluginEntries';
 
 export type { AgentId, BundledAgentId, SessionMetadataAgentId };
 
@@ -35,7 +37,6 @@ export type { AgentId, BundledAgentId, SessionMetadataAgentId };
  */
 export type CanonicalAgentId = BundledAgentId;
 
-export type PermissionModeGroupId = 'claude' | 'codexLike';
 export type PermissionPromptProtocol = 'claude' | 'codexDecision';
 
 export type MachineLoginKey = string;
@@ -43,6 +44,7 @@ export type MachineLoginKey = string;
 export type AgentCoreConfig = Readonly<{
     /** A UI core exists only for a bundled Agent; external Agents ship their own. */
     id: BundledAgentId;
+    nativeSandbox?: SharedAgentCore['nativeSandbox'];
     /**
      * Translation key for the agent display name in UI.
      * (Resolved via `t(...)` in UI modules.)
@@ -118,10 +120,9 @@ export type AgentCoreConfig = Readonly<{
         spawnAgent: AgentId;
     }> | null;
     permissions: Readonly<{
-        modeGroup: PermissionModeGroupId;
         promptProtocol: PermissionPromptProtocol;
         /** Manifest-declared ACP policy mapping; null leaves the provider policy in place. */
-        permissionModeMapping?: Readonly<Partial<Record<PermissionIntent, string | null>>>;
+        permissionModeMapping?: PluginAgentAcpDefinitionV2['permissionModeMapping'];
     }>;
     runtimeInput?: Readonly<{
         /**
@@ -269,6 +270,19 @@ export function getAgentCore(id: AgentId): AgentCoreConfig | null {
     return (CANONICAL_AGENTS_CORE as Partial<Record<AgentId, AgentCoreConfig>>)[id] ?? null;
 }
 
+const BUNDLED_AGENT_DECLARATION_BY_ID: ReadonlyMap<BundledAgentId, BundledAgentDeclaration> = new Map(
+    Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS).flatMap((declaration) => {
+        const bundledId = resolveBundledAgentIdFromContributionIdentity(declaration.identity);
+        return bundledId ? [[bundledId, declaration] as const] : [];
+    }),
+);
+
+export function getBundledAgentDeclaration(id: AgentId): BundledAgentDeclaration | null {
+    const bundledId = resolveAgentIdFromFlavor(id);
+    if (!bundledId) return null;
+    return BUNDLED_AGENT_DECLARATION_BY_ID.get(bundledId) ?? null;
+}
+
 export function getAllAgentProviderOwnedEnvironmentKeys(
     projectedAgentsById?: Readonly<Record<string, Readonly<{
         id?: string;
@@ -312,25 +326,4 @@ export function resolveAgentIdFromConnectedServiceId(serviceId: string | null | 
         if (supportsConnectedService(core)) return core.id;
     }
     return null;
-}
-
-export function formatAgentLikeIdForDisplay(id: string | null | undefined): string {
-    const trimmed = String(id ?? '').trim();
-    if (!trimmed) {
-        return 'Unknown Backend';
-    }
-
-    const tokenized = trimmed
-        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .split(/[.\-_\\s]+/)
-        .map((token) => token.trim())
-        .filter((token) => token.length > 0);
-
-    if (tokenized.length === 0) {
-        return 'Unknown Backend';
-    }
-
-    return tokenized
-        .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
-        .join(' ');
 }

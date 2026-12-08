@@ -1,6 +1,8 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { InputOptionsConsumerV1Schema } from '../../inputs/inputOptionsConsumer.js';
-import { z } from 'zod/mini';
+import { InputOptionsEmptyActionSchema } from '../../inputs/inputFields.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '../../daemon/machineSetupProjection.js';
 import { ActionInputOptionSchema } from '../actionInputHints.js';
@@ -9,16 +11,18 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { WidgetSurfaceRefV1Schema } from '../../widgets/widgetInstanceV1.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+export { SESSION_TOOLS_ACTION_SPECS_V1 } from './sessionTools.js';
 
 
 export const ActionSpecSearchInputSchema = lazyZodSchema(() => z.looseObject({
   query: z.optional(z.string().check(z.trim())),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
+  limit: z.optional(z.nullable(z.number().check(z.int(), z.minimum(1), z.maximum(100)))),
+  purpose: z.optional(z.enum(['workflow_step', 'automation'])),
 }));
 
 export const ActionSpecSearchCliInputSchema = lazyZodSchema(() => z.strictObject({
+  ...ActionSpecSearchInputSchema.shape,
   query: z._default(z.array(z.string()), []),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
 }));
 
 export const ActionSpecGetInputSchema = lazyZodSchema(() => z.looseObject({
@@ -47,8 +51,9 @@ export const ActionOptionsResolveInputSchema = lazyZodSchema(() => z.looseObject
   consumer: z.optional(InputOptionsConsumerV1Schema),
   optionsSourceId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   query: z.optional(z.string().check(z.trim())),
+  cursor: z.optional(z.string()),
   values: z.optional(z.array(StrictJsonValueSchema)),
   draftInput: z.optional(z.record(z.string(), z.unknown())),
 }).check(z.superRefine((value, ctx) => {
@@ -69,6 +74,8 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
   options: z.readonly(z.array(ActionInputOptionSchema)),
+  nextCursor: z.optional(z.string()),
+  emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),
   modelCatalog: z.optional(z.strictObject({
     nativeModels: z.readonly(z.array(z.strictObject({
@@ -80,9 +87,10 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
   })),
 }).check(z.superRefine((value, ctx) => {
   if (value.machineRecipeDetails !== undefined
+    && value.optionsSourceId !== 'machines.setup.recipes.available'
     && (value.optionsSourceId !== 'machines.setup.software.available'
       || value.machineRecipeDetails.some(entry => entry.definition.software !== true))) {
-    ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to software selection' });
+    ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to an exact Machine recipe or software selection' });
   }
   if (value.modelCatalog !== undefined
     && (value.actionId !== 'session.spawn_new' || value.fieldPath !== 'modelSelection')) {
@@ -90,9 +98,10 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
   }
 })));
 
-export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
+function createActionCatalogActionSpecs() {
+  return Object.freeze([
   {
-    id: 'action.spec.search', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, originalExecution: { accountRoot: 'allowed' }, approval: {result: 'required'},
+    id: 'action.spec.search', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
     title: 'Search action specs',
     sideEffectClass: 'read',
     description: 'Search available Happier action specs by name, description, bindings, and field hints.',
@@ -116,7 +125,7 @@ export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
       description: 'Use this before guessing action ids or tool names.',
       fields: [
         { path: 'query', title: 'Query', description: 'Natural-language search text.', widget: 'text' },
-        { path: 'limit', title: 'Limit', description: 'Maximum number of action specs to return.', widget: 'text' },
+        { path: 'limit', title: 'Limit', description: 'Maximum number of action specs to return; null reads every matching summary.', widget: 'text' },
       ],
     },
     cli: {
@@ -132,14 +141,14 @@ export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
         description: 'Use this before guessing action ids or tool names.',
         fields: [
           { path: 'query', title: 'Query words', description: 'Natural-language search text.', widget: 'text' },
-          { path: 'limit', title: 'Limit', description: 'Maximum number of action specs to return.', widget: 'text' },
+          { path: 'limit', title: 'Limit', description: 'Maximum number of action specs to return; null reads every matching summary.', widget: 'text' },
         ],
       },
       bindInput: (value) => {
         const parsed = ActionSpecSearchCliInputSchema.parse(value);
         return {
+          ...parsed,
           query: parsed.query.join(' '),
-          ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
         };
       },
     },
@@ -147,10 +156,10 @@ export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
     inputSchema: ActionSpecSearchInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'action.spec.get', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, originalExecution: { accountRoot: 'allowed' }, approval: {result: 'required'},
+    id: 'action.spec.get', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
     title: 'Get action spec',
     sideEffectClass: 'read',
-    description: 'Get a Happier action spec, hints, examples and invoking Session context. Agent, MCP and CLI results reference named schemaSections: retrieve any section with the same id and schemaPath. Nothing is truncated. Section-local # references resolve against the original inputSchema or outputSchema root. Set includeOutputSchema:true for outputs. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to {kind:"home"} for Home. Never guess serverId/accountId.',
+    description: 'Get a Happier action spec, hints, examples and invoking Session context. Agent, MCP and CLI results reference named schemaSections: retrieve a section only with the same id and a returned schemaPath of /inputSchema/definitions/<name> or /outputSchema/definitions/<name>; omit schemaPath for the root schema. Never invent JSON Pointer paths or metadata/property leaves. Nothing is truncated. Section-local # references resolve against the original inputSchema or outputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to {kind:"home"} for Home. Never guess serverId/accountId.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
@@ -170,8 +179,8 @@ export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
       title: 'Get action spec',
       fields: [
         { path: 'id', title: 'Action id', description: 'The exact Happier action id.', widget: 'text', required: true },
-        { path: 'includeOutputSchema', title: 'Include output schema', description: 'Include the complete output schema. Defaults to false for Agent, MCP and CLI discovery; true on other surfaces.', widget: 'boolean' },
-        { path: 'schemaPath', title: 'Schema section', description: 'Read a schemaSections path from the same Action. JSON Pointer into the original inputSchema/outputSchema; named definitions are complete and local references keep their original root.', widget: 'text' },
+        { path: 'includeOutputSchema', title: 'Include output schema', description: 'Include the complete output schema. Defaults to true; set false for input-only discovery.', widget: 'boolean' },
+        { path: 'schemaPath', title: 'Schema section', description: 'Use only a returned schemaSections path: /inputSchema/definitions/<name> or /outputSchema/definitions/<name>. Omit schemaPath for the root schema; never invent JSON Pointer paths or metadata/property leaves. Named definitions are complete and local references keep their original root.', widget: 'text' },
       ],
     },
     cli: {
@@ -186,14 +195,18 @@ export const ACTION_CATALOG_ACTION_SPECS = Object.freeze([
     inputSchema: ActionSpecGetInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const ACTION_CATALOG_ACTION_SPECS: ReturnType<typeof createActionCatalogActionSpecs> = lazyActionSpecArray(createActionCatalogActionSpecs);
 
 
-export const ACTION_OPTIONS_ACTION_SPECS = Object.freeze([
+function createActionOptionsActionSpecs() {
+  return Object.freeze([
   {
-    id: 'action.options.resolve', executionPlacement: 'machine', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
+    id: 'action.options.resolve', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Resolve action options',
     sideEffectClass: 'read',
-    description: 'Resolve valid options for one Action field or one declared workflow/widget input. Provide actionId and fieldPath, consumer and fieldPath, or a direct optionsSourceId. A consumer always requires fieldPath.',
+    description: 'Resolve valid options for one Action field or one declared workflow/widget input. Provide actionId and fieldPath, consumer and fieldPath, or a direct optionsSourceId. Use workflows.builtins.available to list built-in Workflows without reading the saved library. A consumer always requires fieldPath.',
     safety: 'safe',
     placements: ['voice_panel'],
     bindings: { voiceClientToolName: 'resolveActionOptions', mcpToolName: 'action_options_resolve', rpcMethod: 'action.options.resolve' },
@@ -215,10 +228,11 @@ export const ACTION_OPTIONS_ACTION_SPECS = Object.freeze([
         { path: 'actionId', title: 'Action id', description: 'Optional when consumer or optionsSourceId is provided directly.', widget: 'text' },
         { path: 'consumer', title: 'Input consumer', description: 'The schema-defined workflow or widget consumer reference. Workflow consumers identify kind workflow and a workflow reference; supply that workflow input name in fieldPath.', widget: 'json' },
         { path: 'fieldPath', title: 'Field path', description: 'Required with actionId or consumer. Use the Action input dot-path, or the declared workflow input name without an inputs prefix. A known workflow with an unknown name returns availableFields in its refusal details.', widget: 'text' },
-        { path: 'optionsSourceId', title: 'Options source id', description: 'Direct options source lookup when known.', widget: 'text' },
+        { path: 'optionsSourceId', title: 'Options source id', description: 'Use workflows.builtins.available for the built-in Workflow roster, or another known options source.', widget: 'text' },
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', description: 'Omit to use the current invoking Session. Set only for an intentional authorized cross-Session target.', widget: 'text' },
         { path: 'draftInput', title: 'Partial action input', description: 'Dependent inventory context: for execution.run.start use {"backendTargetKey":"<backend option.value>"} for model, config, or connected-service choices; backendTarget alone does not select an inventory. Ergonomic multi-backend starts use backendTargetKeys. Session spawn uses its agentTarget and executionTarget objects.', widget: 'json' },
         { path: 'query', title: 'Query filter', description: 'Optional search text to filter the returned options.', widget: 'text' },
+        { path: 'cursor', title: 'Cursor', description: 'Continue a provider options page using its returned nextCursor.', widget: 'text' },
         { path: 'limit', title: 'Limit', description: 'Maximum number of options to return.', widget: 'text' },
         { path: 'values', title: 'Values', description: 'Return only the options for these values, to check a picked value without reading the whole inventory. A source that can answer directly does; any other is read in full and narrowed.', widget: 'json' },
       ],
@@ -228,7 +242,7 @@ export const ACTION_OPTIONS_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'action.invoke', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Invoke contributed action',
+    title: 'Run a plugin action',
     description: 'Invoke one currently available contributed Action through the canonical host dispatcher. If the result is `denied`, the person declined the confirmation: report that and do not invoke it again unless they ask.',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -247,7 +261,7 @@ export const ACTION_OPTIONS_ACTION_SPECS = Object.freeze([
       rpc: true,
     },
     inputHints: {
-      title: 'Invoke contributed action',
+      title: 'Run a plugin action',
       description: 'Use the exact qualified Action identity returned by action discovery and only its declared input.',
       fields: [
         { path: 'action.pluginId', title: 'Plugin id', widget: 'text', required: true },
@@ -259,4 +273,7 @@ export const ACTION_OPTIONS_ACTION_SPECS = Object.freeze([
     inputSchema: ActionInvokeInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const ACTION_OPTIONS_ACTION_SPECS: ReturnType<typeof createActionOptionsActionSpecs> = lazyActionSpecArray(createActionOptionsActionSpecs);
 

@@ -6,11 +6,19 @@ import {
   buildOpenCodePermissionEnv,
   buildOpenCodeSessionPermissionRuleset,
   buildOpenCodeSessionScopedPermissionRuleset,
-  resolveOpenCodePermissionConfig,
 } from './policy.js';
+import { resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildOpenCodeManagedLaunchEnvironment } from '../runtime/server/spawnSpec.js';
 
 describe('OpenCode permission policy', () => {
+  it('keeps explicit workspace denial above permissive permission intent', () => {
+    const config = resolveOpenCodeStylePermissions('yolo', 'deny');
+    expect(config.read).toBe('allow');
+    for (const tool of ['edit', 'write', 'patch', 'apply_patch', 'multiedit', 'bash', 'task']) {
+      expect(config[tool], tool).toBe('deny');
+    }
+    expect(resolveOpenCodeStylePermissions('yolo', 'allow').write).toBe('allow');
+  });
   it('spawns with the composed default launch environment and retains native safe-tool approval', () => {
     const env = buildOpenCodeManagedLaunchEnvironment(undefined, 'default');
     const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.OPENCODE_PERMISSION)'], { env, encoding: 'utf8' });
@@ -39,13 +47,16 @@ describe('OpenCode permission policy', () => {
     }, { docs: { unlisted: 'ask', tools: { 'file.read': 'off', 'file/read': 'allow' } } });
     expect(rules.at(-1)).toEqual({ permission: 'session-docs_file_read', pattern: '*', action: 'deny' });
   });
-  it('keeps read-only intent fail-closed while preserving safe aliases', () => {
-    const config = resolveOpenCodePermissionConfig('read-only');
+  it('keeps native questions usable under read-only intent without permitting effects', () => {
+    const config = JSON.parse(buildOpenCodeManagedLaunchEnvironment(undefined, 'read-only').OPENCODE_PERMISSION!);
 
     expect(config['*']).toBe('deny');
     expect(config.read).toBe('allow');
+    expect(config.glob).toBe('allow');
+    expect(config.question).toBe('allow');
     expect(config.edit).toBe('deny');
     expect(config.write).toBe('deny');
+    expect(config.bash).toBe('deny');
     expect(config.happier_change_title).toBe('allow');
     expect(config.happier_session_title_set).toBe('allow');
     expect(config.happier_action_execute).toBe('allow');

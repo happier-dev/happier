@@ -1,8 +1,561 @@
-import { expect, it } from 'vitest';
-import { projectUsagePageCost, repriceUsageAnalyticsResponse, repriceUsageObservationCost, resolveUsageCostFacts, resolveUsageCostBasis, resolveEffectiveUsageCostUsd } from './usageCost.js';
+import { withUsageMoney, readUsageMoney } from './usageMoney.js';
+import { expect, it, vi } from 'vitest';
+import { admitUsageAnalyticsServerPrices, projectUsageAnalyticsSummary, projectUsagePageCost, repriceUsageAnalyticsResponse, repriceUsageAnalyticsResponseSteps, repriceUsageObservationCost, resolveUsageCostFacts, resolveUsageCostBasis, resolveEffectiveUsageCostUsd } from './usageCost.js';
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { addUsageCostForMode, createEmptyUsageCost } from './usageAggregation.js';
+import { projectUsageCostBucket, serializeUsageCostBasis } from './usageCostFacts.js';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageObservationCostSchema, type UsageAnalyticsQueryResponse, type UsageObservationCost } from './usageAnalyticsContracts.js';
+import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
+import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
+import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFacts, projectUsageActivitySubjectProjectionFacts, projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
+import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
+  resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
+
+import { createUsageModelCostEstimator } from './usageCostProjection.js';
+
+function finishProjection<T>(steps: Generator<void, T, void>): T {
+  let next = steps.next();
+  while (!next.done) next = steps.next();
+  return next.value;
+}
+
+it('retains the reported subtotal alongside a scoped vendor estimate', () => {
+  const rows: { id: string; cost: UsageObservationCost }[] = [
+    { id: 'vendor-turn', cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', reportedTotalId: 'vendor-total' } },
+    { id: 'vendor-total', cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD',
+      costSource: 'provider_reported_api_equivalent', reportedTotalContributionIds: ['vendor-turn'] } },
+    { id: 'provider-turn', cost: { reportedUsd: 1, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
+  ];
+  expect(resolveUsageCostBasis(aggregateUsageContributionCosts(rows, 'reported'), 'reported'))
+    .toMatchObject({ kind: 'reported', amountUsd: 1, partial: true });
+  expect(resolveUsageCostBasis(aggregateUsageContributionCosts(rows, 'auto'), 'auto'))
+    .toMatchObject({ kind: 'mixed', amountUsd: 3 });
+  const grouped = priceUsagePricingPopulation(buildUsagePricingPopulation(rows.map((row, index) => ({
+    ...row, observedAtMs: index + 1, modelId: null, tokens: createEmptyUsageTokens(), tokenCategories: null, eventCount: 1,
+  }))), bundledUsageModelPriceCatalog, {}, 'reported');
+  expect(grouped.selected).toMatchObject({ kind: 'reported', amountUsd: 1, partial: true });
+});
+
+it('skips contribution identity reads when no whole reported total can cover the population', () => {
+  let identities = 0;
+  const cost = { reportedUsd: 1.25, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+  const rows = Array.from({ length: 64 }, (_, index) => ({
+    get id() { identities++; return String(index); },
+    cost: index === 0 ? { ...cost, reportedTotalId: 'report-outside-this-bucket' } : cost,
+  }));
+  const result = resolveUsageContributionCosts(rows, 'auto');
+  expect(result).toEqual(rows.map(row => row.cost));
+  expect(identities).toBe(0);
+});
+
+it('admits shared coverage once for all individual price facts', () => {
+  const count = 64;
+  const tokens = { ...createEmptyUsageTokens(), input: 1, total: 1 };
+  const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+  const coverage: NonNullable<UsageAnalyticsQueryResponse['coverage']> = {
+    status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], range: { complete: true }, ranked: [], sources: [],
+  };
+  const baseline = UsageAnalyticsQueryResponseSchema.parse({ v: 1, coverage,
+    totals: { eventCount: count, tokens, cost },
+    contributions: Array.from({ length: count }, (_, index) => ({
+      id: `row-${index}`, observedAtMs: index, eventCount: 1, tokens, cost, modelId: null,
+      sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+    })),
+  });
+  const reasons = vi.spyOn(baseline.coverage!.reasons, 'every');
+  const result = repriceUsageAnalyticsResponse(baseline, bundledUsageModelPriceCatalog);
+  expect(result.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', complete: true, eventCount: count }));
+  // The aggregate coverage reuses the same reasons once when it projects the result.
+  expect(reasons).toHaveBeenCalledTimes(2);
+});
+
+it('derives each recorded event’s weekday and day bounds together across local midnight', () => {
+  const earlier = Date.parse('2026-12-03T22:59:00Z');
+  const later = Date.parse('2026-12-03T23:00:00Z');
+  const rows = Array.from({ length: 64 }, (_, index) => ({ observedAtMs: index % 2 ? later : earlier, eventCount: 1 }));
+  const utc = vi.spyOn(Date, 'UTC');
+  let activity: ReturnType<typeof projectUsageRecordedActivity>;
+  let conversions: number;
+  try {
+    activity = projectUsageRecordedActivity(rows, 'both', 60);
+    conversions = utc.mock.calls.length;
+  } finally { utc.mockRestore(); }
+  expect(activity).toEqual({ calendarDays: [{ date: '2026-12-03', eventCount: 32 }, { date: '2026-12-04', eventCount: 32 }],
+    weekdayHourBuckets: [{ weekday: 4, hour: 23, eventCount: 32 }, { weekday: 5, hour: 0, eventCount: 32 }] });
+  expect(conversions).toBe(rows.length * 2);
+});
+
+it('reuses grouped observed money while selecting each priced operand in witnessed order', () => {
+  const count = 128;
+  let scales = 0;
+  const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
+  const rows = Array.from({ length: count }, (_, index) => ({ id: `row-${index}`, eventCount: 1,
+    observedAtMs: index, modelId: 'model', tokens, tokenCategories: tokens,
+    cost: withUsageMoney({ reportedUsd: 0.1, estimatedUsd: 0, invoiceUsd: null,
+      currency: 'USD', billingContext: 'api_usage' as const, costSource: 'provider_reported' as const }, {
+      reportedUsd: { units: 100000000000000001n, get scale() { scales++; return 18; } },
+    }),
+  }));
+  scales = 0;
+  const result = buildUsagePricedPartition(rows, 'auto');
+  expect(scales, 'each exact amount enters the compact raw group and ordered selection, without another raw row fold').toBe(count * 2);
+  expect(result.population.groups).toHaveLength(1);
+  const selected = resolveUsageCostBasis(result.cost, 'auto');
+  expect(result.cost.reportedUsd).toBe(12.8);
+  expect(selected?.amountUsd).toBe(12.8);
+  const exact = { units: 12800000000000000128n, scale: 18 };
+  expect(readUsageMoney(result.cost, 'reportedUsd', 12.8)).toEqual(exact);
+  expect(readUsageMoney(selected!, 'amountUsd', 12.8)).toEqual(exact);
+});
+
+it('keeps grouped money work interruptible after admitting the input rows', () => {
+  const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
+  const rows = Array.from({ length: 128 }, (_, index) => ({ id: `row-${index}`, eventCount: 1,
+    observedAtMs: index, modelId: `model-${index}`, tokens, tokenCategories: tokens,
+    cost: { reportedUsd: 0.1, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported' as const },
+  }));
+  const steps = buildUsagePricedProjectionSteps(rows, 'auto', () => true);
+  for (const _row of rows) expect(steps.next().done).toBe(false);
+  expect(steps.next().done, 'distinct groups still have money work and must service the caller’s yield request').toBe(false);
+  steps.return(undefined as never);
+});
+
+it('retains empty population zero when an export selects another cost mode', () => {
+  const cost = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify({ v: 1,
+    totals: projectUsageContributionTotals([], aggregateUsageContributionCosts([], 'auto')) }))).totals.cost;
+  expect(resolveEffectiveUsageCostUsd(cost, 'estimated')).toBe(0);
+  expect(projectUsagePageCost({ v: 1, totals: { eventCount: 0, tokens: createEmptyUsageTokens(), cost } }, 'reported').amountUsd).toBe(0);
+});
+
+it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
+  'retains empty population zero through JSON and grouped repricing in %s mode', mode => {
+    const totals = projectUsageContributionTotals([], aggregateUsageContributionCosts([], mode));
+    expect(resolveEffectiveUsageCostUsd(totals.cost, mode)).toBe(0);
+    for (const contributions of [undefined, []]) {
+      const value = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify({ v: 1, totals, contributions })));
+      expect(resolveEffectiveUsageCostUsd(value.totals.cost, mode)).toBe(0);
+      expect(resolveUsageCostFacts(value.totals.cost)).toEqual([]);
+      expect(projectUsagePageCost(value, mode).amountUsd).toBe(0);
+      const repriced = repriceUsageAnalyticsResponse(value, bundledUsageModelPriceCatalog, {}, mode);
+      expect(resolveEffectiveUsageCostUsd(repriced.totals.cost, mode)).toBe(0);
+      expect(projectUsagePageCost(repriced, mode).amountUsd).toBe(0);
+    }
+    const compact = priceUsagePricingPopulation(buildUsagePricingPopulation([]), bundledUsageModelPriceCatalog, {}, mode);
+    expect(compact.cost).toMatchObject({ reportedUsd: 0, estimatedUsd: 0, invoiceUsd: 0, costSource: 'none' });
+    expect(compact.selected).toBeNull();
+    expect(resolveEffectiveUsageCostUsd(compact.cost, mode)).toBe(0);
+    expect(compact.facts).toEqual([]);
+    const unknown = createEmptyUsageTokens();
+    const rows = [{ id: 'unmeasured', observedAtMs: 1, eventCount: 1, sessionId: null, turnId: null, agentId: null,
+      modelId: null, machineId: null, projectKey: null, workspaceId: null, source: null, tokens: unknown, cost: createEmptyUsageCost() }];
+    const missing = priceUsagePricingPopulation(buildUsagePricingPopulation(rows), bundledUsageModelPriceCatalog, {}, mode);
+    expect(missing.selected).toBeNull();
+    expect(missing.cost.reportedUsd).toBeNull();
+    const query = UsageAnalyticsQueryRequestSchema.parse({ costMode: mode, dateRange: { startMs: 0, endMs: 10 } });
+    const days = projectUsageActivitySubjectProjectionFacts(rows, query)
+      .map(day => projectUsageActivityProjectionDayFacts(day.operands, query));
+    const merged = mergeUsageActivityProjectionFacts([projectUsageActivityProjectionDayFacts([], query), ...days], query,
+      { status: 'unknown', reasons: [], missingDimensions: [], ranked: [], sources: [], range: { startMs: 0, endMs: 10, complete: false } });
+    expect(merged.totals.tokens).toEqual(unknown);
+    expect(resolveEffectiveUsageCostUsd(repriceUsageAnalyticsResponse(merged, bundledUsageModelPriceCatalog, {}, mode).totals.cost, mode)).toBeNull();
+  });
+
+it.each([
+  { modelId: 'priced', apiEquivalentUsd: 2, missing: 'basis_unavailable' },
+  { modelId: 'unpriced', apiEquivalentUsd: undefined, missing: 'unpriced' },
+])('preserves $missing for an incomplete Reported bucket through compact delivery', ({ modelId, apiEquivalentUsd, missing }) => {
+  const noMoney = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+  const reported = { ...noMoney, reportedUsd: 3, costSource: 'provider_reported' as const };
+  const missingReport = apiEquivalentUsd === undefined ? noMoney : { ...noMoney, apiEquivalentUsd, pricingSource: 'catalog' };
+  const aggregate = aggregateUsageContributionCosts([{ cost: reported }, { cost: missingReport }], 'reported');
+  const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { priced: { inputUsdPerMillion: 2, outputUsdPerMillion: 0 } } };
+  const grouped = priceUsagePricingPopulation(buildUsagePricingPopulation([
+    { id: 'reported', observedAtMs: 1, modelId: null, cost: reported, tokens, tokenCategories: tokens, eventCount: 1 },
+    { id: 'missing-report', observedAtMs: 2, modelId, cost: noMoney, tokens, tokenCategories: tokens, eventCount: 1 },
+  ]), catalog, {}, 'reported');
+  for (const input of [serializeUsageCostBasis(aggregate, 'reported'), grouped.cost]) {
+    const cost = UsageObservationCostSchema.parse(JSON.parse(JSON.stringify(input)));
+    expect(resolveUsageCostBasis(cost, 'reported')).toMatchObject({ amountUsd: 3, partial: true });
+    expect(cost.selectedBasis).toMatchObject({ mode: 'reported', missing });
+    expect(projectUsageCostBucket(cost, 'reported')).toMatchObject({ amountUsd: 3, partial: true,
+      unavailableReason: missing === 'unpriced' ? 'part_unpriced' : 'basis_unavailable' });
+    const { missing: _reason, ...legacyBasis } = cost.selectedBasis!;
+    const legacy = UsageObservationCostSchema.parse({ ...cost, selectedBasis: legacyBasis });
+    expect(projectUsageCostBucket(legacy, 'reported')).toMatchObject({
+      amountUsd: 3, partial: true, unavailableReason: 'basis_unavailable',
+    });
+  }
+});
+
+it('keeps unknown token categories unpriced in detailed and compact projections without losing known money', () => {
+  const unknown = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+  const measured = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+  const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+  const rows = [measured, unknown].map((tokens, index) => ({ id: String(index), eventCount: 1,
+    observedAtMs: index, sessionId: null, turnId: null, agentId: null, modelId: 'gpt-4o',
+    machineId: null, projectKey: null, workspaceId: null, source: null, tokens, tokenCategories: index === 0 ? tokens : null, cost }));
+  const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 2, tokens: measured, cost }, contributions: rows };
+  const detailed = repriceUsageAnalyticsResponse(value, (value).priceCatalog ?? bundledUsageModelPriceCatalog);
+  expect(detailed.contributions![1]!.cost.apiEquivalentUsd).toBeUndefined();
+  expect(detailed.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', amountUsd: null, tokens: unknown }));
+  const known = detailed.contributions![0]!.cost.apiEquivalentUsd;
+  expect(known).toBeGreaterThan(0);
+  expect(projectUsagePageCost(detailed, 'auto').amountUsd).toBe(known);
+  const compact = priceUsagePricingPopulation(buildUsagePricingPopulation(rows), bundledUsageModelPriceCatalog, {}, 'auto');
+  expect(compact.selected?.amountUsd).toBe(known);
+  expect(compact.facts).toContainEqual(expect.objectContaining({ kind: 'unpriced', tokens: unknown }));
+  expect(resolveUsageCostBasis(repriceUsageObservationCost(cost, 'gpt-4o', unknown, bundledUsageModelPriceCatalog), 'auto')).toBeNull();
+});
+
+it.each([
+  { reportedTotalId: 'report-outside-window', reason: 'basis_unavailable' },
+  { reportedTotalId: undefined, reason: 'unpriced' },
+])('uses the bucket’s $reason decision for an unavailable Reported total in rich and compact reads', ({ reportedTotalId, reason }) => {
+  const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+  const raw = { ...createEmptyUsageCost(), ...(reportedTotalId ? { reportedTotalId } : {}) };
+  const contributions = [{ id: 'call', eventCount: 1, observedAtMs: 1, sessionId: null, turnId: null,
+    agentId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null, source: null, tokens, cost: raw }];
+  const cost = aggregateUsageContributionCosts(contributions, 'reported');
+  const rich: UsageAnalyticsQueryResponse = { v: 1, contributions, totals: { eventCount: 1, tokens, cost } };
+  const compact = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify({
+    v: 1, totals: { ...rich.totals, cost: serializeUsageCostBasis(cost, 'reported') },
+  })));
+  let rawAmountReads = 0;
+  const { reportedUsd } = compact.totals.cost;
+  Object.defineProperty(compact.totals.cost, 'reportedUsd', { get() { rawAmountReads++; return reportedUsd; } });
+
+  for (const response of [rich, compact]) {
+    expect(projectUsageCostBucket(response.totals.cost, 'reported').unavailableReason).toBe(reason);
+    expect.soft(projectUsagePageCost(response, 'reported')).toMatchObject({ amountUsd: null, unavailableReason: reason });
+  }
+  expect(rawAmountReads).toBe(0);
+});
+
+it('never turns unpriced usage into a free request through a no_tokens fact', () => {
+  // PRICED-TURN r174 reset facts: 94,631 unpriced tokens and a separate empty event.
+  const measured = { input: 94614, output: 17, reasoning: 7, cacheRead: 113, cacheWrite: 0, total: 94631 };
+  const zero = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const cost = { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD', costSource: 'none' as const };
+  const rows = [measured, zero].map((tokens, index) => ({ id: `reset-${index}`, observedAtMs: index,
+    eventCount: 1, sessionId: null, turnId: null, agentId: 'codex', modelId: null, machineId: null,
+    projectKey: null, workspaceId: null, source: 'runtime', tokens, tokenCategories: tokens, cost }));
+  for (const mode of ['auto', 'api_equivalent'] as const) {
+    for (const contributions of [rows, [...rows].reverse()]) {
+      const rich = repriceUsageAnalyticsResponse({ v: 1, totals: { eventCount: 2, tokens: measured, cost }, contributions },
+        bundledUsageModelPriceCatalog, {}, mode);
+      const compact = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(projectUsageAnalyticsSummary(rich,
+        UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 10 }, costMode: mode })))));
+      for (const value of [rich, compact, repriceUsageAnalyticsResponse(compact, bundledUsageModelPriceCatalog, {}, mode)]) {
+        expect.soft(projectUsagePageCost(value, mode).amountUsd, mode).toBeNull();
+        expect.soft(resolveUsageCostBasis(value.totals.cost, mode), mode).toBeNull();
+        expect(projectUsageAgentAccountingCalendar({ accounting: value, period: { startMs: 0, endMs: 10 },
+          timeZoneOffsetMinutes: 0, costMode: mode }).projection.periodSummary.totals.cost).toBeNull();
+        expect(value.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', amountUsd: null,
+          source: 'model_price_unknown', tokens: measured }));
+        expect(value.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 0, source: 'no_tokens' }));
+      }
+    }
+    const empty = repriceUsageAnalyticsResponse({ v: 1, totals: { eventCount: 1, tokens: zero, cost }, contributions: [rows[1]!] },
+      bundledUsageModelPriceCatalog, {}, mode);
+    expect(projectUsagePageCost(empty, mode).amountUsd).toBe(0);
+    expect(resolveEffectiveUsageCostUsd(aggregateUsageCostPartitions([
+      aggregateUsageContributionCosts([], mode), empty.totals.cost], mode), mode)).toBe(0);
+  }
+});
+
+it('suspends pricing only when its host checkpoint is due', () => {
+  const tokens = { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };
+  const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };
+  const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 128, tokens, cost },
+    contributions: Array.from({ length: 128 }, (_, index) => ({ id: String(index), eventCount: 1,
+      observedAtMs: index, sessionId: null, turnId: null, agentId: null, modelId: 'gpt-4o',
+      machineId: null, projectKey: null, workspaceId: null, source: null, tokens, tokenCategories: tokens, cost })) };
+  const steps = repriceUsageAnalyticsResponseSteps(value, (value).priceCatalog ?? bundledUsageModelPriceCatalog, {}, 'auto', undefined, () => false);
+  const first = steps.next();
+  expect(first.done, 'an unexpired host slice must not suspend once per row or nested money operand').toBe(true);
+  if (!first.done) throw new Error('Expected pricing to finish in the admitted host slice');
+  expect(JSON.stringify(first.value)).toBe(JSON.stringify(repriceUsageAnalyticsResponse(value, (value).priceCatalog ?? bundledUsageModelPriceCatalog)));
+
+  // The checkpoint is a host clock boundary. Simulate one millisecond of work
+  // per first row admission without mocking any pricing or aggregation logic.
+  let elapsedMs = 0;
+  let sliceStartedAt = 0;
+  const admitted = new Set<number>();
+  const measured = { ...value, contributions: value.contributions!.map((row, index) => ({ ...row,
+    get cost() { if (!admitted.has(index)) { admitted.add(index); elapsedMs++; } return row.cost; },
+  })) };
+  const timed = repriceUsageAnalyticsResponseSteps(measured, (measured).priceCatalog ?? bundledUsageModelPriceCatalog, {}, 'auto', undefined,
+    () => elapsedMs - sliceStartedAt >= 20);
+  let next = timed.next();
+  let suspensions = 0;
+  while (!next.done) {
+    suspensions++;
+    expect(admitted.size).toBe(suspensions * 20);
+    sliceStartedAt = elapsedMs;
+    next = timed.next();
+  }
+  expect(suspensions).toBe(6);
+  expect(JSON.stringify(next.value)).toBe(JSON.stringify(first.value));
+});
+
+it('builds requested rankings directly from the priced population without preliminary money rankings', () => {
+  const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+  const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };
+  const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 2, tokens, cost }, contributions: ['a', 'b'].map((modelId, index) => ({
+    id: String(index), eventCount: 1, observedAtMs: 100, sessionId: String(index), turnId: null, agentId: 'codex', modelId,
+    machineId: null, projectKey: null, workspaceId: null, source: null, tokens, tokenCategories: tokens, cost,
+  })) };
+  const catalog = { ...bundledUsageModelPriceCatalog, models: {
+    a: { inputUsdPerMillion: 3, outputUsdPerMillion: 0 }, b: { inputUsdPerMillion: 7, outputUsdPerMillion: 0 },
+  } };
+  const demand = UsageAnalyticsQueryRequestSchema.parse({ breakdowns: ['model'], includeLeaders: true, topLimit: 1 });
+  const projected = repriceUsageAnalyticsResponse(value, catalog, {}, 'auto', demand);
+  expect(projected.breakdowns?.model?.map(entry => [entry.key, entry.cost.apiEquivalentUsd])).toEqual([['b', 7]]);
+  expect(projected.leaders?.models?.map(entry => entry.key)).toEqual(['b']);
+  expect(projected.contributions).toHaveLength(2);
+  const changed = repriceUsageAnalyticsResponse(value, { ...catalog, models: { ...catalog.models, a: { inputUsdPerMillion: 9, outputUsdPerMillion: 0 } } }, {}, 'auto', demand);
+  expect(changed.breakdowns?.model?.map(entry => [entry.key, entry.cost.apiEquivalentUsd])).toEqual([['a', 9]]);
+});
+
+it('resolves repeated row and compact group tariffs in proportion to distinct models per projection', () => {
+  for (const count of [2, 128]) {
+    const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+    const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };
+    const rows = Array.from({ length: count }, (_, index) => ({ id: String(index), observedAtMs: index,
+      sessionId: null, turnId: null, agentId: null, modelId: `model-${index % 2}`, machineId: null, projectKey: null,
+      workspaceId: null, source: null, eventCount: 1, tokens, tokenCategories: tokens, cost }));
+    let lookups = 0;
+    let overrideScans = 0;
+    const catalog = { ...bundledUsageModelPriceCatalog, models: new Proxy({
+      'model-0': { inputUsdPerMillion: 7, outputUsdPerMillion: 0 },
+      'model-1': { inputUsdPerMillion: 9, outputUsdPerMillion: 0 },
+    }, { get(target, key, receiver) { lookups++; return Reflect.get(target, key, receiver); } }) };
+    const overrides = new Proxy({ 'unrelated-alias': { kind: 'map' as const, modelId: 'model-0' } }, {
+      ownKeys(target) { overrideScans++; return Reflect.ownKeys(target); },
+    });
+    const value: UsageAnalyticsQueryResponse = { v: 1, contributions: rows, totals: { eventCount: count, tokens, cost } };
+    const rich = repriceUsageAnalyticsResponse(value, catalog, overrides);
+    expect(rich.totals.cost.apiEquivalentUsd).toBe(8 * count);
+    expect({ lookups, overrideScans }).toEqual({ lookups: 2, overrideScans: 2 });
+    // Separate admitted partitions can carry the same model tariff.
+    const population = { groups: rows.flatMap(row => buildUsagePricingPopulation([row]).groups) };
+    expect(population.groups).toHaveLength(count);
+    lookups = overrideScans = 0;
+    expect(priceUsagePricingPopulation(population, catalog, overrides, 'auto').apiEquivalentUsd).toBe(8 * count);
+    expect({ lookups, overrideScans }).toEqual({ lookups: 2, overrideScans: 2 });
+    // A later projection must observe a changed tariff, rather than retain a price by model globally.
+    expect(repriceUsageAnalyticsResponse(value, { ...catalog, models: {
+      'model-0': { inputUsdPerMillion: 11, outputUsdPerMillion: 0 },
+      'model-1': { inputUsdPerMillion: 9, outputUsdPerMillion: 0 },
+    } }, overrides).totals.cost.apiEquivalentUsd).toBe(10 * count);
+  }
+});
+
+it('lets native callbacks settle between pricing contributions and preserves the synchronous bytes', async () => {
+  const { setImmediate: nextTurn } = await import('node:timers/promises');
+  for (const count of [2, 128]) {
+    let settled = false;
+    const observed = new Map<number, boolean>();
+    let pending: Promise<void> | undefined;
+    const tokens = { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };
+    const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: count, tokens,
+      cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, contributions: Array.from({ length: count }, (_, index) => ({
+        id: String(index), modelId: 'gpt-4o', observedAtMs: index, eventCount: 1, tokens, tokenCategories: tokens,
+        sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+        get cost() {
+          if (!observed.has(index)) observed.set(index, settled);
+          pending ??= nextTurn().then(() => { settled = true; });
+          return { reportedUsd: 0, estimatedUsd: 0.1, currency: 'USD' };
+        },
+      })) };
+    try {
+      const steps = repriceUsageAnalyticsResponseSteps(value, (value).priceCatalog ?? bundledUsageModelPriceCatalog);
+      let next = steps.next();
+      while (!next.done) { await nextTurn(); next = steps.next(); }
+      expect(observed.get(0)).toBe(false);
+      expect(observed.get(1), 'the next pricing input must service an earlier native callback').toBe(true);
+      expect(JSON.stringify(next.value)).toBe(JSON.stringify(repriceUsageAnalyticsResponse(value, (value).priceCatalog ?? bundledUsageModelPriceCatalog)));
+    } finally { await pending; }
+  }
+});
+
+it('admits tariff-independent row metadata once across overlapping priced partitions in one projection', () => {
+  for (const count of [2, 128]) {
+    let categoryReads = 0;
+    const tokens = { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };
+    const rows = Array.from({ length: count }, (_, index) => ({ id: String(index), modelId: 'model', observedAtMs: index,
+      eventCount: 1, tokens, get tokenCategories() { categoryReads++; return tokens; },
+      cost: { reportedUsd: 0, estimatedUsd: 0.1, apiEquivalentUsd: 0.2, pricingSource: 'catalog', currency: 'USD' } }));
+    const { total: whole, project } = finishProjection(buildUsagePricedProjectionSteps(rows, 'auto'));
+    const half = finishProjection(project(rows.slice(0, count / 2)));
+    const repeated = finishProjection(project([...rows]));
+    expect(whole.cost).toEqual(repeated.cost);
+    expect(whole.population.groups[0]!.contributionCount).toBe(count);
+    expect(half.population.groups[0]!.contributionCount).toBe(count / 2);
+    expect(categoryReads, 'partition membership changes sums, not admission of the same row metadata').toBe(count);
+    finishProjection(buildUsagePricedProjectionSteps(rows, 'auto'));
+    expect(categoryReads).toBe(count * 2);
+  }
+});
+
+it('admits each contribution’s resolved money once across ranked and dated partitions', () => {
+  const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
+  for (const count of [8, 128]) {
+    let admissions = 0;
+    class ObservedSelection extends Map<UsagePricingOperand, UsageObservationCost> {
+      override get(row: UsagePricingOperand) {
+        admissions++;
+        return super.get(row);
+      }
+    }
+    const rows = Array.from({ length: count }, (_, index) => ({ id: `covered-${index}`, modelId: 'model', observedAtMs: index,
+      eventCount: 1, tokens, tokenCategories: tokens, cost: { reportedUsd: null, estimatedUsd: 0.1,
+        apiEquivalentUsd: 0.2, pricingSource: 'catalog', currency: 'USD', reportedTotalId: 'report' } }));
+    const report = { id: 'report', modelId: null, observedAtMs: count, eventCount: 1,
+      tokens: createEmptyUsageTokens(), tokenCategories: null, cost: { reportedUsd: 30, estimatedUsd: 0,
+        apiEquivalentUsd: 0, pricingSource: 'no_tokens', currency: 'USD', costSource: 'provider_reported' as const,
+        reportedTotalContributionIds: rows.map(row => row.id) } };
+    const population = [...rows, report];
+    const states = new Map([...resolveUsagePricingPopulationStates(population)].map(([mode, selected]) => [mode, new ObservedSelection(selected)]));
+    const { total, project } = finishProjection(buildUsagePricedProjectionSteps(population, 'auto', undefined, states));
+    expect(resolveEffectiveUsageCostUsd(total.cost, 'auto')).toBe(30);
+    expect(resolveEffectiveUsageCostUsd(finishProjection(project(rows)).cost, 'auto')).toBeNull();
+    expect(resolveEffectiveUsageCostUsd(finishProjection(project([report, ...rows.slice(0, 2)])).cost, 'auto')).toBe(30);
+    expect(resolveEffectiveUsageCostUsd(finishProjection(project(rows.slice(count / 2))).cost, 'auto')).toBeNull();
+    expect(admissions, 'one observation of each of three report selections per event, independent of output partitions').toBe(3 * population.length);
+    // A narrower population cannot select the report without its covered rows.
+    expect(resolveEffectiveUsageCostUsd(buildUsagePricedPartition([report], 'auto').cost, 'auto')).toBeNull();
+  }
+});
+
+it('does not inspect token operands for a model without a tariff', () => {
+  let tokenReads = 0;
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { present: { inputUsdPerMillion: 7, outputUsdPerMillion: 0 } } };
+  const estimate = createUsageModelCostEstimator(catalog);
+  for (const input of [1_000_000, 2_000_000, 3_000_000]) {
+    const tokens = { get input() { tokenReads++; return input; }, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: input };
+    expect(estimate('absent', tokens)).toBeNull();
+  }
+  expect(tokenReads).toBe(0);
+  expect(estimate('present', { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 })?.total).toBe(7);
+});
+
+it('calculates repeated exact tariff operands once per projection, without conflating hidden precision or later prices', () => {
+  for (const count of [2, 128]) {
+    let availabilityReads = 0;
+    const catalog = { ...bundledUsageModelPriceCatalog, models: { model: {
+      inputUsdPerMillion: 7, outputUsdPerMillion: 0,
+      get cacheReadUsdPerMillion() { availabilityReads++; return 2; },
+    } } };
+    const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 1_000_000, cacheWrite: 0, total: 2_000_000 };
+    const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };
+    const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: count, tokens, cost },
+      contributions: Array.from({ length: count }, (_, index) => ({ id: String(index), eventCount: 1, observedAtMs: index,
+        sessionId: null, turnId: null, agentId: null, modelId: 'model', machineId: null, projectKey: null,
+        workspaceId: null, source: null, tokens, tokenCategories: { ...tokens }, cost })) };
+    expect(repriceUsageAnalyticsResponse(value, catalog).totals.cost.apiEquivalentUsd).toBe(count * 9);
+    // Tariff data is an external catalog boundary. Re-reading availability per
+    // equal operand witnesses a repeated estimate, rather than a metadata fold.
+    expect(availabilityReads, `${count} equal token operands need one estimate`).toBe(4);
+    const changed = { ...catalog, models: { model: { inputUsdPerMillion: 11, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 2 } } };
+    expect(repriceUsageAnalyticsResponse(value, changed).totals.cost.apiEquivalentUsd).toBe(count * 13);
+    const precise = value.contributions!.slice(0, 2).map((row, index) => ({ ...row,
+      tokenCategories: withUsageMoney({ ...tokens, input: 1 }, { input: { units: 10_000_000_000_000_000n + BigInt(index), scale: 16 } }) }));
+    const priced = repriceUsageAnalyticsResponse({ ...value, contributions: precise }, catalog).contributions!;
+    const exact = priced.map(row => readUsageMoney(row.cost, 'apiEquivalentUsd', row.cost.apiEquivalentUsd!));
+    expect(exact[0]).not.toEqual(exact[1]);
+  }
+});
+
+it('prices each real contribution or compact tariff group once for both selected money and cache savings', () => {
+  for (const count of [1, 128]) {
+    const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 1_000_000, cacheWrite: 0, total: 2_000_000 };
+    const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' as const };
+    const rows = Array.from({ length: count }, (_, index) => ({ id: String(index), observedAtMs: 500,
+      sessionId: null, turnId: null, agentId: null, modelId: `model-${index}`, machineId: null, projectKey: null,
+      workspaceId: null, source: null, eventCount: 1, tokens, tokenCategories: tokens, cost }));
+    let lookups = 0;
+    const models = Object.fromEntries(rows.map(row => [row.modelId,
+      { inputUsdPerMillion: 7, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 2 }]));
+    const catalog = { ...bundledUsageModelPriceCatalog, models: new Proxy(models, {
+      get(target, key, receiver) { lookups++; return Reflect.get(target, key, receiver); },
+    }) };
+    const rich = repriceUsageAnalyticsResponse({ v: 1, contributions: rows,
+      totals: { eventCount: count, tokens, cost }, insights: { activeDays: 1, longestStreakDays: 1,
+        sessionsUsed: 0, messagesUsed: 0, modelsTried: count, favoriteModelChangeCount: 0, cacheSavingsUsd: 0 } }, catalog);
+    expect(rich.totals.cost.apiEquivalentUsd).toBe(9 * count);
+    expect(rich.insights?.cacheSavingsUsd).toBe(5 * count);
+    expect(lookups, `${count} contributions need one tariff estimate each`).toBe(count);
+    const population = buildUsagePricingPopulation(rows);
+    expect(population.groups).toHaveLength(count);
+    lookups = 0;
+    const compact = priceUsagePricingPopulation(population, catalog, {}, 'auto');
+    expect(compact.apiEquivalentUsd).toBe(9 * count);
+    expect(compact.cacheSavingsUsd).toBe(5 * count);
+    expect(lookups, `${count} compact groups need one tariff estimate each`).toBe(count);
+  }
+});
+
+it('reuses only network-admitted compact server prices; private, catalog, mode and rich projections remain live', () => {
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { model: { inputUsdPerMillion: 7, outputUsdPerMillion: 0 } } };
+  const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 1000 } });
+  for (const count of [1, 128]) {
+    const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+    const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' as const };
+    const rich = repriceUsageAnalyticsResponse({ v: 1, priceCatalog: catalog,
+      totals: { eventCount: count, tokens: { ...tokens, input: count * tokens.input, total: count * tokens.total }, cost },
+      contributions: Array.from({ length: count }, (_, index) => ({ id: String(index), observedAtMs: 500,
+        sessionId: null, turnId: null, agentId: null, modelId: 'model', machineId: null, projectKey: null,
+        workspaceId: null, source: null, eventCount: 1, tokens, tokenCategories: tokens, cost })) }, catalog);
+    const compact = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(projectUsageAnalyticsSummary(rich, query))));
+    const admitted = admitUsageAnalyticsServerPrices(compact, query);
+    let lookups = 0;
+    const models = admitted.priceCatalog!.models;
+    admitted.priceCatalog!.models = new Proxy(models, { get(target, key, receiver) { lookups++; return Reflect.get(target, key, receiver); } });
+    expect(repriceUsageAnalyticsResponse(admitted, (admitted).priceCatalog ?? bundledUsageModelPriceCatalog)).toBe(admitted);
+    expect(lookups, `${count} rows' grouped facts were already priced by the server`).toBe(0);
+    expect(JSON.stringify(admitted)).toBe(JSON.stringify(compact));
+    expect(projectUsagePageCost(admitted, 'auto').amountUsd).toBe(count * 7);
+    const overrides = { model: { kind: 'rates' as const, inputUsdPerMillion: 9, outputUsdPerMillion: 0 } };
+    const privatePrices = repriceUsageAnalyticsResponse(admitted, catalog, overrides);
+    expect(privatePrices.totals.cost.apiEquivalentUsd).toBe(count * 9);
+    const serializedPrivate = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(privatePrices)));
+    expect(repriceUsageAnalyticsResponse(serializedPrivate, catalog, {}).totals.cost.apiEquivalentUsd).toBe(count * 7);
+    expect(repriceUsageAnalyticsResponse(admitted, catalog, {}, 'estimated').totals.cost.effectiveUsd).toBe(count);
+    const updatedCatalog = { ...catalog, models: { model: { inputUsdPerMillion: 11, outputUsdPerMillion: 0 } } };
+    expect(repriceUsageAnalyticsResponse({ ...admitted, priceCatalog: updatedCatalog }, updatedCatalog).totals.cost.apiEquivalentUsd).toBe(count * 11);
+    // Neither a different producer revision/mode nor raw detail is proof of a
+    // completed local exact-money projection.
+    const mismatch = { ...compact, summary: { ...compact.summary!, catalogRevision: 'other' } };
+    expect(admitUsageAnalyticsServerPrices(mismatch, query)).toBe(mismatch);
+    expect(admitUsageAnalyticsServerPrices(compact, { ...query, costMode: 'estimated' })).toBe(compact);
+    expect(admitUsageAnalyticsServerPrices(rich, query)).toBe(rich);
+  }
+});
+
+it('admits raw decimal operands once before pricing partitions fan out and replaces changed numeric operands', () => {
+  const priced = repriceUsageObservationCost({ reportedUsd: 0.1, estimatedUsd: 0.2, invoiceUsd: 0.3,
+    breakdown: { credit: 0.4 }, currency: 'USD', costSource: 'provider_reported' }, null, null, bundledUsageModelPriceCatalog);
+  for (const field of ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const) {
+    const value = priced[field]!;
+    const admitted = readUsageMoney(priced, field, value);
+    for (let partition = 0; partition < 8; partition++) expect(readUsageMoney(priced, field, value)).toBe(admitted);
+    expect(readUsageMoney({ ...priced, [field]: 0.9 }, field, 0.9)).not.toBe(admitted);
+  }
+  const admittedBreakdown = readUsageMoney(priced.breakdown!, 'credit', 0.4);
+  expect(readUsageMoney(priced.breakdown!, 'credit', 0.4)).toBe(admittedBreakdown);
+});
+
+it('selects only the requested monetary fact without repricing discarded kinds in every ranking partition', () => {
+  const priced = repriceUsageObservationCost({ reportedUsd: 0.1, estimatedUsd: 0.2, currency: 'USD', costSource: 'provider_reported' }, null, null, bundledUsageModelPriceCatalog);
+  let estimatedReads = 0;
+  Object.defineProperty(priced, 'estimatedUsd', { enumerable: true, get() { estimatedReads++; return 0.2; } });
+  for (let partition = 0; partition < 8; partition++) expect(resolveUsageCostBasis(priced, 'auto')).toMatchObject({ kind: 'reported', amountUsd: 0.1 });
+  expect(estimatedReads, 'an available reported fact precedes estimated money').toBe(0);
+  expect(resolveUsageCostBasis(priced, 'estimated')).toMatchObject({ kind: 'estimated', amountUsd: 0.2 });
+  expect(estimatedReads).toBe(1);
+  expect(resolveUsageCostFacts(priced).map(fact => fact.kind)).toEqual(['reported', 'estimated']);
+});
 
 it('reuses the completed cost projection across refreshes with unchanged accounting rows', () => {
   const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
@@ -13,7 +566,7 @@ it('reuses the completed cost projection across refreshes with unchanged account
     contributions: Array.from({ length: 100 }, (_, index) => ({ id: String(index), observedAtMs: index,
       sessionId: null, turnId: null, agentId: 'claude', modelId: null, machineId: null, projectKey: null,
       workspaceId: null, source: 'runtime', eventCount: 1, tokens, cost })) };
-  const priced = repriceUsageAnalyticsResponse(raw);
+  const priced = repriceUsageAnalyticsResponse(raw, (raw).priceCatalog ?? bundledUsageModelPriceCatalog);
   const initial = projectUsagePageCost(priced, 'auto');
   const located = { ...priced, coverage: { ...priced.coverage!, sources: priced.coverage!.sources.map(source => ({ ...source, displayLocation: 'Current machine' })) } };
   let costReads = 0;
@@ -22,7 +575,7 @@ it('reuses the completed cost projection across refreshes with unchanged account
     Object.defineProperty(row, 'cost', { enumerable: true, get() { costReads++; return cost; } });
   }
   for (const response of [priced, located]) {
-    expect(repriceUsageAnalyticsResponse(response)).toBe(response);
+    expect(repriceUsageAnalyticsResponse(response, (response).priceCatalog ?? bundledUsageModelPriceCatalog)).toBe(response);
     expect(costReads, 'a pending refresh must retain the completed tariff projection').toBe(0);
     const page = projectUsagePageCost(response, 'auto');
     expect(page.amountUsd).toBe(100);
@@ -41,7 +594,7 @@ it('reuses the completed cost projection across refreshes with unchanged account
     { reportedUsd: 2, estimatedUsd: 0, currency: 'EUR', costSource: 'provider_reported' as const },
   ]) {
     const partial = repriceUsageAnalyticsResponse({ ...raw, contributions: [raw.contributions![0]!,
-      { ...raw.contributions![1]!, cost }] });
+      { ...raw.contributions![1]!, cost }] }, bundledUsageModelPriceCatalog);
     const native = projectUsagePageCost(partial, 'auto');
     const transported = projectUsagePageCost(UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(partial))), 'auto');
     expect({ selection: native.selection, amountUsd: native.amountUsd }).toEqual({ selection: transported.selection, amountUsd: transported.amountUsd });
@@ -51,7 +604,7 @@ it('reuses the completed cost projection across refreshes with unchanged account
 it('never reclassifies a mixed aggregate with none provenance as reported money', () => {
   const mixed = { reportedUsd: 4, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const };
   expect(resolveUsageCostBasis(mixed, 'reported')).toBeNull();
-  expect(resolveEffectiveUsageCostUsd(mixed, 'reported')).toBe(0);
+  expect(resolveEffectiveUsageCostUsd(mixed, 'reported')).toBeNull();
 });
 
 it('recognizes explicit zero pricing while leaving default zero unpriced', () => {
@@ -60,12 +613,12 @@ it('recognizes explicit zero pricing while leaving default zero unpriced', () =>
   expect(resolveUsageCostBasis({ ...zero, costSource: 'pricing_estimate' }, 'auto')).toMatchObject({ kind: 'estimated', amountUsd: 0 });
 });
 
-it('does not restore an incomplete API tariff population when a later row is priced', () => {
+it('retains the known tariff subtotal when a preceding row was unpriced', () => {
   const unpriced = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const };
   const priced = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate' as const, apiEquivalentUsd: 9 };
   const cost = addUsageCostForMode(addUsageCostForMode(createEmptyUsageCost(), unpriced, 'api_equivalent'), priced, 'api_equivalent');
-  expect(cost.apiEquivalentUsd).toBeUndefined();
-  expect(resolveUsageCostBasis(cost, 'api_equivalent')).toBeNull();
+  expect(cost.apiEquivalentUsd).toBe(9);
+  expect(resolveUsageCostBasis(cost, 'api_equivalent')).toMatchObject({ amountUsd: 9 });
 });
 
 it('keeps a money-only final from invalidating fully priced token accounting', () => {
@@ -90,17 +643,19 @@ it('keeps a money-only final from invalidating fully priced token accounting', (
   expect(result.costFacts?.some(fact => fact.kind === 'unpriced')).toBe(false);
 });
 
-it('keeps vendor API-equivalent reports a separate reported fact regardless of current tariff availability', () => {
+it('keeps vendor API-equivalent reports separate from current tariffs and genuine reported cost', () => {
   const raw = { reportedUsd: 7, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported_api_equivalent' as const };
   const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
-  const unpriced = repriceUsageObservationCost(raw, 'private-model', tokens);
-  expect(resolveUsageCostFacts(unpriced)).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 7,
+  const unpriced = repriceUsageObservationCost(raw, 'private-model', tokens, bundledUsageModelPriceCatalog);
+  expect(resolveUsageCostFacts(unpriced)).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 7,
     source: 'provider_reported_api_equivalent' }));
+  expect(resolveUsageCostBasis(unpriced, 'api_equivalent')).toBeNull();
+  expect(resolveUsageCostBasis(unpriced, 'reported')).toBeNull();
   const priced = repriceUsageObservationCost(raw, 'private-model', tokens, bundledUsageModelPriceCatalog,
     { 'private-model': { kind: 'rates', inputUsdPerMillion: 2, outputUsdPerMillion: 3 } }, 'api_equivalent');
   expect(priced).toMatchObject({ ...raw, apiEquivalentUsd: 2, effectiveUsd: 2 });
   expect(resolveUsageCostFacts(priced)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'reported', amountUsd: 7, source: 'provider_reported_api_equivalent' }),
+    expect.objectContaining({ kind: 'api_equivalent', amountUsd: 7, source: 'provider_reported_api_equivalent' }),
     expect.objectContaining({ kind: 'api_equivalent', amountUsd: 2 }),
   ]));
 });
@@ -148,7 +703,7 @@ it('projects one common page basis without repricing witnessed facts or changing
   expect(resolveUsageCostBasis(costs[0]!, 'auto')?.kind).toBe('reported');
   expect(projectUsagePageCost(response, 'api_equivalent')).toMatchObject({ amountUsd: 17,
     selection: { kind: 'api_equivalent', currency: 'USD' } });
-  expect(projectUsagePageCost(response, 'auto', { kind: 'invoice', currency: 'USD' }).amountUsd).toBeNull();
+  expect(projectUsagePageCost(response, 'auto', { kind: 'invoice', currency: 'USD' }).amountUsd).toBe(2);
   expect(projectUsagePageCost(response, 'auto', { kind: 'reported', currency: 'EUR' }).amountUsd).toBeNull();
 });
 
@@ -157,9 +712,9 @@ it('sums best available reported and priced rows with a mixed label, keeping unk
   const priced = { reportedUsd: 0, estimatedUsd: 6, apiEquivalentUsd: 9, currency: 'USD', costSource: 'pricing_estimate' as const };
   const mixed = addUsageCostForMode(addUsageCostForMode(createEmptyUsageCost(), reported, 'auto'), priced, 'auto');
   expect(resolveUsageCostBasis(mixed, 'auto')).toMatchObject({ kind: 'mixed', amountUsd: 12, currency: 'USD' });
-  expect(resolveUsageCostBasis(addUsageCostForMode(mixed, { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' }, 'auto'), 'auto')).toBeNull();
+  expect(resolveUsageCostBasis(addUsageCostForMode(mixed, { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' }, 'auto'), 'auto')).toMatchObject({ amountUsd: 12 });
   expect(resolveUsageCostBasis(addUsageCostForMode(mixed, { ...reported, currency: 'EUR' }, 'auto'), 'auto')).toBeNull();
-  expect(resolveUsageCostBasis(addUsageCostForMode(reported, priced, 'reported'), 'reported')).toBeNull();
+  expect(resolveUsageCostBasis(addUsageCostForMode(reported, priced, 'reported'), 'reported')).toMatchObject({ amountUsd: 3 });
   expect(resolveUsageCostFacts(mixed)).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 3 }));
   expect(mixed.costSource).toBe('none');
   expect(addUsageCostForMode(addUsageCostForMode(createEmptyUsageCost(), priced, 'auto'), reported, 'auto').costSource).toBe('none');
@@ -245,7 +800,7 @@ it('reprojects source money with its leader when older contributions have no wit
   expect(leader.sources![0]!.cost.estimatedUsd).toBe(6);
 });
 
-it('does not expose stale aggregate money when a selected API-equivalent bucket is partly unpriced', () => {
+it('projects known API-equivalent money for a partly unpriced bucket', () => {
   const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
   const cost = { reportedUsd: 3, estimatedUsd: 0, apiEquivalentUsd: 9, currency: 'USD' };
   const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 2, tokens, cost },
@@ -256,6 +811,6 @@ it('does not expose stale aggregate money when a selected API-equivalent bucket 
     })),
   });
   const page = projectUsagePageCost(response, 'api_equivalent');
-  expect(page.amountUsd).toBeNull();
-  expect(resolveUsageCostBasis(page.accounting.series![0]!.cost, 'api_equivalent')).toBeNull();
+  expect(page.amountUsd).toBe(9);
+  expect(resolveUsageCostBasis(page.accounting.series![0]!.cost, 'api_equivalent')).toMatchObject({ amountUsd: 9 });
 });

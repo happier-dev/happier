@@ -1,15 +1,16 @@
 import proxyAddr from '@fastify/proxy-addr';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import type { FastifyBaseLogger, FastifyInstance, RawReplyDefaultExpression, RawRequestDefaultExpression, RawServerDefault } from 'fastify';
 import { parseIntEnv } from "@/config/env";
 
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG as RATE_LIMIT_CONFIG } from "./apiRateLimitDefaults";
-import { auth } from "@/app/auth/auth";
 import { isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
+import { verifyRequestTokenDispositionOnce } from "./verifyRequestPrincipal";
 
 export type ApiRateLimitRequest = Readonly<{
     ip?: unknown;
     headers?: Readonly<{ authorization?: unknown }>;
-    routeOptions?: Readonly<{ config?: Readonly<{ allowApiToken?: unknown }> }>;
+    routeOptions?: Readonly<{ config?: Readonly<{ allowApiToken?: unknown; allowAccountDirectoryToken?: unknown }> }>;
 }>;
 
 export type ApiRouteRateLimitConfig =
@@ -83,7 +84,9 @@ export function createApiRateLimitKeyGenerator(
         if (!token) return ipKey;
 
         try {
-            const verified = await auth.verifyTokenForRoute(token);
+            const allowLegacyHome = request?.routeOptions?.config?.allowAccountDirectoryToken !== true;
+            const disposition = await verifyRequestTokenDispositionOnce(request, token, { allowLegacyHome });
+            const verified = disposition.status === "verified" ? disposition.credential : null;
             if (isRestrictedAuthTokenKind(verified?.authTokenKind)) {
                 return ipKey;
             }
@@ -127,6 +130,14 @@ export function resolveApiRateLimitPluginOptions(
     }
 
     return { global: true, max: globalMax, timeWindow, keyGenerator };
+}
+
+export async function enableApiRateLimits<Logger extends FastifyBaseLogger>(
+    app: FastifyInstance<RawServerDefault, RawRequestDefaultExpression, RawReplyDefaultExpression, Logger>,
+    env: Record<string, string | undefined>,
+): Promise<void> {
+    // Install the plugin's onRoute hook before the API registers its routes.
+    await app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(env));
 }
 
 export function resolveRouteRateLimit(

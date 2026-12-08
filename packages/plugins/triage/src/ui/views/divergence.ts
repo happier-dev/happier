@@ -54,7 +54,11 @@ export function sameTriageFilterSelectionV1(
   left: SurfaceFilterSelectionV1,
   right: SurfaceFilterSelectionV1,
 ): boolean {
-  return left.tasks === right.tasks && sameFacet('sources', left.sources, right.sources)
+  const leftLabels = left.labels ?? [];
+  const rightLabels = right.labels ?? [];
+  return left.tasks === right.tasks && left.ready === right.ready
+    && leftLabels.length === rightLabels.length && leftLabels.every(label => rightLabels.includes(label))
+    && sameFacet('sources', left.sources, right.sources)
     && sameFacet('types', left.types, right.types)
     && sameFacet('scopes', left.scopes, right.scopes)
     && sameFacet('states', left.states, right.states)
@@ -69,10 +73,12 @@ export function sameTriageFilterSelectionV1(
  * looked at the list by date has still changed the view.
  */
 export function sameTriageSavedViewLensV1(
-  left: TriageSavedViewLensV1,
-  right: TriageSavedViewLensV1,
+  left: Omit<TriageSavedViewLensV1, 'view'>,
+  right: Omit<TriageSavedViewLensV1, 'view'>,
 ): boolean {
-  return left.order === right.order
+  return left.sort?.field === right.sort?.field
+    && left.sort?.direction === right.sort?.direction
+    && left.order === right.order
     && left.query === right.query
     && left.smartPolicy.precedence[0] === right.smartPolicy.precedence[0]
     && sameTriageFilterSelectionV1(left.filters, right.filters);

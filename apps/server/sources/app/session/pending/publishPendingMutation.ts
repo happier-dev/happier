@@ -1,43 +1,89 @@
+import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
 import {
-    loadSessionTranscriptPublicationRecipientProjection,
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
     projectSessionTranscriptPublicationPendingProjection,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
-import { mapPendingActivationAuthorization, readPendingActivationTargetInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
+import { mapPendingActivationAuthorization, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
+import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/config/databaseProvider';
+import { db } from '@/storage/db';
+import { inTx, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
-): Readonly<{ pendingActivationRequestId: string }> | undefined {
+): Readonly<Required<Pick<PendingSessionRowChangeHintV1, 'pendingActivationRequestId'>>> | undefined {
     return activationTarget ? { pendingActivationRequestId: activationTarget.requestId } : undefined;
 }
 
 export async function loadPendingActivationPublication(sessionId: string) {
-    return inReadSnapshot(tx => loadPendingActivationPublicationInTx(tx, sessionId));
+    return (await loadPendingActivationPublicationState(sessionId)).publication;
+}
+
+/** One snapshot decides both the published authorization and its current target. */
+type PendingActivationPublicationState = Readonly<{
+    publication: PendingActivationPublication | null;
+    target: PendingActivationTarget | undefined;
+}>;
+
+function readSnapshotIsolationLevel(): 'RepeatableRead' | 'Serializable' {
+    return getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? 'RepeatableRead' : 'Serializable';
+}
+
+async function loadPendingActivationPublicationState(sessionId: string): Promise<PendingActivationPublicationState> {
+    return inTx(async tx => {
+        const reader = tx.session ? tx : db;
+        const { publications, targets } = await readPendingActivationPublicationsInTx(reader, [sessionId]);
+        return { publication: publications.get(sessionId) ?? null, target: targets.get(sessionId) };
+    }, { readOnly: true, isolationLevel: readSnapshotIsolationLevel() });
 }
 
 export async function loadPendingActivationPublicationInTx(tx: Tx, sessionId: string) {
-    const row = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: {
-            lastActiveAt: true,
-            pendingActivationRequestId: true,
-            pendingActivationRequestedAt: true,
-            pendingActivationStatus: true,
-            pendingActivationFailureCode: true,
-            pendingActivationManagedTarget: true,
-        },
-    });
-    if (!row) return null;
-    const authorization = mapPendingActivationAuthorization(row);
-    if (authorization?.status !== 'waiting') return authorization ?? null;
-    const target = await readPendingActivationTargetInTx(tx, sessionId);
-    return { ...authorization, ...(target?.machinePublication ? { admittedTarget: target.machinePublication.target } : {}) };
+    return (await loadPendingActivationPublicationsInTx(tx, [sessionId])).get(sessionId) ?? null;
+}
+
+type PendingActivationPublication = NonNullable<ReturnType<typeof mapPendingActivationAuthorization>>
+    & { admittedTarget?: NonNullable<PendingActivationTarget['machinePublication']>['target'] };
+
+export async function loadPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonly string[]) {
+    return (await readPendingActivationPublicationsInTx(tx, sessionIds)).publications;
+}
+
+async function readPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonly string[]) {
+    const result = new Map<string, PendingActivationPublication>();
+    const currentTargets = new Map<string, PendingActivationTarget>();
+    const ids = [...new Set(sessionIds)];
+    for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+        const rows = await tx.session.findMany({
+            where: { id: { in: ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) } },
+            select: {
+                id: true,
+                lastActiveAt: true,
+                pendingActivationRequestId: true,
+                pendingActivationRequestedAt: true,
+                pendingActivationStatus: true,
+                pendingActivationFailureCode: true,
+                pendingActivationManagedTarget: true,
+            },
+        });
+        const targets = await readPendingActivationTargetsInTx(tx, rows.filter(row => mapPendingActivationAuthorization(row)?.status === 'waiting').map(row => row.id));
+        for (const [id, target] of targets) currentTargets.set(id, target);
+        for (const row of rows) {
+            const authorization = mapPendingActivationAuthorization(row);
+            if (!authorization) continue;
+            const target = targets.get(row.id);
+            result.set(row.id, { ...authorization, ...(authorization.status === 'waiting' && target?.machinePublication
+                ? { admittedTarget: target.machinePublication.target } : {}) });
+        }
+    }
+    return { publications: result, targets: currentTargets };
 }
 
 export async function emitPendingChanged(params: {
@@ -51,11 +97,47 @@ export async function emitPendingChanged(params: {
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget?: PendingActivationTarget;
 }): Promise<void> {
-    const [session, pendingActivationAuthorization] = await Promise.all([
-        loadSessionTranscriptPublicationRecipientProjection(params.sessionId),
-        loadPendingActivationPublication(params.sessionId),
-    ]);
+    if (params.recipientCursors.length === 0 && !params.activationTarget) return;
+    if (typeof params.sessionId !== 'string' || !params.sessionId) return;
+    // Capture publication facts, activation state, and queued Execution Run targets in one
+    // single-statement read without pinning a second interactive transaction on the common
+    // non-waiting path. Only a waiting activation opens a repeatable read snapshot to pair
+    // the Session row with its admitted target.
+    const session = await inTx(tx => (tx.session ? tx : db).session.findUnique({
+        where: { id: params.sessionId },
+        select: withSessionContentSelect({
+            ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+            id: true,
+            pendingActivationRequestId: true,
+            pendingActivationRequestedAt: true,
+            pendingActivationStatus: true,
+            pendingActivationFailureCode: true,
+            pendingActivationManagedTarget: true,
+            pendingMessages: {
+                where: { status: 'queued', targetExecutionRunId: { not: null } },
+                orderBy: [{ position: 'asc' }],
+                select: { targetExecutionRunId: true },
+            },
+        }),
+    }).then(decodeSessionStoredContent), {
+        readOnly: true,
+        singleStatementRead: true,
+        isolationLevel: readSnapshotIsolationLevel(),
+    });
     if (!session) return;
+    const mappedActivation = mapPendingActivationAuthorization(session);
+    const activationState: PendingActivationPublicationState = mappedActivation?.status === 'waiting'
+        ? await loadPendingActivationPublicationState(params.sessionId)
+        : { publication: mappedActivation ?? null, target: undefined };
+    const pendingActivationAuthorization = activationState.publication;
+    const seenRunIds = new Set<string>();
+    const pendingExecutionRunIds: string[] = [];
+    for (const row of session.pendingMessages ?? []) {
+        const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
+        if (!parsed.success || seenRunIds.has(parsed.data)) continue;
+        seenRunIds.add(parsed.data);
+        pendingExecutionRunIds.push(parsed.data);
+    }
     const rawProjection = {
         pendingCount: params.pendingCount,
         ...(typeof params.pendingBlockedCount === 'number' ? { pendingBlockedCount: params.pendingBlockedCount } : {}),
@@ -71,7 +153,8 @@ export async function emitPendingChanged(params: {
         eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
-                { sessionId: params.sessionId, ...projection.value },
+                { sessionId: params.sessionId, ...projection.value,
+                    ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,
                 randomKeyNaked(12),
             ),
@@ -92,7 +175,8 @@ export async function emitPendingChanged(params: {
         );
     });
     if (params.activationTarget) {
-        await emitPendingActivationHint({ ...params, activationTarget: params.activationTarget });
+        // The hint consumes this publication's own decision; it does not authorize the same target again.
+        await publishPendingActivationHint({ ...params, activationTarget: params.activationTarget }, activationState);
     }
 }
 
@@ -107,12 +191,19 @@ export async function emitPendingActivationHint(params: {
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget: PendingActivationTarget;
 }): Promise<void> {
-    const authorization = await loadPendingActivationPublication(params.sessionId);
+    await publishPendingActivationHint(params, await loadPendingActivationPublicationState(params.sessionId));
+}
+
+async function publishPendingActivationHint(
+    params: Parameters<typeof emitPendingActivationHint>[0],
+    state: PendingActivationPublicationState,
+): Promise<void> {
+    const authorization = state.publication;
     if (
         authorization?.status !== 'waiting'
         || authorization.requestId !== params.activationTarget.requestId
     ) return;
-    const current = await inTx(tx => readPendingActivationTargetInTx(tx, params.sessionId));
+    const current = state.target;
     if (params.activationTarget.machinePublication) {
         const publication = current?.machinePublication;
         if (publication && current.requestId === params.activationTarget.requestId
@@ -154,12 +245,18 @@ export async function emitPendingActivationHint(params: {
             });
         }
     }
-    const managedWakeTargetV1 = await inTx(tx => readPendingManagedWakeTargetInTx(tx, params.sessionId));
     const controllerPublication = params.activationTarget.managedControllerPublication;
-    if (managedWakeTargetV1 && controllerPublication) eventRouter.emitUpdate({
+    if (!controllerPublication) return;
+    const managedWakeTargetV1 = await inTx(
+        tx => readPendingManagedWakeTargetInTx(tx.session ? tx : db, params.sessionId),
+        { readOnly: true, isolationLevel: readSnapshotIsolationLevel() },
+    );
+    if (managedWakeTargetV1) eventRouter.emitUpdate({
         userId: controllerPublication.accountId,
         payload: buildPendingChangedUpdate({ sessionId: params.sessionId, pendingCount: params.pendingCount,
             pendingVersion: params.pendingVersion, managedWakeTargetV1 }, controllerPublication.cursor, randomKeyNaked(12)),
-        recipientFilter: { type: 'machine-only', machineId: managedWakeTargetV1.controller.machineId },
+        recipientFilter: managedWakeTargetV1.controller
+            ? { type: 'machine-only', machineId: managedWakeTargetV1.controller.machineId }
+            : { type: 'user-machine-scoped-only' },
     });
 }

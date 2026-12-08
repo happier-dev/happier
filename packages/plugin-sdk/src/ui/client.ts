@@ -1,4 +1,5 @@
 /** @moduleRealm browser */
+import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
 import {
     awaitHostedWebPluginUiHostApiClientBootstrapFromCurrentRealm,
@@ -9,7 +10,7 @@ import type { PluginUiHostApi, RenderContext } from './hostApi.js';
 import {
     PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY,
     PLUGIN_UI_PRIVATE_MOUNTED_COMPOSER_REF_KEY,
-} from '../host/ui/privateCarrierKeys.js';
+} from './privateCarrierKeys.js';
 
 type CreatePluginUiHostApiClientOptions = Readonly<{ signal?: AbortSignal }>;
 
@@ -89,6 +90,7 @@ export const createPluginUiRenderContext = async (
         // without input" indistinguishable from "opened with an explicit
         // undefined" for an author reading the key.
         ...(bootstrap.launchInput === undefined ? {} : { launchInput: bootstrap.launchInput }),
+        ...(bootstrap.launch === undefined ? {} : { launch: bootstrap.launch }),
         ...(bootstrap.subPath === undefined ? {} : { subPath: bootstrap.subPath }),
     };
     const accountDataTransport = readHostedWebAccountDataTransport(bootstrap);
@@ -111,6 +113,11 @@ export const createPluginUiRenderContext = async (
             enumerable: false,
             writable: false,
             value: bootstrap.composerRef,
+        });
+    }
+    if (Object.hasOwn(bootstrap, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY)) {
+        Object.defineProperty(context, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY, {
+            value: Reflect.get(bootstrap, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY),
         });
     }
     return Object.freeze(context);

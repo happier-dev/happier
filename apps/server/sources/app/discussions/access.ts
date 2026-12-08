@@ -1,8 +1,9 @@
+import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactAudienceInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -18,11 +19,22 @@ import { projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolve
 import type { Tx } from "@/storage/inTx";
 import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { discussionSqlName as name } from './readSql';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { resourceGrantArmWheres, resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
+import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
+import { DiscussionWrappedTaskKeyV1Schema, type DiscussionTaskKeyContextV1 } from '@happier-dev/protocol/discussions/models';
+import { taskGrantStorageAdapter, resolveTaskAnchorsInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
+import type { DiscussionFailureCode } from './serviceTypes';
+import { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
 
 type DiscussionMutationAudienceInput = Readonly<{
     discussionId: string; actorAccountId?: string; additionalAccountIds?: readonly string[];
@@ -71,7 +83,10 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...input.additionalAccountIds ?? [],
         ...publicationAudience,
     ];
-    for (const artifactId of artifactIds) additionalAccountIds.push(...await resolveArtifactAudienceInTx(tx, artifactId));
+    if (artifactIds.length > 0) {
+        const artifactAudiences = await resolveArtifactAudiencesInTx(tx, artifactIds);
+        for (const artifactId of artifactIds) additionalAccountIds.push(...artifactAudiences.get(artifactId) ?? []);
+    }
     const audience = await readSessionAccountCursorAudienceInTx(tx, sessionIds, additionalAccountIds);
     return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience };
 }
@@ -96,11 +111,13 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
             throw new TransactionReplayRequiredError('transaction-account-audience-changed');
         }
     };
-    await validateCapturedAudience();
+    // Quoted Artifacts extend locking before the Discussion parent. Without
+    // that intermediate lock, the post-parent check protects the same cohort.
+    if (artifactIds.length > 0) await validateCapturedAudience();
     for (const artifactId of artifactIds) {
         await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content' });
     }
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     // Grants, lifecycle and append retry/sequence decisions share this parent.
     // SQLite already reserves its single writer before entering domain work.
     if (provider === 'postgres') {
@@ -110,8 +127,11 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     }
     // An invite can commit while this attempt waits for the parent. Replay
     // before domain admission can discover and lock a new Session after it.
-    await validateCapturedAudience();
-    if (input.includeParticipantSessions) {
+    // SQLite already holds its single-writer lock across the census above.
+    if (provider !== 'sqlite') {
+        await validateCapturedAudience();
+    }
+    if (input.includeParticipantSessions && provider !== 'sqlite') {
         // Fanout consumes the actual Follow destinations. A newly observed
         // Session must replay the complete cohort, never acquire a parent lock
         // after this mutation has already taken its child locks.
@@ -146,33 +166,38 @@ export interface DiscussionContext {
     access: ResourceGrantAccess;
     keyReadiness: boolean;
     dataEncryptionKey: string | null;
+    taskKey?: DiscussionTaskKeyContextV1;
+    /** Complete explicit entitlement audience when the response also projects Account actors. */
+    audienceAccountIds?: readonly string[];
+    /** Selected Discussion row when the caller requests it alongside access resolution. */
+    discussionRow?: DiscussionRow;
 }
 
 function discussionAccessFactsSelect(actorAccountId?: string) {
     const relations = resourceGrantRelationsSelect(actorAccountId);
-    const memberships = relations.teamGrants.select.team.select.memberships;
+    const memberships = relations.grants.select.team.select.memberships;
     const membershipSelect = { ...memberships.select, id: true } as const;
     return {
-        id: true, ownerAccountId: true, encryptionMode: true,
+        id: true, ownerAccountId: true, encryptionMode: true, anchorV1: true,
         ownerAccount: { select: { ...RECIPIENT_READINESS_SELECT, status: true } },
-        ...relations,
-        teamGrants: { select: { ...relations.teamGrants.select, team: { select: {
-            ...relations.teamGrants.select.team.select, id: true, authenticationPolicy: true,
-            memberships: { ...memberships, select: membershipSelect },
-        } } } },
-        groupGrants: { select: { ...relations.groupGrants.select, teamGroup: { select: {
-            ...relations.groupGrants.select.teamGroup.select, id: true, team: { select: {
-                ...relations.groupGrants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
-            } }, memberships: { ...relations.groupGrants.select.teamGroup.select.memberships,
+        grants: { ...relations.grants, select: { ...relations.grants.select,
+            team: { select: { ...relations.grants.select.team.select, id: true, authenticationPolicy: true,
+                memberships: { ...memberships, select: membershipSelect },
+            } },
+            teamGroup: { select: { ...relations.grants.select.teamGroup.select, id: true, team: { select: {
+                ...relations.grants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
+            } }, memberships: { ...relations.grants.select.teamGroup.select.memberships,
                 select: { teamGroupId: true, teamMembershipId: true, teamMembership: { select: membershipSelect } } },
-        } } } },
+            } },
+        } },
     } as const;
 }
 
-async function readDiscussionAccessFactsInTx(tx: Tx, discussionId: string, actorAccountId?: string) {
-    return tx.discussion.findUnique({ where: { id: discussionId }, select: discussionAccessFactsSelect(actorAccountId) });
+async function readDiscussionAccessFactsBatchInTx(tx: Tx, discussionIds: readonly string[], actorAccountId?: string) {
+    return tx.discussion.findMany({ where: { id: { in: [...discussionIds] } }, select: discussionAccessFactsSelect(actorAccountId) })
+        .then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
 }
-type DiscussionAccessFacts = NonNullable<Awaited<ReturnType<typeof readDiscussionAccessFactsInTx>>>;
+type DiscussionAccessFacts = Awaited<ReturnType<typeof readDiscussionAccessFactsBatchInTx>>[number];
 
 function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: ReadonlySet<string>): ResourceGrantAccessFacts {
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.ownerAccount);
@@ -187,9 +212,26 @@ function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: Rea
 
 /** Structural grants are shared policy; request credentials qualify collective arms separately. */
 export const discussionGrantStorageAdapter: ResourceGrantStorageAdapter = {
+    async readAccessFactsBatchInTx(tx, discussionIds, actorAccountId) {
+        const facts = new Map<string, ResourceGrantAccessFacts>();
+        for (const ids of portableQueryChunks({ values: [...new Set(discussionIds)], bindingsPerValue: 1,
+            fixedBindings: actorAccountId === undefined ? 0 : 3 })) {
+            const rows = await readDiscussionAccessFactsBatchInTx(tx, ids, actorAccountId);
+            const taskIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
+            const taskFacts = taskIds.length ? await taskGrantStorageAdapter.readAccessFactsBatchInTx(tx, taskIds, actorAccountId) : new Map<string, ResourceGrantAccessFacts>();
+            for (const row of rows) {
+                const taskId = taskRowIdForDiscussion(row.id);
+                if (taskId === null) facts.set(row.id, discussionGrantFacts(row));
+                else {
+                    const task = taskFacts.get(taskId);
+                    if (task?.ownerAccountId === row.ownerAccountId && task.encryptionMode === row.encryptionMode) facts.set(row.id, task);
+                }
+            }
+        }
+        return facts;
+    },
     async readAccessFactsInTx(tx, discussionId, actorAccountId) {
-        const row = await readDiscussionAccessFactsInTx(tx, discussionId, actorAccountId);
-        return row ? discussionGrantFacts(row) : null;
+        return (await discussionGrantStorageAdapter.readAccessFactsBatchInTx(tx, [discussionId], actorAccountId)).get(discussionId) ?? null;
     },
 };
 
@@ -212,7 +254,12 @@ export function newDiscussionContextStorageAdapter(input: Readonly<{
         accountGrants: input.participantAccountIds.map(accountId => ({ accountId, accessLevel: 'edit', account: { status: 'active' } })),
         teamGrants: [], groupGrants: [] };
     return {
-        async readAccessFactsInTx(_tx, resourceId) { return resourceId === input.resourceId ? facts : null; },
+        async readAccessFactsBatchInTx(_tx, resourceIds) {
+            return new Map(resourceIds.includes(input.resourceId) ? [[input.resourceId, facts]] : []);
+        },
+        async readAccessFactsInTx(tx, resourceId, actorAccountId) {
+            return (await this.readAccessFactsBatchInTx(tx, [resourceId], actorAccountId)).get(resourceId) ?? null;
+        },
         async resolveConfigurerAccessInTx(_tx, request) {
             return request.resourceId === input.resourceId ? resolveResourceGrantAccessFromFacts(facts, request.actorAccountId) : null;
         },
@@ -238,66 +285,76 @@ export async function isDiscussionAccountCredentialAdmittedInTx(tx: Tx, input: R
     } }, select: { sessionId: true, removedAt: true } }).then(row => row !== null && row.removedAt === null);
 }
 
-export async function isDiscussionCredentialCurrentInTx(tx: Tx, input: Readonly<{
-    accountId: string; authentication: SessionAccessAuthentication;
-}>): Promise<boolean> {
-    if (input.authentication.apiTokenGrant?.targets != null) return false;
-    const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true, tokenEpoch: true } });
-    if (!account || !isActiveHomeAccountStatus(account.status)
-        || (input.authentication.tokenEpoch !== undefined && input.authentication.tokenEpoch !== account.tokenEpoch)) return false;
-    const principal = input.authentication.sessionRuntimePrincipal;
-    if (!principal) return true;
-    if (principal.accountId !== input.accountId
-        || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal)) return false;
-    return true;
+export async function isDiscussionCredentialCurrentInTx(tx: Tx, input: DiscussionViewer): Promise<boolean> {
+    return (await readDiscussionViewerInTx(tx, input)) !== null;
 }
+
+type DiscussionViewer = Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>;
+
+async function readDiscussionViewerInTx(tx: Tx, input: DiscussionViewer) {
+    if (input.authentication.apiTokenGrant?.targets != null) return null;
+    const account = await tx.account.findUnique({ where: { id: input.accountId },
+        select: { ...RECIPIENT_READINESS_SELECT, status: true, tokenEpoch: true } });
+    if (!account || !isActiveHomeAccountStatus(account.status)
+        || (input.authentication.tokenEpoch !== undefined && input.authentication.tokenEpoch !== account.tokenEpoch)) return null;
+    const principal = input.authentication.sessionRuntimePrincipal;
+    if (principal && (principal.accountId !== input.accountId
+        || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return null;
+    return account;
+}
+
+type AdmittedDiscussionViewer = NonNullable<Awaited<ReturnType<typeof readDiscussionViewerInTx>>>;
 
 /** One admission joins persisted mode, live grants, credentials and the caller's own key. */
 export async function resolveDiscussionContextInTx(tx: Tx, params: Readonly<{
     discussionId: string; accountId: string; authentication: SessionAccessAuthentication;
     lockMembershipAuthority?: boolean;
+    includeActorAudience?: boolean;
+    includeDiscussionRow?: boolean;
+    refusals?: Map<string, DiscussionFailureCode>;
+    taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
 }>): Promise<DiscussionContext | null> {
     const contexts = await resolveDiscussionContextsInTx(tx, { ...params, discussionIds: [params.discussionId] });
     return contexts.get(params.discussionId) ?? null;
 }
 
-/** Recheck mutable collective authority after the existing terminal Account locks. */
-export function recheckDiscussionMutationContextBeforePublication(tx: Tx, input: Readonly<{
-    discussionId: string; accountId: string; authentication: SessionAccessAuthentication;
-    admitted: DiscussionContext; manage?: boolean; requireContent?: boolean;
-}>): void {
-    beforeAccountChangePublication(tx, [input.accountId], async client => {
-        const current = await resolveDiscussionContextInTx(client, input);
-        if (!current || current.storageMode !== input.admitted.storageMode
-            || (input.manage && current.access.level !== 'owner' && current.access.level !== 'admin')
-            || (input.requireContent && !current.keyReadiness)) {
-            throw new TransactionReplayRequiredError('transaction-account-audience-changed');
-        }
-    });
-}
-
 /** Lists and exact reads share one batched capture and the same grant/key projection. */
-export async function resolveDiscussionContextsInTx(tx: Tx, params: Readonly<{
-    discussionIds: readonly string[]; accountId: string; authentication: SessionAccessAuthentication;
+type DiscussionContextSelection = DiscussionViewer & Readonly<{
+    discussionIds: readonly string[];
     /** Prepared append holds its resource parents before locking authority rows. */
     lockMembershipAuthority?: boolean;
-}>): Promise<ReadonlyMap<string, DiscussionContext>> {
+    includeActorAudience?: boolean;
+    includeDiscussionRow?: boolean;
+    /** Selected-Team list admission already qualified this audience. */
+    qualifiedTeamIds?: ReadonlySet<string>;
+    refusals?: Map<string, DiscussionFailureCode>;
+    taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
+}>;
+
+export async function resolveDiscussionContextsInTx(tx: Tx, params: DiscussionContextSelection): Promise<ReadonlyMap<string, DiscussionContext>> {
+    const account = params.discussionIds.length ? await readDiscussionViewerInTx(tx, params) : null;
+    if (!account) return new Map();
+    return resolveDiscussionContextsForViewerInTx(tx, params, account, deriveAccountRecipientEnvelopeReadinessFromRow(account));
+}
+
+async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: DiscussionContextSelection, account: AdmittedDiscussionViewer,
+    readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>, attentionRows?: Map<string, DiscussionRow>,
+): Promise<ReadonlyMap<string, DiscussionContext>> {
     const contexts = new Map<string, DiscussionContext>();
-    if (params.discussionIds.length === 0 || !await isDiscussionCredentialCurrentInTx(tx, params)) return contexts;
     const principal = params.authentication.sessionRuntimePrincipal;
-    const readRows = () => tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
-            ...discussionAccessFactsSelect(params.accountId), dataEncryptionKey: true,
-            keyEnvelopes: { where: { recipientAccountId: params.accountId }, select: {
+    const readRows = () => tx.discussion.findMany({
+        where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
+        select: {
+            ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
+            ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
+            keyEnvelopes: readiness.status === 'available' ? { where: { recipientAccountId: params.accountId }, select: {
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
-            } },
-            participants: { where: principal ? { sessionId: principal.sessionId, removedAt: null } : { sessionId: { in: [] } }, select: { sessionId: true } },
-        } });
-    let [rows, account] = await Promise.all([
-        readRows(),
-        tx.account.findUnique({ where: { id: params.accountId }, select: RECIPIENT_READINESS_SELECT }),
-    ]);
-    if (!account) return contexts;
-    if (params.lockMembershipAuthority && getDbProviderFromEnv(process.env, 'postgres') === 'postgres'
+            } } : false,
+            ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+        },
+    }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
+    let rows = await readRows();
+    if (params.lockMembershipAuthority && resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
         && rows.some(row => row.teamGrants.length > 0 || row.groupGrants.length > 0)) {
         const teamIds = teamsFromFacts(rows).map(team => team.id).sort();
         const lockedMembers = teamIds.length ? await tx.$queryRawUnsafe<Array<{ id: string }>>(
@@ -314,34 +371,77 @@ export async function resolveDiscussionContextsInTx(tx: Tx, params: Readonly<{
         rows = await readRows();
         const lockedMemberIds = new Set(lockedMembers.map(member => member.id));
         const lockedGroupKeys = new Set(lockedGroupMembers.map(member => JSON.stringify([member.teamGroupId, member.teamMembershipId])));
-        if (rows.some(row => row.teamGrants.some(grant => grant.team.memberships.some(member => !lockedMemberIds.has(member.id)))
-            || row.groupGrants.some(grant => grant.teamGroup.memberships.some(member => !lockedMemberIds.has(member.teamMembership.id)
-                || !lockedGroupKeys.has(JSON.stringify([member.teamGroupId, member.teamMembershipId])))))) {
+        // The lock protects the posting Account. The same rows can include
+        // other readers for the publication audience.
+        if (rows.some(row => row.teamGrants.some(grant => grant.team.memberships.some(member =>
+            member.accountId === params.accountId && !lockedMemberIds.has(member.id)))
+            || row.groupGrants.some(grant => grant.teamGroup.memberships.some(member =>
+                member.teamMembership.accountId === params.accountId && (!lockedMemberIds.has(member.teamMembership.id)
+                    || !lockedGroupKeys.has(JSON.stringify([member.teamGroupId, member.teamMembershipId]))))))) {
             // A newly created lifetime was never locked by this attempt.
             // Replay the prepared transaction rather than borrowing its access.
             throw new TransactionReplayRequiredError('transaction-account-audience-changed');
         }
     }
-    const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds: [params.accountId],
+    const qualified = params.qualifiedTeamIds ?? await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds: [params.accountId],
         teams: teamsFromFacts(rows), authentication: params.authentication });
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const taskRefs = new Map(rows.flatMap(row => {
+        if (taskRowIdForDiscussion(row.id) === null) return [];
+        const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
+        return anchor.success && anchor.data.kind === 'task' && isInternalTaskReferenceV1(anchor.data.entry)
+            ? [[row.id, anchor.data.entry] as const] : [];
+    }));
+    const unresolvedTaskRefs = [...taskRefs].filter(([id]) => !params.taskAdmissions?.has(id)).map(([, ref]) => ref);
+    const taskAdmissions = unresolvedTaskRefs.length ? await resolveTaskAnchorsInTx(tx, {
+        refs: unresolvedTaskRefs, actorAccountId: params.accountId, authentication: params.authentication,
+        includeAudience: params.includeActorAudience, includeKey: true,
+    }) : undefined;
     for (const row of rows) {
-        if (principal && row.participants.length === 0) continue;
+        if (principal && !row.participants?.length) continue;
+        const taskId = taskRowIdForDiscussion(row.id);
+        if (taskId !== null) {
+            const ref = taskRefs.get(row.id);
+            const admitted = ref && (params.taskAdmissions?.get(row.id) ?? taskAdmissions?.get(ref));
+            if (!admitted?.ok) {
+                if (admitted?.error === 'team_authentication_required') params.refusals?.set(row.id, admitted.error);
+                continue;
+            }
+            const { row: taskRow, access, key, audienceAccountIds } = admitted.value;
+            if (taskRow.id !== taskId || admitted.value.address.ownerAccountId !== row.ownerAccountId || access.encryptionMode !== row.encryptionMode) continue;
+            const wrapped = access.encryptionMode === 'e2ee' ? DiscussionWrappedTaskKeyV1Schema.safeParse(new TextDecoder().decode(row.dataEncryptionKey)) : undefined;
+            const taskKey = wrapped?.success && key?.kind === 'task' && key.encryptedDataKey ? {
+                wrappedDiscussionKey: wrapped.data, encryptedTaskKey: key.encryptedDataKey,
+            } : undefined;
+            if (access.encryptionMode === 'plain' && privacyKit.encodeBase64(row.dataEncryptionKey) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
+            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: access.encryptionMode,
+                access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
+                keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
+                ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
+            continue;
+        }
         const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
         if (!access?.encryptionMode) continue;
         const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
+        const audienceAccountIds = params.includeActorAudience ? projectDiscussionAudienceFromFacts(row) : undefined;
         if (access.encryptionMode === "plain") {
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null });
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
         const envelope = params.accountId === row.ownerAccountId && readiness.status === "available"
             ? { encryptedDataKey: row.dataEncryptionKey, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint }
-            : row.keyEnvelopes[0];
+            : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
-            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null });
+            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null,
+            ...(audienceAccountIds ? { audienceAccountIds } : {}),
+            ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
+    }
+    if (attentionRows) for (const row of rows) {
+        if (contexts.get(row.id)?.keyReadiness) attentionRows.set(row.id, row);
     }
     return contexts;
 }
@@ -357,41 +457,127 @@ export async function resolveDiscussionContextsInTx(tx: Tx, params: Readonly<{
 export function discussionCandidateWhere(accountId: string): Prisma.DiscussionWhereInput {
     return { OR: [
         { ownerAccountId: accountId },
-        { accountGrants: { some: { accountId } } },
-        { teamGrants: { some: { team: { memberships: { some: { accountId } } } } } },
-        { groupGrants: { some: { teamGroup: { memberships: { some: { teamMembership: { accountId } } } } } } },
+        { grants: { some: { principalKind: 'account', accountId } } },
+        { grants: { some: { principalKind: 'team', team: { memberships: { some: { accountId } } } } } },
+        { grants: { some: { principalKind: 'group', teamGroup: { memberships: { some: { teamMembership: { accountId } } } } } } },
     ] };
 }
 
-/** SQL projection of the same reachability prefilter for correlated/paged reads.
- * Neither adapter admits content: resolveDiscussionContextsInTx remains the authority.
- * The caller's Discussion table is aliased as d.
+/** Count and ordered pages share exact selected-Team grant admission, without
+ * opening content or treating Team administration as Group membership.
  */
-export function discussionCandidateSql(accountId: string): Prisma.Sql {
-    return sql.sql`(d.${name('ownerAccountId')} = ${accountId}
-        OR EXISTS (SELECT 1 FROM ${name('DiscussionAccountGrant')} g
-            WHERE g.${name('discussionId')} = d.${name('id')} AND g.${name('accountId')} = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${name('DiscussionTeamGrant')} g JOIN ${name('TeamMembership')} m ON m.${name('teamId')} = g.${name('teamId')}
-            WHERE g.${name('discussionId')} = d.${name('id')} AND m.${name('accountId')} = ${accountId})
-        OR EXISTS (SELECT 1 FROM ${name('DiscussionGroupGrant')} g
-            JOIN ${name('TeamGroupMembership')} gm ON gm.${name('teamGroupId')} = g.${name('teamGroupId')}
-            JOIN ${name('TeamMembership')} m ON m.${name('id')} = gm.${name('teamMembershipId')}
-            WHERE g.${name('discussionId')} = d.${name('id')} AND m.${name('accountId')} = ${accountId}))`;
+export async function readDiscussionTeamScopedIdsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; sharedWithTeamId: string; authentication: SessionAccessAuthentication;
+    admittedTeamActor?: TeamActorContext;
+}>) {
+    const actor = input.admittedTeamActor ?? await resolveTeamActorContextInTx(tx, { actorAccountId: input.actorAccountId, teamId: input.sharedWithTeamId });
+    if (!actor?.capabilities.viewTeam) return { ok: false as const, error: 'discussion_not_found' as const };
+    const qualification = await qualifyTeamOperationAuthenticationInTx(tx, { context: actor,
+        authenticationAuthority: input.authentication.authority, authenticationEvidence: input.authentication.authenticationEvidence,
+        env: input.authentication.env });
+    if (!qualification.ok) return qualification;
+    const arms = resourceGrantArmWheres(input.actorAccountId, input.sharedWithTeamId);
+    const independent = { OR: [{ ownerAccountId: input.actorAccountId }, { grants: { some: arms.account } }] };
+    const [teams, groups] = await Promise.all([
+        tx.discussionGrant.findMany({ where: { principalKind: 'team', teamId: input.sharedWithTeamId,
+            OR: [arms.team, { discussion: independent }] }, select: { discussionId: true } }),
+        tx.discussionGrant.findMany({ where: { principalKind: 'group', teamGroup: {
+            teamId: input.sharedWithTeamId, archivedAt: null, team: { archivedAt: null },
+        }, OR: [arms.group, { discussion: independent }] }, select: { discussionId: true } }),
+    ]);
+    const teamIds = new Set(teams.map(row => row.discussionId)), groupIds = new Set(groups.map(row => row.discussionId));
+    const resourceIds = [...new Set([...teamIds, ...groupIds])];
+    const shareScopes = new Map(resourceIds.map(id => [id,
+        resourceTeamShareScopeV1({ team: teamIds.has(id), group: groupIds.has(id) })!]));
+    return { ok: true as const, resourceIds, shareScopes };
 }
 
-/** Preserve the Account-wide incomplete fact without loading every ready resource.
+/** Indexed structural discovery for raw Discussion readers. Live admission still owns access. */
+export function discussionCandidateSql(accountId: string, includeTaskGrants = false): Prisma.Sql {
+    return sql.sql`d.${name('id')} IN (${discussionCandidateIdsSql(accountId, includeTaskGrants)})`;
+}
+
+export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: boolean, discussionId?: string, sharedOnly = false): Prisma.Sql {
+    // Each discovery arm has a leading Account, Team or Group index. UNION
+    // collapses overlapping grants before any message joins.
+    const memberScope = (principal: 'team' | 'member') => resourceGrantMembershipSqlPredicate({
+        actorAccountId: accountId, membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal,
+    });
+    const membershipAuthority = sql.sql`JOIN ${name('Account')} c ON c.${name('id')} = m.${name('accountId')}
+        JOIN ${name('Team')} t ON t.${name('id')} = m.${name('teamId')}`;
+    const grants = (table: 'DiscussionGrant' | 'TaskGrant', id: 'discussionId' | 'taskId', target?: string) => {
+        const scope = target === undefined ? sql.empty : sql.sql`AND g.${name(id)} = ${target}`;
+        return [
+            sql.sql`SELECT g.${name(id)} AS id FROM ${name(table)} g WHERE g.${name('accountId')} = ${accountId} ${scope}`,
+            sql.sql`SELECT g.${name(id)} AS id FROM ${name('TeamMembership')} m
+                ${membershipAuthority}
+                JOIN ${name(table)} g ON g.${name('teamId')} = m.${name('teamId')}
+                WHERE ${memberScope('team')} ${scope}`,
+            sql.sql`SELECT g.${name(id)} AS id FROM ${name('TeamMembership')} m
+                ${membershipAuthority}
+                JOIN ${name('TeamGroupMembership')} gm ON gm.${name('teamMembershipId')} = m.${name('id')}
+                JOIN ${name('TeamGroup')} r ON r.${name('id')} = gm.${name('teamGroupId')}
+                JOIN ${name(table)} g ON g.${name('teamGroupId')} = r.${name('id')}
+                WHERE ${memberScope('member')} AND r.${name('archivedAt')} IS NULL ${scope}`,
+        ];
+    };
+    const targetTask = discussionId === undefined ? undefined : taskRowIdForDiscussion(discussionId);
+    const taskId = getDbProviderFromEnv(process.env, 'postgres') === 'mysql'
+        ? sql.sql`CONCAT(${TASK_DISCUSSION_ID_PREFIX}, task_ids.id)`
+        : sql.sql`${TASK_DISCUSSION_ID_PREFIX} || task_ids.id`;
+    const taskArms = includeTaskGrants && targetTask !== null
+        ? [sql.sql`SELECT ${taskId} AS id
+            FROM (${sql.join(grants('TaskGrant', 'taskId', targetTask), ' UNION ALL ')}) task_ids`]
+        : [];
+    return sql.join([
+        ...(sharedOnly ? [] : [sql.sql`SELECT d.${name('id')} AS id FROM ${name('Discussion')} d WHERE d.${name('ownerAccountId')} = ${accountId}
+            ${discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${discussionId}`}`]),
+        ...grants('DiscussionGrant', 'discussionId', discussionId),
+        ...taskArms,
+    ], ' UNION ');
+}
+
+/** Hold the admitted viewer and the result for each Discussion for this snapshot. */
+export async function readDiscussionAttentionAccessInTx(tx: Tx, input: DiscussionViewer & Readonly<{ discussionId?: string }>) {
+    const account = await readDiscussionViewerInTx(tx, input);
+    if (!account) return null;
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const checked = new Set<string>();
+    const contexts = new Map<string, DiscussionContext>();
+    const discussions = new Map<string, DiscussionRow>();
+    const resolve = async (ids: readonly string[]) => {
+        const unseen = [...new Set(ids)].filter(id => !checked.has(id));
+        if (!unseen.length) return;
+        const admitted = await resolveDiscussionContextsForViewerInTx(tx,
+            { ...input, discussionIds: unseen, includeActorAudience: true }, account, readiness, discussions);
+        for (const id of unseen) checked.add(id);
+        for (const [id, context] of admitted) contexts.set(id, context);
+    };
+    const incomplete = await hasDiscussionWithUnavailableKeyInTx(tx, input, readiness, resolve, contexts);
+    const keylessDiscussionIds = [...contexts.values()].filter(context => !context.keyReadiness).map(context => context.discussionId);
+    return { incomplete, resolve, contexts, discussions, keylessDiscussionIds };
+}
+
+/** Preserve the requested Account-wide or exact Discussion incomplete fact without loading every ready resource.
  * SQL only selects structurally unusable envelope candidates; ordinary live
  * grant/credential/mode admission still decides whether any is visible.
  */
-export async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: Readonly<{
-    accountId: string; authentication: SessionAccessAuthentication;
-}>): Promise<boolean> {
-    if (!await isDiscussionCredentialCurrentInTx(tx, input)) return false;
-    const account = await tx.account.findUnique({ where: { id: input.accountId }, select: RECIPIENT_READINESS_SELECT });
-    if (!account) return false;
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-    const envelopeShape = (column: Prisma.Sql) => sql.sql`(LENGTH(${column}) = ${ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES}
-        AND SUBSTR(${column}, 1, 1) = ${new Uint8Array([ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE])})`;
+async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: DiscussionViewer & Readonly<{ discussionId?: string }>,
+    readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>, resolve: (ids: readonly string[]) => Promise<void>,
+    contexts: ReadonlyMap<string, DiscussionContext>,
+): Promise<boolean> {
+    if (input.discussionId && taskRowIdForDiscussion(input.discussionId) !== null) {
+        await resolve([input.discussionId]);
+        return contexts.get(input.discussionId)?.keyReadiness === false;
+    }
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const envelopeShape = (column: Prisma.Sql) => {
+        const byteLength = sqlite ? sql.sql`LENGTH(${column})` : sql.sql`OCTET_LENGTH(${column})`;
+        const firstByte = sql.sql`SUBSTR(${column}, 1, 1)`;
+        const variants = Object.entries(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES).map(([tag, { bytes }]) =>
+            sql.sql`(${byteLength} = ${bytes} AND ${firstByte} = ${new Uint8Array([Number(tag)])})`);
+        return sql.sql`(${column} IS NOT NULL AND (${sql.join(variants, ' OR ')}))`;
+    };
     const ready = readiness.status === 'available' ? sql.sql`(
         (d.${name('ownerAccountId')} = ${input.accountId} AND ${envelopeShape(sql.sql`d.${name('dataEncryptionKey')}`)})
         OR (d.${name('ownerAccountId')} <> ${input.accountId} AND EXISTS (
@@ -399,29 +585,93 @@ export async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: Readonl
             AND k.${name('recipientAccountId')} = ${input.accountId}
             AND k.${name('recipientContentPublicKeyFingerprint')} = ${readiness.binding.contentPublicKeyFingerprint}
             AND ${envelopeShape(sql.sql`k.${name('encryptedDataKey')}`)})))` : sql.sql`1 = 0`;
+    // Ordinary owned Discussions must match the owner's mode. A plain viewer
+    // can still hold a direct, Team or Group grant to an encrypted Discussion.
+    const sharedOnly = readiness.status === 'unavailable' && readiness.reason === 'plain_account';
     let after: string | null = null;
     for (;;) {
-        const rows: { id: string }[] = await tx.$queryRaw(sql.sql`SELECT d.${name('id')} AS id FROM ${name('Discussion')} d
-            WHERE ${discussionCandidateSql(input.accountId)} AND d.${name('archivedAt')} IS NULL
-            AND d.${name('encryptionMode')} = 'e2ee' AND NOT (${ready})
-            ${after === null ? sql.empty : sql.sql`AND d.${name('id')} > ${after}`}
-            ORDER BY d.${name('id')} ASC LIMIT ${DISCUSSION_DEFAULT_PAGE_SIZE_V1}`);
+        const rows: { id: string }[] = await tx.$queryRaw(sql.sql`SELECT ids.id FROM (
+            ${discussionCandidateIdsSql(input.accountId, false, input.discussionId, sharedOnly)}
+        ) ids
+            WHERE (SELECT d.${name('archivedAt')} IS NULL AND d.${name('encryptionMode')} = 'e2ee' AND NOT (${ready})
+                FROM ${name('Discussion')} d WHERE d.${name('id')} = ids.id)
+            AND ids.id NOT LIKE ${`${TASK_DISCUSSION_ID_PREFIX}%`}
+            ${after === null ? sql.empty : sql.sql`AND ids.id > ${after}`}
+            ORDER BY ids.id ASC LIMIT ${DISCUSSION_DEFAULT_PAGE_SIZE_V1}`);
         if (!rows.length) return false;
-        const contexts = await resolveDiscussionContextsInTx(tx, { ...input, discussionIds: rows.map(row => row.id) });
-        if ([...contexts.values()].some(context => !context.keyReadiness)) return true;
+        await resolve(rows.map(row => row.id));
+        if (rows.some(({ id }) => contexts.get(id)?.keyReadiness === false)) return true;
+        if (rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) return false;
         after = rows.at(-1)!.id;
     }
 }
 
-/** A disclosure audience describes entitlement, independently of one request's credentials. */
+/** Disclosure audiences describe entitlement, independently of one request's credentials. */
+export async function resolveDiscussionAudiencesInTx(tx: Tx, discussionIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const ids = [...new Set(discussionIds)];
+    const result = new Map<string, readonly string[]>(ids.map(id => [id, []]));
+    if (ids.length === 0) return result;
+    const rows: DiscussionAccessFacts[] = [];
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
+        rows.push(...await readDiscussionAccessFactsBatchInTx(tx, chunk));
+    }
+    const taskIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
+    const taskFacts = taskIds.length ? await taskGrantStorageAdapter.readAccessFactsBatchInTx(tx, taskIds) : new Map<string, ResourceGrantAccessFacts>();
+    for (const row of rows) {
+        const taskId = taskRowIdForDiscussion(row.id);
+        if (taskId === null) result.set(row.id, projectDiscussionAudienceFromFacts(row));
+        else {
+            const facts = taskFacts.get(taskId);
+            if (facts?.ownerAccountId === row.ownerAccountId && facts.encryptionMode === row.encryptionMode) {
+                result.set(row.id, resolveResourceGrantAudienceFromFacts(facts).filter(accountId => accountId !== row.ownerAccountId
+                    || isActiveHomeAccountStatus(row.ownerAccount.status)));
+            }
+        }
+    }
+    return result;
+}
+
+/** The single-resource seam delegates to the same bounded set-wise owner. */
 export async function resolveDiscussionAudienceInTx(tx: Tx, discussionId: string): Promise<string[]> {
-    const row = await readDiscussionAccessFactsInTx(tx, discussionId);
-    if (!row) return [];
+    const audiences = await resolveDiscussionAudiencesInTx(tx, [discussionId]);
+    return [...audiences.get(discussionId) ?? []];
+}
+
+function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts): string[] {
     const facts = discussionGrantFacts(row);
-    if (!facts.encryptionMode) return [];
-    const candidates = resolveResourceGrantAudienceFromFacts(facts);
-    const accounts = await tx.account.findMany({ where: { id: { in: candidates }, status: "active" }, select: { id: true } });
-    return accounts.map(account => account.id).sort();
+    const candidates = facts.encryptionMode ? resolveResourceGrantAudienceFromFacts(facts) : [];
+    // Grant/member facts already carry Account status. Ownership is the only
+    // unconditional resource arm, so qualify it from the same selected row.
+    return candidates.filter(accountId => accountId !== row.ownerAccountId
+        || isActiveHomeAccountStatus(row.ownerAccount.status));
+}
+
+/**
+ * Exact-detail demand for the existing recipient preparer. This is projected
+ * only after the caller has opened the current Discussion key; unavailable
+ * Account bindings are not actionable and therefore do not create demand.
+ */
+export async function isDiscussionRecipientKeyPreparationRequiredInTx(tx: Tx, input: Readonly<{
+    discussionId: string; context: DiscussionContext;
+}>): Promise<boolean> {
+    if (taskRowIdForDiscussion(input.discussionId) !== null || input.context.storageMode !== 'e2ee' || !input.context.keyReadiness) return false;
+    const audience = input.context.audienceAccountIds ?? await resolveDiscussionAudienceInTx(tx, input.discussionId);
+    const recipientIds = audience.filter(accountId => accountId !== input.context.ownerAccountId);
+    if (recipientIds.length === 0) return false;
+    const [accounts, envelopes] = await Promise.all([
+        tx.account.findMany({ where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT }),
+        tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId,
+            recipientAccountId: { in: recipientIds } }, select: {
+                recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+            } }),
+    ]);
+    const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
+    return accounts.some(account => {
+        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+        if (readiness.status !== 'available') return false;
+        const envelope = envelopesByAccountId.get(account.id);
+        return envelope === undefined || projectResourceRecipientEnvelope(account, envelope, readiness) === null;
+    });
 }
 
 /** Set-wise admission serves mentions, private attention and grant-entry cursors. Keys are separate. */
@@ -440,14 +690,27 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     const [rows, accounts] = await Promise.all([
         tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
             ...discussionAccessFactsSelect(),
-            participants: { where: principal ? { sessionId: principal.sessionId, removedAt: null } : { sessionId: { in: [] } }, select: { sessionId: true } },
-        } }),
+            ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+        } }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }))),
         tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
             ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } }),
     ]);
     const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds, teams: teamsFromFacts(rows), authentication });
+    const taskRowIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
+    const taskAccess = taskRowIds.length ? await resolveTaskGrantAccessForAccountsInTx(tx, {
+        resourceIds: taskRowIds, accountIds: accounts.map(account => account.id), authentication,
+    }) : undefined;
     for (const row of rows) {
-        if (principal && row.participants.length === 0) continue;
+        if (principal && !row.participants?.length) continue;
+        const taskRowId = taskRowIdForDiscussion(row.id);
+        if (taskRowId !== null) {
+            for (const [id, decision] of taskAccess?.get(taskRowId) ?? []) {
+                if (decision.ok && decision.value.ownerAccountId === row.ownerAccountId && decision.value.encryptionMode === row.encryptionMode) {
+                    result.get(id)?.add(row.id);
+                }
+            }
+            continue;
+        }
         const facts = discussionGrantFacts(row, qualified);
         if (!facts.encryptionMode) continue;
         for (const account of accounts) {

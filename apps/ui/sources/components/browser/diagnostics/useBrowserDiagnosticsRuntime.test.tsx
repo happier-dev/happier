@@ -1,4 +1,4 @@
-import type { BrowserDiagnosticEventV1, BrowserDiagnosticsSnapshotV1 } from '@happier-dev/protocol';
+import type { BrowserDiagnosticEventV1, BrowserDiagnosticsSnapshotV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -15,14 +15,16 @@ import { useBrowserDiagnosticsDaemonSnapshot } from '@/sync/domains/browser/diag
 import type { BrowserDiagnosticsSnapshotClientInput, BrowserDiagnosticsSnapshotClientResult } from '@/sync/domains/browser/diagnostics/machineRpc';
 
 import { useBrowserDiagnosticsRuntime as useRuntime, type UseBrowserDiagnosticsRuntimeInput } from './useBrowserDiagnosticsRuntime';
-import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { countTransportRequests, createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import { createDefaultRuntimeActionExecutor } from '@/sync/ops/actions/defaultRuntimeActionExecutor';
 import { clearBrowserRuntimeControlRegistryForTests, registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { createBrowserControlState } from '@/sync/domains/browser/control/reducer';
 import { handleUiBrowserAutomationDispatchRequest } from '@/sync/domains/browser/automation/reverseDispatchHandler';
 import { loadBrowserDaemonRuntimeForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
-import { BrowserDiagnosticsEvalResultV1Schema, BrowserDiagnosticsElementPickerResultV1Schema, BrowserDiagnosticsGetPropertiesResultV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { BrowserDiagnosticsEvalResultV1Schema, BrowserDiagnosticsElementPickerResultV1Schema, BrowserDiagnosticsGetPropertiesResultV1Schema} from '@happier-dev/protocol/browser/diagnostics/v1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { uiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 
 // These hook cases have a presented snapshot consumer. BrowserShell.test.tsx exercises the
@@ -51,11 +53,118 @@ function useBrowserDiagnosticsRuntime(input: UseBrowserDiagnosticsRuntimeInput) 
 vi.mock('@/sync/domains/browser/diagnostics/machineRpc', () => ({
     fetchBrowserDiagnosticsSnapshotViaMachineRpc: vi.fn(async () => ({ ok: false, reason: 'unavailable' })),
 }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery', () => ({
+    subscribeMachineRpcRecovery: () => () => {},
+}));
 
 afterEach(() => {
     standardCleanup();
     vi.unstubAllGlobals();
     clearBrowserRuntimeControlRegistryForTests();
+});
+
+it('carries a refused console Action into the person’s eval row', async () => {
+    stubCryptoRandomUuid();
+    const view = createLocalPreviewView({ engineKind: 'nativeWebView', navigationGeneration: 0 });
+    const refusal = { ok: false, errorCode: 'action_forbidden', error: 'Private diagnostic',
+        requestId: 'browser-eval-refused', effectAttempted: false,
+        failureCause: { phase: 'home.action.admission', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+    } as const;
+    const actionExecute: UseBrowserDiagnosticsRuntimeInput['actionExecute'] = async () => refusal;
+    const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ view, enabled: true, actionExecute }));
+    await act(async () => { hook.getCurrent()?.interaction?.onEnableInteraction?.(); });
+    await act(async () => { hook.getCurrent()?.requestEval({ expression: 'document.title' }); });
+    expect(hook.getCurrent()?.interaction?.evalConsole?.entries[0])
+        .toMatchObject({ status: 'blocked', errorCode: refusal.errorCode, actionFailure: refusal });
+});
+
+it('cancels the active console eval invocation and sends an engine cancellation', async () => {
+    stubCryptoRandomUuid();
+    const view = createLocalPreviewView({ engineKind: 'nativeWebView', navigationGeneration: 0 });
+    const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ view, enabled: true }));
+    await act(async () => { hook.getCurrent()?.interaction?.onEnableInteraction?.(); });
+    await act(async () => { hook.getCurrent()?.requestEval({ expression: 'new Promise(() => {})' }); });
+    const request = hook.getCurrent()?.bridge?.evalRequest;
+    expect(request).toBeDefined();
+    expect(request).not.toHaveProperty('timeoutMs');
+    await act(async () => { hook.getCurrent()?.interaction?.evalConsole?.onCancelEval(request!.evalRequestId); });
+    expect(hook.getCurrent()?.bridge?.evalRequest).toMatchObject({ evalRequestId: request!.evalRequestId, action: 'cancel' });
+    expect(hook.getCurrent()?.interaction?.evalConsole?.entries[0]).toMatchObject({ status: 'cancelled' });
+    await act(async () => { hook.getCurrent()?.bridge?.onEvalResult?.({ v: 1, evalRequestId: request!.evalRequestId,
+        viewId: view.viewId, navigationGeneration: 0, status: 'completed', tier: 'injectedPage', audited: true }); });
+    expect(hook.getCurrent()?.interaction?.evalConsole?.entries[0]?.status).toBe('cancelled');
+});
+
+it('offers iframe diagnostics independently of automation and exposes the collector result for this document only', async () => {
+    stubCryptoRandomUuid();
+    const view: BrowserControlViewState = { ...createLocalPreviewView({ adapterKind: 'externalUrl' }),
+        target: { kind: 'externalUrl', targetId: 'external', url: 'https://preview.happier.test/' } };
+    const hook = await renderHook(({ currentView }) => useBrowserDiagnosticsRuntime({
+        view: currentView, enabled: true, parentOrigin: 'https://app.happier.test',
+    }), { initialProps: { currentView: view } });
+    const bridge = hook.getCurrent()?.bridge;
+    expect(bridge).toBeTruthy();
+    expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'pending' });
+    await act(async () => bridge?.onAvailability?.({ status: 'unavailable', reasonCode: 'cross_origin_frame_unavailable' }));
+    expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'unavailable', reasonCode: 'cross_origin_frame_unavailable' });
+    await hook.rerender({ currentView: { ...view, navigationGeneration: view.navigationGeneration + 1 } });
+    expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'pending' });
+    await act(async () => bridge?.onAvailability?.({ status: 'available' }));
+    expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'pending' });
+    await act(async () => hook.getCurrent()?.bridge?.onAvailability?.({ status: 'available' }));
+    expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'available' });
+});
+
+it.each(['console', 'signal'] as const)('cancels an incoming eval Action from its %s cancellation owner', async owner => {
+    stubCryptoRandomUuid();
+    const view = createLocalPreviewView({ engineKind: 'nativeWebView', navigationGeneration: 0 });
+    const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ view, enabled: true }));
+    const controller = new AbortController();
+    let pending!: ReturnType<typeof executor.execute>;
+    await act(async () => {
+        pending = executor.execute('browser.diagnostics.eval', { v: 1, evalRequestId: 'incoming_eval',
+            browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: 0,
+            tier: 'injectedPage', expression: 'new Promise(() => {})', objectGroupId: 'incoming_group',
+            diagnosticsInteractionEnabled: true },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, signal: controller.signal });
+    });
+    await flushHookEffects({ cycles: 2, turns: 2 });
+    expect(hook.getCurrent()?.bridge?.evalRequest).toMatchObject({ evalRequestId: 'incoming_eval' });
+    await act(async () => {
+        if (owner === 'console') hook.getCurrent()?.interaction?.evalConsole?.onCancelEval('incoming_eval');
+        else controller.abort();
+    });
+    expect(hook.getCurrent()?.bridge?.evalRequest).toMatchObject({ evalRequestId: 'incoming_eval', action: 'cancel' });
+    expect(await pending).toMatchObject({ ok: true, result: { status: 'cancelled' } });
+    expect(hook.getCurrent()?.interaction?.evalConsole?.entries[0]).toMatchObject({ status: 'cancelled' });
+});
+
+it.each(['webIframe', 'desktopWebView'] as const)('settles a %s element-at-point Action without starting interactive picking or invoking the capture bridge', async engineKind => {
+    stubCryptoRandomUuid();
+    const view = createLocalPreviewView({ navigationGeneration: 0, engineKind,
+        adapterKind: engineKind === 'desktopWebView' ? 'externalUrl' : 'localPreview' });
+    const onElementPickerResult = vi.fn();
+    const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ view, enabled: true,
+        automationEnabled: true, parentOrigin: 'https://app.happier.test', onElementPickerResult }));
+    const request = { v: 1 as const, pickerRequestId: 'hover-point', browserSessionId: 'browser_session_1', viewId: 'view_1',
+        navigationGeneration: 0, tier: 'injectedPage' as const, action: 'start' as const,
+        point: { x: 20, y: 30 }, diagnosticsInteractionEnabled: true as const };
+    let result!: ReturnType<typeof executor.execute>;
+    let refusalCode: string | null = null;
+    await act(async () => {
+        result = executor.execute('browser.diagnostics.elementPicker.start', request,
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true });
+        void result.then(value => { if (!value.ok) refusalCode = value.errorCode; });
+    });
+    await flushHookEffects({ cycles: 2, turns: 2 });
+    expect(hook.getCurrent()?.bridge?.elementPickerRequest, refusalCode ?? 'Action pending').toMatchObject({ point: request.point });
+    expect(hook.getCurrent()?.interaction?.pickerState).not.toBe('active');
+    const selected = { v: 1 as const, pickerRequestId: request.pickerRequestId, viewId: request.viewId,
+        navigationGeneration: 0, tier: 'injectedPage' as const, audited: true as const, status: 'selected' as const,
+        selectorPath: 'button', rect: { x: 10, y: 20, width: 40, height: 30 } };
+    await act(async () => { hook.getCurrent()?.bridge?.onElementPickerResult?.(selected); });
+    expect(await result).toMatchObject({ ok: true, result: selected });
+    expect(onElementPickerResult).not.toHaveBeenCalled();
 });
 
 function stubCryptoRandomUuid(): void {
@@ -204,25 +313,24 @@ describe('useBrowserDiagnosticsRuntime', () => {
         const lifetime = new AbortController();
         const retained = createActionExecutor(createActionExecutorBoundaryFixture({
             runtimeActionExecute: createDefaultRuntimeActionExecutor(),
-            hostActionApprovalLifetime: { actionId: 'browser.diagnostics.eval', surface: 'ui', signal: lifetime.signal },
-            isActionApprovalRequired: () => true,
-            isApprovalExecutionOriginCurrent: async () => true,
-            approvalsCreate: async () => ({ artifactId: 'diagnostics_approval' }),
-            approvalsUpdate: async () => ({ ok: true }),
-            approvalsWaitForDecision: async ({ request }) => {
+            // Native own-UI review is a host presentation boundary, not an Artifact waiter.
+            presentUserActionConfirmation: async () => {
                 waitingForDecision = true;
                 await decision.promise;
-                return { decision: 'approve' as const, request, decisionAuthority: 'present_user' as const };
+                return true;
             },
         }));
         const view = createLocalPreviewView({ engineKind: 'nativeWebView' });
         const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ view, enabled: true, actionExecute: retained.execute,
             actionContext: { surface: 'ui', authority: 'present_user', bypassApprovals: false,
-                serverId: 'home_1', defaultSessionId: 'session_1', actionRequestId: 'diagnostics_ask', signal: lifetime.signal } }));
+                serverId: 'home_1', defaultSessionId: 'session_1', actionRequestId: 'diagnostics_ask', signal: lifetime.signal,
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                    'browser.diagnostics.eval': { approvalRequiredSurfaces: ['ui'] },
+                } }) } }));
         await act(async () => hook.getCurrent()?.interaction?.onEnableInteraction?.());
         await act(async () => { hook.getCurrent()?.requestEval({ expression: 'document.title' }); });
         await flushHookEffects({ cycles: 2, turns: 2 });
-        expect(waitingForDecision).toBe(true);
+        expect(waitingForDecision, JSON.stringify(hook.getCurrent()?.interaction?.evalConsole?.entries)).toBe(true);
         expect(hook.getCurrent()?.bridge?.evalRequest).toBeUndefined();
         expect(hook.getCurrent()?.interaction?.evalConsole?.entries).toEqual([]);
         await act(async () => decision.resolve());
@@ -455,34 +563,6 @@ describe('useBrowserDiagnosticsRuntime', () => {
         expect(hook.getCurrent()?.bridge?.nonce).not.toBe(before.nonce);
     });
 
-    it('fails closed when diagnostics runtime is not explicitly enabled', async () => {
-        stubCryptoRandomUuid();
-        const snapshotClient = vi.fn(async () => ({
-            ok: true as const,
-            snapshot: createDaemonDiagnosticsSnapshot([createDaemonConsoleEvent()]),
-        }));
-
-        const hook = await renderHook(
-            ({ view }: { view: BrowserControlViewState | null }) =>
-                useBrowserDiagnosticsRuntime({
-                    view,
-                    parentOrigin: 'https://app.happier.test',
-                    daemonSnapshotClient: snapshotClient,
-                    daemonSnapshotRefreshIntervalMs: null,
-                }),
-            {
-                initialProps: {
-                    view: createLocalPreviewView(),
-                },
-            },
-        );
-
-        await flushHookEffects({ cycles: 2, turns: 2 });
-
-        expect(hook.getCurrent()).toBeNull();
-        expect(snapshotClient).not.toHaveBeenCalled();
-    });
-
     it('creates a scoped injected diagnostics bridge for supported local preview views and applies events', async () => {
         stubCryptoRandomUuid();
 
@@ -586,7 +666,7 @@ describe('useBrowserDiagnosticsRuntime', () => {
         expect(eventCount()).toBe(0);
     });
 
-    it('does not create a fake injected bridge for local-preview web iframes but still ingests daemon snapshots', async () => {
+    it('keeps iframe collector admission pending while ingesting daemon snapshots independently', async () => {
         stubCryptoRandomUuid();
         const snapshotClient = vi.fn(async () => ({
             ok: true as const,
@@ -600,7 +680,6 @@ describe('useBrowserDiagnosticsRuntime', () => {
                     enabled: true,
                     parentOrigin: 'https://app.happier.test',
                     daemonSnapshotClient: snapshotClient,
-                    daemonSnapshotRefreshIntervalMs: null,
                 }),
             {
                 initialProps: {
@@ -611,10 +690,11 @@ describe('useBrowserDiagnosticsRuntime', () => {
 
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        expect(hook.getCurrent()?.bridge).toBeNull();
+        expect(hook.getCurrent()?.bridge).toBeTruthy();
+        expect(hook.getCurrent()?.diagnosticsAvailability).toEqual({ status: 'pending' });
         expect(hook.getCurrent()?.interaction).toEqual(expect.objectContaining({
-            state: 'unavailable',
-            pickerState: 'unavailable',
+            state: 'disabled',
+            pickerState: 'idle',
         }));
         expect(snapshotClient).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine_1',
@@ -733,7 +813,6 @@ describe('useBrowserDiagnosticsRuntime', () => {
                     enabled: true,
                     parentOrigin: 'https://app.happier.test',
                     daemonSnapshotClient: snapshotClient,
-                    daemonSnapshotRefreshIntervalMs: null,
                 }),
             {
                 initialProps: {
@@ -770,7 +849,6 @@ describe('useBrowserDiagnosticsRuntime', () => {
                     enabled: true,
                     parentOrigin: 'https://app.happier.test',
                     daemonSnapshotClient: snapshotClient,
-                    daemonSnapshotRefreshIntervalMs: null,
                 }),
             {
                 initialProps: {
@@ -832,7 +910,7 @@ describe('useBrowserDiagnosticsRuntime', () => {
         const view = createLocalPreviewView();
         const hook = await renderHook(({ current }: { current: BrowserControlViewState }) => useBrowserDiagnosticsRuntime({
             view: current, enabled: true, parentOrigin: 'https://app.happier.test',
-            daemonSnapshotClient: transport.request, daemonSnapshotRefreshIntervalMs: null,
+            daemonSnapshotClient: transport.request,
         }), { initialProps: { current: view } });
 
         for (let arrival = 0; arrival < 20; arrival += 1) {
@@ -869,7 +947,6 @@ describe('useBrowserDiagnosticsRuntime', () => {
                     enabled: true,
                     parentOrigin: 'https://app.happier.test',
                     daemonSnapshotClient: snapshotClient,
-                    daemonSnapshotRefreshIntervalMs: 5_000,
                 }),
             {
                 initialProps: {

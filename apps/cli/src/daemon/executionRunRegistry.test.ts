@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { reloadConfiguration } from '@/configuration';
+import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { projectMachineWorkSummary } from './machines/machineWorkSummary';
 import type { RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
@@ -17,6 +19,10 @@ const filesystemBoundary = vi.hoisted(() => ({
   afterProtectedRead: null as null | ((path: unknown) => Promise<void>),
   writeFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['writeFile']>) => void>(),
   openSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['open']>) => void>(),
+  readdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readdir']>) => void>(),
+  readFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readFile']>) => void>(),
+  lstatSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['lstat']>) => void>(),
+  mkdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['mkdir']>) => void>(),
   watchers: new Set<import('node:fs').FSWatcher>(),
 }));
 
@@ -35,6 +41,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      filesystemBoundary.readdirSpy(...args);
+      return actual.readdir(...args);
+    },
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      filesystemBoundary.lstatSpy(...args);
+      return actual.lstat(...args);
+    },
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      filesystemBoundary.mkdirSpy(...args);
+      return actual.mkdir(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       filesystemBoundary.openSpy(...args);
       const handle = await actual.open(...args);
@@ -46,6 +64,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return handle;
     },
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      filesystemBoundary.readFileSpy(...args);
       const contents = await actual.readFile(...args);
       await filesystemBoundary.afterRead?.(args[0]);
       return contents;
@@ -74,6 +93,10 @@ describe('executionRunRegistry', () => {
     filesystemBoundary.afterProtectedRead = null;
     filesystemBoundary.writeFileSpy.mockClear();
     filesystemBoundary.openSpy.mockClear();
+    filesystemBoundary.readdirSpy.mockClear();
+    filesystemBoundary.readFileSpy.mockClear();
+    filesystemBoundary.lstatSpy.mockClear();
+    filesystemBoundary.mkdirSpy.mockClear();
     // Reload the real live configuration instead of rebuilding the entire Protocol/CLI graph.
     reloadConfiguration();
   });
@@ -111,7 +134,7 @@ describe('executionRunRegistry', () => {
 
   it('writes and lists execution run markers', async () => {
     const { configuration } = await import('@/configuration');
-    const { listExecutionRunMarkers, writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { listExecutionRunMarkers, writeExecutionRunMarker } = executionRunRegistry;
 
     const marker = {
       pid: 123,
@@ -163,7 +186,7 @@ describe('executionRunRegistry', () => {
   });
 
   it('retains long worker identities with immutable publication and exact acceptance', async () => {
-    const registry = await import('./executionRunRegistry');
+    const registry = executionRunRegistry;
     const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
       sessionId: 'session', localId: `execution-run-worker-update:${'identity/雪:'.repeat(100)}`, update: {
         v: 1, workerKind: 'execution_run', workerId: 'run_long_delivery',
@@ -182,8 +205,12 @@ describe('executionRunRegistry', () => {
   });
 
   it('retains and lists state and visibility markers for long Run identities', async () => {
-    const registry = await import('./executionRunRegistry');
+    const registry = executionRunRegistry;
     const runId = `run_${'x'.repeat(220)}`;
+    // An exact absent identity has no discovery consumer, even when its former
+    // basename would exceed the filesystem's per-component limit.
+    expect(await registry.readRetainedExecutionRunRecord(runId)).toBeNull();
+    expect(filesystemBoundary.readdirSpy).not.toHaveBeenCalled();
     await registry.retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
@@ -201,7 +228,7 @@ describe('executionRunRegistry', () => {
   });
 
   it('reopens the typed terminal issue from sealed Run custody', async () => {
-    const registry = await import('./executionRunRegistry');
+    const registry = executionRunRegistry;
     const { classifyPrimarySessionRuntimeIssue } = await import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
     const runtimeIssueV1 = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 20,
       error: { code: 'provider_usage_exhausted', severity: 'error', details: { runtimeAuthClassification: {
@@ -218,8 +245,73 @@ describe('executionRunRegistry', () => {
     expect(await registry.readRetainedExecutionRunRecords()).toMatchObject([{ terminalEventId: 'terminal-limit', state: { error } }]);
   });
 
+  it('invalidates a detached Run once per retained output revision and permission identity change', async () => {
+    const registry = executionRunRegistry;
+    const { createScmDiffSummaryResultStore } = await import('@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore');
+    const { ScmDiffSummaryGenerateOutputSchema } = await import('@happier-dev/protocol/scm/diffSummary');
+    const transport = await import('./controlHttp');
+    const post = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
+    const state = { runId: 'detached-output-source', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1,
+    } as const;
+    const store = createScmDiffSummaryResultStore({ directory: join(happyHomeDir, 'saved-results') });
+    const saved = await store.create({ cwd: happyHomeDir, output: ScmDiffSummaryGenerateOutputSchema.parse({
+      success: true, sourceKey: 'comparison', metadata: { sourceKey: 'comparison', source: { kind: 'workingTree' } },
+      comparison: { id: 'comparison', source: { kind: 'workingTree' }, repository: { rootPath: happyHomeDir },
+        endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+      analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
+      requestedOutputs: ['summary'], outputs: { summary: { state: 'pending' } },
+    }) });
+    const output = (payload: typeof saved.output) => ({ kind: 'scm_diff_summary.v1', payload });
+    try {
+      await registry.retainExecutionRunState(state);
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(saved.output) });
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(saved.output), summary: 'Unrelated checkpoint' });
+      const published = await store.publishProgress({ cwd: happyHomeDir, resultId: saved.resultId, expectedRevision: saved.revision,
+        output: { ...saved.output, outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'Ready output' } } } } });
+      expect(published.success).toBe(true);
+      if (!published.success) throw new Error(published.error);
+      expect(published.result.revision).toBeGreaterThan(saved.revision);
+      expect(published.result.output.revision).toBe(published.result.revision);
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(published.result.output) });
+      const attention = { kind: 'permission_required' as const, requestIds: ['permission'], requests: [{ requestId: 'permission', createdAt: 1 }] };
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(published.result.output), attention });
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(published.result.output), attention });
+      await registry.retainExecutionRunState({ ...state, structuredMeta: output(published.result.output) });
+      expect(post.mock.calls.filter(([path]) => path === '/session-activity-changed').map(([, body]) => body))
+        .toEqual(Array.from({ length: 4 }, () => ({ sessionId: null, executionRunId: state.runId })));
+    } finally { post.mockRestore(); }
+  });
+
+  it('writes retained Run state only when its stored content changes', async () => {
+    const registry = executionRunRegistry;
+    const state = { runId: 'equal-retained-state', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1,
+    } as const;
+    const stateWrites = () => filesystemBoundary.openSpy.mock.calls
+      .filter(([path]) => String(path).includes('state-') && String(path).endsWith('.tmp')).length;
+    await registry.retainExecutionRunState(state);
+    const ownerProcessStartTimeMs = (await registry.readRetainedExecutionRunRecord(state.runId))?.ownerProcessStartTimeMs;
+    const procReads = () => filesystemBoundary.openSpy.mock.calls
+      .filter(([path]) => path === `/proc/${process.pid}/stat`).length;
+    const before = procReads();
+    for (let index = 0; index < 3; index += 1) await registry.retainExecutionRunState(state);
+    expect(stateWrites()).toBe(1);
+    await registry.retainExecutionRunState({ ...state, summary: 'Changed checkpoint' });
+    expect(stateWrites()).toBe(2);
+    if (process.platform === 'linux') {
+      expect(ownerProcessStartTimeMs).toEqual(expect.any(Number));
+      expect(procReads() - before).toBe(0);
+      expect((await registry.readRetainedExecutionRunRecord(state.runId))?.ownerProcessStartTimeMs).toBe(ownerProcessStartTimeMs);
+    }
+  });
+
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {
-    const registry = await import('./executionRunRegistry');
+    const registry = executionRunRegistry;
     const { SessionFollowOccurrenceNotificationSchema } = await import('./sessions/sessionActivityChangedContract');
     const transport = await import('./controlHttp');
     const post = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
@@ -242,17 +334,47 @@ describe('executionRunRegistry', () => {
         terminalOccurrenceId: undefined, finishedAtMs: undefined });
       await registry.reconcileRetainedExecutionRunRecords({ nowMs: 3, isPidAlive: () => false });
       const recovered = await registry.readRetainedExecutionRunRecord('lost-follow-source');
-      expect(post.mock.calls).toContainEqual(['/session-activity-changed', {
-        sessionId: state.sessionId, followOccurrence: {
+      expect(post.mock.calls.filter(([path]) => path === '/session-activity-changed').map(([, body]) => body)).toContainEqual({
+        sessionId: state.sessionId, executionRunId: 'lost-follow-source', followOccurrence: {
           original: { source: { kind: 'execution_run', sessionId: state.sessionId, runId: 'lost-follow-source' },
             terminalEventId: recovered?.state.terminalOccurrenceId }, event: { kind: 'failed_or_stopped' },
         },
-      }]);
+      });
+    } finally { post.mockRestore(); }
+  });
+
+  it('keeps requester hint admission through sealed reload and recovered host loss', async () => {
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-requester-admission', binding: {
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'machine', installationId: 'installation',
+      actionId: 'execution.run.start', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const transport = await import('./controlHttp');
+    const post = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ ok: true });
+    const state = { runId: 'requester-host-loss', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1, executionAuthorization,
+    } as const;
+    try {
+      await executionRunRegistry.retainExecutionRunState(state);
+      // A later checkpoint without the live launch context must keep the original admission.
+      await executionRunRegistry.retainExecutionRunState({ ...state, executionAuthorization: undefined, summary: 'Checkpoint' });
+      const reloaded = await executionRunRegistry.readRetainedExecutionRunRecord(state.runId);
+      expect(reloaded).toMatchObject({ executionAuthorizationToken: executionAuthorization.token });
+      expect(reloaded?.state).not.toHaveProperty('executionAuthorization');
+      post.mockClear();
+      await executionRunRegistry.reconcileRetainedExecutionRunRecords({ nowMs: 3, isPidAlive: () => false });
+      expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state.status).toBe('failed');
+      expect(post.mock.calls.filter(([path]) => path === '/session-activity-changed').map(([, body]) => body))
+        .toContainEqual({ sessionId: null, executionRunId: state.runId, executionAuthorizationToken: executionAuthorization.token });
     } finally { post.mockRestore(); }
   });
 
   it('projects running and settled execution markers while retaining material delivery custody', async () => {
-    const { createExecutionRunLiveWorkProducer, writeExecutionRunMarker, removeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { createExecutionRunLiveWorkProducer, writeExecutionRunMarker, removeExecutionRunMarker } = executionRunRegistry;
     mkdirSync(join(happyHomeDir, 'tmp', 'daemon-execution-runs'), { recursive: true });
     const producer = createExecutionRunLiveWorkProducer();
     const unsubscribe = producer.subscribe(() => {});
@@ -265,7 +387,7 @@ describe('executionRunRegistry', () => {
       ] });
       await writeExecutionRunMarker({ ...marker, status: 'succeeded', finishedAtMs: 2, updatedAtMs: 2 });
       expect(await producer.read()).toMatchObject({ coverage: 'complete', items: [{ ownerRef: 'live-run', state: 'settled' }] });
-      const { retainExecutionRunWorkerUpdate, acknowledgeExecutionRunWorkerUpdate } = await import('./executionRunRegistry');
+      const { retainExecutionRunWorkerUpdate, acknowledgeExecutionRunWorkerUpdate } = executionRunRegistry;
       const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
         sessionId: 'session', localId: 'completion', update: {
           v: 1, workerKind: 'execution_run', workerId: marker.runId, ownerState: 'succeeded', wake: 'finished',
@@ -283,7 +405,7 @@ describe('executionRunRegistry', () => {
 
   it('retains admitted marker attribution for the sole inventory but strips it from public Run listings', async () => {
     const { createExecutionRunLiveWorkProducer, writeExecutionRunMarker, listExecutionRunMarkers,
-      listExecutionRunMarkersForRehydration, removeExecutionRunMarker } = await import('./executionRunRegistry');
+      listExecutionRunMarkersForRehydration, removeExecutionRunMarker } = executionRunRegistry;
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
     const requesterWorkAttributionV1 = { ...target, accountId: 'bob' };
     mkdirSync(join(happyHomeDir, 'tmp', 'daemon-execution-runs'), { recursive: true });
@@ -315,7 +437,7 @@ describe('executionRunRegistry', () => {
 
   it('preserves admitted attribution through private retained Run state and pending delivery after its marker is absent', async () => {
     const { createExecutionRunLiveWorkProducer, retainExecutionRunState, retainExecutionRunWorkerUpdate,
-      acknowledgeExecutionRunWorkerUpdate, readRetainedExecutionRunRecords } = await import('./executionRunRegistry');
+      acknowledgeExecutionRunWorkerUpdate, readRetainedExecutionRunRecords } = executionRunRegistry;
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
     const attribution = { ...target, accountId: 'bob' };
     mkdirSync(join(happyHomeDir, 'tmp', 'daemon-execution-runs'), { recursive: true });
@@ -358,7 +480,7 @@ describe('executionRunRegistry', () => {
   });
 
   it.each(['legacy', 'conflicting'] as const)('does not hide %s active custody behind an attributed duplicate Run', async (duplicate) => {
-    const { createExecutionRunLiveWorkProducer, retainExecutionRunState, writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { createExecutionRunLiveWorkProducer, retainExecutionRunState, writeExecutionRunMarker } = executionRunRegistry;
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
     const attribution = { ...target, accountId: 'bob' };
     const state = { runId: 'duplicated-run', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'review',
@@ -387,7 +509,7 @@ describe('executionRunRegistry', () => {
   });
 
   it('observes external marker writes and fails coverage closed after native watcher failure or corrupt markers', async () => {
-    const { createExecutionRunLiveWorkProducer } = await import('./executionRunRegistry');
+    const { createExecutionRunLiveWorkProducer } = executionRunRegistry;
     const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(directory, { recursive: true });
     const producer = createExecutionRunLiveWorkProducer();
@@ -411,17 +533,11 @@ describe('executionRunRegistry', () => {
     expect(await producer.read()).toMatchObject({ coverage: 'unknown' });
   });
 
-  it('cannot prove an absent watch idle and still exposes retained running work without a visibility marker', async () => {
-    const { createExecutionRunLiveWorkProducer, retainExecutionRunState } = await import('./executionRunRegistry');
+  it('covers a fresh empty Run directory on the first read and exposes retained work without a visibility marker', async () => {
+    const { createExecutionRunLiveWorkProducer, retainExecutionRunState } = executionRunRegistry;
     const producer = createExecutionRunLiveWorkProducer();
-    let armed!: () => void;
-    const watchEstablished = new Promise<void>(resolve => { armed = resolve; });
-    const unsubscribe = producer.subscribe(armed);
+    const unsubscribe = producer.subscribe(() => {});
     try {
-      expect(await producer.read()).toEqual({ coverage: 'unknown', items: [] });
-      await watchEstablished;
-      // The incumbent marker read has now established its directory. A new
-      // observation arms the native edge source before scanning canonical state.
       expect(await producer.read()).toEqual({ coverage: 'complete', items: [] });
       const state = { runId: 'retained-only', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Private input', permissionMode: 'read_only',
@@ -436,16 +552,174 @@ describe('executionRunRegistry', () => {
     } finally { unsubscribe(); }
   });
 
+  it('shares one pending retained-state read for concurrent live-work observations of unchanged files', async () => {
+    const registry = executionRunRegistry;
+    const state = { runId: 'large-live-work', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: 'evidence'.repeat(128 * 1024), permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    await registry.retainExecutionRunState(state);
+    const producer = registry.createExecutionRunLiveWorkProducer();
+    const unsubscribe = producer.subscribe(() => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const firstRead = new Promise<void>(resolve => { entered = resolve; });
+    let bodyReads = 0;
+    filesystemBoundary.afterProtectedRead = async path => {
+      if (String(path).endsWith('.sealed')) { bodyReads++; entered(); await held; }
+    };
+    const inventory = createManagedActivityInventory({ producers: [producer] });
+    const observations = [inventory.read()];
+    try {
+      await firstRead;
+      // Native filesystem invalidations are the system boundary. A burst can
+      // arrive while a protected body read is outstanding; inventory and Run
+      // projection remain real, including their normal subscription wiring.
+      const entry = `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`;
+      for (let event = 0; event < 32; event++) {
+        for (const watcher of filesystemBoundary.watchers) watcher.emit('change', 'change', entry);
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      release();
+      const results = await Promise.all(observations);
+      expect(results.every(result => result.items[0]?.ownerRef === state.runId)).toBe(true);
+      await inventory.read();
+      expect(bodyReads).toBe(1);
+    } finally { release(); await Promise.allSettled(observations); filesystemBoundary.afterProtectedRead = null; inventory.dispose(); unsubscribe(); }
+  });
+
+  it.each(['settled', 'removed'] as const)('catches a retained Run becoming %s during an outstanding body read', async outcome => {
+    const registry = executionRunRegistry;
+    const state = { runId: 'changed-during-read', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      status: 'running', startedAtMs: 1,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    await registry.retainExecutionRunState(state);
+    const producer = registry.createExecutionRunLiveWorkProducer();
+    const unsubscribe = producer.subscribe(() => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const firstRead = new Promise<void>(resolve => { entered = resolve; });
+    filesystemBoundary.afterProtectedRead = async path => {
+      if (String(path).endsWith('.sealed')) { entered(); await held; }
+    };
+    const reading = producer.read();
+    try {
+      await firstRead;
+      filesystemBoundary.afterProtectedRead = null;
+      if (outcome === 'settled') await registry.retainExecutionRunState({ ...state, status: 'succeeded', finishedAtMs: 2 });
+      else {
+        const file = join(happyHomeDir, 'tmp', 'daemon-execution-runs',
+          `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
+        unlinkSync(file);
+        for (const watcher of filesystemBoundary.watchers) watcher.emit('change', 'rename', basename(file));
+      }
+      release();
+      const observed = await reading;
+      expect(observed.coverage).toBe('complete');
+      expect(observed.items).toEqual(outcome === 'removed' ? [] : [expect.objectContaining({ ownerRef: state.runId, state: 'settled' })]);
+    } finally { release(); await reading; filesystemBoundary.afterProtectedRead = null; unsubscribe(); }
+  });
+
+  it('opens only changed retained Runs on passive edges and fresh confirmations', async () => {
+    const registry = executionRunRegistry;
+    const state = { runId: 'projected-0', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: 'evidence'.repeat(1024), permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    for (let index = 0; index < 85; index++) await registry.retainExecutionRunState({ ...state, runId: `projected-${index}` });
+    const producer = registry.createExecutionRunLiveWorkProducer();
+    const inventory = createManagedActivityInventory({ producers: [producer] });
+    let notifications = 0;
+    const unsubscribe = inventory.subscribeFacts(() => { notifications++; });
+    try {
+      expect((await inventory.read()).items).toHaveLength(85);
+      let bodyReads = 0;
+      filesystemBoundary.afterProtectedRead = async path => { if (String(path).endsWith('.sealed')) bodyReads++; };
+      const beforeIgnored = notifications;
+      for (const watcher of filesystemBoundary.watchers) watcher.emit('change', 'rename', 'state-unpublished.sealed.tmp-fixture');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(notifications).toBe(beforeIgnored);
+      expect(bodyReads).toBe(0);
+      await registry.retainExecutionRunState({ ...state, status: 'succeeded', finishedAtMs: 2 });
+      await vi.waitFor(() => expect(notifications).toBeGreaterThan(beforeIgnored));
+      // One existing-body read by the writer, one changed-body admission by
+      // the observer. Unchanged files retain only compact lifecycle facts.
+      expect(bodyReads).toBe(2);
+      bodyReads = 0;
+      const confirmed = await inventory.read();
+      expect(confirmed.items.find(item => item.ownerRef === state.runId)?.state).toBe('settled');
+      expect(bodyReads).toBe(0);
+
+      // An immediate confirmation must detect out-of-process corruption even
+      // before a native watcher has delivered the change.
+      const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
+      const key = createHash('sha256').update(JSON.stringify([state.runId])).digest('hex');
+      writeFileSync(join(directory, `state-${key}.sealed`), 'invalid ciphertext');
+      const corrupted = await inventory.read();
+      expect(corrupted.coverage).toBe('unknown');
+      expect(corrupted.items).toHaveLength(84);
+      expect(bodyReads).toBe(1);
+    } finally { filesystemBoundary.afterProtectedRead = null; unsubscribe(); inventory.dispose(); }
+  });
+
+  it('does not reopen retained Run bodies on each allocator heartbeat', async () => {
+    const registry = executionRunRegistry;
+    const { startDaemonHeartbeatLoop } = await import('./lifecycle/heartbeat');
+    const { configuration } = await import('@/configuration');
+    const state = { runId: 'running', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: 'history'.repeat(16 * 1024), permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    await registry.retainExecutionRunState(state);
+    await registry.retainExecutionRunState({ ...state, runId: 'settled', status: 'succeeded', finishedAtMs: 2 });
+
+    const activity = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    const trim = vi.fn(async () => true);
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const timer = startDaemonHeartbeatLoop({
+      trackedSessionsByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null, currentCliVersion: configuration.currentCliVersion,
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: now,
+        startedWithCliVersion: configuration.currentCliVersion, daemonLogPath: join(happyHomeDir, 'daemon.log') },
+      allocatorMaintenance: { activity, trim },
+    });
+    clearInterval(timer);
+    let bodyReads = 0;
+    filesystemBoundary.afterProtectedRead = async path => { if (String(path).endsWith('.sealed')) bodyReads++; };
+    try {
+      const onHeartbeat = intervals.mock.calls.at(-1)?.[0];
+      if (typeof onHeartbeat !== 'function') throw new Error('heartbeat timer missing');
+      for (let tick = 0; tick < 10; tick++) {
+        now += 30_000;
+        await onHeartbeat();
+      }
+      expect(activity.getCurrentDecision()).toEqual({ kind: 'busy', reasons: ['execution_run'] });
+      expect(trim).not.toHaveBeenCalled();
+      expect(bodyReads).toBe(2);
+    } finally { filesystemBoundary.afterProtectedRead = null; activity.dispose(); intervals.mockRestore(); clock.mockRestore(); }
+  });
+
   it('does not certify a replaced canonical directory through the watcher still attached to its former inode', async () => {
-    const { createExecutionRunLiveWorkProducer } = await import('./executionRunRegistry');
+    const { createExecutionRunLiveWorkProducer } = executionRunRegistry;
     const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(directory, { recursive: true });
     const producer = createExecutionRunLiveWorkProducer();
-    const unsubscribe = producer.subscribe(() => {});
+    const invalidated = vi.fn();
+    const unsubscribe = producer.subscribe(invalidated);
     try {
       expect(await producer.read()).toEqual({ coverage: 'complete', items: [] });
       renameSync(directory, `${directory}-moved`);
       mkdirSync(directory);
+      await vi.waitFor(() => expect(invalidated).toHaveBeenCalled());
       expect(await producer.read()).toEqual({ coverage: 'unknown', items: [] });
       expect(await producer.read()).toEqual({ coverage: 'complete', items: [] });
     } finally { unsubscribe(); }
@@ -453,7 +727,7 @@ describe('executionRunRegistry', () => {
 
   it('opens additive persisted marker fields but refuses corrupt known facts', async () => {
     const { configuration } = await import('@/configuration');
-    const { listExecutionRunMarkers, listExecutionRunMarkersForRehydration } = await import('./executionRunRegistry');
+    const { listExecutionRunMarkers, listExecutionRunMarkersForRehydration } = executionRunRegistry;
     const directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(directory, { recursive: true });
     const file = join(directory, 'run-run_stored.json');
@@ -475,7 +749,7 @@ describe('executionRunRegistry', () => {
   it('opens additive stored fields and isolates mismatched or corrupt retained records without discarding custody', async () => {
     const { configuration } = await import('@/configuration');
     const { readRetainedExecutionRunRecords, readRetainedExecutionRunHomeKeys, createExecutionRunLiveWorkProducer,
-      gcExecutionRunMarkers } = await import('./executionRunRegistry');
+      gcExecutionRunMarkers } = executionRunRegistry;
     const { readOrCreateDeviceLocalSecretStorage } = await import('./deviceLocalSecretStorage');
     const { RetainedExecutionRunRecordSchema } = await import('@/agent/runtime/bridges/executionRun/retainedState');
     const { writeProtectedLocalStateFileAtomic } = await import('@/utils/fs/protectedLocalState');
@@ -502,14 +776,15 @@ describe('executionRunRegistry', () => {
     } });
     expect(opened).not.toHaveProperty('future');
     expect(RetainedExecutionRunRecordSchema.safeParse(record).success).toBe(false);
-    const oldFile = join(directory, `state-${Buffer.from('another-run').toString('base64url')}.sealed`);
+    const mismatchedEntry = `state-${createHash('sha256').update(JSON.stringify(['another-run'])).digest('hex')}.sealed`;
+    const oldFile = join(directory, mismatchedEntry);
     const oldBytes = storage.sealJson({ purpose: 'execution_run_state', value: record });
     await writeProtectedLocalStateFileAtomic(oldFile, oldBytes);
     const diagnostic = vi.spyOn(logger, 'warn');
     try {
       await expect(readRetainedExecutionRunRecords()).resolves.toEqual([opened]);
       expect(diagnostic).toHaveBeenCalledWith(expect.any(String), {
-        code: 'execution_run_state_unavailable', entry: `state-${Buffer.from('another-run').toString('base64url')}.sealed`,
+        code: 'execution_run_state_unavailable', entry: mismatchedEntry,
         reason: 'identity_mismatch',
       });
     } finally { diagnostic.mockRestore(); }
@@ -528,7 +803,7 @@ describe('executionRunRegistry', () => {
   });
 
   it('reports an unchanged unavailable retained entry once while keeping inventory fail-closed and recovering repaired state', async () => {
-    const registry = await import('./executionRunRegistry');
+    const registry = executionRunRegistry;
     const { configuration } = await import('@/configuration');
     const { readdir } = await import('node:fs/promises');
     const state = { runId: 'unavailable-entry', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
@@ -573,38 +848,54 @@ describe('executionRunRegistry', () => {
     } finally { inventory.dispose(); diagnostic.mockRestore(); }
   });
 
-  it('recovers the prior retained basename into the current owner without reviving a terminal event after acceptance', async () => {
-    const registry = await import('./executionRunRegistry');
-    const { configuration } = await import('@/configuration');
+  it('deletes history after queued checkpoints, including the released marker filename', async () => {
+    const registry = executionRunRegistry;
+    const state = { runId: 'deleted-history', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: '',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
+    } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+    await registry.retainExecutionRunState(state);
+    const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
+    const currentPath = join(directory, `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
+    await registry.writeExecutionRunMarker({ runId: state.runId, pid: process.pid, happySessionId: null,
+      callId: state.callId, sidechainId: state.sidechainId, intent: state.intent,
+      backendId: state.backendId, backendTarget: readBackendTargetRefV2(state.backendTarget), permissionMode: state.permissionMode,
+      retentionPolicy: state.retentionPolicy, runClass: state.runClass, ioMode: state.ioMode,
+      status: state.status, startedAtMs: state.startedAtMs, finishedAtMs: state.finishedAtMs, updatedAtMs: 2 });
+    const priorMarker = join(directory, `run-${state.runId}.json`);
+    writeFileSync(priorMarker, readFileSync(join(directory, markerEntry(state.runId))));
+    const checkpoint = registry.retainExecutionRunState({ ...state, finishedAtMs: 3 });
+    await registry.deleteRetainedExecutionRunHistory(state.runId);
+    await checkpoint;
+    expect(await registry.readRetainedExecutionRunRecord(state.runId)).toBeNull();
+    expect(await registry.listExecutionRunMarkers()).toEqual([]);
+    expect(existsSync(currentPath)).toBe(false);
+    expect(existsSync(priorMarker)).toBe(false);
+  });
+
+  it('ignores the 0.3 development Run state basename without treating the inventory as incomplete', async () => {
+    const registry = executionRunRegistry;
     const state = { runId: 'prior-retained-entry', callId: 'call', sidechainId: 'side', sessionId: 'parent-session', depth: 0,
       intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: '',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       status: 'failed', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
     } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
     await registry.retainExecutionRunState(state, 'prior-terminal');
-    const directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
+    const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     const currentPath = join(directory, `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
     const priorPath = join(directory, `state-${Buffer.from(state.runId).toString('base64url')}.sealed`);
     renameSync(currentPath, priorPath);
-    const priorBytes = readFileSync(priorPath, 'utf8');
-    const [recovered] = await registry.readRetainedExecutionRunRecords();
-    expect(recovered).toMatchObject({ terminalEventId: 'prior-terminal', state: { runId: state.runId } });
-    expect(await registry.readRetainedExecutionRunRecord(state.runId)).toEqual(recovered);
-    expect(existsSync(priorPath)).toBe(false);
-    await registry.reconcileRetainedExecutionRunRecords({ nowMs: 3 });
-    const [pending] = await registry.readPendingExecutionRunWorkerUpdates();
-    expect(pending.localId).toBe('execution-run-worker-update:prior-terminal');
-    expect(await registry.acknowledgeExecutionRunWorkerUpdate(pending)).toBe(true);
-    // A stale former copy cannot override the current acceptance checkpoint.
-    writeFileSync(priorPath, priorBytes, { mode: 0o600 });
-    await registry.reconcileRetainedExecutionRunRecords({ nowMs: 4 });
-    expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([]);
-    expect(await registry.readRetainedExecutionRunRecords()).toEqual([expect.not.objectContaining({ terminalEventId: expect.anything() })]);
+
+    const onUnavailable = vi.fn();
+    await expect(registry.readRetainedExecutionRunRecord(state.runId)).resolves.toBeNull();
+    await expect(registry.reconcileRetainedExecutionRunRecords({ nowMs: 3 }, onUnavailable)).resolves.toEqual([]);
+    await expect(registry.readPendingExecutionRunWorkerUpdates()).resolves.toEqual([]);
+    expect(onUnavailable).not.toHaveBeenCalled();
   });
 
-  it('recovers prior worker-update custody into the current basename and accepts it exactly once', async () => {
-    const registry = await import('./executionRunRegistry');
-    const { configuration } = await import('@/configuration');
+  it('publishes and acknowledges only the current terminal observation without scanning the directory', async () => {
+    const registry = executionRunRegistry;
     const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
       sessionId: 'parent', localId: 'execution-run-worker-update:prior-worker-terminal', update: {
         v: 1, workerKind: 'execution_run', workerId: 'prior-worker-run', ownerState: 'failed',
@@ -612,58 +903,25 @@ describe('executionRunRegistry', () => {
       },
     };
     await registry.retainExecutionRunWorkerUpdate(pending);
-    const directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
+    const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     const identity = JSON.stringify([pending.update.workerId, pending.localId]);
     const currentPath = join(directory, `worker-update-${createHash('sha256').update(identity).digest('hex')}.sealed`);
     const priorPath = join(directory, `worker-update-${Buffer.from(identity).toString('base64url')}.sealed`);
     renameSync(currentPath, priorPath);
-    expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([pending]);
-    expect(existsSync(currentPath)).toBe(true);
-    expect(existsSync(priorPath)).toBe(false);
-    expect(await registry.acknowledgeExecutionRunWorkerUpdate(pending)).toBe(true);
-    expect(await registry.acknowledgeExecutionRunWorkerUpdate(pending)).toBe(true);
-    expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([]);
-  });
 
-  it('does not republish accepted worker custody from an older overlapping basename scan', async () => {
-    const registry = await import('./executionRunRegistry');
-    const { configuration } = await import('@/configuration');
-    const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
-      sessionId: 'parent', localId: 'execution-run-worker-update:overlap-terminal', update: {
-        v: 1, workerKind: 'execution_run', workerId: 'overlap-worker-run', ownerState: 'failed',
-        wake: 'finished', headline: 'Failed run', result: 'Retained output', canInspect: true,
-      },
-    };
+    filesystemBoundary.readdirSpy.mockClear();
     await registry.retainExecutionRunWorkerUpdate(pending);
-    const directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
-    const identity = JSON.stringify([pending.update.workerId, pending.localId]);
-    const currentPath = join(directory, `worker-update-${createHash('sha256').update(identity).digest('hex')}.sealed`);
-    const priorPath = join(directory, `worker-update-${Buffer.from(identity).toString('base64url')}.sealed`);
-    writeFileSync(priorPath, readFileSync(currentPath), { mode: 0o600 });
-    let release!: () => void;
-    let captured!: () => void;
-    const hold = new Promise<void>(resolve => { release = resolve; });
-    const observed = new Promise<void>(resolve => { captured = resolve; });
-    filesystemBoundary.afterProtectedRead = async path => {
-      if (path !== priorPath) return;
-      filesystemBoundary.afterProtectedRead = null;
-      captured();
-      await hold;
-    };
-    const older = registry.readPendingExecutionRunWorkerUpdates();
-    try {
-      await observed;
-      await registry.acknowledgeExecutionRunWorkerUpdate(pending);
-    } finally { release(); }
-    await older;
+    expect(filesystemBoundary.readdirSpy).not.toHaveBeenCalledWith(directory);
+    expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([pending]);
+    filesystemBoundary.readdirSpy.mockClear();
+    expect(await registry.acknowledgeExecutionRunWorkerUpdate(pending)).toBe(true);
+    expect(filesystemBoundary.readdirSpy).not.toHaveBeenCalledWith(directory);
     expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([]);
-    expect(existsSync(currentPath)).toBe(false);
-    expect(existsSync(priorPath)).toBe(false);
   });
 
   it('strips raw output summaries and diagnostics before marker persistence', async () => {
     const { configuration } = await import('@/configuration');
-    const { listExecutionRunMarkers, writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { listExecutionRunMarkers, writeExecutionRunMarker } = executionRunRegistry;
     const marker = DaemonExecutionRunMarkerSchema.parse({
       pid: 123,
       happySessionId: null,
@@ -718,7 +976,7 @@ describe('executionRunRegistry', () => {
     const {
       listExecutionRunMarkers,
       listExecutionRunMarkersForRehydration,
-    } = await import('./executionRunRegistry');
+    } = executionRunRegistry;
     const runId = 'run_22222222-2222-4222-8222-222222222222';
     const markerDir = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(markerDir, { recursive: true });
@@ -792,7 +1050,7 @@ describe('executionRunRegistry', () => {
       listExecutionRunMarkersForRehydration,
       writeExecutionRunMarker,
       clearExecutionRunConnectedServicesCleanupReceipt,
-    } = await import('./executionRunRegistry');
+    } = executionRunRegistry;
     const runId = 'run_terminal_cleanup_receipt';
     const receipt = {
       v: 1 as const,
@@ -833,7 +1091,7 @@ describe('executionRunRegistry', () => {
     reloadConfiguration();
 
     const { configuration } = await import('@/configuration');
-    const { writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { writeExecutionRunMarker } = executionRunRegistry;
 
     await writeExecutionRunMarker({
       pid: 123,
@@ -868,7 +1126,7 @@ describe('executionRunRegistry', () => {
       }
     };
     try {
-      const registry = await import('./executionRunRegistry');
+      const registry = executionRunRegistry;
       const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
         sessionId: 'session-1', localId: 'completion-1', update: {
           v: 1, workerKind: 'execution_run', workerId: 'run_ack_cleanup',
@@ -906,7 +1164,7 @@ describe('executionRunRegistry', () => {
   it('uses a unique temp file per marker write to avoid cross-write corruption', async () => {
     const writeFileSpy = filesystemBoundary.writeFileSpy;
 
-    const { writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { writeExecutionRunMarker } = executionRunRegistry;
 
     await writeExecutionRunMarker({
       pid: 123,
@@ -942,7 +1200,7 @@ describe('executionRunRegistry', () => {
 
   it('allows an admitted successful resume marker to replace the prior terminal marker without clock inference', async () => {
     const { configuration } = await import('@/configuration');
-    const { writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { writeExecutionRunMarker } = executionRunRegistry;
 
     await writeExecutionRunMarker({
       pid: 123,
@@ -979,7 +1237,7 @@ describe('executionRunRegistry', () => {
 
   it('does not allow ordinary late running markers to overwrite a terminal marker even with a newer clock', async () => {
     const { configuration } = await import('@/configuration');
-    const { writeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { writeExecutionRunMarker } = executionRunRegistry;
 
     const base = {
       pid: 123,
@@ -1007,13 +1265,13 @@ describe('executionRunRegistry', () => {
   });
 
   it('removeExecutionRunMarker should not throw if the marker does not exist', async () => {
-    const { removeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { removeExecutionRunMarker } = executionRunRegistry;
     await expect(removeExecutionRunMarker('run_missing')).resolves.toBeUndefined();
   });
 
   it('ignores markers with wrong happyHomeDir and tolerates invalid JSON', async () => {
     const { configuration } = await import('@/configuration');
-    const { listExecutionRunMarkers } = await import('./executionRunRegistry');
+    const { listExecutionRunMarkers } = executionRunRegistry;
 
     const dir = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(dir, { recursive: true });
@@ -1030,7 +1288,7 @@ describe('executionRunRegistry', () => {
 
   it('recovers a valid orphan temp marker when the final marker file is missing', async () => {
     const { configuration } = await import('@/configuration');
-    const { listExecutionRunMarkers } = await import('./executionRunRegistry');
+    const { listExecutionRunMarkers } = executionRunRegistry;
 
     const dir = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(dir, { recursive: true });
@@ -1062,7 +1320,7 @@ describe('executionRunRegistry', () => {
 
   it('removeExecutionRunMarker also removes orphan temp marker files for the run', async () => {
     const { configuration } = await import('@/configuration');
-    const { removeExecutionRunMarker } = await import('./executionRunRegistry');
+    const { removeExecutionRunMarker } = executionRunRegistry;
 
     const dir = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
     mkdirSync(dir, { recursive: true });
@@ -1105,7 +1363,7 @@ describe('executionRunRegistry', () => {
       gcExecutionRunMarkers,
       listExecutionRunMarkers,
       writeExecutionRunMarker,
-    } = await import('./executionRunRegistry');
+    } = executionRunRegistry;
 
     const nowMs = Date.now();
     await writeExecutionRunMarker({
@@ -1190,5 +1448,116 @@ describe('executionRunRegistry', () => {
     });
     expect((await listExecutionRunMarkers()).map((marker) => marker.runId))
       .toEqual(['run_keep_running']);
+  });
+
+  it('bounds steady-state live-work observation I/O to 1 readdir, 0 unchanged marker reads, 0 key opens, and hoisted dir/key lstats', async () => {
+    const registry = executionRunRegistry;
+    const runCount = 25;
+    for (let index = 0; index < runCount; index++) {
+      const runId = `steady-run-${index}`;
+      await registry.writeExecutionRunMarker({
+        pid: process.pid,
+        happySessionId: `sess-${index}`,
+        runId,
+        callId: `call-${index}`,
+        sidechainId: `call-${index}`,
+        intent: 'review',
+        backendTarget: { kind: 'backend', backendId: 'codex' },
+        permissionMode: 'read_only',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        retentionPolicy: 'resumable',
+        status: 'running',
+        startedAtMs: 1000 + index,
+        updatedAtMs: 1000 + index,
+      });
+      await registry.retainExecutionRunState({
+        runId,
+        callId: `call-${index}`,
+        sidechainId: `call-${index}`,
+        sessionId: `sess-${index}`,
+        depth: 0,
+        intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        backendId: 'codex',
+        instructions: 'steady-state-test',
+        permissionMode: 'read_only',
+        retentionPolicy: 'resumable',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        status: 'running',
+        startedAtMs: 1000 + index,
+      });
+    }
+
+    const producer = registry.createExecutionRunLiveWorkProducer();
+    const unsubscribe = producer.subscribe(() => {});
+    try {
+      const initial = await producer.read();
+      expect(initial.coverage).toBe('complete');
+      expect(initial.items).toHaveLength(runCount);
+
+      // 1. Steady-state unchanged confirmation read:
+      //    - 1 readdir (shared across markers, retained states, and worker updates; not 3)
+      //    - 0 mkdir calls during read
+      //    - 0 marker readFile calls (all 25 markers verified by stat identity)
+      //    - 0 protected file / key file opens (all 25 sealed states verified by stat identity)
+      //    - hoisted dir/key lstat: <= 1 dir + 1 key + 25 markers + 25 states = 52 (not 76+)
+      filesystemBoundary.readdirSpy.mockClear();
+      filesystemBoundary.readFileSpy.mockClear();
+      filesystemBoundary.openSpy.mockClear();
+      filesystemBoundary.lstatSpy.mockClear();
+      filesystemBoundary.mkdirSpy.mockClear();
+
+      const confirmed = await producer.read();
+      expect(confirmed.coverage).toBe('complete');
+      expect(confirmed.items).toHaveLength(runCount);
+      expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.mkdirSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.openSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.lstatSpy.mock.calls.length).toBeLessThanOrEqual(runCount * 2 + 2);
+
+      // 2. Mutating only 1 marker re-reads only that 1 marker (not all 25) and 0 sealed/key opens.
+      await registry.writeExecutionRunMarker({
+        pid: process.pid,
+        happySessionId: 'sess-0',
+        runId: 'steady-run-0',
+        callId: 'call-0',
+        sidechainId: 'call-0',
+        intent: 'review',
+        backendTarget: { kind: 'backend', backendId: 'codex' },
+        permissionMode: 'read_only',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        retentionPolicy: 'resumable',
+        status: 'succeeded',
+        startedAtMs: 1000,
+        updatedAtMs: 2000,
+        finishedAtMs: 2000,
+      });
+
+      filesystemBoundary.readdirSpy.mockClear();
+      filesystemBoundary.readFileSpy.mockClear();
+      filesystemBoundary.openSpy.mockClear();
+      filesystemBoundary.lstatSpy.mockClear();
+
+      const afterOneMarkerChange = await producer.read();
+      expect(afterOneMarkerChange.coverage).toBe('complete');
+      expect(afterOneMarkerChange.items).toHaveLength(runCount);
+      expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.openSpy).toHaveBeenCalledTimes(0);
+
+      // 3. Out-of-process corruption of a marker file is detected immediately on confirmation read.
+      const corruptPath = join(happyHomeDir, 'tmp', 'daemon-execution-runs', markerEntry('steady-run-1'));
+      writeFileSync(corruptPath, '{corrupt json');
+      filesystemBoundary.readFileSpy.mockClear();
+      const afterCorrupt = await producer.read();
+      expect(afterCorrupt.coverage).toBe('unknown');
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });

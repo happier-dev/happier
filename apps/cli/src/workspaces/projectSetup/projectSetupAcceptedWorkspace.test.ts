@@ -19,11 +19,21 @@ describe('preparation accepted workspace association', () => {
         const launch = { ...input, address: { serverId: 'home', machineId: 'teammate', rootPath: '/ordinary-folder' },
             allowUnassociated: true as const };
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).resolves.toBeNull();
-        await expect(resolveProjectSetupAcceptedWorkspace(input)).rejects.toMatchObject({ code: 'project_workspace_unavailable' });
+        await expect(resolveProjectSetupAcceptedWorkspace(input)).rejects.toMatchObject({ code: 'project_account_rows_unsupported' });
         post.mockResolvedValue({ status: 403, data: { error: 'forbidden' } });
-        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'project_workspace_unavailable' });
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'forbidden', response: { status: 403 } });
         post.mockResolvedValue({ status: 500, data: { error: 'internal' } });
-        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'project_workspace_unavailable' });
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'internal', response: { status: 500 } });
+        post.mockResolvedValue({ status: 400, data: { error: 'invalid-params' } });
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'invalid-params', response: { status: 400 } });
+    });
+
+    it.each([400, 500, 503])('keeps undeclared HTTP %i body fields out of the Project failure cause', async status => {
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'post').mockResolvedValue({ status, data: { error: status === 503 ? 'private-code upstream text' : 'private-code', authorizationRefusal: 'private-phase' } });
+        const error = await resolveProjectSetupAcceptedWorkspace(input).then(() => null, (error: unknown) => error);
+        expect(error).toMatchObject({ code: 'project_account_rows_unavailable', response: { status } });
+        expect(JSON.stringify(error)).not.toMatch(/private-code|private-phase/);
     });
 
     it('distinguishes an unassociated cold launch root from unavailable Account rows', async () => {
@@ -33,11 +43,24 @@ describe('preparation accepted workspace association', () => {
         const launch = { ...input, address: { serverId: 'home', machineId: 'teammate', rootPath: '/ordinary-folder' },
             allowUnassociated: true as const };
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).resolves.toBeNull();
-        post.mockRejectedValue(new Error('Home transport unavailable'));
-        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toMatchObject({ code: 'project_workspace_unavailable' });
+        const transportFailure = Object.assign(new Error('Home transport unavailable'), { code: 'ECONNREFUSED' });
+        post.mockRejectedValue(transportFailure);
+        await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toBe(transportFailure);
     });
 
-    it('does not activate a Project for an accepted Workspace that has no Project association', async () => {
+    it('keeps cancellation authoritative when an unsupported cold-root read settles after abort', async () => {
+        const controller = new AbortController();
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'post').mockImplementation(async () => {
+            controller.abort();
+            return { status: 404, data: { error: 'not_found' } };
+        });
+        await expect(resolveProjectSetupAcceptedWorkspace({ ...input,
+            address: { serverId: 'home', machineId: 'teammate', rootPath: '/ordinary-folder' },
+            allowUnassociated: true, signal: controller.signal })).rejects.toMatchObject({ code: 'cancelled' });
+    });
+
+    it('resolves an explicitly selected self Project without activating an ordinary cold root', async () => {
         const key = { kind: 'workspace-ref', serverId: 'home', id: 'ordinary-workspace' };
         mockProjectAccountRowsHttpBoundary([{
             key, revision: 1, content: { t: 'plain', v: { key, value: {
@@ -48,7 +71,10 @@ describe('preparation accepted workspace association', () => {
             allowUnassociated: true as const };
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).resolves.toBeNull();
         await expect(resolveProjectSetupAcceptedWorkspace({ ...input, address: { ...launch.address, workspaceId: key.id } }))
-            .rejects.toMatchObject({ code: 'project_workspace_unavailable' });
+            .resolves.toMatchObject({ workspace: { id: key.id }, project: { serverId: 'home', projectId: key.id } });
+        await expect(resolveProjectSetupAcceptedWorkspace({ ...launch, allowProjectless: true })).resolves.toMatchObject({
+            workspace: { id: key.id, rootPath: '/ordinary-folder' }, project: null,
+        });
     });
 
     it('uses the requester Home row and refuses a caller-swapped Machine or directory', async () => {

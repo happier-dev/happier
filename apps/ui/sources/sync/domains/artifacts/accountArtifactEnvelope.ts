@@ -1,5 +1,8 @@
-import { ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
+import {
+    decodePlainArtifactBody, decodePlainArtifactHeaderRaw, decodePlainArtifactProvenance, projectArtifactRevisionProvenance,
+} from './normalizePlainArtifactRow';
+import { ArtifactBodyEnvelopeV1Schema, ArtifactPrivateRevisionMetadataV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { createResourceDataKey, openResourceDataKey, type ResourceDataKeySealer, type ResourceDataKeyOpener } from '@/sync/encryption/resourceDataKey';
@@ -36,32 +39,15 @@ export async function openArtifactPrivateRevisionMetadata(input: Readonly<{
     mode: AccountArtifactStorageMode; artifactId: string; bodyVersion: number;
     provenance?: string | null; dataKey?: Uint8Array | null;
 }>): Promise<ArtifactRevisionProvenanceV1 | undefined> {
+    if (input.mode === 'plain') return decodePlainArtifactProvenance(input);
     if (input.provenance === null || input.provenance === undefined) return undefined;
-    if (input.mode === 'e2ee' && !input.dataKey) throw new Error('Artifact private metadata key is unavailable');
-    const opened = input.mode === 'plain' ? decodePlainArtifactStoredContent(input.provenance)
-        : await new ArtifactEncryption(input.dataKey!).decryptHeaderRaw(input.provenance);
-    const metadata = ArtifactPrivateRevisionMetadataV1StoredSchema.parse(opened);
-    if (metadata.artifactId !== input.artifactId || metadata.bodyVersion !== input.bodyVersion)
-        throw new Error('Artifact private metadata identity mismatch');
-    return metadata.provenance;
+    if (!input.dataKey) throw new Error('Artifact private metadata key is unavailable');
+    const opened = await new ArtifactEncryption(input.dataKey).decryptHeaderRaw(input.provenance);
+    return projectArtifactRevisionProvenance({ ...input, opened });
 }
 
 export type AccountArtifactEnvelopeKeySealer = ResourceDataKeySealer;
 export type AccountArtifactEnvelopeKeyOpener = ResourceDataKeyOpener;
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseArtifactHeader(value: unknown): ArtifactHeader | null {
-    return isRecord(value) ? value as ArtifactHeader : null;
-}
-
-function parseArtifactBody(value: unknown): ArtifactBody | null {
-    if (!isRecord(value)) return null;
-    const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(value);
-    return body.success ? body.data : null;
-}
 
 /**
  * Produces exactly the existing generic Artifact create envelope. It adds no
@@ -109,13 +95,9 @@ export async function openAccountArtifactStoredEnvelope(input: Readonly<{
         const isPlain = isPlainArtifactDataKeyMarker(input.envelope.dataEncryptionKey);
         if (input.mode === 'plain') {
             if (!isPlain) return null;
-            const header = parseArtifactHeader(
-                decodePlainArtifactStoredContent(input.envelope.header),
-            );
-            const body = parseArtifactBody(
-                decodePlainArtifactStoredContent(input.envelope.body),
-            );
-            return header && body ? Object.freeze({ header, body }) : null;
+            const header = decodePlainArtifactHeaderRaw(input.envelope.header) as ArtifactHeader;
+            const body = decodePlainArtifactBody(input.envelope.body);
+            return Object.freeze({ header, body });
         }
         if (isPlain) return null;
         const key = await openResourceDataKey({ mode: input.mode, dataEncryptionKey: input.envelope.dataEncryptionKey,

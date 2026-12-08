@@ -1,14 +1,23 @@
 import * as React from 'react';
-import { Platform, Text, TextInput } from 'react-native';
+import { glyphFieldDurationS, glyphFrame } from '@happier-dev/brand/glyph-scene';
+import { Text, TextInput, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/glyph/GlyphSurface';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
-import { stageVisualTokens } from '../tour/stage/stageVisualTokens';
-import { StagePane } from './StagePane';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { PasswordField } from '@/components/account/auth/emailPassword/PasswordField';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
+
+import { STEP_FIELD_HEIGHT_PX } from './StepFormParts';
 import { UnauthenticatedSplitShell } from './UnauthenticatedSplitShell';
 import type { UnauthShellLayout } from './useUnauthShellLayout';
 
@@ -23,6 +32,10 @@ vi.mock('react-native', async () => {
         useWindowDimensions: () => ({ width: deviceState.width, height: 800, scale: 1, fontScale: 1 }),
     });
 });
+
+// Vitest uses the source fallback without Metro's web-extension precedence.
+vi.mock('@/components/atmosphere/glyph/GlyphSurface', async () =>
+    await vi.importActual('@/components/atmosphere/glyph/GlyphSurface.web'));
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -61,9 +74,7 @@ vi.mock('@/agents/registry/AgentIcon', () => ({
 const initialStorageState = storage.getState();
 
 function setLayoutFixture(layout: UnauthShellLayout) {
-    deviceState.width = layout === 'split' ? 1000 : 390;
-    storage.setState({ localSettings: { ...storage.getState().localSettings,
-        brandHeroSeenAt: layout === 'mobile-workflow' ? 1 : null } });
+    deviceState.width = layout === 'desktop' ? 1000 : 390;
 }
 
 function FakeBody(props: { label: string }) {
@@ -88,6 +99,25 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     return {};
 }
 
+/** The drawn heights of the bordered field boxes under a probe: every field box draws its 1 px border. */
+function drawnFieldHeights(probe: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: Record<string, unknown> }> } | null): number[] {
+    if (!probe) return [];
+    return probe.findAll((node) => typeof node.type === 'string' && flattenStyle(node.props.style).borderWidth === FIELD_BOX_METRICS.borderWidthPx
+        && typeof flattenStyle(node.props.style).minHeight === 'number')
+        .map((node) => Number(flattenStyle(node.props.style).minHeight));
+}
+
+function StepFields() {
+    return (
+        <>
+            <View testID="probe-link"><FieldTextInput value="" onChangeText={() => {}} accessibilityLabel="Pairing link" monospace /></View>
+            <View testID="probe-address"><FieldTextInput value="" onChangeText={() => {}} accessibilityLabel="Your Home's address" monospace placeholderIsValue textAlign="center" /></View>
+            <View testID="probe-password"><PasswordField testID="password" label="Password" value="" onChangeText={() => {}} autoComplete="current-password" /></View>
+            <View testID="probe-select"><ValueFieldSelect testID="auth-method" label="Authentication method" items={[{ id: 'agent', title: 'SSH agent' }]} selectedId="agent" onSelect={() => {}} fill /></View>
+        </>
+    );
+}
+
 describe('UnauthenticatedSplitShell', () => {
     beforeEach(() => {
         storage.setState(initialStorageState, true);
@@ -95,14 +125,30 @@ describe('UnauthenticatedSplitShell', () => {
     });
     afterEach(() => { standardCleanup(); storage.setState(initialStorageState, true); });
 
+    it('keeps the signed-out recovery body mounted when credentials publish before the landing', async () => {
+        setLayoutFixture('desktop');
+        const content = (token?: string) => (
+            <InjectedAuthProvider credentials={token ? { token } : null}>
+                <AuthRouteStepFrame testID="restore-manual" title="Restore your Home">
+                    <RecoveryDraft />
+                </AuthRouteStepFrame>
+            </InjectedAuthProvider>
+        );
+        const screen = await renderScreen(content());
+        await act(async () => { screen.findByTestId('recovery-draft')!.props.onChangeText('in-progress recovery draft'); });
+        await screen.update(content('authenticated'));
+
+        expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeTruthy();
+        expect(screen.findByTestId('recovery-draft')!.props.value).toBe('in-progress recovery draft');
+        await screen.unmount();
+    });
+
     it('keeps an in-progress recovery draft when resizing between phone and desktop', async () => {
-        setLayoutFixture('mobile-workflow');
+        setLayoutFixture('compact');
         const content = () => (
             <UnauthenticatedSplitShell
                 stepId="restore"
                 isWelcomeStep={false}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <RecoveryDraft />
             </UnauthenticatedSplitShell>
@@ -111,56 +157,21 @@ describe('UnauthenticatedSplitShell', () => {
         await act(async () => {
             screen.findByTestId('recovery-draft')!.props.onChangeText('in-progress pairing link');
         });
-        await act(async () => { setLayoutFixture('split'); });
+        await act(async () => { setLayoutFixture('desktop'); });
         await screen.update(content());
         expect(screen.findByTestId('recovery-draft')!.props.value).toBe('in-progress pairing link');
-        await act(async () => { setLayoutFixture('mobile-workflow'); });
+        await act(async () => { setLayoutFixture('compact'); });
         await screen.update(content());
         expect(screen.findByTestId('recovery-draft')!.props.value).toBe('in-progress pairing link');
         await screen.unmount();
     });
 
-    it('renders brand stage left and workflow right in split layout (R1 order)', async () => {
-        setLayoutFixture('split');
-        const screen = await renderScreen(
-            <UnauthenticatedSplitShell
-                stepId="welcome"
-                isWelcomeStep
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
-            >
-                <FakeBody label="welcome" />
-            </UnauthenticatedSplitShell>,
-        );
-
-        expect(screen.findByTestId('unauth-shell-split')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-brand-pane')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeTruthy();
-        expect(screen.findByTestId('fake-step-body')).toBeTruthy();
-
-        // R1 reference order (and D5): planet/brand pane LEFT, workflow column
-        // RIGHT. A mirrored shell (column-left) is a regression.
-        const splitRoot = screen.findByTestId('unauth-shell-split');
-        const paneOrder = splitRoot
-            ?.findAll((node) => (
-                node.props?.testID === 'unauth-shell-workflow-pane'
-                || node.props?.testID === 'unauth-shell-stage-pane'
-            ))
-            .map((node) => node.props.testID);
-        expect(paneOrder).toEqual([
-            'unauth-shell-stage-pane',
-            'unauth-shell-workflow-pane',
-        ]);
-    });
-
     it('keeps the workflow pane shrinkable so nested setup and restore scroll views can scroll', async () => {
-        setLayoutFixture('split');
+        setLayoutFixture('desktop');
         const screen = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="relay_select"
                 isWelcomeStep={false}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="relay" />
             </UnauthenticatedSplitShell>,
@@ -170,79 +181,117 @@ describe('UnauthenticatedSplitShell', () => {
         expect(flattenStyle(workflowPane?.props.style).minHeight).toBe(0);
     });
 
-    it('renders only the brand panel (with Get started) in mobile-hero layout', async () => {
-        setLayoutFixture('mobile-hero');
-        const onBrandHeroGetStarted = vi.fn();
+    // Direction A: one column over the welcome atmosphere at every width, no split brand pane and no phone prelude.
+    it.each(['desktop', 'compact'] as const)('draws the welcome atmosphere behind the one workflow column (%s)', async (layout) => {
+        setLayoutFixture(layout);
         const screen = await renderScreen(
-            <UnauthenticatedSplitShell
-                stepId="welcome"
-                isWelcomeStep
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={onBrandHeroGetStarted}
-            >
-                <FakeBody label="welcome" />
+            <UnauthenticatedSplitShell stepId="welcome" isWelcomeStep>
+                <FakeBody label="Welcome body" />
             </UnauthenticatedSplitShell>,
         );
-
-        expect(screen.findByTestId('unauth-shell-brand-pane')).toBeTruthy();
-        expect(screen.findByTestId('brand-hero-get-started')).toBeTruthy();
-        // The workflow pane is not mounted in mobile-hero.
-        expect(screen.findAllByTestId('fake-step-body')).toEqual([]);
-
-        screen.pressByTestId('brand-hero-get-started');
-        expect(onBrandHeroGetStarted).toHaveBeenCalledTimes(1);
+        expect(screen.findAllHostsByTestId('welcome-atmosphere')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('unauth-shell-workflow-pane')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('welcome-mobile-wordmark')).toHaveLength(1);
     });
 
-    it('keeps mobile brand hero content inside native safe areas', async () => {
-        setLayoutFixture('mobile-hero');
-        deviceState.safeAreaInsets = { top: 44, bottom: 34, left: 0, right: 0 };
-
+    it('softens the real field beneath the measured workflow column', async () => {
+        setLayoutFixture('desktop');
         const screen = await renderScreen(
-            <UnauthenticatedSplitShell
-                stepId="welcome"
-                isWelcomeStep
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
-            >
-                <FakeBody label="welcome" />
+            <UnauthenticatedSplitShell stepId="welcome" isWelcomeStep>
+                <FakeBody label="Welcome body" />
             </UnauthenticatedSplitShell>,
         );
-
-        const content = screen.findByTestId('unauth-shell-brand-content-mobile');
-        const style = flattenStyle(content?.props.style);
-        expect(style.top).toBe(68);
-        expect(style.bottom).toBe(62);
+        try {
+            const view = { width: 1000, height: 800 };
+            await act(async () => {
+                screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: view } });
+            });
+            const sampleMask = () => {
+                const { scene } = screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+                const layers = typeof scene === 'function' ? scene(0) : scene;
+                return glyphFrame({ view: { w: view.width, h: view.height }, dpr: 1, theme: 'dark', layers }).field!.mask;
+            };
+            const before = sampleMask();
+            await act(async () => {
+                screen.findHostByTestId('unauth-shell-step-transition')?.props.onLayout?.({
+                    nativeEvent: { layout: { x: 250, y: 200, width: 500, height: 230 } },
+                });
+            });
+            const after = sampleMask();
+            const summedAlpha = (mask: typeof before, firstCol: number, lastCol: number) => {
+                let alpha = 0;
+                for (let row = 10; row < 38; row++) {
+                    for (let col = firstCol; col < lastCol; col++) alpha += mask.rgba[(row * mask.width + col) * 4 + 3]!;
+                }
+                return alpha;
+            };
+            expect(summedAlpha(before, 25, 55)).toBeGreaterThan(0);
+            expect(summedAlpha(after, 25, 55)).toBeLessThan(summedAlpha(before, 25, 55) / 2);
+            expect(summedAlpha(after, 0, 7)).toBe(summedAlpha(before, 0, 7));
+        } finally {
+            await screen.unmount();
+        }
     });
 
-    it('renders only the workflow pane in mobile-workflow layout', async () => {
-        setLayoutFixture('mobile-workflow');
-        const screen = await renderScreen(
-            <UnauthenticatedSplitShell
-                stepId="welcome"
-                isWelcomeStep
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
-            >
-                <FakeBody label="welcome" />
-            </UnauthenticatedSplitShell>,
+    it('eases a step pose and renews the same field calm window even when the next pose is identical', async () => {
+        setLayoutFixture('desktop');
+        setReducedMotionPreferenceOverride(false);
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+        const entry = (stepId: string, isWelcomeStep = false) => (
+            <UnauthenticatedSplitShell stepId={stepId} isWelcomeStep={isWelcomeStep}>
+                <FakeBody label={stepId} />
+            </UnauthenticatedSplitShell>
         );
+        const screen = await renderScreen(entry('welcome', true));
+        try {
+            const view = { width: 1000, height: 800 };
+            await act(async () => {
+                screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: view } });
+            });
+            const surface = () => screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+            const centreY = (seconds: number) => {
+                const { scene } = surface();
+                const layers = typeof scene === 'function' ? scene(seconds) : scene;
+                return glyphFrame({ view: { w: view.width, h: view.height }, dpr: 1, theme: 'dark', layers }).body!.disc.cy;
+            };
+            const welcomeY = centreY(0);
+            expect(surface().motion).toBeNull();
+            await screen.update(entry('approve'));
+            const first = surface().motion;
+            expect(first?.kind).toBe('field-calm');
+            expect(centreY(0)).toBe(welcomeY);
+            expect(centreY(0.23)).toBeGreaterThan(welcomeY);
+            expect(centreY(0.23)).toBeLessThan(welcomeY + (centreY(1) - welcomeY) / 4);
+            expect(centreY(0.46)).toBeGreaterThan(welcomeY);
+            expect(centreY(0.46)).toBeLessThan(centreY(1));
 
-        expect(screen.findByTestId('unauth-shell-mobile-workflow')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeTruthy();
-        expect(screen.findByTestId('fake-step-body')).toBeTruthy();
-        expect(screen.findAllByTestId('unauth-shell-brand-pane')).toEqual([]);
+            clock.mockReturnValue(2200);
+            const approveY = centreY(1.2);
+            await screen.update(entry('restore'));
+            const second = surface().motion;
+            expect(second).toMatchObject({ kind: 'field-calm', epoch: 1000 });
+            expect(second?.kind === 'field-calm' && second.readDurationS?.()).toBeCloseTo(1.2 + glyphFieldDurationS);
+            expect(centreY(1.2)).toBe(approveY);
+
+            await act(async () => setReducedMotionPreferenceOverride(true));
+            await screen.update(entry('welcome', true));
+            expect(surface().motion).toBeNull();
+            expect(centreY(0)).toBe(welcomeY);
+        } finally {
+            await screen.unmount();
+            clock.mockRestore();
+            setReducedMotionPreferenceOverride(null);
+        }
     });
 
     it('keeps mobile workflow content inside native safe areas and stretches transitioned content', async () => {
-        setLayoutFixture('mobile-workflow');
+        setLayoutFixture('compact');
         deviceState.safeAreaInsets = { top: 44, bottom: 34, left: 0, right: 0 };
 
         const screen = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="auth_restore"
                 isWelcomeStep={false}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
                 onBack={() => {}}
             >
                 <FakeBody label="restore" />
@@ -251,18 +300,17 @@ describe('UnauthenticatedSplitShell', () => {
 
         const workflowScroll = screen.findByTestId('unauth-shell-workflow-scroll');
         const workflowStyle = flattenStyle(workflowScroll?.props.contentContainerStyle);
-        expect(workflowStyle.paddingTop).toBe(72);
+        // The column starts under the phone's Back row (12 + the 44 px Back well + 8), inside the 44 px safe top.
+        expect(workflowStyle.paddingTop).toBe(108);
         expect(workflowStyle.paddingBottom).toBe(62);
 
         const transitionHost = screen.findByTestId('unauth-shell-step-transition');
-        expect(flattenStyle(transitionHost?.props.style).flex).toBe(1);
-        const transitionLayer = transitionHost?.children[0] as { props?: { style?: unknown } } | undefined;
-        expect(flattenStyle(transitionLayer?.props?.style).flex).toBe(1);
-        expect(flattenStyle(transitionLayer?.props?.style).minHeight).toBe(0);
+        expect(flattenStyle(transitionHost?.props.style)).toMatchObject({ flex: 1, minHeight: 0 });
+        expect(screen.findAllByTestId('fake-step-body')).toHaveLength(1);
     });
 
     it('lets scanner-style mobile workflow steps render full-bleed without shell padding', async () => {
-        setLayoutFixture('mobile-workflow');
+        setLayoutFixture('compact');
         deviceState.safeAreaInsets = { top: 44, bottom: 34, left: 0, right: 0 };
 
         const screen = await renderScreen(
@@ -270,8 +318,6 @@ describe('UnauthenticatedSplitShell', () => {
                 stepId="auth_restore"
                 isWelcomeStep={false}
                 workflowPresentation="fullBleed"
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="restore" />
             </UnauthenticatedSplitShell>,
@@ -286,28 +332,21 @@ describe('UnauthenticatedSplitShell', () => {
     });
 
     it('renders WelcomeFooterLinks only when isWelcomeStep is true', async () => {
-        setLayoutFixture('split');
+        setLayoutFixture('desktop');
         const screenWelcome = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="welcome"
                 isWelcomeStep
-                retentionDisclosure={{ kind: 'summary', summary: 'This relay cleans up subagent transcripts after 7 days.' }}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="welcome" />
             </UnauthenticatedSplitShell>,
         );
         expect(screenWelcome.findByTestId('welcome-footer-links')).toBeTruthy();
-        expect(screenWelcome.findByTestId('welcome-footer-retention')).toBeTruthy();
-        expect(screenWelcome.getTextContent()).toContain('This relay cleans up subagent transcripts after 7 days.');
 
         const screenOther = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="auth_restore"
                 isWelcomeStep={false}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="restore" />
             </UnauthenticatedSplitShell>,
@@ -315,15 +354,114 @@ describe('UnauthenticatedSplitShell', () => {
         expect(screenOther.findAllByTestId('welcome-footer-links')).toEqual([]);
     });
 
+    it('puts the footer accessory at the end of the welcome help row and in the same bottom-right slot on later steps, never over the content', async () => {
+        for (const layout of ['desktop', 'compact'] as const) {
+            setLayoutFixture(layout);
+            const accessory = <Text testID="footer-accessory">updates</Text>;
+            const welcome = await renderScreen(
+                <UnauthenticatedSplitShell
+                    stepId="welcome"
+                    isWelcomeStep
+                    footerAccessory={accessory}
+                >
+                    <FakeBody label="welcome" />
+                </UnauthenticatedSplitShell>,
+            );
+            const helpRow = welcome.findByTestId('welcome-footer-links');
+            expect(helpRow?.findAll((node) => node.props?.testID === 'footer-accessory').length).toBeGreaterThan(0);
+            expect(welcome.findAllByTestId('unauth-shell-footer-accessory')).toEqual([]);
+            await welcome.unmount();
+
+            const later = await renderScreen(
+                <UnauthenticatedSplitShell
+                    stepId="auth_restore"
+                    isWelcomeStep={false}
+                    footerAccessory={accessory}
+                    onBack={() => {}}
+                >
+                    <FakeBody label="restore" />
+                </UnauthenticatedSplitShell>,
+            );
+            const slot = later.findByTestId('unauth-shell-footer-accessory');
+            expect(slot?.findAll((node) => node.props?.testID === 'footer-accessory').length).toBeGreaterThan(0);
+            // After the step's column, right-aligned in its scroll: its own row, never over a title.
+            const slotStyle = flattenStyle(slot?.props.style);
+            expect(slotStyle.position).toBeUndefined();
+            expect(slotStyle.justifyContent).toBe('flex-end');
+            const column = later.findByTestId('unauth-shell-workflow-pane');
+            const order = column
+                ?.findAll((node) => (
+                    node.props?.testID === 'unauth-shell-step-transition'
+                    || node.props?.testID === 'unauth-shell-footer-accessory'
+                ))
+                .map((node) => node.props.testID)
+                .filter((testID, index, all) => all.indexOf(testID) === index);
+            expect(order).toEqual(['unauth-shell-step-transition', 'unauth-shell-footer-accessory']);
+            await later.unmount();
+        }
+    });
+
+    it('gives a step\'s column the whole window, scrolling over the planet with its actions never faded', async () => {
+        for (const layout of ['desktop', 'compact'] as const) {
+            setLayoutFixture(layout);
+            const screen = await renderScreen(
+                <UnauthenticatedSplitShell stepId="host_relay_remote" isWelcomeStep={false} footerAccessory={<Text testID="footer-accessory">updates</Text>}>
+                    <FakeBody label="ssh form" />
+                </UnauthenticatedSplitShell>,
+            );
+            const scroll = screen.findHostByTestId('unauth-shell-workflow-scroll');
+            // Nothing but the scroll column takes the pane's height: no band held back over the planet, and the
+            // corner control scrolls with the column instead of reserving a strip under it.
+            expect(screen.findAllByTestId('unauth-shell-planet-band')).toEqual([]);
+            expect(scroll?.findAll((node) => node.props?.testID === 'footer-accessory').length).toBeGreaterThan(0);
+            const scrollStyle = flattenStyle(scroll?.props.style);
+            expect(scrollStyle.flex).toBe(1);
+            // No edge mask: a step's last control is never drawn through a fade.
+            expect(JSON.stringify(scrollStyle)).not.toMatch(/mask/i);
+            await screen.unmount();
+        }
+    });
+
+    it('stands every field of a step at one height, its call to action\'s, while the same fields keep the page control height elsewhere', async () => {
+        for (const layout of ['desktop', 'compact'] as const) {
+            setLayoutFixture(layout);
+            const screen = await renderScreen(
+                <UnauthenticatedSplitShell stepId="auth_restore" isWelcomeStep={false}>
+                    <StepFields />
+                </UnauthenticatedSplitShell>,
+            );
+            for (const probe of ['probe-link', 'probe-address', 'probe-password', 'probe-select']) {
+                expect({ probe, heights: drawnFieldHeights(screen.findHostByTestId(probe) as never) }).toEqual({ probe, heights: [STEP_FIELD_HEIGHT_PX] });
+            }
+            await screen.unmount();
+        }
+        const page = await renderScreen(<StepFields />);
+        for (const probe of ['probe-link', 'probe-address', 'probe-select']) {
+            expect(drawnFieldHeights(page.findHostByTestId(probe) as never)).toEqual([FIELD_BOX_METRICS.minHeightPx]);
+        }
+        await page.unmount();
+    });
+
+    it('renders no footer accessory slot when the host passes none', async () => {
+        setLayoutFixture('desktop');
+        const screen = await renderScreen(
+            <UnauthenticatedSplitShell
+                stepId="auth_restore"
+                isWelcomeStep={false}
+            >
+                <FakeBody label="restore" />
+            </UnauthenticatedSplitShell>,
+        );
+        expect(screen.findAllByTestId('unauth-shell-footer-accessory')).toEqual([]);
+    });
+
     it('renders BackChevron only when onBack is provided', async () => {
-        setLayoutFixture('split');
+        setLayoutFixture('desktop');
         const onBack = vi.fn();
         const screenWithBack = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="auth_restore"
                 isWelcomeStep={false}
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
                 onBack={onBack}
             >
                 <FakeBody label="restore" />
@@ -343,8 +481,6 @@ describe('UnauthenticatedSplitShell', () => {
             <UnauthenticatedSplitShell
                 stepId="welcome"
                 isWelcomeStep
-                onOpenRelayCustomFlow={() => {}}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="welcome" />
             </UnauthenticatedSplitShell>,
@@ -352,134 +488,27 @@ describe('UnauthenticatedSplitShell', () => {
         expect(screenNoBack.findAllByTestId('unauth-shell-back-chevron')).toEqual([]);
     });
 
-    it('does not expose the focused Home as a welcome auth authority and keeps footer links touchable', async () => {
-        setLayoutFixture('split');
-        const onOpenRelayCustomFlow = vi.fn();
+    it('does not expose the focused Home as a welcome auth authority and keeps footer links at their design size', async () => {
+        setLayoutFixture('desktop');
         const screen = await renderScreen(
             <UnauthenticatedSplitShell
                 stepId="welcome"
                 isWelcomeStep
-                onOpenRelayCustomFlow={onOpenRelayCustomFlow}
-                onBrandHeroGetStarted={() => {}}
             >
                 <FakeBody label="welcome" />
             </UnauthenticatedSplitShell>,
         );
 
         expect(screen.findAllByTestId('welcome-footer-relay-action')).toEqual([]);
-        expect(onOpenRelayCustomFlow).not.toHaveBeenCalled();
         for (const testID of [
             'welcome-footer-github-action',
             'welcome-footer-discord-action',
             'welcome-footer-docs-action',
         ]) {
-            expect(flattenStyle(screen.findByTestId(testID)?.props.style)).toMatchObject({
-                minWidth: 44,
-                minHeight: 44,
-            });
+            // A touch target is a hit area, not a drawn size: the links keep their design size.
+            const style = flattenStyle(screen.findByTestId(testID)?.props.style);
+            expect(style.minWidth).toBeUndefined();
+            expect(style.minHeight).toBeUndefined();
         }
-    });
-});
-
-describe('StagePane', () => {
-    beforeEach(() => {
-        deviceState.safeAreaInsets = { top: 0, bottom: 0, left: 0, right: 0 };
-    });
-
-    it('renders the existing brand panel in brand mode', async () => {
-        const screen = await renderScreen(<StagePane mode="brand" />);
-
-        expect(screen.findByTestId('unauth-shell-stage-pane')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-brand-pane')).toBeTruthy();
-    });
-
-    it('renders stage children over the receded planet wallpaper without mounting the brand panel in stage mode', async () => {
-        const screen = await renderScreen(
-            <StagePane
-                mode="stage"
-                accentHue="#FFB14A"
-                planetOpacity={0.58}
-                planetScale={0.9}
-            >
-                <Text testID="future-demo-stage">demo stage</Text>
-            </StagePane>,
-        );
-
-        expect(screen.findByTestId('unauth-shell-stage-pane')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-stage-sky')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-stage-atmosphere')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-stage-bloom')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-stage-noise')).toBeTruthy();
-        expect(screen.findByTestId('unauth-shell-stage-wallpaper-host')).toBeTruthy();
-        expect(screen.findByTestId('planet-background-desktop')).toBeTruthy();
-        expect(screen.findByTestId('future-demo-stage')).toBeTruthy();
-        expect(screen.findAllByTestId('unauth-shell-brand-pane')).toEqual([]);
-        expect(screen.findByTestId('unauth-shell-stage-wallpaper-wash')).toBeNull();
-
-        const skyStyle = flattenStyle(screen.findByTestId('unauth-shell-stage-sky')?.props.style);
-        expect(skyStyle.backgroundColor).toBe(stageVisualTokens.horizon.light.backgroundColor);
-        expect(skyStyle.backgroundImage).toBe(stageVisualTokens.horizon.light.skyGradient);
-
-        const atmosphereStyle = flattenStyle(screen.findByTestId('unauth-shell-stage-atmosphere')?.props.style);
-        const bloomStyle = flattenStyle(screen.findByTestId('unauth-shell-stage-bloom')?.props.style);
-        const noiseStyle = flattenStyle(screen.findByTestId('unauth-shell-stage-noise')?.props.style);
-        expect(atmosphereStyle.backgroundColor).toBe(
-            Platform.OS === 'web' ? 'transparent' : stageVisualTokens.horizon.light.atmosphereColor,
-        );
-        expect(bloomStyle.backgroundColor).toBe(
-            Platform.OS === 'web' ? 'transparent' : stageVisualTokens.horizon.light.bloomColor,
-        );
-        if (Platform.OS === 'web') {
-            expect(noiseStyle.backgroundImage).toContain(stageVisualTokens.horizon.noiseTileDataUri);
-            expect(noiseStyle.backgroundRepeat).toBe('repeat');
-        }
-
-        // ONE planet framing recipe (spec §1). The stage used to select its own
-        // `desktopComposition="horizon"` crop ('50%' / '86%'), which anchored the
-        // disc centred and read as a floating ball cut off at the narration
-        // divider; it now makes the same `PlanetBackground` call the welcome
-        // brand pane makes. Asserting parity against a real brand-mode render —
-        // rather than restating a literal — is what this file is uniquely placed
-        // to check: it fails if either pane grows its own framing again.
-        const brandPane = await renderScreen(<StagePane mode="brand" />);
-        const brandPlanet = brandPane.findByTestId('planet-background-desktop');
-        const planet = screen.findByTestId('planet-background-desktop');
-        expect(brandPlanet).not.toBeNull();
-        expect(planet).not.toBeNull();
-        if (Platform.OS === 'web') {
-            const brandFraming = flattenStyle(brandPlanet?.props.style);
-            const framing = flattenStyle(planet?.props.style);
-            expect(brandFraming.backgroundImage).toEqual(expect.any(String));
-            expect(brandFraming.backgroundSize).toBe('cover');
-            expect(framing.backgroundImage).toBe(brandFraming.backgroundImage);
-            expect(framing.backgroundSize).toBe(brandFraming.backgroundSize);
-            expect(framing.backgroundPosition).toBe(brandFraming.backgroundPosition);
-        } else {
-            expect(brandPlanet?.props.contentPosition).toBeTruthy();
-            expect(planet?.props.contentFit).toBe(brandPlanet?.props.contentFit);
-            expect(planet?.props.contentPosition).toEqual(brandPlanet?.props.contentPosition);
-        }
-        expect(planet?.props.accessible).toBe(false);
-        expect(planet?.props.pointerEvents).toBe('none');
-
-        const wallpaperHost = screen.findByTestId('unauth-shell-stage-wallpaper-host');
-        const style = flattenStyle(wallpaperHost?.props.style);
-        expect(style.opacity).toBe(0.58);
-        expect(style.transform).toEqual([{ scale: 0.9 }]);
-    });
-
-    it('applies the planet recede opacity and scale to brand mode', async () => {
-        const screen = await renderScreen(
-            <StagePane
-                mode="brand"
-                planetOpacity={0.42}
-                planetScale={0.94}
-            />,
-        );
-
-        const brandHost = screen.findByTestId('unauth-shell-stage-brand-host');
-        const style = flattenStyle(brandHost?.props.style);
-        expect(style.opacity).toBe(0.42);
-        expect(style.transform).toEqual([{ scale: 0.94 }]);
     });
 });

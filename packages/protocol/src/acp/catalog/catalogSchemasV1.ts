@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -88,8 +88,16 @@ export const AcpCatalogRowMutationResponseV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ status: z.literal('settings-conflict'), revision }), AcpCatalogRowFailureV1Schema,
 ]));
 
-export type AcpCatalogDiagnosticV1 = Readonly<{ path: string; reason: 'unclassified_reference' | 'invalid_definition' }>;
-export type AcpCatalogSnapshotV1 = Readonly<{ status: 'loading' }> | Readonly<{ status: 'unavailable'; reason: string }>
+export type AcpCatalogDiagnosticV1 = Readonly<{
+  path: string;
+  reason: 'unclassified_reference' | 'invalid_definition';
+  /** Display identity only; an invalid definition never becomes an executable catalog entry. */
+  displayName?: string;
+}>;
+export type AcpCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
+  | Readonly<{ status: 'unavailable'; reason: string;
+      /** Observing a row revision does not require opening its content or grant write authority. */
+      revision?: number }>
   | Readonly<{ status: 'partial'; reason: 'incomplete-inventory'; record: AcpCatalogRecordV1; diagnostics: readonly AcpCatalogDiagnosticV1[];
       /** Destination row evidence; predecessor-only partial inventories have no numeric row revision. */
       revision?: number | 'absent' }>

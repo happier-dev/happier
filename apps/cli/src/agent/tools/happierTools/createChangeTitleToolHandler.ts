@@ -3,7 +3,7 @@ import type { ActionToolExecutionOptions } from './createActionToolExecutorBridg
 
 type ActionExecutorResult = Readonly<
   | { ok: true; result: unknown }
-  | { ok: false; errorCode: string; error: string }
+  | { ok: false; errorCode: string; error: string; details?: unknown }
 >;
 
 type ActionExecutorLike = Readonly<{
@@ -12,7 +12,7 @@ type ActionExecutorLike = Readonly<{
     input: unknown,
     ctx: Readonly<{
       defaultSessionId: string;
-      surface: 'mcp' | 'cli' | 'agent';
+      surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
       approvalOrigin?: ApprovalRequestOriginV1 | null;
       callerPermissionMode?: string | null;
       actionRequestId?: string | null;
@@ -33,7 +33,7 @@ function readNonEmptyString(value: unknown): string | null {
 
 export function createChangeTitleToolHandler(params: Readonly<{
   executor: ActionExecutorLike;
-  surface: 'mcp' | 'cli' | 'agent';
+  surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
   resolveCallerPermissionMode?: (() => string | null | undefined) | null;
   afterCommit?: (args: Readonly<{ sessionId: string; title: string }>) => Promise<void> | void;
 }>): (sessionId: string, title: string, options?: Pick<ActionToolExecutionOptions, 'approvalOrigin' | 'actionRequestId' | 'signal'>) => Promise<unknown> {
@@ -64,7 +64,9 @@ export function createChangeTitleToolHandler(params: Readonly<{
     );
 
     if (!res.ok) {
-      return { success: false, errorCode: res.errorCode, error: res.error };
+      // The refusal's typed cause (e.g. its diagnostic reason) stays with the failure.
+      return { success: false, errorCode: res.errorCode, error: res.error,
+        ...(res.details === undefined ? {} : { details: res.details }) };
     }
 
     const result = readRecord(res.result);

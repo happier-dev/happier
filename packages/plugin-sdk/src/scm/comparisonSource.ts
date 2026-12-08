@@ -7,11 +7,15 @@ export type ScmComparisonSource =
     | { kind: 'turnCheckpoint'; sessionId?: string; turnId?: string; checkpointReceiptId?: string;
         evidenceMode?: 'checkpoint' | 'agent_reported' | 'reconciled' }
     | { kind: 'session'; sessionId: string }
-    | { kind: 'workingTree' }
+    | { kind: 'workingTree'; area?: 'both' | 'included' | 'pending' }
     | { kind: 'branch'; head: string; base: string }
     | { kind: 'commit'; commit: string; parent?: string }
     | ScmRevisionRangeV1
     | { kind: 'pullRequest'; locator: {
         providerId: string; repository: string; number: number; baseOid?: string; headOid?: string;
         sourceAction?: { action: PluginContributionRef; input?: JsonValue };
+        fileViewedActions?: {
+            read: { action: PluginContributionRef; input?: JsonValue };
+            set: { action: PluginContributionRef; input?: JsonValue };
+        };
     } };

@@ -70,6 +70,8 @@ type DuplicateRequestCacheEntry = Readonly<{
 }>;
 
 const duplicateRequestCache = new Map<string, DuplicateRequestCacheEntry>();
+let duplicateCacheOrderedByExpiry = true;
+let duplicateCacheLastInsertedExpiresAt = 0;
 
 function readCsv(env: NodeJS.ProcessEnv, key: string): string[] {
     const value = env[key];
@@ -136,13 +138,39 @@ function countJsonBytes(value: unknown): number {
 }
 
 function cleanupDuplicateCache(nowMs: number, maxEntries: number): void {
+    // Entries inserted with non-decreasing expiresAt stay ordered in Map insertion order,
+    // allowing O(1) amortized head eviction instead of scanning all 10,000 entries per request.
     for (const [key, entry] of duplicateRequestCache.entries()) {
         if (entry.expiresAt <= nowMs) {
             duplicateRequestCache.delete(key);
+        } else if (duplicateCacheOrderedByExpiry) {
+            break;
         }
     }
-    if (duplicateRequestCache.size <= maxEntries) return;
-    duplicateRequestCache.clear();
+    if (duplicateRequestCache.size === 0) {
+        duplicateCacheOrderedByExpiry = true;
+        duplicateCacheLastInsertedExpiresAt = 0;
+    }
+    while (duplicateRequestCache.size > maxEntries) {
+        const oldestKey = duplicateRequestCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        duplicateRequestCache.delete(oldestKey);
+    }
+}
+
+function recordDuplicateCacheEntry(key: string, entry: DuplicateRequestCacheEntry, maxEntries: number): void {
+    if (duplicateRequestCache.size > 0 && entry.expiresAt < duplicateCacheLastInsertedExpiresAt) {
+        duplicateCacheOrderedByExpiry = false;
+    }
+    if (entry.expiresAt > duplicateCacheLastInsertedExpiresAt) {
+        duplicateCacheLastInsertedExpiresAt = entry.expiresAt;
+    }
+    duplicateRequestCache.set(key, entry);
+    while (duplicateRequestCache.size > maxEntries) {
+        const oldestKey = duplicateRequestCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        duplicateRequestCache.delete(oldestKey);
+    }
 }
 
 function duplicateKey(request: HostedRelayRequest): string {
@@ -232,7 +260,8 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
         const cacheKey = duplicateKey(relayRequest);
         const requestHash = duplicateRequestHash(relayRequest);
         const ttlMs = duplicateTtlMs(requestHomeEnv);
-        cleanupDuplicateCache(now, duplicateCacheMaxEntries(requestHomeEnv));
+        const maxCacheEntries = duplicateCacheMaxEntries(requestHomeEnv);
+        cleanupDuplicateCache(now, maxCacheEntries);
         const duplicateEntry = duplicateRequestCache.get(cacheKey);
         if (duplicateEntry) {
             if (duplicateEntry.requestHash !== requestHash) {
@@ -283,10 +312,10 @@ export function liveActivityHostedRelayRoutes(app: Fastify) {
         const classification = classifyLiveActivityApnsDeliveryResponse(apnsResponse);
         const fingerprint = tokenFingerprint(relayRequest.activityKitUpdateToken);
         if (classification.action === "success") {
-            duplicateRequestCache.set(cacheKey, {
+            recordDuplicateCacheEntry(cacheKey, {
                 expiresAt: now + ttlMs,
                 requestHash,
-            });
+            }, maxCacheEntries);
             return reply.send({
                 success: true,
                 status: "sent",

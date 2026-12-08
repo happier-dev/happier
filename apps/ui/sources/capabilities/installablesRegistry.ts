@@ -1,8 +1,8 @@
 import type { CapabilitiesDetectRequest, CapabilityDetectResult, CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
-import type { KnownSettings } from '@/sync/domains/settings/settings';
+import { asIconName } from '@/components/ui/icons/asIconName';
 import type { TranslationKey } from '@/text';
 import { t } from '@/text';
-import type { PluginProjectionV2 } from '@happier-dev/protocol';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
     GH_DEP_ID,
     INSTALLABLES_CATALOG,
@@ -15,12 +15,6 @@ import {
 
 export type { InstallableAutoUpdateMode, InstallableDefaultPolicy };
 
-import {
-    buildCodexAcpLatestVersionDetectRequest,
-    getCodexAcpDepData,
-    getCodexAcpDetectResult,
-    shouldPrefetchCodexAcpLatestVersion,
-} from './codexAcpDep';
 import { isLatestVersionCheckDue } from '@/updates/latestVersionCheckFreshness';
 
 export type InstallableDepDataLike = {
@@ -39,7 +33,7 @@ export type InstallableRegistryEntry = Readonly<{
     key: string;
     kind: 'dep';
     experimental: boolean;
-    enabledWhen: (settings: KnownSettings) => boolean;
+    enabledWhen: () => boolean;
     capabilityId: Extract<CapabilityId, `dep.${string}`>;
     title: string;
     subtitle: string | null;
@@ -143,8 +137,9 @@ function buildGenericInstallableUi(
     return {
         enabledWhen: () => true,
         title: projected.display.name,
-        subtitle: projected.display.subtitle ?? null,
-        iconName: projected.ui?.iconName ?? 'terminal',
+        subtitle: null,
+        // A declared token the app ships no glyph for would draw nothing; the row keeps the generic tool mark.
+        iconName: asIconName(projected.ui?.iconName) ?? 'terminal',
         setupUrl: projected.ui?.setupUrl ?? null,
         groupTitleKey: 'machine.tools.installablesTitle',
         supportsManagedOverrideInstall: false,
@@ -179,22 +174,21 @@ function buildGenericInstallableUi(
 function readInstallableProjectionInputs(
     params: InstallablesRegistryProjectionInput | undefined,
 ): readonly InstallableProjectionEntry[] {
-    const catalogEntries = INSTALLABLES_CATALOG.map((entry) => ({
-        id: entry.key,
-        key: entry.key,
-        capabilityId: entry.capabilityId,
-        sourceKind: entry.sourceKind,
-        display: {
-            name: entry.key,
-        },
-        defaultPolicy: entry.defaultPolicy,
-        experimental: entry.experimental,
-    }));
     const projectedInstallables = params?.projectedInstallables ?? readPluginProjectionInstallables(params?.pluginProjection);
     if (projectedInstallables) {
         return projectedInstallables;
     }
-    return catalogEntries;
+    return INSTALLABLES_CATALOG.map((entry) => ({
+        id: entry.key,
+        key: entry.key,
+        capabilityId: entry.capabilityId,
+        sourceKind: entry.sourceKind,
+        display: entry.display,
+        description: entry.description,
+        ...(entry.ui ? { ui: entry.ui } : {}),
+        defaultPolicy: entry.defaultPolicy,
+        experimental: entry.experimental,
+    }));
 }
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -206,6 +200,9 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 function readString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }
+
+/** The only projection section `getInstallablesRegistryEntries` reads. */
+export const INSTALLABLES_PROJECTION_SECTIONS = ['familiesById.managedDependencies'] as const;
 
 function readPluginProjectionInstallables(
     pluginProjection: Pick<PluginProjectionV2, 'familiesById'> | undefined,
@@ -310,35 +307,6 @@ export function getInstallablesRegistryEntries(
             descriptionKey: 'deps.installable.difftastic.description',
             iconName: 'arrows-left-right',
         }),
-        [INSTALLABLE_KEYS.CODEX_ACP]: {
-            enabledWhen: () => true,
-            title: t('deps.installable.codexAcp.title'),
-            subtitle: null,
-            iconName: 'arrows-left-right',
-            setupUrl: null,
-            groupTitleKey: 'newSession.codexAcpBanner.title',
-            supportsManagedOverrideInstall: false,
-            installLabels: {
-                install: t('newSession.codexAcpBanner.install'),
-                update: t('newSession.codexAcpBanner.update'),
-                reinstall: t('newSession.codexAcpBanner.reinstall'),
-            },
-            installModal: {
-                installTitle: t('newSession.codexAcpInstallModal.installTitle'),
-                updateTitle: t('newSession.codexAcpInstallModal.updateTitle'),
-                reinstallTitle: t('newSession.codexAcpInstallModal.reinstallTitle'),
-                description: t('newSession.codexAcpInstallModal.description'),
-            },
-            getStatus: (results) => getCodexAcpDepData(results),
-            getDetectResult: (results) => getCodexAcpDetectResult(results),
-            shouldPrefetchLatestVersion: ({ requireExistingResult, result, data }) =>
-                shouldPrefetchCodexAcpLatestVersion({
-                    requireExistingResult,
-                    result,
-                    data: data ?? null,
-                }),
-            buildLatestVersionDetectRequest: buildCodexAcpLatestVersionDetectRequest,
-        },
         [INSTALLABLE_KEYS.GH]: {
             enabledWhen: () => true,
             title: t('deps.installable.gh.title'),
@@ -381,6 +349,7 @@ export function getInstallablesRegistryEntries(
             capabilityId: projected.capabilityId as Extract<CapabilityId, `dep.${string}`>,
             defaultPolicy: projected.defaultPolicy as InstallableDefaultPolicy,
             ...ui,
+            subtitle: projected.display.subtitle ?? projected.description ?? null,
         });
     }
 

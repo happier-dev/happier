@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 describe('browser address normalization', () => {
+    it('keeps IPv6 Machine loopback links eligible for in-app address resolution', async () => {
+        const { resolveExternalUrlTargetFromInput } = await import('./address');
+        expect(resolveExternalUrlTargetFromInput('http://[::1]:5173/docs?tab=1#intro'))
+            .toMatchObject({ kind: 'externalUrl', url: 'http://[::1]:5173/docs?tab=1#intro' });
+    });
     it('normalizes absolute URLs, localhost addresses, domain-like input, and configured search terms', async () => {
         const mod = await import('./address').catch(() => null);
 
@@ -101,5 +106,19 @@ describe('relay preview address display', () => {
         expect(selectBrowserViewDisplayHost(previewView({ target: { kind: 'externalUrl', targetId: 'x', url: 'https://example.com/', display: { title: 'Example', addressLabel: 'example.com' } } }))).toBeUndefined();
         expect(selectBrowserViewDisplayHost(previewView({ target: { kind: 'localServicePreview', targetId: 'p', machineId: 'm' } }))).toBeUndefined();
         expect(selectBrowserViewDisplayHost(null)).toBeUndefined();
+    });
+
+    it('uses the retained page title for Ended recovery while the address still names the location', async () => {
+        const { selectBrowserEndedPreviewLastPage, selectBrowserViewAddress } = await import('./address');
+        const view = previewView({ title: '  Project dashboard  ', currentUrl: '/docs/start' });
+
+        expect(selectBrowserEndedPreviewLastPage(view)).toBe('Project dashboard');
+        expect(selectBrowserViewAddress(view)).toBe('localhost:42511/docs/start');
+        expect(selectBrowserEndedPreviewLastPage(previewView({ title: '  ', currentUrl: '/docs/start' })))
+            .toBe('localhost:42511/docs/start');
+        expect(selectBrowserEndedPreviewLastPage(previewView({ title: 'Project dashboard',
+            target: { kind: 'localServicePreview', targetId: 'preview:1', machineId: 'machine_1' } })))
+            .toBe('Project dashboard');
+        expect(selectBrowserEndedPreviewLastPage(null)).toBeNull();
     });
 });

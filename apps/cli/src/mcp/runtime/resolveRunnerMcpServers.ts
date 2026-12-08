@@ -1,6 +1,22 @@
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { McpServerConfig } from '@/agent';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './supervisedStdioTransport';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
+import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
+import { createSessionMcpCustomToolsBridge, type SessionMcpCustomToolsBridge, type SessionCustomMcpServer } from './sessionMcpToolsBridge';
+import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
+import { createMcpPermissionChoices } from './mcpPermissionChoices';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, McpAppResourceReadInputV1Schema, McpAppToolCallInputV1Schema } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
+import type { SessionMcpLocalContext, SessionMcpLocalTransportOptions } from './sessionMcpLocalTransport';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
+import { createHappierMcpBridge, resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
 import type { ExecutionRunOccurrenceWitnessV1 } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { StoredCredentials } from '@/persistence';
@@ -12,32 +28,35 @@ import type { AccountSettings, ActionExecutorDeps, SessionRunPromptReadActionIdV
 import { readLoadedMcpNativeServerNames, type McpServerIdentity } from './assignMcpWireNames';
 import { detectProviderMcpServers } from '../providerDetection/detectProviderMcpServers';
 import type { ResolvedSessionMcpServer } from '../runtimeTypes';
+import { applyAttachedPluginMcpTransport } from './applyAttachedPluginMcpTransport';
 import { projectResolvedMcpServers } from './projectResolvedMcpServers';
-import type { McpPluginItemV1, McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { isMcpPluginItemIdV1, resolveMcpToolLoadingV1, type McpPluginItemV1, type McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import type { DetectedMcpServerV1 } from '@happier-dev/protocol';
 import { projectMcpToolLaunchPolicies } from './projectMcpToolLaunchPolicy';
 import type { PluginAgentToolsCapabilityV2 } from '@happier-dev/protocol';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionMcpService, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings, readMcpServersSettingsForStartup } from '../servers/readMcpServersSettingsFromAccountSettings';
-import { resolveSessionCapabilitiesForDirectory } from '../servers/resolveSessionCapabilitiesForDirectory';
 import {
-  deriveSettingsSecretsReadKeysForCredentials,
-} from '@/settings/secrets/settingsSecretsKey';
+  hasExplicitlyEmptyManagedMcpSelection,
+  reprojectSessionCapabilitiesWithNativeServerNames,
+  resolveSessionCapabilitiesForDirectory,
+} from '../servers/resolveSessionCapabilitiesForDirectory';
+import { RemoteMcpAuthenticationRequiredError } from '../bridges/remoteMcpAuthenticationFailure';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { listSelectedMcpSharedSecretReferences, materializeMcpServerConfigRecord } from '../servers/materializeMcpServerConfigRecord';
 import { mergeWithBuiltInHappierMcpServer } from '../servers/mergeWithBuiltInHappierMcpServer';
 import {
   createSavedSecretMaterializerV1,
-  createSavedSecretMaterializerFromSnapshotV1,
   SavedSecretResolutionError,
   type SavedSecretCatalogResourceInputV1,
 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -45,11 +64,12 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import type { HappyMcpSessionClient } from '../startHappyServer';
 import { SessionAttestedContextV1Schema } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { randomUUID } from 'node:crypto';
 import { createHappierMcpToolNamingResolver } from './projectMcpToolNames';
 import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode, readMcpRequestAuthFailureDiagnostic, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from './mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
+import { assertMcpStdioExecutionSupported, readMcpExecutionSource, type McpExecutionSource } from './mcpExecutionSource';
 
 /**
  * The exact Session-owned Run whose authority this MCP profile serves.
@@ -60,6 +80,7 @@ import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/
  * authority without rebuilding the server.
  */
 export type ExecutionRunMcpBinding = Readonly<{
+  actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
   runId: string;
   /** Trusted absolute depth from this Run's canonical host manager. */
   workDepth: number;
@@ -87,6 +108,7 @@ function createRunScopedMcpSessionView(
   };
   return {
     ...session,
+    getRunActionInvocation: () => run.actionInvocation,
     // Class prototype methods are not preserved by object spread. Forward the
     // admitted Session transport's immutable Home binding explicitly so a
     // Run-scoped MCP view cannot fall back to ambient Home configuration.
@@ -186,6 +208,8 @@ type RunnerMcpServersParams = Readonly<{
   agentId?: string | null;
   agentAcceptsUserMcp?: boolean;
   mcpToolControl?: PluginAgentToolsCapabilityV2['mcpToolControl'];
+  scriptRunnerEnabled?: boolean;
+  unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
   mcpToolCallIdMetaKey?: PluginAgentToolsCapabilityV2['mcpToolCallIdMetaKey'];
   sessionMetadata?: Readonly<Record<string, unknown>> | null;
   env?: ProcessEnvInput;
@@ -194,6 +218,18 @@ type RunnerMcpServersParams = Readonly<{
   resolvedMcpServers?: Record<string, McpServerConfig>;
   /** Extension-delivered Happier tools already have their own bridge. */
   includeHappierMcpServer?: boolean;
+  /** Admitted Agent identity/socket root supplied by the Machine launch owner. */
+  localTransport?: SessionMcpLocalTransportOptions;
+  /** Installed payload selected by the isolated Agent's launch owner. */
+  managedHappierBinaryPath?: string;
+  /** Actual held Machine policy, never a caller-selected execution identity. */
+  isolationEnabled?: boolean;
+  /** Explicit private composition fact; never derived from Session metadata. */
+  localWorkflow?: boolean;
+  /** Existing Session-open authority, held privately by its composition owner. */
+  readExecutionSource?: (signal?: AbortSignal) => Promise<McpExecutionSource>;
+  /** Same admitted Session native/material owner, bound before catalog reads. */
+  admittedStdio?: AdmittedMcpStdioRuntime;
   /**
    * Binds this resolution to one Session-owned Execution Run occurrence.
    *
@@ -214,52 +250,100 @@ export type RunnerMcpRuleObservation = Readonly<{
   catalog?: Readonly<{ revision: number | 'absent'; authority: 'active' | 'inactive' }>;
 }>;
 
-type RunnerMcpServersResult<Bridge extends { stop: () => void }> = Readonly<{
+type RunnerMcpServersResult<Bridge extends { stop: () => void | Promise<void> }> = Readonly<{
   happierMcpServer: Bridge;
+  /** Host-private current carrier; never persisted or exposed in command arguments. */
+  sessionMcpContext?: SessionMcpLocalContext;
+  /** Same-UID launch reference only; isolated launches publish through their frame. */
+  agentEnvironment?: Readonly<Record<string, string>>;
   mcpServers: Record<string, McpServerConfig>;
+  /** Published only by the existing Agent-launch frame owner. */
+  selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
+  prepareTransport?: PrepareMcpStdioTransport;
   mcpServersStrictMode?: boolean;
+  codeMode?: NonNullable<SessionMcpCustomToolsBridge['codeMode']>;
   mcpServerIdentities?: Readonly<Record<string, McpServerIdentity>>;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
-  resolveMcpToolNaming?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionMcpService['resolveToolNaming'];
+  resolveMcpToolNaming?: AgentSessionMcpService['resolveToolNaming'];
   resolvedServers?: readonly ResolvedSessionMcpServer[];
   /** Captured launch resolution; later Account hydration cannot replace its baseline. */
   reach?: RunnerMcpRuleObservation & Readonly<{ selectedServerIds: readonly string[] }>;
 }>;
-type HappierMcpBridgeHandle = {
-  url: string;
+type HappierMcpServerHandle = {
   supportedSessionReadActions: readonly SessionRunPromptReadActionIdV1[];
-  readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>;
-  stop: () => void;
+  stop: () => Promise<void>;
 };
+type HappierMcpBridgeHandle = HappierMcpServerHandle & {
+  url: string;
+  localContext?: SessionMcpLocalContext;
+  contextFilePath?: string;
+  readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>;
+};
+/** The result when the built-in Happier MCP bridge is included (the default). */
+export type RunnerMcpServersBridgeResult = RunnerMcpServersResult<HappierMcpBridgeHandle>;
 
 export function resolveRunnerMcpServers(params: RunnerMcpServersParams & { includeHappierMcpServer?: true }): Promise<RunnerMcpServersResult<HappierMcpBridgeHandle>>;
-export function resolveRunnerMcpServers(params: RunnerMcpServersParams & { includeHappierMcpServer: false }): Promise<RunnerMcpServersResult<{ stop: () => void }>>;
-export function resolveRunnerMcpServers(params: RunnerMcpServersParams): Promise<RunnerMcpServersResult<{ stop: () => void }>>;
-export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): Promise<RunnerMcpServersResult<{ stop: () => void }>> {
+export function resolveRunnerMcpServers(params: RunnerMcpServersParams & { includeHappierMcpServer: false }): Promise<RunnerMcpServersResult<HappierMcpServerHandle>>;
+export function resolveRunnerMcpServers(params: RunnerMcpServersParams): Promise<RunnerMcpServersResult<HappierMcpServerHandle>>;
+export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): Promise<RunnerMcpServersResult<HappierMcpServerHandle>> {
   const pluginAttachments: Readonly<{ dispose(): void | Promise<void> }>[] = [];
-  const disposePluginAttachments = () => {
-    for (const attachment of pluginAttachments.splice(0)) void Promise.resolve(attachment.dispose()).catch(error => {
-      logger.debug('[mcp] Plugin attachment cleanup failed', { error });
-    });
+  const disposePluginAttachments = async () => {
+    await Promise.all(pluginAttachments.splice(0).map(async attachment => {
+      try { await attachment.dispose(); }
+      catch (error) { logger.debug('[mcp] Plugin attachment cleanup failed', { error }); }
+    }));
   };
   // A daemon preparation may already hold a registry before selection or native
   // bridge construction. Every failed preparation phase retires that lease.
   try {
   const startedAt = performance.now();
   let phaseStartedAt = startedAt;
-  const recordStartupPhase = (phase: string) => {
+  const logStartupPhase = (phase: string, details: Readonly<{
+    selectedServers?: readonly Readonly<{ serverId: string; wireName: string }>[];
+    materializedServers?: readonly Readonly<{ serverId?: string; wireName: string }>[];
+    refusalCode?: string;
+    requestId?: string;
+  }> | undefined, operationStartedAt: number) => {
     const now = performance.now();
     logger.infoFile('[mcp] Startup phase', { sessionId: params.session.sessionId, phase,
-      durationMs: Math.round(now - phaseStartedAt), elapsedMs: Math.round(now - startedAt) });
-    phaseStartedAt = now;
+      durationMs: Math.round(now - operationStartedAt), elapsedMs: Math.round(now - startedAt), ...details });
+    return now;
+  };
+  const recordStartupPhase = (phase: string, details?: Parameters<typeof logStartupPhase>[1],
+    operationStartedAt = phaseStartedAt) => {
+    phaseStartedAt = logStartupPhase(phase, details, operationStartedAt);
   };
   recordStartupPhase('entered');
-  const env = params.env ?? process.env;
+  const env = params.env ?? sessionProcessEnvironment();
   const accountCredentials = Object.hasOwn(params, 'accountCredentials')
     ? params.accountCredentials ?? null
     : params.credentials;
+  const hasResolvedExtras = Object.keys(params.resolvedMcpServers ?? {}).length > 0;
+  const managedMcpExplicitlyEmpty = !hasResolvedExtras && hasExplicitlyEmptyManagedMcpSelection(params.sessionMetadata);
+  // Restricted Session authority omits Account catalog credentials, not its
+  // already-bound requester identity. The reviewed standalone endpoint has no
+  // daemon requester custody and supplies only its own sealed host config.
+  const needsRequesterSource = !managedMcpExplicitlyEmpty && (accountCredentials !== null
+    || hasResolvedExtras && params.credentials.requesterSessionCredentialScope !== undefined);
+  const sourceSignal = params.executionRun?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined;
+  let executionSource = needsRequesterSource ? params.readExecutionSource
+    ? await params.readExecutionSource(sourceSignal) : await readMcpExecutionSource({ credentials: params.credentials,
+    localWorkflow: params.localWorkflow,
+    ...(accountCredentials ? { catalogCredentials: accountCredentials } : {}), sessionId: params.session.sessionId, machineId: params.machineId,
+    serverHttpBaseUrl: params.session.getServerBinding().serverUrl,
+    signal: sourceSignal }) : null;
+  // One stdio admission per resolution; later selections reuse its qualified source.
+  let stdioAdmitted = false;
+  const admitStdio = async (signal: AbortSignal | undefined) => {
+    if (stdioAdmitted) return;
+    executionSource = await assertMcpStdioExecutionSupported(executionSource!, params.isolationEnabled, signal);
+    stdioAdmitted = true;
+  };
+  if (executionSource && hasResolvedExtras && !params.admittedStdio) {
+    await admitStdio(params.executionRun?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined);
+  }
   let operationContext = accountCredentials ? params.operationContext : undefined;
-  const initialAccountSnapshot = params.accountSettingsSnapshot;
+  const initialAccountSnapshot = managedMcpExplicitlyEmpty ? null : params.accountSettingsSnapshot;
   if (accountCredentials && !operationContext && initialAccountSnapshot
     && initialAccountSnapshot === getActiveAccountSettingsSnapshot()) {
     // Ordinary Home callers use this same admitted Account owner. Capture its
@@ -276,11 +360,18 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
         && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
     }));
   }
-  if (operationContext && (operationContext.credentials.token !== accountCredentials?.token || !await operationContext.isCurrent())) {
+  if (operationContext && (operationContext.credentials.token !== accountCredentials?.token
+    || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(params.session.getServerBinding().serverUrl)
+    || !await operationContext.isCurrent())) {
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   recordStartupPhase('account_authority');
-  let accountSettings = accountCredentials ? params.accountSettings ?? params.accountSettingsSnapshot?.settings ?? null : null;
+  const accountSnapshot = managedMcpExplicitlyEmpty ? null
+    : operationContext ? operationContext.readSnapshot() : initialAccountSnapshot ?? null;
+  if (operationContext && !managedMcpExplicitlyEmpty && !accountSnapshot) {
+    throw new McpServerCatalogUnavailableError('scope-retired');
+  }
+  let accountSettings = accountCredentials ? accountSnapshot?.settings ?? params.accountSettings ?? null : null;
   let savedSecretResources = params.savedSecretResources;
   let savedSecretCatalogState = params.savedSecretCatalogState;
 
@@ -288,7 +379,18 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   const scopedSession: HappyMcpSessionClient = run
     ? createRunScopedMcpSessionView(params.session, run)
     : params.session;
-  const accountSnapshot = params.accountSettingsSnapshot ?? null;
+  const featureSnapshot = scopedSession.getServerFeaturesSnapshot?.();
+  const codeModeEnabled = featureSnapshot?.status === 'ready'
+    && readServerEnabledBit(featureSnapshot.features, 'sessions.codeMode') === true;
+  const hasNoTools = () => String(scopedSession.getPermissionMode?.()) === 'no_tools';
+  const readConfinement = () => params.unlistedTools === 'deny'
+    || (scopedSession.getMetadataSnapshot?.() ?? params.sessionMetadata)?.unlistedTools === 'deny'
+    || hasNoTools();
+  const scriptRunner = codeModeEnabled && params.scriptRunnerEnabled === true
+    && supportsSessionMcpLocalTransport() && !readConfinement();
+  let codeMode = { bootstrap: scriptRunner, scriptRunner };
+  const nativeMcpEligible = params.agentAcceptsUserMcp ?? params.agentId == null;
+  const selectForSessionTools = codeModeEnabled || params.localTransport !== undefined;
   const accountScopeKey = accountCredentials ? operationContext
     ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(accountCredentials.token))
     : resolveAccountSettingsScopeKeyForToken(accountCredentials.token) : null;
@@ -296,28 +398,46 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     && accountSnapshot.scopeKey !== accountScopeKey) {
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
+  const nativeDiscoveryNotices: SessionCapabilityNoticeV1['items'] = [];
   const publishCapabilityNotice = async (items: SessionCapabilityNoticeV1['items']) => {
-    const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items });
-    // This optional diagnostic has no delivery-dependent caller. Await journal
-    // admission; its stable identity is retried and deduplicated by Home, so
-    // native preparation need not await the delivery acknowledgement.
-    await params.session.enqueueSessionEventCommitted({
-      type: 'message',
-      message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
-      [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
-    }, undefined, { awaitDelivery: false });
+    const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [...nativeDiscoveryNotices, ...items] });
+    items = notice.items;
+    const previous = SessionCapabilityNoticeV1Schema.safeParse(
+      (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1,
+    );
+    const facts = (value: SessionCapabilityNoticeV1) => JSON.stringify(value.items.map(item =>
+      JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort());
+    if (previous.success ? facts(previous.data) === facts(notice) : items.length === 0) return;
+    if (items.length > 0) {
+      // A changed set is a new transcript entry, including a return to an old
+      // failure. The existing journal owns retries of this particular entry.
+      const admitted = await params.session.enqueueSessionEventCommitted({
+        type: 'message',
+        message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
+        [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
+      }, `capability-notice:${randomUUID()}`, { awaitDelivery: false });
+      if (!admitted.persisted) return;
+    }
     if (operationContext && !await operationContext.isCurrent()) {
       throw new McpServerCatalogUnavailableError('scope-retired');
     }
+    // Retain only the last observed failure set in the Session's existing
+    // private metadata. An empty set records recovery without inventing copy.
+    await params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice }));
   };
   let mcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | null = null;
-  if (accountCredentials) {
+  if (accountCredentials && !managedMcpExplicitlyEmpty) {
     const startup = readMcpServersSettingsForStartup({ snapshot: accountSnapshot, settings: accountSettings });
     if (startup.status === 'ready') mcpSettings = startup.settings;
     else await publishCapabilityNotice([{ kind: 'mcp_server', name: 'MCP servers', code: startup.error.code, detail: startup.error.reason }]);
   }
   recordStartupPhase('catalog_admission');
-  let mcpCatalog = accountSnapshot?.mcpServerCatalog;
+  const mcpCatalog = accountSnapshot?.mcpServerCatalog;
+  const catalogIsCurrent = () => {
+    if (!operationContext || mcpCatalog?.status !== 'ready') return true;
+    const latest = operationContext.readSnapshot()?.mcpServerCatalog;
+    return latest?.status === 'ready' && latest.revision === mcpCatalog.revision && latest.authority === mcpCatalog.authority;
+  };
   const pluginRegistry = params.pluginMcpRuntimeRegistry ?? params.pluginRuntimeRegistryLease?.registry ?? params.session.getPluginMcpRuntimeRegistry?.();
   const pluginPort = params.session.getPluginMcpPort?.();
   let daemonPluginPreparation: import('./pluginMcpPort').PluginMcpPreparation | null = null;
@@ -334,12 +454,29 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     }
   }
   recordStartupPhase('plugin_projection');
-  const detected = params.detectedMcpServers ?? daemonPluginPreparation?.detectedServers ?? (pluginRegistry?.discoverMcpServersForDetection && params.agentId
-    ? (await detectProviderMcpServers({ directory: params.directory, providers: [params.agentId], env,
-      runtimeRegistry: pluginRegistry })).servers : []);
+  const detected = params.detectedMcpServers ?? [];
   const nativeServerNames = readLoadedMcpNativeServerNames({ servers: detected, agentId: params.agentId });
-  recordStartupPhase('native_discovery');
+  const discoverNativeServers = async (): Promise<readonly DetectedMcpServerV1[]> => {
+    const discoverySignal = run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined;
+    const nativeServers = params.detectedMcpServers ?? (daemonPluginPreparation
+      ? await daemonPluginPreparation.discoverNativeServers().catch(error => {
+        if (!isPluginError(error) || error.code !== 'requester_native_discovery_unavailable') throw error;
+        const requestId = readPluginErrorRequestIdV1(error);
+        nativeDiscoveryNotices.push({ kind: 'mcp_server', name: 'Native MCP discovery', code: error.code,
+          detail: 'Native MCP configuration cannot be discovered as this member. Selected MCP servers remain available.',
+          ...(requestId === undefined ? {} : { requestId }) });
+        return [];
+      })
+      : pluginRegistry?.discoverMcpServersForDetection && params.agentId
+        ? (await detectProviderMcpServers({ directory: params.directory, providers: [params.agentId], env,
+          sessionId: params.session.sessionId, signal: discoverySignal, runtimeRegistry: pluginRegistry })).servers : []);
+    discoverySignal?.throwIfAborted();
+    return nativeServers;
+  };
+  let nativeDiscoveryDone = false;
   let resolvedSelection: Awaited<ReturnType<typeof resolveSessionCapabilitiesForDirectory>> | null = null;
+  const selectedServerFacts = (selection: NonNullable<typeof resolvedSelection>) =>
+    Object.values(selection.selectedServersByName).map(({ serverId, name }) => ({ serverId, wireName: name }));
   if (mcpSettings && accountCredentials) {
     const initialSettings = mcpSettings;
     const selection = readSessionCapabilitySelectionFromMetadataV1(params.sessionMetadata ?? null).mcp;
@@ -353,61 +490,211 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       directory: params.directory,
       selection: selection ? { mcp: selection } : {},
       agentId: params.agentId,
-      agentAcceptsUserMcp: params.agentAcceptsUserMcp,
+      agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
       sessionProject: projectInput,
       mcpPluginItems, nativeServerNames,
     }));
     resolvedSelection = initialSelection;
-    recordStartupPhase('capability_selection');
+    if (!params.admittedStdio && Object.values(initialSelection.selectedServersByName).some(server => server.enabled)) {
+      await admitStdio(run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined);
+    }
+    recordStartupPhase('capability_selection', { selectedServers: selectedServerFacts(initialSelection) });
     const sharedReferences = listSelectedMcpSharedSecretReferences(initialSelection.selectedServersByName);
     if (sharedReferences.length > 0) {
-      let admitted: Awaited<ReturnType<typeof refreshSavedSecretCatalogForOperation>>;
-      try {
-        const refresh = () => refreshSavedSecretCatalogForOperation({
-          expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
-          references: sharedReferences,
-          ...(operationContext ? { operationContext } : {}),
-          ...(run?.signal ? { signal: run.signal } : {}),
-        });
-        admitted = await (operationContext ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, refresh) : refresh());
-      } catch (error) {
-        if (error instanceof SavedSecretOperationAdmissionError) {
-          throw new SavedSecretResolutionError({
-            status: savedSecretOperationAdmissionStatus(error.reason),
-            reference: error.reference,
-            consumer: 'mcp',
-            field: 'operation',
+      const refreshSecrets = async () => {
+        try {
+          const refresh = () => refreshSavedSecretCatalogForOperation({
+            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
+            references: sharedReferences,
+            ...(operationContext ? { operationContext } : {}),
+            ...(run?.signal ? { signal: run.signal } : {}),
           });
+          return await (operationContext ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, refresh) : refresh());
+        } catch (error) {
+          if (error instanceof SavedSecretOperationAdmissionError) {
+            throw new SavedSecretResolutionError({
+              status: savedSecretOperationAdmissionStatus(error.reason),
+              reference: error.reference,
+              consumer: 'mcp',
+              field: 'operation',
+            });
+          }
+          throw error;
         }
-        throw error;
-      }
+      };
+      const [admitted, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
+      nativeDiscoveryDone = true;
+      const discoveredNativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
       accountSettings = admitted.settings;
       recordStartupPhase('saved_secret_admission');
       savedSecretResources = admitted.savedSecretResources;
       savedSecretCatalogState = admitted.savedSecretCatalogState;
-      const refreshedSettings = readMcpServersSettingsFromAccountSettings({ ...admitted, mcpServerCatalog: admitted.mcpServerCatalog ?? accountSnapshot?.mcpServerCatalog });
+      // This operation opened only the selected bindings' secret references.
+      // A newer catalog needs a fresh selection before opening its references.
+      if (!catalogIsCurrent()) throw new McpServerCatalogUnavailableError('configuration-changed');
+      const refreshedSettings = readMcpServersSettingsFromAccountSettings({ ...admitted, mcpServerCatalog: mcpCatalog });
       mcpSettings = refreshedSettings;
-      mcpCatalog = admitted.mcpServerCatalog ?? accountSnapshot?.mcpServerCatalog;
       resolvedSelection = await runWithServerHttpBaseUrl(serverBinding.serverUrl, () => resolveSessionCapabilitiesForDirectory({
         settings: refreshedSettings,
         machineId: params.machineId,
         directory: params.directory,
         selection: selection ? { mcp: selection } : {},
         agentId: params.agentId,
-        agentAcceptsUserMcp: params.agentAcceptsUserMcp,
+        agentAcceptsUserMcp: nativeMcpEligible || selectForSessionTools,
         projectKey: initialSelection.projectKey,
         sessionProject: projectInput,
-        mcpPluginItems, nativeServerNames,
+        mcpPluginItems,
+        nativeServerNames: discoveredNativeNames.length > 0 ? discoveredNativeNames : nativeServerNames,
       }));
-      recordStartupPhase('capability_reselection');
+      recordStartupPhase('capability_reselection', { selectedServers: selectedServerFacts(resolvedSelection) });
+      recordStartupPhase('native_discovery', {
+        ...(discoveredNativeNames.length > 0 ? { selectedServers: selectedServerFacts(resolvedSelection) } : {}),
+        refusalCode: nativeDiscoveryNotices[0]?.code,
+        requestId: nativeDiscoveryNotices[0]?.requestId,
+      });
     }
   }
+  if (!nativeDiscoveryDone && resolvedSelection && Object.values(resolvedSelection.selectedServersByName).some(server => server.enabled)) {
+    if (!params.admittedStdio) await admitStdio(run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined);
+    // Native config reads happen in the plugin host's filesystem, not under an
+    // Agent UID. Only an admitted selected profile can request name collision
+    // discovery; an empty profile needs no native host configuration.
+    const nativeServers = await discoverNativeServers();
+    const nativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
+    if (params.detectedMcpServers === undefined && nativeNames.length > 0) {
+      resolvedSelection = reprojectSessionCapabilitiesWithNativeServerNames({
+        resolved: resolvedSelection,
+        settings: mcpSettings!,
+        nativeServerNames: nativeNames,
+      });
+    }
+    recordStartupPhase('native_discovery', {
+      ...(nativeNames.length > 0 ? { selectedServers: selectedServerFacts(resolvedSelection) } : {}),
+      refusalCode: nativeDiscoveryNotices[0]?.code,
+      requestId: nativeDiscoveryNotices[0]?.requestId,
+    });
+  }
   if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+  if (!catalogIsCurrent()) throw new McpServerCatalogUnavailableError('configuration-changed');
   recordStartupPhase('account_currentness');
   const emptyMcpServers: Record<string, McpServerConfig> = {};
-  const builtIn = params.includeHappierMcpServer === false
-    ? { happierMcpServer: { stop: () => undefined }, mcpServers: emptyMcpServers }
-    : await createHappierMcpBridge(scopedSession, {
+  const customServers = new Map<string, SessionCustomMcpServer>();
+  const onDemandNames = new Set<string>();
+  if (codeModeEnabled && mcpSettings && resolvedSelection) {
+    for (const [name, server] of Object.entries(resolvedSelection.selectedServersByName)) {
+      const policy = mcpSettings.pluginServers?.[server.serverId]?.tools ?? server.config.tools;
+      if (server.enabled && resolveMcpToolLoadingV1(policy) === 'on_demand') onDemandNames.add(name);
+    }
+    codeMode = { scriptRunner, bootstrap: scriptRunner || (!readConfinement() && onDemandNames.size > 0) };
+  }
+  let customIdentities: Readonly<Record<string, McpServerIdentity>> = {};
+  let selectedMaterials: readonly AgentLaunchSelectedMaterial[] = [];
+  const managedNativeMcp = nativeMcpEligible && !params.resolvedMcpServers
+    && Object.entries(resolvedSelection?.selectedServersByName ?? {})
+      .some(([name, server]) => server.enabled && !onDemandNames.has(name));
+  const hasSessionToolsBridge = params.includeHappierMcpServer !== false || params.localTransport !== undefined;
+  const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
+  const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !params.resolvedMcpServers;
+  const pool = createSessionCustomMcpClientPool({
+    processEnv: params.admittedStdio?.environment ?? env,
+    signal: sourceSignal,
+    isCurrent: operationContext?.isCurrent,
+    appsEnabled,
+    ...(params.admittedStdio ? { prepareTransport: (config, signal) => params.admittedStdio!.prepareTransport({
+      config, selectedMaterials, signal,
+    }) } : {}),
+  });
+  const customBridge = createSessionMcpCustomToolsBridge({
+    pool,
+    readServers: () => customServers,
+    isConfined: readConfinement,
+    hasNoTools,
+    appsEnabled,
+    async authorize(input, signal) {
+      if (!params.mcpPermissionHandler) return { ok: false, errorCode: 'approval_required', error: 'Tool approval is required.' };
+      const witness = input.requesterAccountId === undefined ? scopedSession.getActiveTurnAdmissionWitness?.() : undefined;
+      const mode = String(scopedSession.getPermissionMode?.() ?? 'default');
+      const wireName = formatMcpToolWireNameV1(input.source, input.toolName);
+      const requestId = input.toolCallId ? `${input.toolCallId}:${wireName}:${randomUUID()}` : randomUUID();
+      const decision = await params.mcpPermissionHandler.handleToolCall(requestId,
+        wireName, input.args, {
+          buildNativeChoices: facts => createMcpPermissionChoices('mcp.tool', facts.mcpTool),
+          signal,
+          ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId, lifetime: 'occurrence' } : {}),
+          ...(witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority ?? null } : {}),
+          callerPermissionMode: mode,
+          mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool, readContext: () => ({
+            mcpServerIdentities: customIdentities,
+            catalog: (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null,
+          }) },
+        });
+      if (decision.decision === 'denied' || decision.decision === 'abort') {
+        if (decision.reasonCode === MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1) {
+          return { ok: false, errorCode: decision.reasonCode, error: 'The originating app connection is unavailable.' };
+        }
+        const errorCode = decision.decision === 'abort' ? 'cancelled'
+          : input.requesterAccountId === undefined ? 'permission_denied' : decision.reasonCode ?? 'permission_denied';
+        return { ok: false, errorCode, error: 'Tool execution was not approved.' };
+      }
+      const binding = customIdentities[input.source]?.usage;
+      if (!witness || !binding) return { ok: true };
+      const deferred = onDemandNames.has(input.source);
+      return { ok: true, recordUsage(startMs, observedAtMs) {
+        observedAtMs = Math.max(startMs, observedAtMs);
+        const evidenceId = randomUUID();
+        void params.session.enqueueSessionEventCommitted({
+          type: 'mcp-binding-usage',
+          usage: { v: 2, evidenceId, sessionId: scopedSession.sessionId, turnId: witness.turnId,
+            observedAtMs, window: { startMs, endMs: observedAtMs }, coverage: 'partial',
+            bindings: [{ ...binding, toolCallCount: 1, schemaBytes: deferred ? 0 : null,
+              ...(deferred ? { definitionsLoading: 'deferred', schemaTokens: 0 } : {}) }],
+          },
+        }, evidenceId, { awaitDelivery: false }).catch(() => logger.debug('[mcp] Tool usage publication failed'));
+      } };
+    },
+  });
+  const sessionToolsBridge: SessionMcpCustomToolsBridge = { ...customBridge, get codeMode() { return codeMode; } };
+  const setCustomServers = (connections: NonNullable<Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>['sessionConnections']>) => {
+    for (const [source, connection] of Object.entries(connections)) {
+      if (source === 'happier') continue;
+      const selected = resolvedSelection?.selectedServersByName[source];
+      const id = selected?.serverId ?? source;
+      const settings = mcpSettings?.pluginServers?.[id] ?? selected?.config;
+      customServers.set(source, { id, source, connection, settings });
+    }
+  };
+  const resolvedExtras = params.resolvedMcpServers ? Object.fromEntries(Object.entries(params.resolvedMcpServers)
+    .map(([name, config]) => [name, { kind: 'stdio' as const, config }])) : undefined;
+  if (resolvedExtras) setCustomServers(resolvedExtras);
+  const preparePluginSelection = async (selection: typeof resolvedSelection) => {
+    if (!accountSettings || !accountCredentials || !mcpSettings || !selection
+      || (!daemonPluginPreparation && !pluginRegistry?.materializePluginMcpServers)) return selection;
+    const materializationStartedAt = performance.now();
+    const selected = Object.values(selection.selectedServersByName).map(server => ({
+      id: server.serverId, name: server.name, title: server.config.title,
+      transport: server.config.remote ? { kind: server.config.transport === 'sse' ? 'sse' as const : 'http' as const, url: server.config.remote.url }
+        : { kind: 'stdio' as const }, scope: { sessionId: params.session.sessionId, directory: params.directory },
+    }));
+    const attached = daemonPluginPreparation ? await daemonPluginPreparation.materialize(selected)
+      : await pluginRegistry!.materializePluginMcpServers!({ scope: { kind: 'session', sessionId: params.session.sessionId }, directory: params.directory,
+      permissionHandler: params.mcpPermissionHandler,
+      servers: selected, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
+      addDisposable: attachment => pluginAttachments.push(attachment) });
+    recordStartupPhase('plugin_materialization', undefined, materializationStartedAt);
+    return { ...selection, selectedServersByName: Object.fromEntries(attached.map(server => [server.name,
+      applyAttachedPluginMcpTransport(selection.selectedServersByName[server.name]!, server.transport)])) };
+  };
+  const bridgeStartedAt = performance.now();
+  const bridgePreparation = !hasSessionMcpEndpoint
+    ? Promise.resolve({ happierMcpServer: { supportedSessionReadActions: [], stop: async () => undefined,
+      localContext: undefined, contextFilePath: undefined, registerManagedRelay: undefined }, mcpServers: emptyMcpServers })
+    : createHappierMcpBridge(scopedSession, {
+    sessionToolsBridge,
+    managedNativeMcp,
+    managedNativeOnly: !hasSessionToolsBridge,
+    sessionMetadata: params.sessionMetadata ?? params.session.getMetadataSnapshot?.(),
+    ...(params.localTransport ? { localTransport: params.localTransport } : {}),
+    managedHappierBinaryPath: params.managedHappierBinaryPath,
     mcpToolCallIdMetaKey: params.mcpToolCallIdMetaKey,
     commandMode: params.commandMode,
     sessionCredentials: params.credentials,
@@ -423,42 +710,95 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       ? { pluginRuntimeRegistryLease: params.pluginRuntimeRegistryLease }
       : {}),
     requiredDirectActionIds: run ? SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 : undefined,
+    onStartupPhase: (phase, startedAt) => { logStartupPhase(`builtin_bridge_${phase}`, undefined, startedAt); },
   });
+  // The bridge reads the Action tool inventory. The plugin port attaches the
+  // already-selected MCP servers. Join both before auth, publication or cleanup.
+  const [bridgeResult, selectionResult] = await Promise.allSettled([
+    bridgePreparation.then(bridge => {
+      recordStartupPhase('builtin_bridge', undefined, bridgeStartedAt);
+      return bridge;
+    }),
+    preparePluginSelection(resolvedSelection),
+  ]);
+  if (bridgeResult.status === 'rejected') {
+    await pool.dispose();
+    throw bridgeResult.reason;
+  }
+  const builtIn = bridgeResult.value;
+  const ownedBridge = {
+    ...builtIn.happierMcpServer,
+    get localContext() { return builtIn.happierMcpServer.localContext; },
+    stop: async () => {
+      try { await builtIn.happierMcpServer.stop(); }
+      finally { await pool.dispose(); }
+    },
+  };
+  if (selectionResult.status === 'rejected') {
+    await ownedBridge.stop();
+    throw selectionResult.reason;
+  }
+  resolvedSelection = selectionResult.value;
+  // The one mapping of an Agent's context file (a placed Session's Agents are named none: `sessionTargetRelay.ts`).
+  const nativeContextFile = params.admittedStdio && (builtIn.happierMcpServer.localContext || managedNativeMcp)
+    ? resolveSessionAgentMcpContextFile(sessionMcpAgentLaunchContextFile(params.admittedStdio.target.runtimeHome)) : undefined;
+  const withNativeContext = (config: McpServerConfig): McpServerConfig => nativeContextFile
+    ? { ...config, env: { ...config.env, [SESSION_MCP_CONTEXT_FILE_ENV]: nativeContextFile } } : config;
+  const nativeBuiltInServers = nativeContextFile && builtIn.mcpServers.happier
+    ? { ...builtIn.mcpServers, happier: withNativeContext(builtIn.mcpServers.happier) } : builtIn.mcpServers;
+  const advertisedBuiltInMcpServers = params.includeHappierMcpServer === false ? emptyMcpServers : nativeBuiltInServers;
+  const contextFile = nativeContextFile ?? builtIn.happierMcpServer.contextFilePath;
+  const cliBinary = scriptRunner ? params.managedHappierBinaryPath
+    ?? (await import('@/utils/spawnHappyCLI')).buildHappyCliSubprocessLaunchSpec([], { environment: env }) : undefined;
+  const agentEnvironment = contextFile
+    ? Object.freeze({ [SESSION_MCP_CONTEXT_FILE_ENV]: contextFile,
+      ...(typeof cliBinary === 'string' ? { HAPPIER_CLI_BIN: cliBinary }
+        : cliBinary?.runtime === 'binary' ? { HAPPIER_CLI_BIN: cliBinary.filePath } : {}),
+    }) : undefined;
+  const readAgentEnvironment = () => builtIn.happierMcpServer.localContext ? agentEnvironment : undefined;
 
-  const naming = 'readToolNames' in builtIn.happierMcpServer && builtIn.mcpServers.happier
-    ? { resolveMcpToolNaming: createHappierMcpToolNamingResolver(builtIn.mcpServers.happier, builtIn.happierMcpServer.readToolNames) }
+  const naming = 'readToolNames' in builtIn.happierMcpServer && nativeBuiltInServers.happier
+    ? { resolveMcpToolNaming: createHappierMcpToolNamingResolver(nativeBuiltInServers.happier, builtIn.happierMcpServer.readToolNames) }
     : {};
-  recordStartupPhase('builtin_bridge');
-
   if (operationContext && !await operationContext.isCurrent()) {
-    builtIn.happierMcpServer.stop();
+    await ownedBridge.stop();
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   recordStartupPhase('account_currentness');
 
   if (!accountSettings || !accountCredentials) {
-    disposePluginAttachments();
+    await disposePluginAttachments();
     recordStartupPhase('completed');
-    return { ...naming, happierMcpServer: builtIn.happierMcpServer, mcpServers: params.resolvedMcpServers ? mergeWithBuiltInHappierMcpServer({ builtIn: builtIn.mcpServers, extra: params.resolvedMcpServers }) : builtIn.mcpServers };
+    return { ...naming, happierMcpServer: ownedBridge,
+      get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
+      get agentEnvironment() { return readAgentEnvironment(); }, codeMode,
+      mcpServers: params.resolvedMcpServers ? mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra: params.resolvedMcpServers }) : advertisedBuiltInMcpServers };
   }
 
   if (!mcpSettings || !resolvedSelection) {
-    disposePluginAttachments();
+    await disposePluginAttachments();
     recordStartupPhase('completed');
-    return { ...naming, happierMcpServer: builtIn.happierMcpServer, mcpServers: builtIn.mcpServers };
+    return { ...naming, happierMcpServer: ownedBridge,
+      get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
+      get agentEnvironment() { return readAgentEnvironment(); }, codeMode,
+      mcpServers: advertisedBuiltInMcpServers };
   }
 
-  const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(accountCredentials);
-  const invocationSnapshot = operationContext?.readSnapshot();
+  const invocationSnapshot = operationContext ? operationContext.readSnapshot() : accountSnapshot;
+  if (!catalogIsCurrent()) {
+    await ownedBridge.stop();
+    throw new McpServerCatalogUnavailableError('configuration-changed');
+  }
   if (operationContext && !invocationSnapshot) {
-    builtIn.happierMcpServer.stop();
+    await ownedBridge.stop();
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
-  const savedSecretMaterializer = operationContext && invocationSnapshot
-    ? createSavedSecretMaterializerFromSnapshotV1(invocationSnapshot, { isCurrent: () => operationContext.readSnapshot() === invocationSnapshot })
+  const savedSecretMaterializer = invocationSnapshot
+    ? await acquireSavedSecretMaterializerForOperation({ snapshot: invocationSnapshot,
+      references: listSelectedMcpSharedSecretReferences(resolvedSelection.selectedServersByName), operationContext, signal: sourceSignal, secretSources: pluginRegistry?.secretSources })
     : createSavedSecretMaterializerV1({
     accountSettings,
-    settingsSecretsReadKeys,
+    ...readAccountSettingsSecretReadCustody(accountCredentials),
     resources: savedSecretResources,
     resourceCatalogState: savedSecretCatalogState,
   });
@@ -472,38 +812,62 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
   }>> = {};
   const requestAuthPort = scopedSession.getMcpRequestAuthPort?.();
   const materializationIds = new Set<string>();
-  const retireRequestAuth = () => {
+  const retireRequestAuth = async () => {
+    const retiring: Promise<unknown>[] = [];
     for (const materializationId of materializationIds) {
       materializationIds.delete(materializationId);
-      void requestAuthPort?.close({ materializationId }).catch(() => {
+      const retirement = requestAuthPort?.close({ materializationId }).catch(() => {
         logger.debug('[mcp] Request-auth capability retirement failed');
       });
+      if (retirement) retiring.push(retirement);
     }
+    await Promise.all(retiring);
   };
   let materialized: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>;
-  try {
-    if (daemonPluginPreparation || pluginRegistry?.materializePluginMcpServers) {
-      const selected = Object.values(resolvedSelection.selectedServersByName).map(server => ({
-        id: server.serverId, name: server.name, title: server.config.title,
-        transport: server.config.remote ? { kind: server.config.transport === 'sse' ? 'sse' as const : 'http' as const, url: server.config.remote.url }
-          : { kind: 'stdio' as const }, scope: { sessionId: params.session.sessionId, directory: params.directory },
-      }));
-      const attached = daemonPluginPreparation ? await daemonPluginPreparation.materialize(selected)
-        : await pluginRegistry!.materializePluginMcpServers!({ scope: { kind: 'session', sessionId: params.session.sessionId }, directory: params.directory,
-        permissionHandler: params.mcpPermissionHandler,
-        servers: selected, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
-        addDisposable: attachment => pluginAttachments.push(attachment) });
-      resolvedSelection = { ...resolvedSelection, selectedServersByName: Object.fromEntries(attached.map(server => {
-        const selectedServer = resolvedSelection!.selectedServersByName[server.name]!;
-        return [server.name, server.transport.kind === 'http' || server.transport.kind === 'sse'
-          ? { ...selectedServer, config: { ...selectedServer.config, remote: { ...selectedServer.config.remote!, url: server.transport.url } } }
-          : selectedServer];
-      })) };
+  const lazyOnDemandNames = !mcpSettings.strictMode && onDemandNames.size > 0 ? onDemandNames : undefined;
+  const openLazyRequestAuth = lazyOnDemandNames
+    ? async (input: Readonly<{ serverId: string; serverName: string; resolvedUrl: string; signal: AbortSignal }>) => {
+      input.signal.throwIfAborted();
+      if (!requestAuthPort) {
+        throw Object.assign(new Error('mcp_request_auth_unavailable'), { code: 'mcp_request_auth_unavailable' });
+      }
+      const occurrence = run?.readCurrentRunOccurrence(run.runId);
+      if (run && (!occurrence || !run.isCurrent() || run.signal.aborted)) {
+        throw Object.assign(new Error('mcp_request_auth_not_active'), { code: 'mcp_request_auth_not_active' });
+      }
+      const materializationId = randomUUID();
+      let capability: McpRequestAuthCapability;
+      try {
+        capability = await requestAuthPort.open({
+          serverId: input.serverId,
+          resource: canonicalMcpOAuthResourceUrlV1(input.resolvedUrl),
+          materializationId,
+          ...(daemonPluginPreparation && isMcpPluginItemIdV1(input.serverId)
+            ? { pluginPreparationId: daemonPluginPreparation.preparationId } : {}),
+          ...(run && occurrence ? { executionRun: { runId: run.runId, occurrenceId: occurrence.occurrenceId } } : {}),
+        });
+      } catch (error) {
+        const failureCode = readMcpRequestAuthFailureCode(error);
+        if (failureCode === 'mcp_sign_in_required') throw new RemoteMcpAuthenticationRequiredError();
+        throw Object.assign(new Error(failureCode), { code: failureCode });
+      }
+      materializationIds.add(materializationId);
+      return {
+        capability,
+        dispose: async () => {
+          if (!materializationIds.delete(materializationId)) return;
+          await requestAuthPort.close({ materializationId }).catch(() => {
+            logger.debug('[mcp] Request-auth capability retirement failed');
+          });
+        },
+      };
     }
-    recordStartupPhase('plugin_materialization');
-    const authIssuances = await Promise.allSettled(Object.values(resolvedSelection.selectedServersByName).map(async ({ config: server }) => {
+    : undefined;
+  try {
+    const authIssuances = await Promise.allSettled(Object.entries(resolvedSelection.selectedServersByName).map(async ([serverName, { config: server }]) => {
       const remote = server.remote;
       if (server.transport === 'stdio' || remote?.auth?.kind !== 'oauth') return;
+      if (lazyOnDemandNames?.has(serverName)) return;
       if (!requestAuthPort) {
         requestAuthFailuresByServerId[server.id] = 'mcp_request_auth_unavailable';
         requestAuthDiagnosticsByServerId[server.id] = { failureCode: 'mcp_request_auth_unavailable', failureCheckpoint: 'request_auth_port' };
@@ -514,10 +878,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       if (run && (!occurrence || !run.isCurrent() || run.signal.aborted)) throw new Error('mcp_request_auth_not_active');
       try {
         const capability = await requestAuthPort.open({
-        serverId: server.id,
-        resource: canonicalMcpOAuthResourceUrlV1(remote.url),
-        materializationId,
-        ...(run && occurrence ? { executionRun: { runId: run.runId, occurrenceId: occurrence.occurrenceId } } : {}),
+          serverId: server.id,
+          resource: canonicalMcpOAuthResourceUrlV1(remote.url),
+          materializationId,
+          ...(daemonPluginPreparation && isMcpPluginItemIdV1(server.id)
+            ? { pluginPreparationId: daemonPluginPreparation.preparationId } : {}),
+          ...(run && occurrence ? { executionRun: { runId: run.runId, occurrenceId: occurrence.occurrenceId } } : {}),
         });
         materializationIds.add(materializationId);
         requestAuthByServerId[server.id] = capability;
@@ -541,36 +907,56 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     savedSecretMaterializer,
     session: { sessionId: params.session.sessionId,
       ...(attestation.success ? { attestedContext: attestation.data } : {}) },
-    processEnv: env,
+    processEnv: params.admittedStdio?.environment ?? env,
     tmpDir: params.tmpDir ?? null,
+    signal: sourceSignal,
+    agentLaunchTarget: params.admittedStdio?.target,
     strictMode: mcpSettings.strictMode,
     requestAuthByServerId,
     requestAuthFailuresByServerId,
+    sessionConnections: {
+      hostOnlyNames: new Set(Object.keys(resolvedSelection.selectedServersByName)),
+      ...(lazyOnDemandNames ? { lazyNames: lazyOnDemandNames, openLazyRequestAuth } : {}),
+    },
   });
-    recordStartupPhase('config_materialization');
+    recordStartupPhase('config_materialization', {
+      materializedServers: Object.keys(materialized.sessionConnections ?? {}).map(wireName => ({
+        serverId: resolvedSelection?.itemsByName[wireName]?.serverId, wireName,
+      })),
+    });
   } catch (error) {
-    disposePluginAttachments();
-    retireRequestAuth();
-    builtIn.happierMcpServer.stop();
+    await ownedBridge.stop();
+    await retireRequestAuth();
+    await disposePluginAttachments();
     throw error;
   }
-  if (operationContext && !await operationContext.isCurrent()) {
-    disposePluginAttachments();
+  const requesterIsCurrent = !operationContext || await operationContext.isCurrent();
+  if (!requesterIsCurrent || !catalogIsCurrent()) {
+    await ownedBridge.stop();
     materialized.cleanup();
-    retireRequestAuth();
-    builtIn.happierMcpServer.stop();
-    throw new McpServerCatalogUnavailableError('scope-retired');
+    await retireRequestAuth();
+    await disposePluginAttachments();
+    throw new McpServerCatalogUnavailableError(requesterIsCurrent ? 'configuration-changed' : 'scope-retired');
   }
   recordStartupPhase('account_currentness');
 
   if (materialized.warnings.length > 0) {
     logger.debug('[mcp] Materialization warnings', {
       warningCount: materialized.warnings.length,
-      warnings: materialized.warnings.map((w) => ({ serverName: w.serverName, code: w.code, detail: w.detail,
+      warnings: materialized.warnings.map((w) => ({ serverName: w.serverName, code: w.code,
+        serverId: resolvedSelection.itemsByName[w.serverName]?.serverId,
         ...requestAuthDiagnosticsByServerId[resolvedSelection.itemsByName[w.serverName]?.serverId ?? ''] })),
     });
   }
-  const identities = { mcpServerIdentities: Object.fromEntries(params.resolvedMcpServers ? [] : Object.keys(materialized.mcpServers).flatMap(name => {
+  selectedMaterials = materialized.selectedMaterials ?? [];
+  if (!resolvedExtras) setCustomServers(materialized.sessionConnections ?? {});
+  const deferredServers = readConfinement() ? [] : [...onDemandNames]
+    .filter(name => customServers.has(name))
+    .map(name => resolvedSelection.itemsByName[name]?.name ?? name)
+    .sort((a, b) => a.localeCompare(b));
+  codeMode = { scriptRunner, bootstrap: scriptRunner || deferredServers.length > 0,
+    ...(deferredServers.length > 0 ? { onDemandServers: deferredServers } : {}) };
+  customIdentities = Object.fromEntries(params.resolvedMcpServers ? [] : [...customServers.keys()].flatMap(name => {
     const item = resolvedSelection.itemsByName[name];
     const server = mcpSettings.servers.find(server => server.id === item?.serverId);
     const identity = resolvedSelection.mcpServerIdentities[name];
@@ -580,42 +966,95 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     const usage = binding?.enabled && mcpCatalog?.status === 'ready' && mcpCatalog.authority === 'active' && typeof mcpCatalog.revision === 'number'
       ? { serverId: server.id, bindingId: binding.id, serverRevision: server.updatedAt, bindingRevision: binding.updatedAt, catalogRevision: mcpCatalog.revision } : undefined;
     return [[name, { ...identity, ...(usage ? { usage } : {}) }]];
-  })) as Record<string, McpServerIdentity> };
-  const extra = params.resolvedMcpServers ?? materialized.mcpServers;
-  const merged = mergeWithBuiltInHappierMcpServer({ builtIn: builtIn.mcpServers, extra });
-  const warningsByName = new Map(materialized.warnings
-    .filter(warning => !Object.hasOwn(merged, warning.serverName))
-    .map(warning => [warning.serverName, warning]));
-  if (warningsByName.size > 0) {
+  })) as Record<string, McpServerIdentity>;
+  const managedNativeConfigs: Record<string, McpServerConfig> = {};
+  if (managedNativeMcp) {
     try {
-      await publishCapabilityNotice([...warningsByName.values()].map(warning => ({
-        kind: 'mcp_server', name: warning.serverName,
-        itemId: resolvedSelection.itemsByName[warning.serverName]?.serverId,
-        code: warning.code, detail: warning.detail,
-      })));
+      const register = builtIn.happierMcpServer.registerManagedRelay;
+      if (!register) throw new Error('Managed native MCP requires the Session MCP relay');
+      for (const name of customServers.keys()) {
+        if (onDemandNames.has(name)) continue;
+        const registration = await register(name, customBridge);
+        managedNativeConfigs[name] = withNativeContext(resolveHappierMcpServerConfig(registration, params.managedHappierBinaryPath));
+      }
     } catch (error) {
-      disposePluginAttachments();
-      materialized.cleanup();
-      retireRequestAuth();
-      builtIn.happierMcpServer.stop();
+      try { await ownedBridge.stop(); }
+      catch { logger.debug('[mcp] Session MCP relay retirement failed'); }
+      try { await materialized.cleanup(); }
+      catch { logger.debug('[mcp] Selected MCP configuration cleanup failed'); }
+      await retireRequestAuth();
       throw error;
     }
   }
+  const extra = params.resolvedMcpServers ?? managedNativeConfigs;
+  const managedToolNaming = new Map(Object.entries(managedNativeConfigs).map(([name, config]) => [name,
+    createHappierMcpToolNamingResolver(config, async signal => (await customBridge.listNative(name, signal)).tools.map(tool => tool.name), name)]));
+  const merged = mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra });
+  const warningsByName = new Map(materialized.warnings
+    .filter(warning => !Object.hasOwn(merged, warning.serverName))
+    .map(warning => [warning.serverName, warning]));
+  try {
+    await publishCapabilityNotice([...warningsByName.values()].map(warning => ({
+      kind: 'mcp_server', name: warning.serverName,
+      itemId: resolvedSelection.itemsByName[warning.serverName]?.serverId,
+      code: warning.code, detail: warning.detail,
+    })));
+  } catch (error) {
+    await ownedBridge.stop();
+    materialized.cleanup();
+    await retireRequestAuth();
+    await disposePluginAttachments();
+    throw error;
+  }
   recordStartupPhase('capability_notice');
 
-  const mcpServerIdentities = identities.mcpServerIdentities;
+  const mcpServerIdentities = Object.fromEntries(Object.keys(managedNativeConfigs).flatMap(name =>
+    customIdentities[name] ? [[name, { ...customIdentities[name], managedDispatch: true as const }]] : []));
   const mcpToolPolicy = projectMcpToolLaunchPolicies({ catalog: { v: 1, servers: mcpSettings.servers, bindings: mcpSettings.bindings, ...(mcpSettings.pluginServers ? { pluginServers: mcpSettings.pluginServers } : {}) },
     mcpServerIdentities, control: params.mcpToolControl, permissionMode: parseAgentPermissionIntentV1Alias(String(scopedSession.getPermissionMode?.() ?? 'default')) ?? 'default' });
+  if (customBridge.apps) {
+    const apps = customBridge.apps;
+    const refused = { ok: false, errorCode: 'permission_denied', error: 'The Session did not admit this app request.' } as const;
+    const invalid = { ok: false, errorCode: 'invalid_action_input', error: 'Invalid MCP App request.' } as const;
+    scopedSession.rpcHandlerManager.registerHandler<unknown>(SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1, async (raw, context) => {
+      const parsed = McpAppResourceReadInputV1Schema.safeParse(raw);
+      if (!parsed.success) return invalid;
+      if (context?.authorization?.kind !== 'session.mcpApp' || parsed.data.sessionId !== context.authorization.sessionId) return refused;
+      return await apps.read(parsed.data.appRef, context.signal);
+    });
+    scopedSession.rpcHandlerManager.registerHandler<unknown>(SESSION_RPC_METHODS.SESSION_MCP_APP_TOOL_CALL_V1, async (raw, context) => {
+      const parsed = McpAppToolCallInputV1Schema.safeParse(raw);
+      if (!parsed.success) return invalid;
+      if (context?.authorization?.kind !== 'session.mcpApp' || parsed.data.sessionId !== context.authorization.sessionId) return refused;
+      return await apps.call(parsed.data, context.authorization.accountId, context.signal);
+    });
+  }
   recordStartupPhase('completed');
   return {
     ...naming,
+    ...(managedToolNaming.size > 0 ? { resolveMcpToolNaming: (async (request, options) => {
+      const resolve = managedToolNaming.get(request.serverName) ?? naming.resolveMcpToolNaming;
+      return await resolve?.(request, options) ?? null;
+    }) satisfies NonNullable<AgentSessionMcpService['resolveToolNaming']> } : {}),
     happierMcpServer: {
-      ...builtIn.happierMcpServer,
-      stop: () => {
-        try { builtIn.happierMcpServer.stop(); } finally { materialized.cleanup(); retireRequestAuth(); disposePluginAttachments(); }
+      ...ownedBridge,
+      get localContext() { return builtIn.happierMcpServer.localContext; },
+      stop: async () => {
+        try { await ownedBridge.stop(); }
+        finally {
+          try { await materialized.cleanup(); }
+          finally { await retireRequestAuth(); await disposePluginAttachments(); }
+        }
       },
     },
+    get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
+    get agentEnvironment() { return readAgentEnvironment(); },
+    codeMode,
     mcpServers: merged,
+    ...(materialized.selectedMaterials ? { selectedMaterials: materialized.selectedMaterials } : {}),
+    ...(params.admittedStdio ? { prepareTransport: ((config, signal) => params.admittedStdio!.prepareTransport({
+      config, selectedMaterials: materialized.selectedMaterials ?? [], signal,
+    })) satisfies PrepareMcpStdioTransport } : {}),
     mcpServersStrictMode: mcpSettings.strictMode,
     mcpServerIdentities,
     ...(!params.resolvedMcpServers ? { reach: { context: resolvedSelection.context, settings: mcpSettings, mcpPluginItems,
@@ -626,7 +1065,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
   };
   } catch (error) {
-    disposePluginAttachments();
+    await disposePluginAttachments();
     throw error;
   }
 }

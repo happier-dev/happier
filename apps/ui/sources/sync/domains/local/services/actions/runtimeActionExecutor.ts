@@ -1,13 +1,15 @@
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
-import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, DaemonLocalServicePreviewOpenOrCreateResponseV1Schema, DaemonLocalServicePreviewRevokeRequestV1Schema, type LocalServicePreviewSnapshotV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema, DaemonLocalServicePreviewRevokeResponseV1Schema, type LocalServicePreviewSnapshotV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress, type LocalServicePublicPreviewSnapshotV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { fetchLocalServiceInventorySummaryViaMachineRpc } from '../inventory/machineRpc';
+import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema, type DaemonLocalServiceLauncherLeafRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
+import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -17,9 +19,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 
 import {
-    executeLocalServiceActionViaRequest,
-    type LocalServiceActionExecuteClientInput,
-    type LocalServiceActionExecuteClientResult,
     type LocalServiceActionExecuteRequest,
 } from './api';
 import {
@@ -45,7 +44,7 @@ import type {
     LocalServiceLauncherStartClientInput,
     LocalServiceLauncherStartClientResult,
 } from '../launch/types';
-import { publishLocalServiceLauncherSnapshot, recoverLocalServiceLauncherStores } from '../launch/sharedStore';
+import { invalidateLocalServiceLauncherStores, publishLocalServiceLauncherSnapshot, recoverLocalServiceLauncherStores } from '../launch/sharedStore';
 import type { LocalServiceLauncherSnapshot } from '../launch/types';
 import {
     clearLocalServiceLauncherHistoryViaMachineRpc,
@@ -54,17 +53,10 @@ import {
 } from '../launch/machineRpc';
 import {
     normalizeLocalServicePreviewSnapshotPayload,
-    type LocalServicePreviewLifecycleFailureReason,
-    type LocalServicePreviewOpenOrCreateClientInput,
-    type LocalServicePreviewOpenOrCreateClientResult,
-    type LocalServicePreviewRevokeClientInput,
-    type LocalServicePreviewRevokeClientResult,
     type LocalServicePreviewSnapshotClientInput,
 } from '../preview/api';
 import {
     fetchLocalServicePreviewSnapshotViaMachineRpc,
-    openOrCreateLocalServicePreviewViaMachineRpc,
-    revokeLocalServicePreviewViaMachineRpc,
     type LocalServicePreviewSnapshotRpcResult,
 } from '../preview/machineRpc';
 import { publishLocalServicePreviewSnapshot } from '../preview/sharedStore';
@@ -127,12 +119,6 @@ export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     fetchPreviewSnapshot?: (
         input: LocalServicePreviewSnapshotClientInput,
     ) => Promise<LocalServicePreviewSnapshotRpcResult>;
-    openOrCreatePreview?: (
-        input: LocalServicePreviewOpenOrCreateClientInput,
-    ) => Promise<LocalServicePreviewOpenOrCreateClientResult>;
-    revokePreview?: (
-        input: LocalServicePreviewRevokeClientInput,
-    ) => Promise<LocalServicePreviewRevokeClientResult>;
     // Action-driven invalidation sink: each preview lifecycle/status snapshot is published into
     // the shared preview-status store (PRV-4) so an open pane refreshes immediately. Defaults to
     // the singleton store; injectable for isolated unit tests.
@@ -161,9 +147,6 @@ export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     copyPublicPreviewUrl?: (
         input: LocalServicePublicPreviewCopyUrlClientInput,
     ) => Promise<LocalServicePublicPreviewCopyUrlClientResult>;
-    executeLocalServiceAction?: (
-        input: LocalServiceActionExecuteClientInput,
-    ) => Promise<LocalServiceActionExecuteClientResult>;
     fallback?: RuntimeActionExecute;
 }>;
 
@@ -233,39 +216,6 @@ function readTargetIdFromInput(input: unknown): string | null {
     return isRecord(input) ? normalizeNonEmptyString(input.targetId) : null;
 }
 
-function readPreviewIdFromInput(input: unknown): string | null {
-    return isRecord(input) ? normalizeNonEmptyString(input.previewId) : null;
-}
-
-function readExposureIdFromInput(input: unknown): string | null {
-    return isRecord(input) ? normalizeNonEmptyString(input.exposureId) : null;
-}
-
-function previewLifecycleFailureResult(reason: LocalServicePreviewLifecycleFailureReason) {
-    // Transport failures reuse the preview route-failure code; a daemon domain refusal carries a
-    // `refused:<code>` reason → surface it as a stable `preview_<reason>` disabled code.
-    if (reason === 'unavailable' || reason === 'request_failed' || reason === 'invalid_response') {
-        return routeFailureResult('preview', reason);
-    }
-    return disabledResult(`local_services_preview_refused:${reason.slice('refused:'.length)}`);
-}
-
-// The openOrCreate request resolves the preview from exactly one canonical target reference
-// (inventory entry / managed service / launch target) — never a raw URL. The action input carries
-// these through its passthrough schema; forward only the recognised reference fields.
-function readPreviewTargetReferences(input: unknown): Readonly<Record<string, unknown>> {
-    if (!isRecord(input)) return {};
-    const references: Record<string, unknown> = {};
-    const inventoryEntryId = normalizeNonEmptyString(input.inventoryEntryId);
-    if (inventoryEntryId) references.inventoryEntryId = inventoryEntryId;
-    const managedServiceId = normalizeNonEmptyString(input.managedServiceId);
-    if (managedServiceId) references.managedServiceId = managedServiceId;
-    const launchTargetId = normalizeNonEmptyString(input.launchTargetId);
-    if (launchTargetId) references.launchTargetId = launchTargetId;
-    if (isRecord(input.initialPath)) references.initialPath = input.initialPath;
-    return references;
-}
-
 function publishLifecycleSnapshot(
     sink: (input: Readonly<{ machineId: string; serverId?: string; snapshot: LocalServicePreviewSnapshot }>) => void,
     machineId: string,
@@ -312,11 +262,14 @@ function resolveMachineId(input: Readonly<{
 }
 
 function routeFailureResult(
+    context: RuntimeActionExecuteArgs['context'],
     kind: LocalServicesRouteKind,
     reason: LocalServicesRouteFailureReason,
-    reasonCode?: string,
+    failure?: LocalServiceRpcFailureMetadata,
 ) {
-    return { ...disabledResult(`local_services_${kind}_${reason}`), ...(reasonCode ? { details: { reasonCode } } : {}) };
+    return failure?.failure ? (requiresAgentEgressRedaction(context)
+        ? projectMachineActionRpcFailure(failure.failure) : failure.failure) : { ...disabledResult(`local_services_${kind}_${reason}`),
+        ...(failure?.reasonCode ? { details: { reasonCode: failure.reasonCode } } : {}) };
 }
 
 export function createLocalServicesRuntimeActionExecutor(
@@ -329,8 +282,11 @@ export function createLocalServicesRuntimeActionExecutor(
     const mayPublishCatalog = (serverId: string | null | undefined) => !catalogBinding || (
         catalogBinding.lifetime.isCurrent() && (!serverId
             || areServerProfileIdentifiersEquivalent(serverId, catalogBinding.lifetime.scope.serverId)));
-    const invalidateInventory = (target: Parameters<typeof invalidateLocalServiceInventoryStore>[0]) => {
-        if (mayPublishCatalog(target.serverId)) invalidateLocalServiceInventoryStore({ ...target, ...catalogScope });
+    const invalidateServiceStores = (target: Parameters<typeof invalidateLocalServiceInventoryStore>[0]) => {
+        if (mayPublishCatalog(target.serverId)) {
+            invalidateLocalServiceInventoryStore({ ...target, ...catalogScope });
+            invalidateLocalServiceLauncherStores({ ...target, ...catalogScope });
+        }
     };
     const fetchInventorySnapshot = input.fetchInventorySnapshot ?? fetchLocalServiceInventorySnapshot;
     const onInventorySnapshot: NonNullable<CreateLocalServicesRuntimeActionExecutorInput['onInventorySnapshot']> = published => {
@@ -351,29 +307,31 @@ export function createLocalServicesRuntimeActionExecutor(
     const registerLauncherPreview = input.registerLauncherPreview ?? registerLocalServiceLauncherPreviewViaMachineRpc;
     const clearLauncherHistory = input.clearLauncherHistory ?? clearLocalServiceLauncherHistoryViaMachineRpc;
     const fetchPreviewSnapshot = input.fetchPreviewSnapshot ?? fetchLocalServicePreviewSnapshotViaMachineRpc;
-    const openOrCreatePreview = input.openOrCreatePreview ?? openOrCreateLocalServicePreviewViaMachineRpc;
-    const revokePreview = input.revokePreview ?? revokeLocalServicePreviewViaMachineRpc;
-    const onPreviewSnapshot = input.onPreviewSnapshot
-        ?? ((published) => publishLocalServicePreviewSnapshot(
-            { machineId: published.machineId, serverId: published.serverId },
-            published.snapshot,
-        ));
-    const onPublicPreviewSnapshot = input.onPublicPreviewSnapshot
-        ?? ((published) => publishLocalServicePublicPreviewSnapshot(
+    const onPreviewSnapshot: NonNullable<CreateLocalServicesRuntimeActionExecutorInput['onPreviewSnapshot']> = published => {
+        if (!mayPublishCatalog(published.serverId)) return;
+        if (input.onPreviewSnapshot) input.onPreviewSnapshot(published);
+        else publishLocalServicePreviewSnapshot({ machineId: published.machineId, serverId: published.serverId,
+            ...catalogScope }, published.snapshot);
+    };
+    const onPublicPreviewSnapshot: NonNullable<CreateLocalServicesRuntimeActionExecutorInput['onPublicPreviewSnapshot']> = published => {
+        if (!mayPublishCatalog(published.serverId)) return;
+        if (input.onPublicPreviewSnapshot) input.onPublicPreviewSnapshot(published);
+        else publishLocalServicePublicPreviewSnapshot(
             {
                 machineId: published.machineId,
                 serverId: published.serverId,
                 sessionId: published.sessionId,
                 previewId: published.previewId,
                 exposureId: published.exposureId,
+                ...catalogScope,
             },
             published.snapshot,
-        ));
+        );
+    };
     const fetchPublicPreviewStatus = input.fetchPublicPreviewStatus;
     const createPublicPreviewExposure = input.createPublicPreviewExposure;
     const revokePublicPreviewExposure = input.revokePublicPreviewExposure;
     const copyPublicPreviewUrl = input.copyPublicPreviewUrl;
-    const executeLocalServiceAction = input.executeLocalServiceAction ?? executeLocalServiceActionViaRequest;
 
     return async (args) => {
         if (!isLocalServicesRuntimeAction(args.actionId)) {
@@ -412,7 +370,7 @@ export function createLocalServicesRuntimeActionExecutor(
             const outcome = ProjectServiceRelocateResultV1Schema.safeParse(result);
             if (outcome.success && ['accepted', 'moved', 'unchanged'].includes(outcome.data.status)) {
                 for (const machineId of new Set([source.ref.machineId, request.currentTarget.machineId, request.selectedTarget.machineId])) {
-                    invalidateInventory({ machineId, serverId: request.workspace.serverId });
+                    invalidateServiceStores({ machineId, serverId: request.workspace.serverId });
                 }
             }
             return result;
@@ -430,9 +388,10 @@ export function createLocalServicesRuntimeActionExecutor(
         if (args.actionId === 'localServices.inventory.list' || args.actionId === 'localServices.inventory.refresh') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
             if (args.actionId === 'localServices.inventory.list' && isRecord(parsed.input) && parsed.input.projection === 'count') {
-                const summary = await fetchLocalServiceInventorySummaryViaMachineRpc({ machineId, serverId,
+                const result = await fetchLocalServiceInventorySummaryViaMachineRpc({ machineId, serverId,
                     ...(catalogBinding ? { accountId: catalogBinding.lifetime.scope.accountId } : {}), signal: args.context.signal });
-                if (!summary) return routeFailureResult('inventory', 'unavailable');
+                if (!result.ok) return routeFailureResult(args.context, 'inventory', result.reason, result);
+                const summary = result.summary;
                 if (mayPublishCatalog(serverId)) publishLocalServiceInventorySummary({ machineId, serverId, ...catalogScope }, summary);
                 return { summary };
             }
@@ -445,7 +404,7 @@ export function createLocalServicesRuntimeActionExecutor(
                 signal: args.context.signal,
                 request: input.request,
             });
-            if (!result.ok) return routeFailureResult('inventory', result.reason, result.reasonCode);
+            if (!result.ok) return routeFailureResult(args.context, 'inventory', result.reason, result);
             onInventorySnapshot({ machineId, serverId, sessionId, snapshot: result.snapshot });
             if (args.actionId === 'localServices.inventory.refresh' && mayPublishCatalog(serverId)) {
                 recoverLocalServiceLauncherStores({ machineId, serverId, ...catalogScope });
@@ -468,7 +427,7 @@ export function createLocalServicesRuntimeActionExecutor(
                 signal: args.context.signal,
                 request: input.request,
             });
-            if (!result.ok) return routeFailureResult('launcher', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'launcher', result.reason, result);
             onLauncherSnapshot({ ...request.data, serverId, snapshot: result.snapshot });
             return result.snapshot;
         }
@@ -477,7 +436,7 @@ export function createLocalServicesRuntimeActionExecutor(
             if (!machineId) return disabledResult('local_services_machine_unavailable');
             const targetId = readTargetIdFromInput(parsed.input);
             if (!targetId) return invalidParametersResult;
-            if (!startLauncherTarget) return routeFailureResult('launcher', 'unavailable');
+            if (!startLauncherTarget) return routeFailureResult(args.context, 'launcher', 'unavailable');
             const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse(parsed.input);
             const result = await startLauncherTarget({
                 machineId,
@@ -491,13 +450,24 @@ export function createLocalServicesRuntimeActionExecutor(
                 ...(request.expectedEffectDigest ? { expectedEffectDigest: request.expectedEffectDigest } : {}),
                 ...(args.context.signal ? { signal: args.context.signal } : {}),
             });
-            if (!result.ok) return result.reason === 'outcome_unknown' || result.reason === 'invalid_response'
-                ? projectUnexpectedActionFailureV1(null, args.context.actionRequestId ?? undefined)
-                : routeFailureResult('launcher', result.reason);
+            if (!result.ok) {
+                if (result.reason !== 'outcome_unknown' && result.reason !== 'invalid_response') {
+                    return routeFailureResult(args.context, 'launcher', result.reason, result);
+                }
+                // The launcher owns whether its reply proves settlement. Keep the transport evidence alongside that outcome.
+                const requestId = result.failure?.requestId ?? args.context.actionRequestId;
+                return { ...(result.failure ? (requiresAgentEgressRedaction(args.context)
+                    ? projectMachineActionRpcFailure(result.failure) : result.failure) : {}), ...projectUnexpectedActionFailureV1(null),
+                    ...(requestId ? { requestId } : {}) };
+            }
             onLauncherSnapshot({ machineId, serverId, sessionId,
                 ...(request.workspace ? { scope: 'workspace' as const, workspaceRoot: request.workspace.rootPath } : {}),
                 snapshot: result.response.snapshot });
-            if (result.response.status === 'succeeded') invalidateInventory({ machineId, serverId });
+            // The receipt above already publishes the scoped launcher projection and
+            // refreshes its other mounted projections. Only inventory still needs a read.
+            if (result.response.status === 'succeeded' && mayPublishCatalog(serverId)) {
+                invalidateLocalServiceInventoryStore({ machineId, serverId, ...catalogScope });
+            }
             return result.response;
         }
 
@@ -506,7 +476,7 @@ export function createLocalServicesRuntimeActionExecutor(
             const targetId = readTargetIdFromInput(parsed.input);
             if (!targetId) return invalidParametersResult;
             const result = await openLauncherPreview({ machineId, targetId, serverId, sessionId, signal: args.context.signal });
-            return result.ok ? result.response : routeFailureResult('launcher', result.reason);
+            return result.ok ? result.response : routeFailureResult(args.context, 'launcher', result.reason, result);
         }
 
         if (args.actionId === 'localServices.launcher.registerPreview') {
@@ -514,7 +484,7 @@ export function createLocalServicesRuntimeActionExecutor(
             const targetId = readTargetIdFromInput(parsed.input);
             if (!targetId) return invalidParametersResult;
             const result = await registerLauncherPreview({ machineId, targetId, serverId, sessionId, signal: args.context.signal });
-            return result.ok ? result.response : routeFailureResult('launcher', result.reason);
+            return result.ok ? result.response : routeFailureResult(args.context, 'launcher', result.reason, result);
         }
 
         if (args.actionId === 'localServices.launcher.history.clear') {
@@ -532,7 +502,7 @@ export function createLocalServicesRuntimeActionExecutor(
                 ...(accountId ? { accountId } : {}),
                 ...(context.signal ? { signal: context.signal } : {}),
             });
-            if (!result.ok) return routeFailureResult('launcher', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'launcher', result.reason, result);
             onLauncherSnapshot({ ...request, serverId, snapshot: result.response.snapshot });
             return result.response;
         }
@@ -544,55 +514,43 @@ export function createLocalServicesRuntimeActionExecutor(
                 serverId,
                 signal: args.context.signal,
             });
-            if (!result.ok) return routeFailureResult('preview', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'preview', result.reason, result);
             // Converge the action read into the shared store so the status truth and the open pane
             // do not diverge (DUP-6).
             onPreviewSnapshot({ machineId, serverId, snapshot: result.snapshot });
             return result.protocolSnapshot;
         }
 
-        if (args.actionId === 'localServices.preview.openOrCreate') {
+        if (args.actionId === 'localServices.preview.openOrCreate' || args.actionId === 'localServices.preview.revoke') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const request = DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.safeParse({
-                machineId,
-                ...(sessionId ? { sessionId } : {}),
-                ...readPreviewTargetReferences(parsed.input),
+            const request = parseLocalServiceDomainActionRpcRequest(args.actionId, {
+                ...(isRecord(parsed.input) ? parsed.input : {}), machineId,
             });
-            if (!request.success) return invalidParametersResult;
-            const result = await openOrCreatePreview({ request: request.data, serverId, signal: args.context.signal });
-            if (!result.ok) return previewLifecycleFailureResult(result.reason);
-            publishLifecycleSnapshot(onPreviewSnapshot, machineId, serverId, result.response.snapshot);
-            return result.response;
-        }
-
-        if (args.actionId === 'localServices.preview.revoke') {
-            if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const previewId = readPreviewIdFromInput(parsed.input);
-            if (!previewId) return invalidParametersResult;
-            const request = DaemonLocalServicePreviewRevokeRequestV1Schema.safeParse({ machineId, previewId });
-            if (!request.success) return invalidParametersResult;
-            const result = await revokePreview({ request: request.data, serverId, signal: args.context.signal });
-            if (!result.ok) return previewLifecycleFailureResult(result.reason);
-            publishLifecycleSnapshot(onPreviewSnapshot, machineId, serverId, result.response.snapshot);
-            return result.response;
+            if (!request?.success) return invalidParametersResult;
+            if (!input.executeOnMachine) return routeFailureResult(args.context, 'preview', 'unavailable');
+            // UI review already admitted this intent. Use the incumbent Account Action
+            // transport so the receiving Machine gets the requester's private carrier.
+            const result = await input.executeOnMachine({ ...args, input: request.data, context: {
+                ...args.context, externalActionTarget: args.context.externalActionTarget ?? { kind: 'machine', machineId },
+            } });
+            const response = args.actionId === 'localServices.preview.openOrCreate'
+                ? DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.safeParse(result)
+                : DaemonLocalServicePreviewRevokeResponseV1Schema.safeParse(result);
+            if (response.success) publishLifecycleSnapshot(onPreviewSnapshot, machineId, serverId, response.data.snapshot);
+            return result;
         }
 
         if (args.actionId === 'localServices.publicPreview.status') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const request = DaemonLocalServicePublicPreviewStatusRequestV1Schema.safeParse({
-                machineId,
-                ...(sessionId ? { sessionId } : {}),
-                ...(readPreviewIdFromInput(parsed.input) ? { previewId: readPreviewIdFromInput(parsed.input) } : {}),
-                ...(readExposureIdFromInput(parsed.input) ? { exposureId: readExposureIdFromInput(parsed.input) } : {}),
-            });
+            const request = DaemonLocalServicePublicPreviewStatusRequestV1Schema.safeParse(parsed.input);
             if (!request.success) return invalidParametersResult;
-            if (!fetchPublicPreviewStatus) return routeFailureResult('public_preview', 'unavailable');
+            if (!fetchPublicPreviewStatus) return routeFailureResult(args.context, 'public_preview', 'unavailable');
             const result = await fetchPublicPreviewStatus({
                 request: request.data,
                 serverId,
                 signal: args.context.signal,
             });
-            if (!result.ok) return routeFailureResult('public_preview', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'public_preview', result.reason, result);
             publishPublicPreviewSnapshot(onPublicPreviewSnapshot, {
                 machineId,
                 serverId,
@@ -608,19 +566,15 @@ export function createLocalServicesRuntimeActionExecutor(
 
         if (args.actionId === 'localServices.publicPreview.create') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse({
-                ...(isRecord(parsed.input) ? parsed.input : {}),
-                machineId,
-                sessionId,
-            });
+            const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(parsed.input);
             if (!request.success) return invalidParametersResult;
-            if (!createPublicPreviewExposure) return routeFailureResult('public_preview', 'unavailable');
+            if (!createPublicPreviewExposure) return routeFailureResult(args.context, 'public_preview', 'unavailable');
             const result = await createPublicPreviewExposure({
                 request: request.data,
                 serverId,
                 signal: args.context.signal,
             });
-            if (!result.ok) return routeFailureResult('public_preview', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'public_preview', result.reason, result);
             publishPublicPreviewSnapshot(onPublicPreviewSnapshot, {
                 machineId,
                 serverId,
@@ -635,19 +589,15 @@ export function createLocalServicesRuntimeActionExecutor(
 
         if (args.actionId === 'localServices.publicPreview.revoke') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const request = DaemonLocalServicePublicPreviewRevokeRequestV1Schema.safeParse({
-                ...(isRecord(parsed.input) ? parsed.input : {}),
-                machineId,
-                sessionId,
-            });
+            const request = DaemonLocalServicePublicPreviewRevokeRequestV1Schema.safeParse(parsed.input);
             if (!request.success) return invalidParametersResult;
-            if (!revokePublicPreviewExposure) return routeFailureResult('public_preview', 'unavailable');
+            if (!revokePublicPreviewExposure) return routeFailureResult(args.context, 'public_preview', 'unavailable');
             const result = await revokePublicPreviewExposure({
                 request: request.data,
                 serverId,
                 signal: args.context.signal,
             });
-            if (!result.ok) return routeFailureResult('public_preview', result.reason);
+            if (!result.ok) return routeFailureResult(args.context, 'public_preview', result.reason, result);
             publishPublicPreviewSnapshot(onPublicPreviewSnapshot, {
                 machineId,
                 serverId,
@@ -663,19 +613,15 @@ export function createLocalServicesRuntimeActionExecutor(
 
         if (args.actionId === 'localServices.publicPreview.copyUrl') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
-            const request = DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema.safeParse({
-                ...(isRecord(parsed.input) ? parsed.input : {}),
-                machineId,
-                sessionId,
-            });
+            const request = DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema.safeParse(parsed.input);
             if (!request.success) return invalidParametersResult;
-            if (!copyPublicPreviewUrl) return routeFailureResult('public_preview', 'unavailable');
+            if (!copyPublicPreviewUrl) return routeFailureResult(args.context, 'public_preview', 'unavailable');
             const result = await copyPublicPreviewUrl({
                 request: request.data,
                 serverId,
                 signal: args.context.signal,
             });
-            return result.ok ? result.response : routeFailureResult('public_preview', result.reason);
+            return result.ok ? result.response : routeFailureResult(args.context, 'public_preview', result.reason, result);
         }
 
         if (args.actionId.startsWith('localServices.actions.')) {
@@ -686,33 +632,28 @@ export function createLocalServicesRuntimeActionExecutor(
             ) {
                 return invalidParametersResult;
             }
+            const target = args.context.externalActionTarget;
+            if (target && (target.kind !== 'machine' || target.machineId !== request.data.target.machineId)) {
+                return invalidParametersResult;
+            }
+            if (!input.executeOnMachine) return routeFailureResult(args.context, 'action', 'unavailable');
+            const result = await input.executeOnMachine({ ...args, input: request.data, context: {
+                ...args.context, externalActionTarget: target ?? { kind: 'machine', machineId: request.data.target.machineId },
+            } });
             if (args.actionId === 'localServices.actions.openPreview') {
-                const target = args.context.externalActionTarget;
-                if (target && (target.kind !== 'machine' || target.machineId !== request.data.target.machineId)) {
-                    return invalidParametersResult;
-                }
-                if (!input.executeOnMachine) return routeFailureResult('action', 'unavailable');
                 // Preview Open shares the lifecycle DTO, rather than the legacy audited-control envelope.
-                const result = await input.executeOnMachine({ ...args, input: request.data, context: {
-                    ...args.context, externalActionTarget: target ?? { kind: 'machine', machineId: request.data.target.machineId },
-                } });
                 const response = DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.safeParse(result);
                 if (response.success) publishLifecycleSnapshot(onPreviewSnapshot, request.data.target.machineId, serverId, response.data.snapshot);
                 return result;
             }
-            const result = await executeLocalServiceAction({
-                request: request.data,
-                serverId,
-                signal: args.context.signal,
-                executeRequest: input.request,
-            });
+            const response = LocalServiceActionResultV1Schema.safeParse(result);
             // Mutation settlement is shared by every UI entry point. A successful write
-            // also recovers a retired inventory watch; derived launcher projections follow it.
-            if (result.ok && result.result.status === 'succeeded'
+            // also recovers retired inventory and requester-scoped launcher watches.
+            if (response.success && response.data.status === 'succeeded'
                 && request.data.action !== 'copy_url' && request.data.action !== 'open_preview') {
-                invalidateInventory({ machineId: request.data.target.machineId, serverId });
+                invalidateServiceStores({ machineId: request.data.target.machineId, serverId });
             }
-            return result.ok ? result.result : routeFailureResult('action', result.reason);
+            return result;
         }
 
         return disabledResult('local_services_runtime_action_unbacked');

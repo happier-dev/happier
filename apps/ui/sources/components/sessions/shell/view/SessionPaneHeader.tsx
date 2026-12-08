@@ -1,25 +1,36 @@
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveSessionHeaderPaint } from './sessionHeaderPaint';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
-import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 
-import { DetailsTabHeader, type DetailsTabHeaderAction } from '@/components/appShell/panes/details/header/DetailsTabHeader';
+import { DetailsTabHeader, useDetailsTabHeaderActionsCompact, type DetailsTabHeaderAction } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { SessionHeaderPullHost, SessionHeaderPullTarget } from '@/components/sessions/shell/SessionHeaderPull';
-import { resolveOptionalSessionScreenTestId, useSessionScreenTestIdsEnabled } from '@/components/sessions/shell/sessionScreenTestIds';
+import { SessionScreenTestIdView, useOptionalSessionScreenTestId } from '@/components/sessions/shell/sessionScreenTestIds';
 import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import { SessionBotFaceMark } from '@/components/sessions/bots/SessionBotFaceMark';
+import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import type { BotActivity } from '@/components/sessions/bots/botActivity';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
+import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
 import { Text, TextInput } from '@/components/ui/text/Text';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
-import { SessionHeaderTitleAccessoryCompactContext } from './sessionHeaderTitleCompact';
+import { SessionHeaderOptionalEntriesFoldedContext, SessionHeaderTitleAccessoryCompactContext, shouldFoldSessionHeaderIconActions } from './sessionHeaderTitleCompact';
+import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
 
 export type SessionPaneHeaderProps = Readonly<{
     title: string;
@@ -29,14 +40,24 @@ export type SessionPaneHeaderProps = Readonly<{
     subtitle?: string;
     /** `head` keeps a path's end (the folder that tells sessions apart) when it truncates. */
     subtitleEllipsizeMode?: 'head' | 'tail';
+    /** The created machine's power word ("Asleep"); stays whole after the subtitle, which truncates first. */
+    subtitleState?: string;
     badges?: ReadonlyArray<string>;
     avatarId?: string;
+    /** A Bot's face; drawn in the avatar slot in place of the generic avatar. */
+    botFace?: SessionBotFaceFacts | null;
+    /** The Bot's state, shown in its mouth; a Bot keeps its colour while it sleeps (lab R6 header). */
+    botActivity?: BotActivity;
     /** Canonical machine-scoped Agent identity mark, shown in place of the avatar on request. */
     agentIdentity?: React.ReactNode;
     isConnected?: boolean;
     flavor?: string | null;
-    /** The leads above a reporting Session, over the title (a leaf that draws nothing for a root). */
+    /** Where a reporting Session comes from (its leads), after the folder under the title (a leaf that draws nothing for a root). */
     lineage?: React.ReactNode;
+    /** The sandbox the Session runs in, after the folder (a leaf that draws nothing for a Session that runs directly). */
+    sandbox?: React.ReactNode;
+    /** The presented Session's linked Tasks: chips in the facts line, or ⋯ rows when the measured row is short. */
+    taskSession?: SessionHeaderTaskSession;
     /** The header's controls: Next, attention, Follow, ⋯, the pane's Hide. */
     rightElement?: React.ReactNode;
     /** A phone screen's Back; absent beside a permanent sidebar, where there is no stack to pop. */
@@ -50,19 +71,36 @@ export type SessionPaneHeaderProps = Readonly<{
      * same `session.title.set` Action menu Rename uses. Absent where the title cannot be renamed.
      */
     rename?: Readonly<{ sessionId: string; serverId: string | null }>;
+    /** A Bot whose face this person may change: its face opens the face chooser (`session.bot.face.set`). */
+    editBotFace?: Readonly<{ sessionId: string; serverId: string | null; accountLifetime?: ServerAccountScopeLifetime | null }>;
 }>;
 
 /**
  * The Session page's header (calm-shell `cshead.H1`/`H1p`): a data and interaction leaf over the one
  * entity header (`DetailsTabHeader` → `PaneHeader`). It chooses the identity mark from the person's
- * setting, composes the title with its role chip, lineage above it and folder · machine beneath, and
+ * setting, composes the title with its role chip and folder · origin beneath (owner 11-15: never above), and
  * hands the controls to the band, which keeps them beside the title and compacts them when room is short.
  */
 export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: SessionPaneHeaderProps) {
+    // Test IDs follow screen focus (one mounted Session screen carries them). Only a header with Back reads
+    // that here, for the band's Back; every other ID is set by the node that carries it.
+    const header = props.showBackButton !== false && props.onBackPress
+        ? <SessionPaneHeaderWithBack {...props} />
+        : <SessionPaneHeaderBand {...props} backTestID={undefined} />;
+    return <SessionHeaderTaskLinksProvider taskSession={props.taskSession}>{header}</SessionHeaderTaskLinksProvider>;
+});
+
+function SessionPaneHeaderWithBack(props: SessionPaneHeaderProps) {
+    return <SessionPaneHeaderBand {...props} backTestID={useOptionalSessionScreenTestId('session-header-back')} />;
+}
+
+const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: SessionPaneHeaderProps & Readonly<{ backTestID: string | undefined }>) {
+    const { theme } = useUnistyles();
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const identityMode = useSetting('sessionHeaderIdentityDisplay');
-    const testIdsEnabled = useSessionScreenTestIdsEnabled();
     const isConnected = props.isConnected ?? true;
     const editing = useSessionTitleEditor(props.rename ?? null, props.title);
+    const conversationColumnPx = useLayoutMaxWidth('conversation');
     // Begin and Cancel are the editor's mounted current-context commands (P1 operation table): each exists only
     // while it can act, so the other retires with the editor's state.
     const titleCommands = React.useMemo(() => editing.draft !== null
@@ -74,12 +112,29 @@ export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: Se
     // nothing rather than silently falling back to the avatar.
     const identity = identityMode === 'none' ? null
         : identityMode === 'agentLogo' ? props.agentIdentity ?? null
-            : props.avatarId ? <Avatar id={props.avatarId} size={32} monochrome={!isConnected} flavor={props.flavor} /> : null;
+            : props.botFace ? (props.editBotFace
+                // A Bot this header may edit offers its face chooser from the face itself (lab R6 header).
+                // The same lively face the sidebar rows draw (owner 0936 #15): still until hovered or touched, its mood
+                // change played once, never an idle loop (the Bots roster alone lives on its own).
+                ? <SessionBotFaceMark {...props.editBotFace} facts={props.botFace} size={HEADER_BAND_IDENTITY_MARK_PX} mood={props.botActivity} motion="interaction" />
+                : <SessionBotFace facts={props.botFace} size={HEADER_BAND_IDENTITY_MARK_PX} mood={props.botActivity} motion="interaction" />)
+                : props.avatarId ? <Avatar id={props.avatarId} size={HEADER_BAND_IDENTITY_MARK_PX} monochrome={!isConnected} flavor={props.flavor} /> : null;
+    // The header's fold is judged on its own measured row: the title column's width (the title row spans it)
+    // and the Task chips' whole width, each committed only when a layout changes it.
+    const [columnPx, setColumnPx] = React.useState<number | null>(null);
+    const [taskChipsPx, setTaskChipsPx] = React.useState<number | null>(null);
+    const reportColumn = React.useCallback((width: number) => setColumnPx((current) => current === width ? current : width), []);
+    const reportTaskChips = React.useCallback((width: number) => setTaskChipsPx((current) => current === width ? current : width), []);
+    const tasksFolded = props.taskSession !== undefined && shouldFoldSessionHeaderIconActions({ roomPx: columnPx, needPx: taskChipsPx });
+    const actions = React.useMemo(() => props.rightElement ? (
+        <SessionHeaderOptionalEntriesFoldedContext.Provider value={tasksFolded}>{props.rightElement}</SessionHeaderOptionalEntriesFoldedContext.Provider>
+    ) : props.rightElement, [props.rightElement, tasksFolded]);
     const pullable = props.onPullAllTabs !== undefined;
     const titleControl = (
         <PullTarget pullable={pullable}>
             {editing.draft !== null ? (
                 <TextInput
+                    dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
                     testID="session-header-title-input"
                     value={editing.draft}
                     onChangeText={editing.setDraft}
@@ -89,12 +144,13 @@ export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: Se
                     selectTextOnFocus
                     onKeyPress={editing.onKeyPress}
                     onSubmitEditing={editing.save}
-                    style={[styles.title, styles.titleInput]}
+                    style={[styles.title, styles.titleInput, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}
                 />
             ) : (
-                <SessionHeaderTitle title={props.title} accessory={props.titleAccessory} badges={props.badges}
-                    testIdsEnabled={testIdsEnabled} onBeginRename={props.rename ? editing.begin : undefined}
-                    triggerRef={editing.titleTriggerRef} lineageAbove={props.lineage != null} />
+                <SessionHeaderTitle title={props.title}
+                    onBeginRename={props.rename ? editing.begin : undefined}
+                    triggerRef={editing.titleTriggerRef} lineageBelow={props.lineage != null}
+                    onRowWidth={props.taskSession ? reportColumn : undefined} />
             )}
         </PullTarget>
     );
@@ -103,20 +159,33 @@ export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: Se
         { label: t('common.save'), tone: 'primary', onPress: editing.save, busy: editing.saving,
             disabled: !editing.draft.trim(), testID: 'session-header-title-save' },
     ], [editing.cancel, editing.draft, editing.save, editing.saving]);
-    const backTestID = resolveOptionalSessionScreenTestId(testIdsEnabled, 'session-header-back');
+    const backTestID = props.backTestID;
     const header = (
         <DetailsTabHeader
             testID="session-header"
             title={props.title}
             leading={identity ? (
                 <PullTarget pullable={pullable}>
-                    <View testID={resolveOptionalSessionScreenTestId(testIdsEnabled, 'session-header-avatar')}>{identity}</View>
+                    <SessionScreenTestIdView sessionScreenTestId="session-header-avatar">{identity}</SessionScreenTestIdView>
                 </PullTarget>
             ) : undefined}
             titleControl={titleControl}
-            overline={props.lineage}
-            metaLeading={props.subtitle ? <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} /> : undefined}
-            actions={editing.draft === null ? props.rightElement : undefined}
+            metaLeading={props.badges?.length || props.subtitle || props.subtitleState || props.lineage || props.sandbox || props.taskSession || props.titleAccessory ? (
+                <SessionScreenTestIdView dataSet={themeSurfaceDataSet('chat-header', 'facts', 'default')}
+                    style={[styles.metadataRow, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'facts' } : undefined)]} sessionScreenTestId="session-header-metadata">
+                    {props.subtitle || props.subtitleState ? (
+                        <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} />
+                    ) : null}
+                    {props.sandbox}
+                    {props.lineage}
+                    {props.taskSession ? <SessionHeaderTaskLinks folded={tasksFolded} onWidth={reportTaskChips} /> : null}
+                    {props.titleAccessory ? <SessionHeaderRoleSlot>{props.titleAccessory}</SessionHeaderRoleSlot> : null}
+                    {props.badges?.map((badge, index) => (
+                        <SessionHeaderBadge key={`${badge}:${index}`} label={badge} index={index} />
+                    ))}
+                </SessionScreenTestIdView>
+            ) : undefined}
+            actions={editing.draft === null ? actions : undefined}
             buttons={buttons}
             notice={editing.reason ? <Text testID="session-header-title-reason" style={styles.reason}>{editing.reason}</Text> : undefined}
             navigation={props.showBackButton !== false && props.onBackPress ? {
@@ -125,11 +194,14 @@ export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: Se
                 ...(backTestID ? { backTestID } : {}),
             } : undefined}
             actionsFit="compact"
+            // The title and controls stand on the transcript's and composer's column (owner 11-08).
+            columnMaxWidthPx={conversationColumnPx}
         />
     );
     return (
         // The covered main column withdraws its header from focus and assistive technology with the body.
-        <PaneMainBody style={styles.container}>
+        <PaneMainBody dataSet={themeSurfaceDataSet('chat-header', 'root', 'default')}
+            style={[styles.container, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'root' } : undefined)]}>
             {pullable ? (
                 <SessionHeaderPullHost onOpen={props.onPullAllTabs!} hintTop={0} testID="session-header-band">{header}</SessionHeaderPullHost>
             ) : header}
@@ -137,69 +209,68 @@ export const SessionPaneHeader = React.memo(function SessionPaneHeader(props: Se
     );
 });
 
-const LINEAGE_SEAM_HIT_REACH = { top: 0 } as const;
+/** A header badge; its test ID follows screen focus here, so the header does not render for it. */
+function SessionHeaderBadge(props: Readonly<{ label: string; index: number }>) {
+    const { theme } = useUnistyles();
+    return <StatusPill variant="neutral" chrome="plain" hideDot foregroundColor={theme.colors.text.secondary}
+        label={props.label} labelVariant="phrase" labelNumberOfLines={1}
+        testID={useOptionalSessionScreenTestId(`session-header-badge:${props.index}`)} />;
+}
+
+const LINEAGE_SEAM_HIT_REACH = { bottom: 0 } as const;
 
 /**
- * The title with its role chip and badges. The title keeps its natural width when it can; the chip is
- * whole or compact (never cut), measured whole only in its full form so the compact form never flips
- * back. On desktop the title is the rename field's place: click or Enter begins editing.
+ * The title, alone on the band's title row (owner, 2026-12-01: the row holds the mark and the title; the role chip and
+ * badges stand on the facts line). It truncates at the band's actions. On desktop the title is the rename field's
+ * place: click or Enter begins editing.
  */
 function SessionHeaderTitle(props: Readonly<{
     title: string;
-    accessory?: React.ReactNode;
-    badges?: ReadonlyArray<string>;
-    testIdsEnabled: boolean;
     onBeginRename?: () => void;
     triggerRef?: (instance: HappierFocusable | null) => void;
     /** The lineage breadcrumb sits flush above the title: its hit area keeps that side, the title's stops at the seam. */
-    lineageAbove?: boolean;
+    lineageBelow?: boolean;
+    /** The title row spans the header's title column; its width (zero when the actions take it all) feeds the header's fold. */
+    onRowWidth?: (widthPx: number) => void;
 }>) {
     const { theme } = useUnistyles();
-    const [rowWidth, setRowWidth] = React.useState(0);
-    const [titleWidth, setTitleWidth] = React.useState(0);
-    const [accessoryWidth, setAccessoryWidth] = React.useState(0);
-    const compactAccessory = props.accessory != null && rowWidth > 0 && titleWidth > 0 && accessoryWidth > 0
-        && titleWidth + theme.space.s6 + accessoryWidth > rowWidth;
-    const measure = (set: React.Dispatch<React.SetStateAction<number>>) => (event: LayoutChangeEvent) => {
-        const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
-        if (visibleWidth === null) return;
-        const width = Math.round(visibleWidth);
-        set((current) => current === width ? current : width);
-    };
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const titleText = (hovered: boolean) => (
-        <Text numberOfLines={1} ellipsizeMode="tail" accessibilityRole="header"
-            style={[styles.title, hovered ? styles.titleHovered : null]}>{props.title}</Text>
+        <Text dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
+            numberOfLines={1} ellipsizeMode="tail"
+            style={[styles.title, hovered ? styles.titleHovered : null,
+                themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}>{props.title}</Text>
     );
     return (
-        <View style={styles.titleRow} testID="session-header-title-row" onLayout={props.accessory ? measure(setRowWidth) : undefined}>
-            {props.accessory ? (
-                <Text testID="session-header-title-measure" numberOfLines={1} aria-hidden accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants" onLayout={measure(setTitleWidth)}
-                    style={[styles.title, styles.titleMeasure]}>{props.title}</Text>
-            ) : null}
-            {props.onBeginRename ? (
-                <HappierPressable testID="session-header-title" accessibilityRole="button"
-                    accessibilityLabel={props.title} accessibilityHint={t('sessionInfo.renameSession')}
-                    onPress={props.onBeginRename} controlRef={props.triggerRef}
-                    hitReach={props.lineageAbove ? LINEAGE_SEAM_HIT_REACH : undefined} style={(state) => [styles.titlePress,
-                        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
-                    {(state) => titleText(state.hovered)}
-                </HappierPressable>
-            ) : <View testID="session-header-title" style={styles.titlePress}>{titleText(false)}</View>}
-            {props.accessory ? (
-                <View testID="session-header-title-accessory" style={styles.titleAccessory}
-                    onLayout={compactAccessory ? undefined : measure(setAccessoryWidth)}>
-                    <SessionHeaderTitleAccessoryCompactContext.Provider value={compactAccessory}>
-                        {props.accessory}
-                    </SessionHeaderTitleAccessoryCompactContext.Provider>
-                </View>
-            ) : null}
-            {props.badges?.map((badge, index) => (
-                <View key={`${badge}:${index}`} style={styles.badge}
-                    testID={resolveOptionalSessionScreenTestId(props.testIdsEnabled, `session-header-badge:${index}`)}>
-                    <Text numberOfLines={1} style={styles.badgeText}>{badge}</Text>
-                </View>
-            ))}
+        <View style={styles.titleRow} testID="session-header-title-row" onLayout={props.onRowWidth ? (event: LayoutChangeEvent) => {
+            props.onRowWidth?.(Math.round(event.nativeEvent.layout.width));
+        } : undefined}>
+            {/* The Session's name is the page's level-one heading; it holds the rename control rather than sitting
+                inside it, where a screen reader flattens a button's children. */}
+            <View role="heading" aria-level={1} style={styles.titleHeading}>
+                {props.onBeginRename ? (
+                    <HappierPressable testID="session-header-title" accessibilityRole="button"
+                        accessibilityLabel={props.title} accessibilityHint={t('sessionInfo.renameSession')}
+                        onPress={props.onBeginRename} controlRef={props.triggerRef}
+                        hitReach={props.lineageBelow ? LINEAGE_SEAM_HIT_REACH : undefined} style={(state) => [styles.titlePress,
+                            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+                        {(state) => titleText(state.hovered)}
+                    </HappierPressable>
+                ) : <View testID="session-header-title" style={styles.titlePress}>{titleText(false)}</View>}
+            </View>
+        </View>
+    );
+}
+
+/**
+ * The role chip on the facts line: whole, or its role's mark while the band compacts its controls (a chip cut to
+ * "O…" reads broken). The band's own fit decides it (`useDetailsTabHeaderActionsCompact`); no second measurement.
+ */
+function SessionHeaderRoleSlot(props: Readonly<{ children: React.ReactNode }>) {
+    const compact = useDetailsTabHeaderActionsCompact();
+    return (
+        <View testID="session-header-role" style={styles.roleSlot}>
+            <SessionHeaderTitleAccessoryCompactContext.Provider value={compact}>{props.children}</SessionHeaderTitleAccessoryCompactContext.Provider>
         </View>
     );
 }
@@ -209,13 +280,23 @@ function SessionHeaderTitle(props: Readonly<{
  * the web, which has no head ellipsis, sets the line right to left while the text itself stays left to
  * right, so overflow is cut at the start without reordering the path.
  */
-function SessionHeaderSubtitle(props: Readonly<{ text: string; mode: 'head' | 'tail' }>) {
+function SessionHeaderSubtitle(props: Readonly<{ text?: string; mode: 'head' | 'tail'; state?: string }>) {
     const webHead = props.mode === 'head' && Platform.OS === 'web';
-    return (
+    const place = props.text ? (
         <Text testID="session-header-subtitle" numberOfLines={1} ellipsizeMode={webHead ? undefined : props.mode}
             style={[styles.subtitle, webHead ? styles.subtitleHeadWeb : null]}>
             {webHead ? <Text style={styles.subtitleHeadTextWeb}>{props.text}</Text> : props.text}
         </Text>
+    ) : null;
+    if (!props.state) return place;
+    // The machine's state word is what the line is for when it is said; the place gives way to it.
+    return (
+        <View style={styles.subtitleWithState}>
+            {place}
+            <Text testID="session-header-subtitle-state" numberOfLines={1} style={[styles.subtitle, styles.subtitleState]}>
+                {props.text ? `\u00A0·\u00A0${props.state}` : props.state}
+            </Text>
+        </View>
     );
 }
 
@@ -313,6 +394,10 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         flexGrow: 1,
     },
+    titleHeading: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
     titlePress: {
         flexShrink: 1,
         minWidth: 0,
@@ -321,7 +406,7 @@ const styles = StyleSheet.create((theme) => ({
     title: {
         ...HEADER_BAND_TITLE_TEXT,
         ...Typography.default('semiBold'),
-        color: theme.colors.chrome.header.foreground,
+        color: resolveSessionHeaderPaint(theme, 'title').foreground.color,
         flexShrink: 1,
     },
     titleHovered: {
@@ -332,33 +417,16 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
         paddingVertical: 0,
     },
-    // Measures the title's natural width off-flow; never drawn, never read aloud.
-    titleMeasure: {
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        opacity: 0,
-        pointerEvents: 'none',
+    // The role keeps its whole chip (or its compact mark); the project before it gives way first.
+    roleSlot: {
         flexShrink: 0,
     },
-    // The title owns the row: the role chip takes its compact form before the name is cut.
-    titleAccessory: {
-        flexShrink: 100,
+    metadataRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+        flexShrink: 1,
         minWidth: 0,
-        overflow: 'hidden',
-    },
-    badge: {
-        flexShrink: 100,
-        minWidth: 0,
-        overflow: 'hidden',
-        borderRadius: theme.borderRadius.md,
-        backgroundColor: theme.colors.state.neutral.background,
-    },
-    badgeText: {
-        ...Typography.variant('micro', 'semiBold'),
-        color: theme.colors.state.neutral.foreground,
-        paddingHorizontal: theme.space.s8,
-        paddingVertical: theme.space.s2,
     },
     subtitle: {
         ...HEADER_BAND_SUBTITLE_TEXT,
@@ -367,6 +435,15 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
         color: theme.colors.text.secondary,
+    },
+    subtitleWithState: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    subtitleState: {
+        flexShrink: 0,
     },
     subtitleHeadWeb: {
         writingDirection: 'rtl',

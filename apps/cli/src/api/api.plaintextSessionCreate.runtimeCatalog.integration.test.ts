@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
 
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -9,12 +10,23 @@ import {
   openSessionSharedDisplayEnvelopeV1Sync,
 } from '@happier-dev/protocol';
 
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1,
+  readManagedSessionBirthProofHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import * as installationStore from '@/daemon/identity/store';
+
 import { ApiClient } from './api';
 import type { Metadata } from './types';
 import { decodeBase64, decrypt } from './encryption';
+import { openResourceDataKey } from './encryption/resourceDataKey';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { resolveSessionCreateEncryptionMode } from './session/resolveSessionCreateEncryptionMode';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 
 const mockPost = vi.fn();
@@ -29,6 +41,7 @@ function serverFeaturesResponse(capabilities: Record<string, unknown>): Response
 
 vi.mock('axios', () => ({
   default: {
+    defaults: {},
     post: (...args: any[]) => mockPost(...args),
     get: (...args: any[]) => mockGet(...args),
     isAxiosError: (value: unknown) =>
@@ -78,6 +91,87 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       },
     });
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { code: 'ECONNABORTED', reason: 'timeout', retryable: true },
+    { code: 'ECONNREFUSED', reason: 'network', retryable: true },
+    { status: 503, reason: 'http_error', retryable: true },
+    { status: 400, reason: 'http_error', retryable: false },
+    { status: 200, reason: 'invalid_response', retryable: false },
+  ])('preserves a payload-free currentness refusal through real Session commit ($reason/$code/$status)', async failure => {
+    vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
+      storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+    } })));
+    if ('code' in failure) {
+      mockGet.mockRejectedValue(Object.assign(new Error('Currentness request failed'), { code: failure.code }));
+    } else {
+      mockGet.mockResolvedValue({ status: failure.status, data: {} });
+    }
+    const credentials = { token: '', encryption: null };
+    const result = await commitDaemonLaunchSession({
+      api: new ApiClient(credentials), credentials, options: { directory: '/repo' },
+      directory: '/repo', accountSettings: {},
+    });
+    const detail = {
+      kind: 'session_creation_currentness_unavailable', code: 'currentness_unavailable',
+      reason: failure.reason, retryable: failure.retryable,
+      ...('status' in failure && failure.status !== 200 ? { statusCode: failure.status } : {}),
+    };
+    expect(result).toMatchObject({ ok: false, result: {
+      type: 'error', errorCode: 'SPAWN_FAILED', errorDetail: detail,
+    } });
+    if (result.ok) throw new Error('Currentness refusal must not create a Session');
+    expect(normalizeSpawnSessionErrorDetail(result.result.errorDetail)).toEqual(detail);
+    const actionResult = projectSessionSpawnFailure(result.result);
+    const { kind: _kind, code: _code, ...currentnessFailure } = detail;
+    expect(SessionSpawnNewResultV1Schema.parse(actionResult)).toMatchObject({ type: 'error',
+      retryable: failure.retryable, launchError: { code: 'currentness_unavailable', currentnessFailure } });
+    // A non-retryable refusal settles here, and even retryable reads do not
+    // acquire a second retry owner or send a Session-create mutation.
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it.each(['team_context_required', 'team_visibility_required'] as const)(
+    'preserves the Home refusal %s through both Session creators and the spawn result', async reason => {
+      vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
+        storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+      } })));
+      mockPost.mockImplementation(async (_url: string, _body: unknown, options: { validateStatus?: (status: number) => boolean }) => {
+        const response = { status: 400, data: { error: reason } };
+        if (options.validateStatus?.(response.status)) return response;
+        throw Object.assign(new Error('Request failed with status code 400'), { isAxiosError: true, response });
+      });
+      const credentials = { token: '', encryption: null };
+      const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'selected-resource',
+        expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'selected-team' }] as const;
+      const committed = await commitDaemonLaunchSession({
+        api: await ApiClient.create(credentials), credentials, options: { directory: '/repo', teamCredentialBindings },
+        directory: '/repo', accountSettings: {},
+      });
+      if (committed.ok) throw new Error('Team credential refusal cannot create a Session');
+      const refused = { code: 'session_team_credential_binding_rejected', reason };
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(committed.result)))
+        .toMatchObject({ type: 'error', retryable: false, ...refused });
+      await expect(getOrCreateSessionByTag({
+        credentials, tag: 'credential-policy-refusal', metadata: { path: '/repo', host: 'test-host' },
+        agentState: null, teamCredentialBindings,
+      })).rejects.toMatchObject(refused);
+      expect(mockPost).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('retains the currentness timeout at the tagged HTTP creation boundary', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({ encryption: {
+      storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+    } })));
+    mockGet.mockRejectedValue(Object.assign(new Error('Currentness request timed out'), { code: 'ECONNABORTED' }));
+    await expect(getOrCreateSessionByTag({
+      credentials: { token: '', encryption: null }, tag: 'currentness-refusal',
+      metadata: { path: '/repo', host: 'test-host' }, agentState: null,
+    })).rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable', cause: { code: 'ECONNABORTED' } });
+    expect(mockPost).not.toHaveBeenCalled();
   });
 
   it.each([200, 503])('overlaps independent creation preflights without bypassing Account admission (%s)', async status => {
@@ -330,6 +424,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       agentState: string | null;
     }>) => ({ status: 200, data: { session: {
       id: 'session-no-stored-content-requirements',
+      projectKey: 'accepted-project',
       seq: 1,
       encryptionMode: 'plain',
       metadata: body.sharedMetadata.ciphertext,
@@ -358,6 +453,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     });
     expect(session).toMatchObject({
       id: 'session-no-stored-content-requirements',
+      projectKey: 'accepted-project',
       encryptionMode: 'plain',
       metadataLayoutVersion: 1,
       metadata: { path: '/private', host: 'private-host' },
@@ -538,22 +634,30 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
     expect(session.metadata).not.toHaveProperty('ownerMetadata');
   });
 
-  it.each([false, true])('rejects a rejoined Session whose immutable creation correspondence differs from the admitted request (lostReceipt=%s)', async (lostReceipt) => {
+  it.each([
+    { lostReceipt: false, inPlace: false }, { lostReceipt: true, inPlace: false }, { lostReceipt: false, inPlace: true },
+  ])('rejects a conflicting Session rejoin (lostReceipt=$lostReceipt, inPlace=$inPlace)', async ({ lostReceipt, inPlace }) => {
     vi.stubEnv('HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS', '0');
+    const accountId = 'requester';
     const credential = {
-      token: 'token-test',
+      token: inPlace ? `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` : 'token-test',
       encryption: null,
     };
     const sessionCreationTag = deriveSessionCreationTagV1({
       callerCreationNamespace: 'user',
       creationKey: 'manual:correspondence-conflict',
     });
+    const managedCreation = { homeId: 'home-1', managedId: 'managed-1',
+      controller: { machineId: 'controller-1', installationId: 'installation-1' } };
     const buildCorrespondence = (directory: string) =>
       SessionCreationCorrespondenceV1Schema.parse({
         v: 1,
         sessionCreationTag,
         recipe: {
           execution: { machineId: 'machine-1', directory: { kind: 'path', path: directory } },
+          ...(inPlace ? { inPlaceWorkspace: { v: 2, kind: 'managed', serverId: managedCreation.homeId,
+            workspaceId: 'workspace-1', managedId: managedCreation.managedId, controller: managedCreation.controller,
+            rootPath: directory } } : { managedCreation }),
           organization: { folderId: null, tagIds: [] },
           agentTarget: {
             kind: 'agent',
@@ -642,14 +746,24 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       sessionCreationCorrespondenceV1: admittedCorrespondence,
     };
     const api = await ApiClient.create(credential);
-    await expect(api.getOrCreateSession({
-      tag: sessionCreationTag,
-      metadata: admittedMetadata,
-      state: null,
-    })).rejects.toMatchObject({
-      code: 'creation_conflict',
+    const keys = nacl.sign.keyPair();
+    const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, installationId: managedCreation.controller.installationId, createdAt: 1,
+      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
-    expect(mockPost).toHaveBeenCalledTimes(lostReceipt ? 2 : 1);
+    try {
+      await expect(api.getOrCreateSession({ tag: sessionCreationTag, metadata: admittedMetadata, state: null }))
+        .rejects.toMatchObject({ code: 'creation_conflict' });
+      expect(mockPost).toHaveBeenCalledTimes(lostReceipt ? 2 : 1);
+      const [, body, config] = mockPost.mock.calls[0]!;
+      expect(body.managedCreation).toEqual(inPlace ? { ...managedCreation, inPlace: true } : managedCreation);
+      if (inPlace) {
+        const proof = readManagedSessionBirthProofHeaderV1(config.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
+        expect(proof?.machineId).toBe(managedCreation.controller.machineId);
+        expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
+          payload: buildManagedSessionBirthProofPayloadV1({ accountId, ...managedCreation.controller, body }) })).toBe(true);
+      }
+    } finally { installation.mockRestore(); }
   });
 
   it('creates encrypted fresh sessions on layout 1 without exposing owner metadata in the shared envelope', async () => {
@@ -696,9 +810,11 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
 
     mockPost.mockImplementation(async (_url: string, body: any) => {
       expect(body.metadataLayoutVersion).toBe(1);
+      const resourceKey = await openResourceDataKey({ credentials: credential, mode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+      if (resourceKey.mode !== 'e2ee') throw new Error('Expected the submitted Session recipient key envelope to open');
       const sharedMetadata = decrypt(
-        credential.encryption.secret,
-        'legacy',
+        resourceKey.dataKey,
+        'dataKey',
         decodeBase64(body.sharedMetadata.ciphertext),
       );
       expect(sharedMetadata).toMatchObject({
@@ -710,7 +826,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       const display = SessionDisplayProjectionV1Schema.parse(body.displayProjectionV1);
       expect(display).toMatchObject({ v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1 });
       const sharedDisplay = openSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'e2ee', envelope: display.shared,
-        decryptPayload: value => decrypt(credential.encryption.secret, 'legacy', decodeBase64(value)) });
+        decryptPayload: value => decrypt(resourceKey.dataKey, 'dataKey', decodeBase64(value)) });
       const ownerDisplay = openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: display.owner,
         material: { type: 'legacy', secret: credential.encryption.secret } });
       expect(sharedDisplay.ok).toBe(true);
@@ -719,8 +835,8 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       expect(JSON.stringify(sharedDisplay)).not.toContain('codex-private');
       expect(JSON.stringify(ownerDisplay)).toContain('/private/e2ee');
       expect(decrypt(
-        credential.encryption.secret,
-        'legacy',
+        resourceKey.dataKey,
+        'dataKey',
         decodeBase64(body.agentState),
       )).toMatchObject({
         completedRequests: {
@@ -745,7 +861,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
             metadataVersion: 1,
             agentState: body.agentState,
             agentStateVersion: 1,
-            dataEncryptionKey: null,
+            dataEncryptionKey: body.dataEncryptionKey,
             createdAt: Date.now(),
             updatedAt: Date.now(),
           },

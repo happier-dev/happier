@@ -15,14 +15,88 @@ import {
     isWorkflowRunStopPending,
     resolveWorkStatusTone,
     WORK_STATUS_PILL_VARIANT,
+    type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { t } from '@/text';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 
 export { isTerminalWorkflowRunState, isWorkflowRunStopping, isWorkflowRunStopPending };
 
-/** The full Run page and inline controls offer the same accepted continuation. */
+/** The Run page and inline band consume the same boundary-resume availability. */
+export function canResumeWorkflowRunBoundary(params: Readonly<{
+    run: Pick<WorkflowRunSummaryV1, 'availability'>;
+    canEdit: boolean;
+}>): boolean {
+    return params.canEdit && params.run.availability.resumeBoundary;
+}
+
+/** The full Run page and inline band offer the same accepted replay. */
+export function canStartWorkflowRunAgain(params: Readonly<{
+    run: WorkflowRunSummaryV1;
+    canEdit: boolean;
+    hasAcceptedContext: boolean;
+    cancelRequested?: boolean;
+    /**
+     * The Run's Machine contact, when known. Run again repeats this Run on that Machine, so while it is unreachable
+     * the replay would fail the same way: the page's one next step is its reconnect, not a second button.
+     */
+    machineReachable?: boolean;
+}>): boolean {
+    return params.machineReachable !== false && params.canEdit && params.hasAcceptedContext && isTerminalWorkflowRunState(params.run.state)
+        && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
+}
+
+/**
+ * The Machine page a failure points at: administrator access turned off, or a setup this Machine can't support
+ * (a native prerequisite it doesn't have), which only a different setup changes.
+ */
+export type WorkflowFailureRemedy = 'configure_admin_access' | 'review_machine_setup';
+
+/** The button that opens a failure's remedy, in the Run header and on the failed step alike. */
+export function formatWorkflowFailureRemedyLabel(remedy: WorkflowFailureRemedy): string {
+    return remedy === 'configure_admin_access' ? t('workflows.recovery.configureAdminAccess')
+        : t('workflows.recovery.reviewMachineSetup');
+}
+
+/** The one action a Run's header leads with; every other eligible action stays secondary (UX §1, §3.3). */
+export type WorkflowRunPrimaryAction = 'outcome' | 'resume' | 'run_again' | 'remedy' | 'stop' | null;
+
+/**
+ * One dominant action per state. A failed Run's way forward is to run it again, so Run again leads
+ * there and See failures stays beside it, unless its failure names a Machine setting to change first
+ * (running again unchanged would fail the same way). A finished Run leads with its outcome (Open
+ * result, See failures); one that finished without a result to open stays calm, with no filled
+ * primary. Resume keeps completed work, so it leads ahead of a replay.
+ */
+export function resolveWorkflowRunPrimaryAction(params: Readonly<{
+    state: WorkflowRunStateV1;
+    terminalOutcome: 'open_result' | 'see_failures' | 'result_absent' | null;
+    canResume: boolean;
+    canRunAgain: boolean;
+    canStop: boolean;
+    /** The failure's Machine-setting remedy, from the recovery presenter's typed reading. */
+    remedy?: WorkflowFailureRemedy | null;
+    /** The Run's Machine is away, so what it could resume is not known until it reconnects. */
+    resumeChoicesPending?: boolean;
+}>): WorkflowRunPrimaryAction {
+    if (params.state === 'failed') {
+        if (params.remedy != null) return 'remedy';
+        if (params.canResume) return 'resume';
+        if (params.canRunAgain) return 'run_again';
+    }
+    if (params.terminalOutcome === 'result_absent') return null;
+    if (params.terminalOutcome !== null) return 'outcome';
+    if (params.canResume) return 'resume';
+    if (params.state !== 'succeeded' && params.canRunAgain) return 'run_again';
+    // An interrupted Run with nothing to resume moves on only by being stopped (then run again), so
+    // Stop is its one primary (07 §6.1, FIN-DESIGN-REVIEW H3). While its Machine is away the resume choices are
+    // not known yet: its next step is that Machine's return, which the page says, so Stop stays bordered (U8 R4 A4).
+    return params.state === 'interrupted' && params.canStop && params.resumeChoicesPending !== true ? 'stop' : null;
+}
+
+/** Another round adds the authored continuation contract to ordinary replay eligibility. */
 export function canStartWorkflowAnotherRound(params: Readonly<{
     run: WorkflowRunSummaryV1;
     definition: Pick<WorkflowDefinitionV1, 'inputs'> | null;
@@ -30,9 +104,9 @@ export function canStartWorkflowAnotherRound(params: Readonly<{
     hasAcceptedContext: boolean;
     supportsAnotherRound?: boolean;
     cancelRequested?: boolean;
+    machineReachable?: boolean;
 }>): boolean {
-    return params.canEdit && params.hasAcceptedContext && isTerminalWorkflowRunState(params.run.state)
-        && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested })
+    return canStartWorkflowRunAgain(params)
         && (params.definition ? supportsWorkflowAnotherRoundV1(params.definition) : params.supportsAnotherRound === true);
 }
 
@@ -146,16 +220,34 @@ export function isWorkflowWaitForYouHold(
     return lifecycle === 'waiting_for_review' && context?.blockKind === 'wait';
 }
 
+export function resolveWorkflowInvocationWorkStatus(
+    lifecycle: WorkflowInvocationLifecycleV1,
+    context?: WorkflowInvocationLifecycleContext,
+): WorkStatusPresentation {
+    const structural = classifyWorkflowInvocationCoverage(context?.blockKind) === 'structural';
+    const label = structural && lifecycle === 'needs_attention'
+        ? t('workflows.runState.interrupted')
+        : isWorkflowWaitForYouHold(lifecycle, context)
+        ? t('workflows.review.waitTitle')
+        : t(`workflows.invocationState.${lifecycle}`);
+    const attention = !structural && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
+    return resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...context, lifecycle, word: label, inAttentionWindow: attention } });
+}
+
+/**
+ * A step held for the person's decision. Needs you says so with the way to act on it, so the Run's own
+ * rows carry the mark alone and keep the word as its spoken name.
+ */
+export function workflowLifecycleAwaitsDecision(lifecycle: WorkflowInvocationLifecycleV1): boolean {
+    return lifecycle === 'waiting_for_review' || lifecycle === 'waiting_for_approval';
+}
+
 export function describeWorkflowInvocationLifecycle(
     lifecycle: WorkflowInvocationLifecycleV1,
     context?: WorkflowInvocationLifecycleContext,
 ): WorkflowLifecyclePresentation {
     const shape = WORKFLOW_LIFECYCLE_SHAPES[lifecycle];
-    const label = isWorkflowWaitForYouHold(lifecycle, context)
-        ? t('workflows.review.waitTitle')
-        : t(`workflows.invocationState.${lifecycle}`);
-    const attention = WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
-    const status = resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...context, lifecycle, word: label, inAttentionWindow: attention } });
+    const status = resolveWorkflowInvocationWorkStatus(lifecycle, context);
     return {
         lifecycle,
         label: status.word,
@@ -179,7 +271,7 @@ export function describeWorkflowInvocationLifecycle(
 export type WorkflowRunStatePresentation = Readonly<{
     state: WorkflowRunStateV1;
     label: string;
-    variant: StatusPillVariant;
+    variant: (typeof WORK_STATUS_PILL_VARIANT)[WorkStatusPresentation['tone']];
     marker: WorkflowLifecycleMarker;
     terminal: boolean;
     /** A known parent hold, or neutral attention when its reason is not projected. */
@@ -208,36 +300,24 @@ const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
 };
 
 export function describeWorkflowRunState(
-    state: WorkflowRunStateV1,
-    context?: Readonly<{ word?: string; inAttentionWindow?: boolean; workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState']; cancelRequested?: boolean; machineReachable?: boolean; machineName?: string | null }>,
+    run: WorkflowRunStateV1 | WorkflowRunWorkStatusSummary,
+    context?: WorkflowRunWorkStatusContext,
 ): WorkflowRunStatePresentation {
+    const summary = typeof run === 'string' ? { state: run } : run;
+    const facts = readWorkflowRunWorkStatusFacts(summary, context);
+    const { state } = summary;
     const shape = WORKFLOW_RUN_STATE_SHAPES[state];
-    // A live Run that waits on the person says so in the one attention word ("Needs you"): its
-    // own state word ("Running") in the attention tone would claim healthy and urgent at once.
-    // A held Run uses that same short word before attention membership catches up. A terminal
-    // Run reports its outcome; an explicit composed headline stays the caller's.
-    // "Interrupted" is already an attention word that says why the person is needed, so it stays.
-    const needsYou = context?.word === undefined && (state === 'waiting_for_review'
-        || context?.inAttentionWindow === true && !isTerminalWorkflowRunState(state) && state !== 'interrupted');
-    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: {
-        state,
-        word: context?.word ?? (needsYou ? t('workStatus.buckets.needs_you') : t(`workflows.runState.${state}`)),
-        inAttentionWindow: context?.inAttentionWindow,
-        workflowCustodyState: context?.workflowCustodyState,
-        cancelRequested: context?.cancelRequested,
-        machineReachable: context?.machineReachable,
-        machineName: context?.machineName,
-    } });
+    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
     return {
         state,
         label: status.word,
         variant: WORK_STATUS_PILL_VARIANT[status.tone],
         // A known hold does not claim starting motion while the parent summary
         // catches up. A running parent may still own concurrent work.
-        marker: context?.inAttentionWindow === true && (state === 'queued' || state === 'claimed')
+        marker: facts.inAttentionWindow === true && (state === 'queued' || state === 'claimed')
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
             : shape.marker,
-        terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending({ state, ...context }),
+        terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
         attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')
             : status.bucket === 'needs_you' ? t('workStatus.buckets.needs_you') : null,
     };
@@ -266,6 +346,13 @@ export function describeWorkflowInvocationAttempt(attempt: string): Readonly<{
 
 /** Classification comes from the frozen definition/opened runtime structure owner. */
 export type WorkflowInvocationCoverageKind = 'executable' | 'structural' | 'unknown';
+
+/** The invocation structure and its status share one executable/structural classification. */
+export function classifyWorkflowInvocationCoverage(blockKind: string | null | undefined, isFrame = false): WorkflowInvocationCoverageKind {
+    if (isFrame) return 'structural';
+    if (blockKind === undefined || blockKind === null) return 'unknown';
+    return blockKind === 'step' || blockKind === 'action' || blockKind === 'wait' ? 'executable' : 'structural';
+}
 
 /** Structural stop custody is not a request for the person to review a step. */
 export function isWorkflowAttentionInvocation(

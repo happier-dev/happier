@@ -54,6 +54,7 @@ export function createPdfFindModel(options: Readonly<{ reveal(match: PdfFindMatc
         settled = (async () => {
             const matches: PdfFindMatch[] = [];
             for (let page = 1; page <= source.numPages; page++) {
+                const previousCount = matches.length;
                 try {
                     const pageText = await text(source, page);
                     if (search !== identity) return;
@@ -64,6 +65,7 @@ export function createPdfFindModel(options: Readonly<{ reveal(match: PdfFindMatc
                     coverage = 'partialErrors';
                 }
                 if (search !== identity) return;
+                if (matches.length === previousCount) continue;
                 const first = current < 0 && matches.length > 0;
                 if (first) current = 0;
                 publish({ matches: [...matches], current: matches[current] ?? null,

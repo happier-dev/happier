@@ -1,5 +1,6 @@
-import type { DaemonVoiceInferenceAudioOutput } from '@happier-dev/protocol';
+import type { DaemonVoiceInferenceAudioOutput } from '@happier-dev/protocol/daemon/voiceInference';
 
+import { daemonSpeechStreamDiagnostics } from './daemonSpeechStreamDiagnostics';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 import {
     createTtsPlaybackController,
@@ -42,27 +43,15 @@ function toPlayableAudioFormat(output: DaemonVoiceInferenceAudioOutput): Support
     return normalizeDaemonTtsOutput(output).codec;
 }
 
-function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+export function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+    if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+        return bytes.buffer;
+    }
     return Uint8Array.from(bytes).buffer;
 }
 
-function toDaemonTtsControllerErrorCode(code: string): Parameters<typeof createDaemonVoiceInferenceClientError>[0] {
-    switch (code) {
-        case 'runtime_unavailable':
-        case 'model_not_installed':
-        case 'machine_unreachable':
-        case 'request_timeout':
-        case 'invalid_audio_input':
-        case 'unsupported_codec':
-        case 'cancelled':
-            return code;
-        default:
-            return 'internal_error';
-    }
-}
-
 export type DaemonTtsControllerDeps = Readonly<{
-    client: Pick<DaemonVoiceInferenceClient, 'synthesizeText'> & Partial<Pick<DaemonVoiceInferenceClient, 'startSegmentedTts'>>;
+    client: Pick<DaemonVoiceInferenceClient, 'startSegmentedTts'>;
     playAudioBytesWithStopper: typeof playAudioBytesWithStopper;
 }>;
 
@@ -161,43 +150,18 @@ export class DaemonTtsController {
 
             const requestedOutput = params.output ?? VOICE_RUNTIME_CONFIG_DEFAULTS.daemonInference.tts.defaultCodec;
             const normalizedOutput = normalizeDaemonTtsOutput(requestedOutput);
-            const startSegmentedTts = this.deps.client.startSegmentedTts;
-            if (typeof startSegmentedTts === 'function') {
-                await this.speakSegmented({
-                    sessionId: params.sessionId ?? null,
-                    text: params.text,
-                    packId: params.packId,
-                    voiceId: params.voiceId,
-                    speed: params.speed,
-                    output: normalizedOutput,
-                    registerPlaybackOnly,
-                    stopActivePlayback,
-                    onSpeaking: notifySpeakingOnce,
-                    abortController,
-                    startSegmentedTts: startSegmentedTts.bind(this.deps.client),
-                });
-                return;
-            }
-
-            const synthesized = await this.deps.client.synthesizeText({
+            await this.speakSegmented({
                 sessionId: params.sessionId ?? null,
                 text: params.text,
                 packId: params.packId,
                 voiceId: params.voiceId,
                 speed: params.speed,
                 output: normalizedOutput,
-                signal: abortController.signal,
-            });
-
-            // Cancellation can race a completed synthesis/download. Never admit
-            // that late result to playback after the owning stopper retired it.
-            if (abortController.signal.aborted) return;
-
-            await this.deps.playAudioBytesWithStopper({
-                bytes: toExactArrayBuffer(synthesized.bytes),
-                format: toPlayableAudioFormat(synthesized.output),
-                registerPlaybackStopper: registerPlaybackOnly,
-                onPlaybackStarted: notifySpeakingOnce,
+                registerPlaybackOnly,
+                stopActivePlayback,
+                onSpeaking: notifySpeakingOnce,
+                abortController,
+                startSegmentedTts: this.deps.client.startSegmentedTts.bind(this.deps.client),
             });
         } finally {
             params.signal?.removeEventListener('abort', abortListener);
@@ -217,7 +181,7 @@ export class DaemonTtsController {
         stopActivePlayback: () => void;
         onSpeaking: () => void;
         abortController: AbortController;
-        startSegmentedTts: NonNullable<DaemonTtsControllerDeps['client']['startSegmentedTts']>;
+        startSegmentedTts: DaemonTtsControllerDeps['client']['startSegmentedTts'];
     }>): Promise<void> {
         const epoch = ++this.speakEpoch;
         let stream: DaemonSegmentedTtsSession | null = null;
@@ -274,6 +238,18 @@ export class DaemonTtsController {
             return !producerTerminated && !params.abortController.signal.aborted;
         };
 
+        let onPlaybackStarted = params.onSpeaking;
+        if (daemonSpeechStreamDiagnostics.isLatencyObserved()) {
+            onPlaybackStarted = () => {
+                onPlaybackStarted = params.onSpeaking;
+                if (stream) {
+                    daemonSpeechStreamDiagnostics.recordLatency({
+                        phase: 'first_playback_started', sessionId: params.sessionId, streamId: stream.streamId,
+                    });
+                }
+                params.onSpeaking();
+            };
+        }
         const playbackController = createTtsPlaybackController<DaemonTtsSegmentPayload>({
             playChunk: async (chunk) => {
                 try {
@@ -281,7 +257,7 @@ export class DaemonTtsController {
                         bytes: chunk.bytes,
                         format: chunk.format,
                         registerPlaybackStopper: params.registerPlaybackOnly,
-                        onPlaybackStarted: params.onSpeaking,
+                        onPlaybackStarted,
                     });
                 } finally {
                     // Local playback completion releases residency immediately;
@@ -293,7 +269,17 @@ export class DaemonTtsController {
                 if (this.speakEpoch !== epoch || abortObserved || params.abortController.signal.aborted) {
                     return;
                 }
-                await stream?.ackSegment(chunk.segment);
+                const deliveredStream = stream;
+                if (deliveredStream?.segmentCount === 1) {
+                    // The complete sentence is already heard. A trailing RPC
+                    // must not delay the next sentence; the client still owns
+                    // ACK completion and detaches its stream abort listener.
+                    void deliveredStream.ackSegment(chunk.segment)
+                        .catch(() => deliveredStream.cancel())
+                        .catch(() => {});
+                    return;
+                }
+                await deliveredStream?.ackSegment(chunk.segment);
             },
             onPlaybackError: async (_chunk, error) => {
                 terminateProducer();
@@ -370,8 +356,9 @@ export class DaemonTtsController {
                 }
                 if (event.type === 'error') {
                     throw createDaemonVoiceInferenceClientError(
-                        toDaemonTtsControllerErrorCode(event.errorCode),
+                        event.errorCode,
                         event.error,
+                        event.failureCause,
                     );
                 }
                 receivedSegments += 1;

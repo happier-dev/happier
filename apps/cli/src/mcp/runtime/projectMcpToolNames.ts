@@ -32,9 +32,10 @@ export function projectMcpToolNames(
 export function createHappierMcpToolNamingResolver(
   launchConfig: AgentSessionMcpLaunchConfig,
   readToolNames: (signal?: AbortSignal) => Promise<readonly string[]>,
+  serverName = 'happier',
 ): NonNullable<AgentSessionMcpService['resolveToolNaming']> {
   return async (request, options) => {
-    if (request.serverName !== 'happier') return null;
+    if (request.serverName !== serverName) return null;
     options?.signal?.throwIfAborted();
     const tools = projectMcpToolNames(await readToolNames(options?.signal), request.toolNameMaxLength);
     options?.signal?.throwIfAborted();

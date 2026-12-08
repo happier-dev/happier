@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseLinuxProcStartTimeMs } from '@happier-dev/cli-common/processInstance';
 import { readFile, readdir, readlink } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
@@ -68,6 +69,31 @@ describe('process census', () => {
         const changed = await reader(input);
         if (changed.status !== 'ok') throw new Error('Changed census unavailable');
         expect(changed.rows.find(row => row.pid === 43)?.cpuTimeUs).toBe(210000);
+    });
+
+    it('decodes each Linux stat record once while preserving both birth witnesses', async () => {
+        const { files, boundary } = fixture();
+        const statText = String(files.get('/proc/43/stat'));
+        const counters = statText.slice(statText.lastIndexOf(') ') + 2);
+        const split = RegExp.prototype[Symbol.split];
+        let statDecodes = 0;
+        const instrument = vi.spyOn(RegExp.prototype, Symbol.split).mockImplementation(function (this: RegExp, text, limit) {
+            if (text === counters) statDecodes++;
+            return split.call(this, text, limit);
+        });
+        try {
+            const reader = createProcessCensusReader({ platform: 'linux', selfPid: 42, linuxBoundary: boundary });
+            const snapshot = await reader({ freshness: 'fresh', pids: [43], fields: [] });
+            if (snapshot.status !== 'ok') throw new Error('Identity census unavailable');
+            expect(snapshot.rows.find(row => row.pid === 43)).toMatchObject({
+                name: 'name ) with space',
+                start: { native: 'linux-proc:430', startTimeMs: 4300 },
+                state: 'zombie',
+            });
+            expect(statDecodes).toBe(1);
+        } finally {
+            instrument.mockRestore();
+        }
     });
 
     it('walks children of every Linux thread without enumerating peers and fails closed on unreadable discovery', async () => {
@@ -336,26 +362,26 @@ describe('process census', () => {
         });
         expect(await missing({ freshness: 'fresh', verifiedJobNames: [name] })).toEqual({ status: 'unavailable', reason: 'read_failed' });
     });
-    it('shares the native invocation owner minute-boundary recovery without retaining a successful table', async () => {
+    it.each(['darwin', 'win32'] as const)('retries the next requested native census after a helper failure on %s', async platform => {
         let now = 1000;
         let failing = true;
-        const reader = createProcessCensusReader({ platform: 'win32', selfPid: 42, helperExecutablePath: '/helper', now: () => now,
+        const reader = createProcessCensusReader({ platform, selfPid: 42, helperExecutablePath: '/helper', now: () => now,
             async execFile() {
                 if (failing) throw new Error('helper failed');
                 return { stdout: JSON.stringify({ v: 1, capturedAtMs: now, logicalCpus: 1, rows: [
-                    { pid: 42, ppid: 1, start: { startTimeMs: 900 }, principal: { kind: 'sid', value: 'self' }, name: 'self', memory: null, cpuTimeUs: null },
+                    { pid: 42, ppid: 1, start: { startTimeMs: 900 }, principal: { kind: platform === 'win32' ? 'sid' : 'uid', value: 'self' }, name: 'self', memory: null, cpuTimeUs: null },
                 ] }) };
             },
         });
         expect((await reader({ freshness: 'shared' })).status).toBe('unavailable');
         failing = false;
         now = 2000;
-        expect((await reader({ freshness: 'fresh' })).status).toBe('unavailable');
-        now = 60000;
-        expect((await reader({ freshness: 'fresh' })).status).toBe('ok');
-        now = 60001;
+        const recovered = await reader({ freshness: 'fresh' });
+        expect(recovered.status).toBe('ok');
+        expect(recovered.status === 'ok' && recovered.rows[0]?.start).toEqual({ startTimeMs: 900 });
+        now = 2001;
         const next = await reader({ freshness: 'shared' });
-        expect(next.status === 'ok' && next.capturedAtMs).toBe(60001);
+        expect(next.status === 'ok' && next.capturedAtMs).toBe(2001);
     });
     it('does not share pending observations across distinct verified Job names', async () => {
         let release!: () => void;
@@ -469,11 +495,21 @@ describe('process census', () => {
         } finally { diagnostics.mockRestore(); }
     });
 
-    it.each(['darwin', 'win32'] as const)('does not report native enumerations for a missing helper or its failure backoff on %s', async platform => {
+    it.each([
+        { platform: 'darwin', code: 'ENOENT', safeCode: 'ENOENT' },
+        { platform: 'win32', code: 'ENOENT', safeCode: 'ENOENT' },
+        { platform: 'win32', code: 1, safeCode: 1 },
+        { platform: 'win32', code: 'private-native-error', safeCode: undefined },
+    ] as const)('reports native execution failures safely on $platform ($code)', async ({ platform, code, safeCode }) => {
         const diagnostics = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        logger.flushSync();
+        const before = existsSync(logger.getLogPath()) ? readFileSync(logger.getLogPath(), 'utf8') : '';
         let now = 1000;
         let executions = 0;
-        const execFile = async () => { executions++; throw new Error('private-native-error'); };
+        // Genuine native execution boundary; all exception text and incidental fields stay private.
+        const execFile = async () => { executions++; throw Object.assign(new Error('private-native-error'), {
+            code, path: '/private-native-error/helper', stderr: 'private-native-error', spawnargs: ['private-native-error'],
+        }); };
         try {
             const captures = () => diagnostics.mock.calls.filter(([message]) => message === '[process-census] Observation phase settled');
             const missing = createProcessCensusReader({ platform, selfPid: 42, helperExecutablePath: null, execFile });
@@ -486,13 +522,20 @@ describe('process census', () => {
             expect(captures()).toHaveLength(1);
             now = 2000;
             await failing({ freshness: 'fresh' });
-            expect(executions).toBe(1);
-            expect(captures()).toHaveLength(1);
-            now = 60000;
-            await failing({ freshness: 'fresh' });
             expect(executions).toBe(2);
             expect(captures()).toHaveLength(2);
+            now = 60000;
+            await failing({ freshness: 'fresh' });
+            expect(executions).toBe(3);
+            expect(captures()).toHaveLength(3);
             expect(JSON.stringify(captures())).not.toContain('private-native-error');
+            logger.flushSync();
+            const diagnostic = (existsSync(logger.getLogPath()) ? readFileSync(logger.getLogPath(), 'utf8') : '').slice(before.length);
+            expect(diagnostic).toContain('[process-custody] Native sampling failed');
+            expect(diagnostic).toMatch(/"command":\s*"process-census"/);
+            if (safeCode !== undefined) expect(diagnostic).toMatch(new RegExp(`"errorCode":\\s*${JSON.stringify(safeCode)}`));
+            else expect(diagnostic).not.toContain('errorCode');
+            expect(diagnostic).not.toContain('private-native-error');
         } finally { diagnostics.mockRestore(); }
     });
 

@@ -21,7 +21,12 @@ export function createLeftBehindPass(input: Readonly<{
         }
         return { status: 'ok' as const, owners, capturedAtMs: view.snapshot.capturedAtMs };
     };
-    const observeFresh = async () => observeView(await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' }));
+    const observeFresh = async () => observeView(await input.processOwnershipRuntime.readOwners({
+        freshness: 'fresh',
+        requesterAttribution: 'retained',
+        fields: ['cgroup', 'ownershipEnvironment'],
+        principalFilter: 'happier',
+    }));
     const scheduleConfirmation = (owner: ProcessOwnerRef, capturedAtMs: number) => {
         const key = processOwnerKey(owner);
         const at = tracker.nextConfirmationAtMs(owner);
@@ -37,9 +42,17 @@ export function createLeftBehindPass(input: Readonly<{
         timer.unref();
         timers.set(key, timer);
     };
-    const firstPass = async (owner?: ProcessOwnerRef) => {
+    const firstPass = async (
+        owner?: ProcessOwnerRef,
+        existingView?: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>>,
+    ) => {
         if (disposed) return;
-        const observation = await observeFresh();
+        // Never feed a pids-filtered partial census into the global tracker: absent
+        // unrelated PIDs would wipe tracked candidates and cancel their timers.
+        const reusableView = existingView && (existingView.status !== 'ok' || !existingView.scopedToPids)
+            ? existingView
+            : undefined;
+        const observation = reusableView ? observeView(reusableView) : await observeFresh();
         if (observation.status !== 'ok') return;
         const owners = observation.owners;
         const keys = owner ? [processOwnerKey(owner)] : [...owners.keys()];

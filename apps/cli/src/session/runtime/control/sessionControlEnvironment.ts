@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
   SESSION_DIRECTORY_KIND_ENV,
   SESSION_MACHINE_WORKSPACE_PATH_ENV,
@@ -21,6 +22,9 @@ import { HAPPIER_SESSION_CREATE_ORIGIN_ENV_KEY } from '@/session/shared/sessionC
 import { HAPPIER_SESSION_CREATE_MANAGER_ENV_KEY } from '@/session/shared/sessionCreateManager';
 import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRoles';
 
+/** Member terminal routing hint. Session creation still requires its own signed admission. */
+export const TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY = 'HAPPIER_TERMINAL_SESSION_EXECUTION_TARGET';
+
 /** Daemon-issued, one-shot correlation for a terminal startup result. */
 export const HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY =
   'HAPPIER_SESSION_STARTUP_SPAWN_NONCE';
@@ -33,6 +37,8 @@ export const HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY =
  */
 export const SYSTEM_SESSION_CONTROL_ENV_KEYS = Object.freeze([
   'HAPPIER_HOME_DIR',
+  'HAPPIER_DAEMON_TOKEN',
+  'HAPPIER_SESSION_CREDENTIAL_FILE',
   'HAPPIER_ACTIVE_SERVER_ID',
   'HAPPIER_SERVER_URL',
   'HAPPIER_WEBAPP_URL',
@@ -45,6 +51,7 @@ export const SYSTEM_SESSION_CONTROL_ENV_KEYS = Object.freeze([
   'HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY',
   'HAPPIER_SESSION_TOOL_POLICY_JSON',
   'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
+  'HAPPIER_SESSION_NATIVE_SANDBOX',
   'HAPPIER_SESSION_INITIAL_IDENTITY_JSON',
   'HAPPIER_SESSION_INITIAL_MEMORY_ENABLED',
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
@@ -173,7 +180,7 @@ export function resolveAbsentSessionControlEnvKeys(
  * Whitespace-only ambient values are absent, never an alternate attempt.
  */
 export function readSessionStartupSpawnNonceFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): string | null {
   const value = typeof env[HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY] === 'string'
     ? env[HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY]!.trim()

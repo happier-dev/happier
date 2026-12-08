@@ -1,9 +1,9 @@
 // Captured from cfddd9895706bbf8dbb0d6142be2912e60300996:packages/protocol/src/sessions/creation/sessionSpawnNewInputV2.ts.
 // Exact pre-observation input reader through SessionSpawnNewInputV2Schema;
 // only relative import paths change for this fixture directory.
-import * as zMini from 'zod/mini';
+import * as zMini from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { SessionSpawnNewSelectionV2BaseSchema } from '.././sessionSpawnNewSelectionV2.js';
 import {
   AgentSessionStartupInstructionsV1Schema,
@@ -98,7 +98,7 @@ function refineDiscussionParticipantSpawn(input: {
     message: 'A Discussion participant is prepared without starting a trigger', input: context.value, continue: true });
 }
 
-export const SessionSpawnNewInputV2Schema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
+export const SessionSpawnNewInputV2Schema: typeof SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn),
 ));
 

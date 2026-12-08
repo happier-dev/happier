@@ -24,11 +24,10 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     machinePlatform?: string | null;
     repoScmSnapshot: ScmWorkingSnapshot | null;
     autoOpenWorktreePickerKey?: string | null;
+    setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }>): Readonly<{
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
-    checkoutPickerOpen: boolean;
-    setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
@@ -57,7 +56,6 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     });
     const hasAppliedCheckoutDraftEffectRef = React.useRef(false);
     const shouldReconcileInitialHydratedCheckoutCreationDraftRef = React.useRef(initialCheckoutDraft.checkoutCreationDraft !== null);
-    const [checkoutPickerOpen, setCheckoutPickerOpen] = React.useState(false);
     const pendingGitWorktreeBaseRefRef = React.useRef<string | null>(null);
     const pendingGitWorktreeSourceKindRef = React.useRef<'current' | 'local' | 'remote'>('current');
     const previousSelectionKeyRef = React.useRef<string | null>(null);
@@ -149,14 +147,12 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
             return;
         }
         lastAutoOpenWorktreePickerKeyRef.current = autoOpenKey;
-        setCheckoutPickerOpen(true);
-    }, [params.autoOpenWorktreePickerKey, params.repoScmSnapshot]);
+        params.setCheckoutPickerOpen(true);
+    }, [params.autoOpenWorktreePickerKey, params.repoScmSnapshot, params.setCheckoutPickerOpen]);
 
     return {
         checkoutCreationDraft,
         setCheckoutCreationDraft,
-        checkoutPickerOpen,
-        setCheckoutPickerOpen,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef,

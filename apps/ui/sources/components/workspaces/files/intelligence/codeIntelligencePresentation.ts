@@ -47,6 +47,14 @@ export function readCodeHoverContent(
   };
 }
 
+/** Semantic replies and fallback searches carry their own completeness facts. */
+export function isCodeReferenceResultPartial(result: CodeIntelligenceSnapshot['result']): boolean {
+  return Boolean(result && (
+    ('hasMore' in result && result.hasMore)
+    || ('coverage' in result && result.coverage === 'partial')
+  ));
+}
+
 /** The language server that speaks for this file, by its own label ("TypeScript"). */
 export function readLanguageServerLabel(
   servers: readonly LanguageIntelligenceServerStatus[] | undefined,
@@ -120,12 +128,12 @@ export function resolveLanguageStateNote(
       }),
       ...(missing.installable ? { action: 'install' as const } : {}),
     };
-  if (input.machineUnreachable && snapshot.status === 'unavailable') {
+  if (snapshot.status === 'unavailable' && (input.machineUnreachable || snapshot.reason === 'target_unavailable')) {
     return {
       kind: 'failure',
-      text: t('files.pane.intelligence.machineOffline', {
-        machine: machineName,
-      }),
+      text: input.machineUnreachable
+        ? t('files.pane.intelligence.machineOffline', { machine: machineName })
+        : t('errors.machineNotAnsweringNamed', { machine: machineName }),
     };
   }
   if (

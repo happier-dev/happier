@@ -1,20 +1,28 @@
-import { HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierSurfaceState, HappierSurfaceStateLiveLine, resolveHappierStateFailureGlyph, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierDisclosureToggle, HappierSurfaceState, HappierSurfaceStateLiveLine, resolveHappierStateFailureGlyph, resolveHappierStateLineGlyphTone, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import * as React from 'react';
+import { useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
 import { Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { DisclosedCodeText, useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
+import { BareSectionLineEdge } from '@/components/ui/lists/listPresentation';
+import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingColumn';
 import { t } from '@/text';
 
-import { useSurfaceStateCardSize } from './surfaceStateSize';
+import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
 import { useSurfaceStateElapsedSeconds } from './useSurfaceStateElapsedSeconds';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useModalContentId } from '@/modal/ModalProvider';
 
 export type SurfaceStateKind = HappierSurfaceStateKind;
 /**
@@ -25,10 +33,15 @@ export type SurfaceStateKind = HappierSurfaceStateKind;
 export type SurfaceStateSize = HappierStateSize | 'line';
 export type SurfaceStateAccessibilitySemantics = 'status' | 'alert';
 
-/** A state replacing its container's facts, as distinct from a supplemental notice beside them. */
-export const SurfaceStateContentContext = React.createContext<((key: symbol, empty: boolean | null) => void) | null>(null);
+export { SurfaceStateContentContext, type SurfaceStateContentReport } from '@happier-dev/plugin-ui/advanced';
 
-export type SurfaceStateAction = HappierSurfaceStateAction;
+export type SurfaceStateAction = HappierSurfaceStateAction & Readonly<{
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
+}>;
+
+/** A notice's round recovery: the phone toolbar's well size, so it reads as an object on the line, not a glyph. */
+const NOTICE_ROUND_ACTION_PX = HAPPIER_ICON_BUTTON_WELL_SIZE;
+const NOTICE_ROUND_ACTION_WELL_STYLE = { width: NOTICE_ROUND_ACTION_PX, height: NOTICE_ROUND_ACTION_PX, borderRadius: NOTICE_ROUND_ACTION_PX / 2 } as const;
 
 const DEFAULT_ICONS: Partial<Record<SurfaceStateKind, IconName>> = {
     empty: 'tray',
@@ -36,7 +49,7 @@ const DEFAULT_ICONS: Partial<Record<SurfaceStateKind, IconName>> = {
     warning: 'warning-circle',
 };
 
-/** In a line the glyph is the only tint: a failure shows the warning mark in rose (failed), a warning in amber (needs you). */
+/** A line's glyph when its kind has no failure glyph; its tint is the shared `resolveHappierStateLineGlyphTone`. */
 const LINE_ICONS: Partial<Record<SurfaceStateKind, IconName | null>> = {
     empty: null,
     success: 'check-circle',
@@ -47,7 +60,7 @@ const LINE_ICONS: Partial<Record<SurfaceStateKind, IconName | null>> = {
  * A wait becomes worth narrating after this long: a first read that answers quickly never shows the
  * line, one that doesn't says so instead of spinning silently (pane-states lab 0, "L").
  */
-const STILL_WAITING_AFTER_MS = 5_000;
+export const STILL_WAITING_AFTER_MS = 5_000;
 
 /** A present-tense line under the state: "Reconnecting · next try in 8 s", "Still waiting · 12 s". */
 export type SurfaceStateLive = HappierSurfaceStateLive;
@@ -55,23 +68,9 @@ export type SurfaceStateLive = HappierSurfaceStateLive;
 const stylesheet = StyleSheet.create((theme) => ({
     detail: {
         ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
+        color: theme.colors.text.tertiary,
         textAlign: 'center',
-        opacity: 0.9,
         marginTop: theme.space.s6,
-    },
-    detailsToggleLabel: {
-        ...Typography.variant('meta'),
-        // Quiet by size and placement, not by contrast: small text keeps the
-        // secondary role so it stays legible.
-        color: theme.colors.text.secondary,
-    },
-    detailsCode: {
-        ...Typography.mono(),
-        fontSize: 12,
-        lineHeight: 18,
-        color: theme.colors.text.secondary,
-        textAlign: 'center',
     },
     quiet: {
         ...Typography.default(),
@@ -85,6 +84,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     /** The inline recovery of a line (lab `.pj-line a`): ink, semibold, a soft hover; the same as the freshness line's. */
     lineAction: {
+        ...Typography.default('semiBold'),
+        color: theme.colors.text.primary,
+    },
+    /** A notice's title over its quiet second line: the words in ink, one weight up. */
+    lineTitle: {
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
     },
@@ -124,6 +128,9 @@ const stylesheet = StyleSheet.create((theme) => ({
  * it stays behind a quiet, collapsed "Details" disclosure for support and expert users (DESIGN.md "Error
  * and recovery copy"); every card keeps it on a testID marker for QA.
  */
+/** The empty leading column a glyphless line keeps among rows that reserve one. */
+const EMPTY_LINE_GLYPH = <></>;
+
 export function SurfaceStateCard(props: Readonly<{
     testID?: string;
     kind: SurfaceStateKind;
@@ -133,16 +140,28 @@ export function SurfaceStateCard(props: Readonly<{
     size?: SurfaceStateSize;
     /** Existing inline anatomy for a state inside a sheet; whole-pane states stay centered. */
     layout?: 'centered' | 'inline';
+    /** `menu`: a line state among a transient menu's rows (a picker's empty or failed list) sits on their label edge. */
+    lineDensity?: 'menu' | 'catalog';
+    /**
+     * `notice`: a door-width notice in a centred column (first-open welcome): the title over the reason on its own quiet
+     * line, the action as a round icon button flush on the line's end (`actionGlyph`). `after`: the action follows its
+     * sentence on one line while both fit ("3 viewed files hidden · Show"). Line size only.
+     */
+    lineLayout?: 'sentence' | 'notice' | 'after';
+    /** A notice's round action: `retry` for Try again, `forward` for the alternative choice. */
+    actionGlyph?: 'retry' | 'forward';
     /** Already-translated title: what is here, or what failed, in the person's words. */
     title: string;
     /** Optional glyph decoration inside the existing title Text; semantic copy stays in `title`. */
     titleContent?: React.ReactNode;
     /** Already-translated human explanation — the promise, or the cause (never a raw reason code). */
-    reason?: string;
+    reason?: string | null;
     /** Optional glyph decoration inside the existing reason Text; semantic copy stays in `reason`. */
     reasonContent?: React.ReactNode;
     /** Raw machine reason code — collapsed Details disclosure and testID marker only. */
     diagnosticCode?: string | null;
+    /** Sanitized diagnostics or correlation shown with the code inside Details; never spoken. */
+    diagnosticDetail?: string | null;
     /** Optional sanitized supplemental detail. Never pass a raw machine code. */
     detail?: string;
     /** The one next step (create the first item, retry, check again…). */
@@ -179,18 +198,16 @@ export function SurfaceStateCard(props: Readonly<{
     accessibilitySemantics?: SurfaceStateAccessibilitySemantics;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const reportContent = React.useContext(SurfaceStateContentContext);
-    const [contentKey] = React.useState(() => Symbol('surface-state'));
-    React.useEffect(() => {
-        if (!props.replacesContent || !reportContent) return;
-        reportContent(contentKey, props.kind === 'empty' && props.body === undefined);
-        return () => reportContent(contentKey, null);
-    }, [contentKey, props.replacesContent, props.kind, props.body, reportContent]);
     const containerSize = useSurfaceStateCardSize();
     const size = props.size ?? containerSize;
-    const failureGlyph = resolveHappierStateFailureGlyph(props.kind, size === 'line');
+    const reportedEmpty = (props.kind === 'empty' || (props.kind === 'unavailable' && size !== 'line')) && props.body === undefined;
+    useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading');
+    const failureGlyph = resolveHappierStateFailureGlyph(props.kind);
     const kindIconName = failureGlyph ? resolvePluginUiIconName(failureGlyph) : undefined;
     const animationEnabled = props.animationEnabled !== false;
+    // Among rows that reserve a glyph column, a line without a glyph keeps that column empty, so its sentence starts on
+    // the rows' titles like a glyph-led line beside it ("No workflows run here yet." under "Workflow starts need…").
+    const reservesLeadingColumn = useSectionLeadingColumn(false);
 
     const accessibilityAnnouncement = [props.title, props.reason, props.detail]
         .map((value) => value?.trim())
@@ -209,22 +226,28 @@ export function SurfaceStateCard(props: Readonly<{
         announceAccessibilityMessage(accessibilityAnnouncement);
     }, [accessibilityAnnouncement, props.accessibilitySemantics]);
 
-    const bindings = useSurfaceStateBindings(props.testID, animationEnabled);
+    const bindings = useSurfaceStateBindings(props.testID, animationEnabled, props.title);
+    // A container that never owns its page's primary (a widget card) offers every state's way forward quiet:
+    // the shared composition draws a step that is not an invitation in the secondary tone.
+    const quietActions = useSurfaceStateQuietActions();
+    const action = quietActions && props.action ? { ...props.action, invitation: false } : props.action;
     const shared = {
         testID: props.testID,
         kind: props.kind,
-        action: props.action,
+        action,
         secondaryAction: props.secondaryAction,
         diagnosticCode: props.diagnosticCode,
+        diagnosticDetail: props.diagnosticDetail,
         accessibilitySemantics: props.accessibilitySemantics,
         bindings,
     } as const;
 
     if (size === 'line') {
         const lineIconName = props.iconName ?? kindIconName ?? LINE_ICONS[props.kind];
-        const lineTint = props.kind === 'error'
+        const lineTone = resolveHappierStateLineGlyphTone(props.kind);
+        const lineTint = lineTone === 'danger'
             ? theme.colors.state.danger.foreground
-            : props.kind === 'warning'
+            : lineTone === 'warning'
                 ? theme.colors.state.warning.foreground
                 : theme.colors.text.tertiary;
         const lineGlyph = props.kind === 'loading' ? (
@@ -236,19 +259,31 @@ export function SurfaceStateCard(props: Readonly<{
             />
         ) : props.icon ?? (lineIconName
             ? <Icon name={lineIconName} size={HAPPIER_STATE_LINE_METRICS.glyphPx} color={lineTint} />
-            : undefined);
-        return (
+            : reservesLeadingColumn ? EMPTY_LINE_GLYPH : undefined);
+        const line = (
             <HappierSurfaceState
                 {...shared}
                 size="line"
                 fillsContainer={props.replacesContent}
+                lineDensity={props.lineDensity}
                 glyph={lineGlyph}
-                lineText={<>{props.titleContent ?? props.title}{props.reason ? (props.reasonContent != null ? <>{' · '}{props.reasonContent}</> : ` · ${props.reason}`) : null}</>}
+                lineText={props.lineLayout === 'notice'
+                    ? props.titleContent ?? props.title
+                    : <>{props.titleContent ?? props.title}{props.reason ? (props.reasonContent != null ? <>{' · '}{props.reasonContent}</> : ` · ${props.reason}`) : null}</>}
+                lineSubtitle={props.lineLayout === 'notice' ? props.reasonContent ?? props.reason : undefined}
+                lineActionGlyph={props.lineLayout === 'notice' ? props.actionGlyph : undefined}
+                lineActionPlacement={props.lineLayout === 'after' ? 'after' : undefined}
             />
         );
+        // Among a bare page section's rows the line stands on the rows' own text edge (`BareSectionLineEdge`).
+        return <BareSectionLineEdge enabled={!props.replacesContent && props.lineDensity === undefined}>{line}</BareSectionLineEdge>;
     }
 
     const metrics = size ? HAPPIER_STATE_SIZE_METRICS[size] : null;
+    const emptyScene = quietActions && reportedEmpty && props.kind === 'empty' && props.replacesContent
+        ? 'firstRun' : undefined;
+    const scene = props.scene ?? emptyScene ?? (metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+        ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the
     // title carries the trouble, so a failure is never a red "!" on a muted card.
@@ -294,8 +329,10 @@ export function SurfaceStateCard(props: Readonly<{
         ) : (
             <EmptyState
                 size={metrics ? tile.size : undefined}
+                quietTitle={tile.quietTitle}
                 icon={tile.glyph}
-                scene={props.scene}
+                scene={scene}
+                sceneTestID={props.testID ? `${props.testID}-scene` : undefined}
                 animationEnabled={props.animationEnabled}
                 title={props.title}
                 titleContent={props.titleContent}
@@ -325,20 +362,23 @@ export function SurfaceStateCard(props: Readonly<{
 }
 
 /** Core's typography, buttons, spinner and disclosure for the shared state composition. */
-function useSurfaceStateBindings(testID: string | undefined, animationEnabled: boolean): HappierSurfaceStateBindings {
+function useSurfaceStateBindings(testID: string | undefined, animationEnabled: boolean, title: string): HappierSurfaceStateBindings {
     const { theme } = useUnistyles();
+    const disclosure = useCoreDisclosureToggleBinding();
     return React.useMemo<HappierSurfaceStateBindings>(() => ({
         renderText: ({ role, metrics, align, testID: textTestID, onPress, children }) => {
+            if (role === 'details') return disclosure.renderLabel(children);
             if (role === 'quietLink') {
                 return <Text testID={textTestID} accessibilityRole="link" onPress={onPress} style={stylesheet.quietLink}>{children}</Text>;
             }
-            const roleStyle = role === 'lineAction' ? stylesheet.lineAction : role === 'quiet' ? stylesheet.quiet
+            const roleStyle = role === 'lineAction' ? stylesheet.lineAction : role === 'lineTitle' ? stylesheet.lineTitle : role === 'quiet' ? stylesheet.quiet
                 : role === 'live' ? stylesheet.liveText : stylesheet.lineText;
             return <Text testID={textTestID} style={[roleStyle, metrics, role === 'quiet' && align === 'start' ? { textAlign: 'auto' } : null]}>{children}</Text>;
         },
         renderButton: ({ action, emphasis, tone, compact, fullWidth, testID: buttonTestID }) => (
             <RoundButton
                 testID={buttonTestID}
+                shortcutCommandId={(action as SurfaceStateAction).shortcutCommandId}
                 disabled={action.disabled}
                 loading={action.busy}
                 // Pointer panes keep a compact action; phone controls keep their touch-sized anatomy,
@@ -349,25 +389,50 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
                 title={action.label}
                 accessibilityLabel={action.label}
                 style={fullWidth ? stylesheet.fullWidth : undefined}
-                action={() => Promise.resolve(action.onPress())}
+                action={(event) => Promise.resolve(action.onPress(event))}
             />
         ),
         renderSpinner: (sizePx) => (
             <ActivitySpinner size={sizePx} color={theme.colors.text.secondary} animationEnabled={animationEnabled} />
         ),
         renderTile: () => null,
-        detailsLabel: t('common.details'),
+        // A reason code is a diagnostic: "Technical details" by the disclosure label rule (UI refinements 2026-11-24).
+        detailsLabel: t('approvals.technicalDetails'),
         // Quiet disclosure for the raw reason code: collapsed by default so the card leads with human
         // copy, one tap away when someone needs to report or debug.
-        renderDetailsToggle: (open) => <>
-            <Icon name={open ? 'caret-down' : 'caret-right'} size={12} color={theme.colors.text.secondary} />
-            <Text accessible={false} style={stylesheet.detailsToggleLabel}>{t('common.details')}</Text>
-        </>,
-        renderDetailsCode: (detail) => (
-            <Text testID={testID ? `${testID}-details-code` : undefined} selectable style={stylesheet.detailsCode}>{detail}</Text>
+        renderDetailsCaret: disclosure.renderCaret,
+        renderDetailsToggle: props => <SurfaceStateDetailsToggle {...props} title={title} />,
+        focusRing: disclosure.focusColor,
+        renderDetailsCode: (detail, align = 'center') => (
+            <DisclosedCodeText testID={testID ? `${testID}-details-code` : undefined} align={align === 'center' ? 'center' : undefined}>{detail}</DisclosedCodeText>
         ),
         pressedFill: theme.colors.surface.pressed,
-    }), [animationEnabled, testID, theme]);
+        // The notice's round button is an Element on its page: glass over an atmosphere, solid elsewhere.
+        renderRoundAction: ({ action, glyph, testID: actionTestID }) => (
+            <GlassSurface surfaceGroup="card" nested finishRole={null} style={NOTICE_ROUND_ACTION_WELL_STYLE}>
+            <IconButton
+                testID={actionTestID}
+                shortcutCommandId={(action as SurfaceStateAction).shortcutCommandId}
+                size={NOTICE_ROUND_ACTION_PX}
+                iconName={glyph === 'retry' ? 'arrow-clockwise' : 'caret-right'}
+                accessibilityLabel={action.label}
+                tooltip={action.label}
+                disabled={action.disabled}
+                busy={action.busy}
+                onPress={(event) => { void action.onPress(event); }}
+            />
+            </GlassSurface>
+        ),
+    }), [animationEnabled, disclosure, testID, theme, title]);
+}
+
+/** The shared disclosure owns its state; core exposes that same intent through the mounted command. */
+function SurfaceStateDetailsToggle(props: React.ComponentProps<typeof HappierDisclosureToggle> & Readonly<{ title: string }>) {
+    const { title, ...toggleProps } = props;
+    const modalId = useModalContentId();
+    const commands = useCurrentUiContextLocalCommands([{ key: 'toggle', title: `${title}: ${props.label}`, invoke: props.onPress }],
+        { foregroundOverlay: modalId !== null, unbound: 'local' });
+    return <HappierDisclosureToggle {...toggleProps} onPress={() => { void commands.invoke('toggle'); }} />;
 }
 
 /**

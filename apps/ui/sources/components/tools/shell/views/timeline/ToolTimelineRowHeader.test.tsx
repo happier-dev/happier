@@ -104,6 +104,14 @@ describe('ToolTimelineRowHeader', () => {
         ioniconPropsState.length = 0;
     });
 
+    it('emits the tool surface on the real header, icon, title and visible detail leaves', async () => {
+        const { ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
+        const screen = await renderScreen(<ToolTimelineRowHeader density="comfortable" icon="tool" title="Read" subtitle="src/file.ts" />);
+        const parts = screen.tree.root.findAll(node => typeof node.type === 'string' && node.props.dataSet?.surface === 'tool-row');
+        expect(parts.map(node => node.props.dataSet.part).sort()).toEqual(['detail', 'icon', 'root', 'title']);
+        for (const node of parts) expect(node.props.dataSet.state).toBe('default');
+    });
+
     it('shows an open action button with open-outline icon when canOpen is true', async () => {
         const { ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
         const callOrder: string[] = [];
@@ -126,6 +134,13 @@ describe('ToolTimelineRowHeader', () => {
             />,
         );
 
+        // Closed, the action is there and labelled; its icon mounts with the row's first reveal.
+        expect(screen.findByTestId('tool-timeline-row-open')?.props.accessibilityLabel).toBeTruthy();
+        expect(ioniconPropsState.some((i) => i.name === 'arrow-square-out')).toBe(false);
+        const { TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID } = await import('./ToolTimelineRowHeader');
+        await act(async () => {
+            screen.findByTestId(TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID)?.props.onPointerEnter?.();
+        });
         expect(ioniconPropsState.some((i) => i.name === 'arrow-square-out')).toBe(true);
     });
 

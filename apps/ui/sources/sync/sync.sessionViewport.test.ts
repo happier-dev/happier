@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { hasDeferredSessionStateHydration, type DeferredSessionStateHydrationState } from './domains/session/realtime/deferredSessionStateHydration';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
-import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 
 const kvStore = vi.hoisted(() => new Map<string, string>());
 vi.mock('react-native-mmkv', () => {
@@ -68,6 +71,9 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
     return emptyBundledPluginUiAssetsModule;
 });
 
+// Warm the real Sync graph during collection; each case still resets its runtime below.
+await loadSyncSingletonForTests();
+
 describe('sync session viewport', () => {
     type RuntimeViewportChangeSync = Readonly<{
         onSessionViewportChange: (
@@ -99,18 +105,6 @@ describe('sync session viewport', () => {
         return {
             type: 'session',
             session: buildSessionListRenderableFromSession(createSessionFixture({ id })),
-        };
-    }
-
-    function buildMessage(id: string, seq: number): NormalizedMessage {
-        return {
-            id,
-            localId: null,
-            createdAt: seq,
-            role: 'user',
-            content: { type: 'text', text: id },
-            seq,
-            isSidechain: false,
         };
     }
 
@@ -246,24 +240,6 @@ describe('sync session viewport', () => {
             anchor: null,
         });
         expect(sync.getSessionViewport('session-1')).toMatchObject({ anchor: null });
-    });
-
-    it('stores a valid viewport anchor for observed restore intent', async () => {
-        const { sync } = await import('./sync');
-
-        sync.onSessionViewportChange('session-1', {
-            isPinned: false,
-            offsetY: 420,
-            shouldRestoreViewport: true,
-            anchor: validViewportAnchor,
-        });
-
-        expect(sync.getSessionViewport('session-1')).toMatchObject({
-            isPinned: false,
-            offsetY: 420,
-            source: 'observed',
-            anchor: validViewportAnchor,
-        });
     });
 
     it('stores a valid viewport anchor when the anchored row starts above the viewport', async () => {
@@ -404,35 +380,6 @@ describe('sync session viewport', () => {
         });
     });
 
-    it('marks outbound user messages as live-tail intent', async () => {
-        const { sync } = await import('./sync');
-        const liveTailSync = sync as unknown as {
-            markSessionLiveTailIntent?: (sessionId: string) => void;
-        };
-
-        sync.onSessionViewportChange('session-1', {
-            isPinned: false,
-            offsetY: 420,
-            shouldRestoreViewport: true,
-            anchor: validViewportAnchor,
-        });
-        expect(sync.getSessionViewport('session-1')).toMatchObject({
-            isPinned: false,
-            source: 'observed',
-            anchor: validViewportAnchor,
-        });
-
-        expect(typeof liveTailSync.markSessionLiveTailIntent).toBe('function');
-        liveTailSync.markSessionLiveTailIntent?.('session-1');
-
-        expect(sync.getSessionViewport('session-1')).toMatchObject({
-            isPinned: true,
-            offsetY: 0,
-            source: 'default',
-            anchor: null,
-        });
-    });
-
     it('hydrates durable identity-first viewport state across runtime reloads', async () => {
         const { sync } = await import('./sync');
 
@@ -442,7 +389,12 @@ describe('sync session viewport', () => {
             shouldRestoreViewport: true,
             anchor: validViewportAnchor,
         });
-        expect(sync.getSessionViewport('session-1')).toMatchObject({ anchor: validViewportAnchor });
+        expect(sync.getSessionViewport('session-1')).toMatchObject({
+            isPinned: false,
+            offsetY: 420,
+            source: 'observed',
+            anchor: validViewportAnchor,
+        });
 
         vi.resetModules();
         await loadSyncSingletonForTests();
@@ -493,67 +445,126 @@ describe('sync session viewport', () => {
         expect(readPersistedSessionViewport('session-shared')).toBeNull();
     });
 
-    it('preserves stale hidden transcript rows on reveal while scheduling repair', async () => {
+    it.each([
+        ['retries failed deferred state hydration on reveal and stops refreshing after materialization', 'failure'],
+        ['preserves a hidden invalidation during hydration for the next reveal', 'hidden_update'],
+        ['recovers a deferred invalidation after a fresh replacement fails without reviving its retired read', 'fresh_recovery'],
+        ['preserves deferred state after a same-scope abort for the next reveal', 'abort'],
+        ['does not restore deferred state into a retired Account scope', 'retired_scope'],
+    ] as const)('%s', async (_name, scenario) => {
         const { sync } = await import('./sync');
         const { storage } = await import('@/sync/domains/state/storage');
-        const invalidateCoalesced = vi.fn();
-        const sessionId = 'session-stale-reveal';
-        type StaleTranscriptHarness = {
-            markSessionTranscriptStale: (
-                sessionId: string,
-                marker: { updateType: 'message-updated'; seq: number; messageId: string },
-            ) => void;
-            messagesSync: Map<string, { invalidateCoalesced: () => void }>;
-            sessionMaterializedMaxSeqById: Record<string, number>;
-        };
-        const harness = sync as unknown as StaleTranscriptHarness;
-
-        (sync as any).encryption = { getSessionEncryption: () => null };
-        storage.getState().applyMessages(sessionId, [buildMessage('message-stale', 7)]);
-        storage.getState().applyMessagesLoaded(sessionId);
-        harness.messagesSync = new Map([[sessionId, { invalidateCoalesced }]]);
-        harness.sessionMaterializedMaxSeqById = { [sessionId]: 7 };
-        harness.markSessionTranscriptStale(sessionId, {
-            updateType: 'message-updated',
-            seq: 7,
-            messageId: 'message-stale',
-        });
-
-        sync.onSessionVisible(sessionId);
-
-        expect(storage.getState().sessionMessages[sessionId]?.messageIdsOldestFirst).toHaveLength(1);
-        expect(storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
-        expect(harness.sessionMaterializedMaxSeqById[sessionId]).toBe(7);
-        expect(invalidateCoalesced).toHaveBeenCalledTimes(1);
-    });
-
-    it('hydrates deferred hidden session state on reveal and clears the marker', async () => {
-        const { sync } = await import('./sync');
-        const invalidateCoalesced = vi.fn();
-        const ensureSessionVisibleForMessageRoute = vi.fn(async () => {});
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const snapshot = getActiveServerSnapshot();
+        const accountId = 'deferred-state-account';
+        storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId });
+        publishAppliedActiveServerSnapshot(snapshot);
         const sessionId = 'session-deferred-state-reveal';
         type DeferredStateHarness = {
+            credentials: AuthCredentials;
+            deferredSessionStateHydrationState: DeferredSessionStateHydrationState;
             markSessionStateHydrationDeferred: (sessionId: string) => void;
-            messagesSync: Map<string, { invalidateCoalesced: () => void }>;
-            ensureSessionVisibleForMessageRoute: (sessionId: string, options?: { forceRefresh?: boolean }) => Promise<void>;
+            sessionByIdHydrationInFlight: Map<string, unknown>;
         };
         const harness = sync as unknown as DeferredStateHarness;
+        const requestMock = vi.mocked(apiSocket.request);
+        const firstResponse = createDeferred<Response>();
+        const response = createDeferred<Response>();
+        const sessionPath = `/v2/sessions/${sessionId}`;
+        const sessionReads = () => requestMock.mock.calls.filter(([path]) => String(path).split('?')[0] === sessionPath);
+        const staleSession = createSessionFixture({ id: sessionId, serverId: snapshot.serverId, encryptionMode: 'plain', agentState: {} });
+        const currentAgentState = {
+            requests: {
+                'question-request': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [{ question: 'Which option?' }] },
+                },
+            },
+        };
 
-        harness.messagesSync = new Map([[sessionId, { invalidateCoalesced }]]);
-        harness.ensureSessionVisibleForMessageRoute = ensureSessionVisibleForMessageRoute;
+        storage.getState().applySessions([staleSession]);
+        sync.encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        harness.credentials = { token: `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature` };
+        requestMock.mockReset();
+        requestMock.mockImplementation(async (path) => {
+            if (String(path).split('?')[0] === sessionPath) {
+                if (sessionReads().length === 1) {
+                    if (scenario === 'failure') throw new Error('Network unavailable');
+                    return await firstResponse.promise;
+                }
+                if (scenario === 'fresh_recovery' && sessionReads().length === 2) throw new Error('Replacement unavailable');
+                return await response.promise;
+            }
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            return Response.json({ messages: [], hasMore: false, nextAfterSeq: null });
+        });
         harness.markSessionStateHydrationDeferred(sessionId);
+        const controller = new AbortController();
+        const initialRead = scenario === 'fresh_recovery' || scenario === 'abort' || scenario === 'retired_scope'
+            ? sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, hydrateMessages: false, signal: controller.signal })
+            : undefined;
+        try {
+            sync.onSessionVisible(sessionId);
+            sync.onSessionVisible(sessionId);
+            await expect.poll(() => sessionReads().length).toBe(1);
+            const firstAgentState = scenario === 'hidden_update' ? { controlledByUser: true } : {};
+            if (scenario === 'hidden_update') {
+                // The hidden update invalidates the snapshot already in flight.
+                harness.markSessionStateHydrationDeferred(sessionId);
+                firstResponse.resolve(Response.json(createPlainSessionByIdResponseFixture({
+                    ...staleSession, agentState: firstAgentState,
+                })));
+            } else if (scenario === 'fresh_recovery') {
+                expect(await sync.ensureSessionVisibleForMessageRoute(sessionId, { fresh: true, hydrateMessages: false }))
+                    .toMatchObject({ kind: 'retryable_failure' });
+            } else if (scenario === 'abort' || scenario === 'retired_scope') {
+                if (scenario === 'retired_scope') {
+                    storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId: 'replacement-account' });
+                }
+                controller.abort();
+                firstResponse.resolve(Response.json(createPlainSessionByIdResponseFixture({
+                    ...staleSession, agentState: { controlledByUser: true },
+                })));
+                expect(await initialRead).toMatchObject({ kind: 'awaiting_push' });
+            }
+            await expect.poll(() => harness.sessionByIdHydrationInFlight.size).toBe(0);
+            expect(storage.getState().sessions[sessionId]?.agentState).toEqual(firstAgentState);
 
-        sync.onSessionVisible(sessionId);
-        await Promise.resolve();
+            if (scenario === 'retired_scope') {
+                expect(hasDeferredSessionStateHydration(harness.deferredSessionStateHydrationState, sessionId)).toBe(false);
+                return;
+            }
+            // A later reveal retries; concurrent reveals share the existing exact read.
+            sync.onSessionVisible(sessionId);
+            sync.onSessionVisible(sessionId);
+            const expectedReads = scenario === 'fresh_recovery' ? 3 : 2;
+            await expect.poll(() => sessionReads().length).toBe(expectedReads);
+            response.resolve(Response.json(createPlainSessionByIdResponseFixture({
+                ...staleSession, updatedAt: staleSession.updatedAt + 1,
+                agentState: currentAgentState, agentStateVersion: staleSession.agentStateVersion + 1,
+            })));
+            await expect.poll(() => storage.getState().sessions[sessionId]?.agentState).toEqual(currentAgentState);
+            await expect.poll(() => harness.sessionByIdHydrationInFlight.size).toBe(0);
+            if (scenario === 'fresh_recovery') {
+                firstResponse.resolve(Response.json(createPlainSessionByIdResponseFixture({
+                    ...staleSession, agentState: { controlledByUser: true },
+                })));
+                expect(await initialRead).toMatchObject({ kind: 'awaiting_push' });
+            }
 
-        expect(ensureSessionVisibleForMessageRoute).toHaveBeenCalledWith(sessionId, { forceRefresh: true });
-        expect(invalidateCoalesced).toHaveBeenCalledTimes(1);
-
-        sync.onSessionVisible(sessionId);
-        await Promise.resolve();
-
-        expect(ensureSessionVisibleForMessageRoute).toHaveBeenCalledTimes(1);
-        expect(invalidateCoalesced).toHaveBeenCalledTimes(2);
+            sync.onSessionVisible(sessionId);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(sessionReads()).toHaveLength(expectedReads);
+            expect(storage.getState().sessions[sessionId]?.agentState).toEqual(currentAgentState);
+            expect(requestMock.mock.calls.filter(([path]) => /^\/v\d+\/sessions(?:\?|$)/.test(String(path)))).toHaveLength(0);
+        } finally {
+            firstResponse.resolve(Response.json(createPlainSessionByIdResponseFixture(staleSession)));
+            response.resolve(Response.json(createPlainSessionByIdResponseFixture(staleSession)));
+            await initialRead;
+        }
     });
 
     it('keeps historical viewport restoration state out of session-list hydration priority', async () => {

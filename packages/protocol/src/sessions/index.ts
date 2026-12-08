@@ -14,6 +14,7 @@ export {
 
 export * from './access/index.js';
 export * from './sessionEventDelivery.js';
+export * from './socketSessionUpdateInterest.js';
 export * from './sessionConsumptionV1.js';
 export * from './messages/sessionMessageObservationFactsV1.js';
 export * from './subagents/index.js';

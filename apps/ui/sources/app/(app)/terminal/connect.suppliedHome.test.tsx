@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -28,13 +29,14 @@ vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const replaceSpy = vi.hoisted(() => vi.fn());
+const pushSpy = vi.hoisted(() => vi.fn());
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 const nativeBoundary = vi.hoisted(() => ({ ensureHomeTunnel: vi.fn<IrohNativeLifecycleModule['ensureHomeTunnel']>() }));
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: () => routeBoundary.params, router: { replace: replaceSpy } }).module;
+    return createExpoRouterMock({ params: () => routeBoundary.params, router: { replace: replaceSpy, push: pushSpy } }).module;
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -98,6 +100,7 @@ afterEach(async () => {
     await disposeIrohHomeTunnelRuntime();
     clearPendingTerminalConnect();
     replaceSpy.mockClear();
+    pushSpy.mockClear();
     confirmSpy.mockReset();
     confirmSpy.mockResolvedValue(true);
     routeBoundary.params = {};
@@ -106,7 +109,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-it('does not redirect preauth terminal pairing to an unreachable unsaved Home', async () => {
+it('presents typed Home unavailability in the terminal step without redirecting or alerting', async () => {
     runtimeFetchSpy.mockClear();
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
@@ -127,8 +130,8 @@ it('does not redirect preauth terminal pairing to an unreachable unsaved Home', 
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.alert).mockClear();
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
-    // URL-only admission reports its settled failure by alert; descriptor failure uses the surface card.
-    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', expect.any(String)));
+    await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('welcome.serverUnavailableTitle'));
+    expect(Modal.alert).not.toHaveBeenCalled();
 
     expect(runtimeFetchSpy).toHaveBeenCalledWith('https://unreachable.example.test/health', expect.any(Object));
     expect(replaceSpy).not.toHaveBeenCalled();
@@ -159,6 +162,11 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     const active = await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+    expect(screen.findByTestId('terminal-connect-surface-title')?.props.children).toBe('terminal.signInStep.title');
+    expect(screen.findAll(node => node.props.children === 'terminal.signInStep.subtitle').length).toBeGreaterThan(0);
+    expect(replaceSpy).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('terminal-connect-sign-in');
     await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(address)}`));
     expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
     expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === address)).toBe(true);
@@ -170,8 +178,60 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     await screen.unmount();
 });
 
-it.each(['web-link', 'native-link', 'scanner-hook'])(
-    'opens descriptor Home sign-in over its HTTPS endpoint while keeping canonical pairing custody (%s)',
+it('prepares the exact same-origin Home for sign-in from a bound web terminal link', async () => {
+    const address = 'https://terminal-self-host.example.test';
+    const serverIdentityId = 'srv_terminal_self_host';
+    const request = terminalRequest(address, serverIdentityId);
+    const descriptor = {
+        v: 1 as const,
+        homeServerIdentityId: serverIdentityId,
+        canonicalServerUrl: address,
+        revision: 1,
+        endpoints: [{ kind: 'https' as const, url: address }],
+    };
+    const features = {
+        ...createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId } },
+        }),
+        homeConnectionDescriptor: descriptor,
+    };
+    runtimeFetchSpy.mockClear();
+    runtimeFetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `${address}/health`) return Response.json({ status: 'ok' });
+        if (url === `${address}/v1/features`) return Response.json(features);
+        return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    vi.stubGlobal('window', {
+        location: new URL(`${address}${buildTerminalConnectWebHref(request)}`),
+        history: { replaceState: vi.fn() },
+        sessionStorage: globalThis.sessionStorage,
+    });
+    vi.stubGlobal('document', { getElementById: () => null });
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests();
+    const { resolveReverseQrTargetProfileId } = await import('@/components/onboarding/restore/loginWays');
+    const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+    expect(profiles.getActiveServerUrl()).toBe(address);
+    expect(resolveReverseQrTargetProfileId(profiles.getActiveServerId())).toBeNull();
+
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+    await screen.pressByTestIdAsync('terminal-connect-sign-in');
+    await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(address)}`));
+
+    const targetProfileId = resolveReverseQrTargetProfileId(profiles.getActiveServerId());
+    expect(targetProfileId).not.toBeNull();
+    expect(profiles.getServerProfileById(targetProfileId ?? '')).toMatchObject({ serverIdentityId, serverUrl: address });
+    expect(getPendingTerminalConnect()).toMatchObject(request);
+    expect(runtimeFetchSpy.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/response'))).toBe(false);
+    await screen.unmount();
+});
+
+it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
+    'opens descriptor Home sign-in while keeping canonical pairing custody and established routing (%s)',
     async (entryPoint) => {
     const homeConnectionDescriptor = {
         v: 1 as const,
@@ -184,6 +244,7 @@ it.each(['web-link', 'native-link', 'scanner-hook'])(
         ...terminalRequest(homeConnectionDescriptor.canonicalServerUrl, homeConnectionDescriptor.homeServerIdentityId),
         homeConnectionDescriptor,
     };
+    const scannerApprovalRoute = Platform.OS === 'web' ? '/terminal/connect' : '/terminal';
     let custodyAtHashClear: unknown;
     runtimeFetchSpy.mockImplementation(async (...args: unknown[]) => {
         const url = String(args[0]);
@@ -201,7 +262,12 @@ it.each(['web-link', 'native-link', 'scanner-hook'])(
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
-        location: { href: `https://app.example.test${buildTerminalConnectWebHref(captured)}`, pathname: '/terminal/connect' },
+        location: {
+            href: entryPoint === 'scanner-hook'
+                ? `https://app.example.test${scannerApprovalRoute}`
+                : `https://app.example.test${buildTerminalConnectWebHref(captured)}`,
+            pathname: entryPoint === 'scanner-hook' ? scannerApprovalRoute : '/terminal/connect',
+        },
         history: { replaceState: vi.fn(() => {
             const storage = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
             const raw = storage.getString('record:pre-auth:v1');
@@ -212,35 +278,50 @@ it.each(['web-link', 'native-link', 'scanner-hook'])(
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests();
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-    await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
+    await upsertAndActivateServer({
+        serverUrl: entryPoint === 'same-address' ? homeConnectionDescriptor.canonicalServerUrl : 'https://saved.example.test',
+        source: 'manual', scope: 'device',
+    });
     const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
     const href = buildTerminalConnectWebHref(captured);
-    routeBoundary.params = Object.fromEntries(new URLSearchParams(href.split('#')[1]));
-    const screen = entryPoint === 'scanner-hook'
-        ? await renderHook(() => useConnectTerminal(), { wrapper: signedOut })
-        : await renderScreen(<InjectedAuthProvider credentials={null}>
-            {entryPoint === 'native-link' ? <TerminalScreen /> : <TerminalConnectScreen />}
-        </InjectedAuthProvider>);
-    if ('getCurrent' in screen) {
+    if (entryPoint === 'scanner-hook') {
+        const scanner = await renderHook(() => useConnectTerminal(), { wrapper: signedOut });
         await act(async () => {
-            await screen.getCurrent().processAuthUrl(`https://app.example.test${href}`);
+            await scanner.getCurrent().connectWithUrl(`https://app.example.test${href}`);
         });
+        expect(pushSpy).toHaveBeenCalledWith(scannerApprovalRoute);
+        await scanner.unmount();
+    } else {
+        routeBoundary.params = Object.fromEntries(new URLSearchParams(href.split('#')[1]));
     }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        {entryPoint === 'native-link' || (entryPoint === 'scanner-hook' && scannerApprovalRoute === '/terminal')
+            ? <TerminalScreen />
+            : <TerminalConnectScreen />}
+    </InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+    expect(replaceSpy).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('terminal-connect-sign-in');
     await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(homeConnectionDescriptor.canonicalServerUrl)}`));
-    if (entryPoint === 'web-link') expect(custodyAtHashClear).toMatchObject(captured);
+    if (entryPoint === 'web-link' || entryPoint === 'same-address') expect(custodyAtHashClear).toMatchObject(captured);
 
     expect(profiles.getActiveServerSnapshot()).toMatchObject({
         serverUrl: homeConnectionDescriptor.canonicalServerUrl,
     });
     const authEntry = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
     await vi.waitFor(() => expect(authEntry.getCurrent().serverAvailability).toBe('ready'));
-    expect(authEntry.getCurrent().homeTransport).toMatchObject({ runtimeOrigin: homeConnectionDescriptor.endpoints[0].url });
+    if (entryPoint === 'same-address') {
+        // An established Home keeps its routing: QR advice cannot replace its transport.
+        expect(authEntry.getCurrent().homeTransport).toBeUndefined();
+    } else {
+        expect(authEntry.getCurrent().homeTransport).toMatchObject({ runtimeOrigin: homeConnectionDescriptor.endpoints[0].url });
+    }
     expect(authEntry.getCurrent().observedHomeServerIdentityId).toBe(homeConnectionDescriptor.homeServerIdentityId);
     expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
     const custodyStorage = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
     const envelope = parsePendingTerminalConnectPreAuthEnvelope(JSON.parse(custodyStorage.getString('record:pre-auth:v1')!));
     expect(envelope?.record).toMatchObject(captured);
-    expect(runtimeFetchSpy.mock.calls.some((args) => String(args[0]).startsWith('http://localhost:3010/'))).toBe(false);
+    expect(runtimeFetchSpy.mock.calls.some((args) => String(args[0]).startsWith('http://localhost:3010/'))).toBe(entryPoint === 'same-address');
     await authEntry.unmount();
     await screen.unmount();
 });
@@ -269,7 +350,7 @@ it('retains an unavailable descriptor pairing without changing focus or redirect
     const hook = await renderHook(() => useConnectTerminal(), { wrapper: signedOut });
     let result = true;
     await act(async () => {
-        result = await hook.getCurrent().processAuthUrl(`https://app.example.test${buildTerminalConnectWebHref(captured)}`);
+        result = await hook.getCurrent().connectWithUrl(`https://app.example.test${buildTerminalConnectWebHref(captured)}`);
     });
     expect(result).toBe(false);
     expect(nativeBoundary.ensureHomeTunnel).toHaveBeenCalled();
@@ -343,7 +424,7 @@ it('keeps an authenticated Home focused when its user declines a descriptor pair
     confirmSpy.mockResolvedValueOnce(false);
     const hook = await renderHook(() => useConnectTerminal(), { wrapper: focusedAccount });
     await act(async () => {
-        await hook.getCurrent().processAuthUrl(`https://app.example.test${buildTerminalConnectWebHref({
+        await hook.getCurrent().connectWithUrl(`https://app.example.test${buildTerminalConnectWebHref({
             ...terminalRequest(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId),
             homeConnectionDescriptor: descriptor,
         })}`);

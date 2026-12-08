@@ -10,8 +10,8 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { describeBoardSources } from '@/components/boards/model/boardSourcePresentation';
-import { ARTIFACT_KIND_ICONS } from './artifactKindPresentation';
-import type { ArtifactBrowserKind, ArtifactPreview } from './artifactBrowserModel';
+import { ARTIFACT_KIND_ICONS, artifactKindLabel } from './artifactKindPresentation';
+import { readArtifactPreview, type ArtifactBrowserKind } from './artifactBrowserModel';
 
 /** The band crops long content; its last lines fade into the band instead of ending mid-glyph (lab A1). */
 const PREVIEW_FADE = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle({ top: false, bottom: true, left: false, right: false }, { fadeSize: 32 }) : null;
@@ -23,18 +23,19 @@ const renderText: HappierArtifactPreviewCardHost['renderText'] = ({ text, style,
 
 /** Host typography, kind policy and labels bind the shared, subscription-free preview. */
 export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props: Readonly<{
-    preview: ArtifactPreview;
+    artifact: Parameters<typeof readArtifactPreview>[0];
     kind: ArtifactBrowserKind;
     testID?: string;
 }>) {
+    const preview = readArtifactPreview(props.artifact);
     const { theme } = useUnistyles();
     const { primary, secondary, tertiary } = theme.colors.text;
     const paper = theme.colors.surface.base;
     const paperBorder = theme.colors.border.default;
     const colors = React.useMemo(() => ({ primary, secondary, tertiary, paper, paperBorder }), [primary, secondary, tertiary, paper, paperBorder]);
-    const layout = props.preview.kind === 'board' ? t(`boards.header.${props.preview.layout.mode === 'canvas' ? 'canvas' : 'byStatus'}`) : undefined;
-    const sources = props.preview.kind === 'board' ? describeBoardSources(props.preview.layout.source) : '';
-    const widgetCount = props.preview.kind === 'board' ? t('sessionBoard.sidebar.widgetCount', { count: props.preview.layout.widgets.length }) : '';
+    const layout = preview.kind === 'board' ? t(`boards.header.${preview.layout.mode === 'canvas' ? 'canvas' : 'byStatus'}`) : undefined;
+    const sources = preview.kind === 'board' ? describeBoardSources(preview.layout.source) : '';
+    const widgetCount = preview.kind === 'board' ? t('sessionBoard.sidebar.widgetCount', { count: preview.layout.widgets.length }) : '';
     const widget = t('boards.widgets.kind');
     const widthOne = t('boards.widgets.widthOne');
     const widthTwo = t('boards.widgets.widthTwo');
@@ -45,10 +46,10 @@ export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props
         renderIcon: ({ name, size, color }) => <Icon name={name === 'fallback' ? fallbackIcon : name} size={size} color={color} />,
     }), [fallbackIcon]);
     return <View style={previewFrameStyle}>
-        <HappierArtifactPreviewCard preview={props.preview} testID={props.testID}
+        <HappierArtifactPreviewCard preview={preview} testID={props.testID}
             colors={colors}
             htmlLabel={t('artifacts.browser.kindOne.document')}
-            fileDetail={props.preview.kind === 'file' ? `${props.preview.mime} · ${formatHappierDataBytes(props.preview.sizeBytes, { kind: 'storage' })}` : undefined}
+            fileDetail={preview.kind === 'file' ? `${artifactKindLabel(props.kind)} · ${formatHappierDataBytes(preview.sizeBytes, { kind: 'storage' })}` : undefined}
             boardLabels={boardLabels} host={host} />
     </View>;
 });

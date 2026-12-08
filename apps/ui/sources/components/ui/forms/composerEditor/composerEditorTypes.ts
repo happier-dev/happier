@@ -12,7 +12,8 @@ export type ComposerEditorReference<TBinding = unknown> = Readonly<{
     accessibilityLabel?: string;
     readableMarker?: string;
     thumbnail?: ReactNode;
-    onOpen?: () => void;
+    onOpen?: (origin?: HTMLElement) => void;
+    activation?: 'button';
     /** Opaque owner binding retained by undo; the editor never interprets it. */
     binding?: TBinding;
 }>;
@@ -26,3 +27,7 @@ export type ComposerEditorDecoration = Readonly<{
 
 export type ComposerEditorSelection = Readonly<{ start: number; end: number }>;
 export type ComposerEditorCaretRect = Readonly<{ left: number; top: number; height: number }>;
+
+/** Replays an admitted composer operation and returns the attachment IDs it restored. */
+export type ComposerEditorHistoryDirection = 'undo' | 'redo';
+export type ComposerEditorHistoryEffect = (direction: ComposerEditorHistoryDirection) => readonly string[];

@@ -9,16 +9,16 @@ import { Item } from '@/components/ui/lists/Item';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { useLocalSetting } from '@/sync/domains/state/storage';
-import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { useThemeActionExecution } from './useThemeActionExecution';
+import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
+import { isActionApprovalDeclinedErrorCode, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { getSupportedThemeProfileImportFormats, importThemeProfileFromJson } from '@/theme/profiles/themeProfileImportExport';
+import { exportThemeProfileToJson, getSupportedThemeProfileImportFormats, importThemeProfileFromJson } from '@/theme/profiles/themeProfileImportExport';
 import { nativePickFiles, type NativePickedFile } from '@/utils/files/nativePickFiles';
-import { nowThemeProfileTimestamp, upsertThemeProfile } from './themeProfileScreenUtils';
+import { nowThemeProfileTimestamp } from './themeProfileScreenUtils';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { THEMES_SETTINGS } from './themesSettings';
 
 async function readPickedThemeFile(entry: NativePickedFile): Promise<string> {
     if (entry.kind === 'web') {
@@ -31,9 +31,10 @@ async function readPickedThemeFile(entry: NativePickedFile): Promise<string> {
 export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportScreen() {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const themeProfiles = useLocalSetting('themeProfiles');
-    const { setSetting } = useSettingActionFeedback();
+    const executeTheme = useThemeActionExecution();
     const [json, setJson] = React.useState('');
+    const [pickedFiles, setPickedFiles] = React.useState<readonly NativePickedFile[]>([]);
+    const pickedFile = pickedFiles[0];
     const [error, setError] = React.useState<string | null>(null);
     const [warnings, setWarnings] = React.useState(0);
     const supportedImportFormats = React.useMemo(
@@ -42,29 +43,55 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
     );
 
     const submit = React.useCallback(async () => {
-        const result = importThemeProfileFromJson(json, {
+        const result = await importThemeProfileFromJson(json, {
             now: nowThemeProfileTimestamp(),
-            existingProfileIds: new Set(themeProfiles.profiles.map((profile) => profile.id)),
+            ...(pickedFile ? { resource: {
+                id: pickedFile.kind === 'native' ? pickedFile.uri : new URL(pickedFile.file.webkitRelativePath || pickedFile.file.name, 'file:///selected/').href,
+                read: async (relativePath: string, fromResourceId: string) => {
+                    if (pickedFile.kind === 'web') {
+                        const id = new URL(relativePath, fromResourceId).href;
+                        const selected = pickedFiles.find(entry => entry.kind === 'web'
+                            && new URL(entry.file.webkitRelativePath || entry.file.name, 'file:///selected/').href === id);
+                        if (!selected) throw new Error('Included file was not selected');
+                        return { id, text: await readPickedThemeFile(selected) };
+                    }
+                    const file = new File(new File(fromResourceId).parentDirectory, relativePath);
+                    return { id: file.uri, text: await file.text() };
+                },
+            } } : {}),
         });
         if (!result.ok) {
-            setError(t(`settingsAppearance.themeProfiles.importErrors.${result.error}`));
+            setError('resourceId' in result && result.error !== 'invalid_theme'
+                ? t(`settingsAppearance.themeProfiles.importErrors.${result.error}`, { path: result.relativePath ?? result.resourceId })
+                : t(`settingsAppearance.themeProfiles.importErrors.${result.error}`));
             setWarnings(0);
             return;
         }
         setError(null);
-        if (!await setSetting(THEMES_SETTINGS.settings.yourThemes,
-            SettingsDeclarationValueV1Schema.parse(upsertThemeProfile(themeProfiles, result.profile)))) return;
+        const name = pickedFile?.kind === 'web' ? pickedFile.file.name : pickedFile?.name;
+        try {
+            // Carry the resolved document so the Action can import it without access to local include files.
+            await executeTheme(THEME_ACTION_IDS.import, {
+                file: { name: name ?? 'happier-theme.json', text: exportThemeProfileToJson(result.document) },
+            });
+        } catch (error) {
+            if (!isActionApprovalDeclinedErrorCode(readActionErrorCodeV1(error)))
+                setError(resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
+            return;
+        }
         setWarnings(result.warnings.length);
         if (result.warnings.length === 0) {
             router.back();
         }
-    }, [json, router, setSetting, themeProfiles]);
+    }, [executeTheme, json, pickedFile, pickedFiles, router]);
 
     const pickFile = React.useCallback(async () => {
         try {
-            const [picked] = await nativePickFiles({ multiple: false });
+            const files = await nativePickFiles({ multiple: true });
+            const picked = files[0];
             if (!picked) return;
             setJson(await readPickedThemeFile(picked));
+            setPickedFiles(files);
             setError(null);
             setWarnings(0);
         } catch {

@@ -1,6 +1,5 @@
-import { NO_TEAM_GROUP_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
-import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
-import { applyTeamGroupProjection } from '@/sync/store/teams/teamsSnapshots';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { describe, expect, it } from 'vitest';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -8,6 +7,9 @@ import { SESSION_OPTIMISTIC_PENDING_THINKING_MS } from '@/sync/domains/session/a
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { t } from '@/text';
+import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
+import { sessionTagKey } from './sessionTagUtils';
 import { buildSessionListRowViewModel, buildSessionListRowViewModels, resolveSessionListRowViewModelAdjacency, readSessionListRowRefreshAtMs } from './sessionListRowViewModels';
 
 function createRenderableSession(id: string): SessionListRenderableSession {
@@ -48,10 +50,116 @@ function rowKey(item: Pick<SessionListSessionIndexItem, 'serverId' | 'sessionId'
 }
 
 describe('buildSessionListRowViewModels', () => {
-    it('selects row-local age, runtime, reminder and stale Home deadlines', () => {
+    it('replaces only the row whose effective appearance changed', () => {
+        // Mounted rows fit the existing 512-entry shell cache; the store cost test uses 1k records.
+        const items = Array.from({ length: 200 }, (_, index) => ({ type: 'session' as const, serverId: 'appearance-home', sessionId: `appearance-${index}` }));
+        const colors = new Map<string, import('@/sync/domains/session/organization/appearanceColor').SessionAppearanceColor>([[sessionTagKey('appearance-home', 'appearance-0'), { kind: 'accent', key: 'blue' }]]);
+        const input = { listItems: items, reachableSessionDisplayById: new Map(), 
+            pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: null, showServerBadge: false,
+            showPinnedServerBadge: false, relativeNowMs: 1_000, runtimeNowMs: 1_000, appearanceColorsBySessionKey: colors };
+        const before = buildSessionListRowViewModels(input);
+        expect(before[0]).toHaveProperty('appearanceColor', colors.get(sessionTagKey('appearance-home', 'appearance-0')));
+        const changed = new Map(colors).set(sessionTagKey('appearance-home', 'appearance-0'), { kind: 'accent', key: 'red' });
+        const after = buildSessionListRowViewModels({ ...input, appearanceColorsBySessionKey: changed });
+        expect(after[0]).not.toBe(before[0]);
+        expect(after.slice(1).every((row, index) => row === before[index + 1])).toBe(true);
+    });
+    it('binds row context without repeating the Project named by its leading mark', () => {
+        const project = { serverId: 'home', projectKey: 'pk-happier' };
+        const baseline = { id: 'ref-main', serverId: 'home', machineId: 'machine-a', rootPath: '/repo/happier', label: 'happier', createdAtMs: 1 };
+        const grouped = { type: 'session', sessionId: 'ctx-row', serverId: 'home', groupKey: 'project:happier', groupKind: 'project', projectKey: project } satisfies SessionListIndexItem;
+        const shelf = { ...grouped, groupKey: 'attention', groupKind: 'attention' as const, occurrenceRole: 'needsYou' as const };
+        const onDevbox = { ...grouped, sessionId: 'ctx-devbox' };
+        const report = { ...grouped, sessionId: 'ctx-report' };
+        const base = createRenderableSession('ctx-row');
+        const session = { ...base, metadata: { ...base.metadata!, path: '/repo/happier-fix', workspaceId: 'ref-fix', branch: 'fix-remount' } };
+        const devboxBase = createRenderableSession('ctx-devbox');
+        const devbox = { ...devboxBase, metadata: { ...devboxBase.metadata!, machineId: 'machine-b', path: '/repo/happier', workspaceId: 'ref-devbox', branch: null } };
+        const reportSession = { ...session, id: report.sessionId, manager: { sessionId: grouped.sessionId } };
+        const rowRenderableByKey = new Map<string, SessionListRenderableSession>([
+            [rowKey(grouped), session], [rowKey(report), reportSession], [rowKey(onDevbox), devbox],
+        ]);
+        const rowContext = {
+            enabled: true,
+            identityDisplay: 'auto' as const,
+            projectDisplayByKey: new Map([[projectGroupIdentityKey(project), { project, baseline, title: 'happier', hasCustomLabel: false }]]),
+            groupProjectByGroupKey: new Map([['project:happier', project]]),
+        };
+        const input = {
+            listItems: nestSessionListReports([shelf, grouped, report, onDevbox],
+                (serverId, sessionId) => rowRenderableByKey.get(sessionTagKey(serverId ?? '', sessionId)) ?? null),
+            reachableSessionDisplayById: new Map(),
+            reachableSessionDisplayByKey: new Map([
+                [sessionTagKey('home', 'ctx-row'), { machineId: 'machine-a', machineLabel: 'local', workspaceSubtitle: '', workspaceSubtitleEllipsizeMode: 'head' as const }],
+                [sessionTagKey('home', 'ctx-devbox'), { machineId: 'machine-b', machineLabel: 'devbox', workspaceSubtitle: '', workspaceSubtitleEllipsizeMode: 'head' as const }],
+            ]),
+            rowRenderableByKey,
+            relativeNowMs: 1_000, runtimeNowMs: 1_000, 
+            pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: null,
+            showServerBadge: false, showPinnedServerBadge: false, rowContext,
+        };
+        const [inShelf, inGroup, underLead, elsewhere] = buildSessionListRowViewModels(input);
+        // Inside its own Project group: the Agent leads, the Project is implied, the worktree's branch speaks.
+        expect(inGroup?.rowContext).toMatchObject({ leadingMark: 'agent', project: null, machine: null,
+            checkout: { kind: 'branch', label: 'fix-remount' } });
+        // The shelf copy identifies its Project through the leading mark before its favicon arrives.
+        expect(inShelf?.rowContext).toMatchObject({ leadingMark: 'projectWithAgent', leadingMarkShowsProject: true,
+            project: null, checkout: { kind: 'branch', label: 'fix-remount' } });
+        const faviconSource = { serverId: 'home', machineId: 'machine-a', workspacePath: '/repo/happier' };
+        expect(inShelf?.rowContext).toHaveProperty('projectFaviconSource', faviconSource);
+        expect(inGroup?.rowContext).toHaveProperty('projectFaviconSource', faviconSource);
+        // Neither a different row Machine/checkout nor its shelf placement elects a favicon source.
+        expect(elsewhere?.rowContext).toHaveProperty('projectFaviconSource', faviconSource);
+        // A different Machine belongs in its own detail, without repeating it in the path subtitle.
+        expect(elsewhere?.rowContext).toMatchObject({ checkout: null, machine: 'devbox' });
+        expect(elsewhere?.subtitleOverride ?? '').not.toContain('devbox');
+        expect(elsewhere?.rowContext?.accessibleLabel).toContain('devbox');
+        // A displayed lead supplies its actual Machine and checkout even away from the baseline.
+        expect(underLead?.rowContext).toMatchObject({ checkout: null });
+        // Turning optional context off hides it visually but keeps it for assistive technology.
+        const [, quiet] = buildSessionListRowViewModels({ ...input, rowContext: { ...rowContext, enabled: false } });
+        expect(quiet?.rowContext).toMatchObject({ project: null, checkout: null });
+        expect(quiet?.rowContext?.accessibleLabel).toContain('fix-remount');
+        expect(quiet?.rowContext).toHaveProperty('projectFaviconSource', faviconSource);
+        const withoutBaseline = buildSessionListRowViewModels({ ...input, rowContext: { ...rowContext,
+            projectDisplayByKey: new Map([[projectGroupIdentityKey(project), {
+                project, baseline: null, title: 'happier', hasCustomLabel: true,
+            }]]),
+        } });
+        expect(withoutBaseline[0]?.rowContext).toHaveProperty('projectFaviconSource', null);
+        expect(withoutBaseline[1]?.rowContext).toHaveProperty('projectFaviconSource', null);
+        expect(withoutBaseline[0]).not.toBe(inShelf);
+        const otherProject = { serverId: 'other-home', projectKey: 'other-project' };
+        const underOtherProject = buildSessionListRowViewModels({ ...input, rowContext: { ...rowContext,
+            groupProjectByGroupKey: new Map([['project:happier', otherProject]]),
+            projectDisplayByKey: new Map([...rowContext.projectDisplayByKey,
+                [projectGroupIdentityKey(otherProject), { project: otherProject,
+                    baseline: { ...baseline, serverId: 'other-home', machineId: 'foreign-machine', rootPath: '/foreign' },
+                    title: 'other', hasCustomLabel: false }]]),
+        } });
+        expect(underOtherProject[1]?.rowContext).toHaveProperty('projectFaviconSource', faviconSource);
+    });
+
+    it('retains independent mirror models and paints unqualified selection on both copies', () => {
+        const base = { type: 'session', sessionId: 'mirrored-model', serverId: 'home', groupKey: 'project' } satisfies SessionListIndexItem;
+        const shelf = { ...base, groupKey: 'attention', occurrenceRole: 'needsYou' as const };
+        const input = { listItems: [shelf, base], reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map([[rowKey(base), createRenderableSession(base.sessionId)]]),
+            relativeNowMs: 1_000, runtimeNowMs: 1_000, 
+            pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: base.sessionId,
+            showServerBadge: false, showPinnedServerBadge: false };
+        const first = buildSessionListRowViewModels(input);
+        expect(first.map(model => model?.selected)).toEqual([true, true]);
+        const second = buildSessionListRowViewModels(input);
+        expect(second[0]).toBe(first[0]);
+        expect(second[1]).toBe(first[1]);
+    });
+
+    it('selects row-local runtime, reminder and stale Home deadlines, never the age label', () => {
         const now = 1_800_000_000_000;
         const old = { ...createRenderableSession('deadline'), presence: 0, createdAt: now - 2 * 86_400_000 };
-        expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: null }, now)).toBe(now + 86_400_000);
+        // The age label is its own leaf on the shared clock; the row never wakes for it.
+        expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: null }, now)).toBeNull();
         expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: now + 500 }, now)).toBe(now + 500);
         expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: null,
             homeObservation: { phase: 'offline', lastSuccessAt: now - 59_000 } }, now)).toBe(now + 1_000);
@@ -68,7 +176,7 @@ describe('buildSessionListRowViewModels', () => {
         const session = createRenderableSession(item.sessionId);
         const base = {
             listItems: [item], reachableSessionDisplayById: new Map(),
-            rowRenderableByKey: new Map([[sessionKey, session]]), hasMultipleMachines: false,
+            rowRenderableByKey: new Map([[sessionKey, session]]), 
             pinnedSessionKeys: new Set<string>(), selectedSessionId: null,
             showServerBadge: false, showPinnedServerBadge: false,
         };
@@ -86,28 +194,35 @@ describe('buildSessionListRowViewModels', () => {
         expect(first?.tags).toEqual(['alpha\u0001beta', 'gamma\u0002delta']);
         expect(second?.tags).toEqual(['alpha', 'beta\u0001gamma\u0002delta']);
     });
-    it('uses the qualified viewer audience instead of another Account or access-source list', () => {
+    it('uses the bound audience presentation and invalidates only its renamed row', () => {
         const item = { type: 'session', sessionId: 'audience-session', serverId: 'audience-home',
             storageKind: 'persisted', groupKey: 'group', groupKind: 'date' } satisfies SessionListIndexItem;
-        const scope = { serverId: item.serverId, accountId: 'viewer' };
-        const address = { serverId: item.serverId, teamId: 'team' };
-        for (const [accountId, name] of [['viewer', 'Developers'], ['owner', 'Private owner group']]) {
-            applyTeamGroupProjection({ scope: { ...scope, accountId }, address, observedAt: 1,
-                group: { v: 1, id: 'group', teamId: 'team', name, description: null, archivedAt: null,
-                    memberCount: 1, management: { kind: 'native' }, capabilities: NO_TEAM_GROUP_CAPABILITIES_V1 } });
-        }
         const session = { ...createRenderableSession(item.sessionId), access: {
             role: 'recipient' as const, level: 'view' as const,
             capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }), sources: [],
             audienceContext: { kind: 'group' as const, teamId: 'team', groupId: 'group' },
         } };
-        const input = { listItems: [item], reachableSessionDisplayById: new Map(),
-            rowRenderableByKey: new Map([[rowKey(item), session]]), hasMultipleMachines: false,
+        const unrelatedItem = { ...item, sessionId: 'unrelated-audience-session' };
+        const input = { listItems: [item, unrelatedItem], reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map([[rowKey(item), session],
+                [rowKey(unrelatedItem), createRenderableSession(unrelatedItem.sessionId)]]),
             pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: null,
             showServerBadge: false, showPinnedServerBadge: false,
-            audienceScopes: new Map([[scope.serverId, scope]]) };
-        expect(buildSessionListRowViewModels(input)[0]?.subtitleOverride).toContain('Developers');
-        expect(buildSessionListRowViewModels({ ...input, audienceScopes: new Map() })[0]?.subtitleOverride)
+            relativeNowMs: 1_000, runtimeNowMs: 1_000,
+            audiencePresentationsBySessionKey: new Map<string, SessionAudiencePresentation | null>([
+                [rowKey(item), { kind: 'group', label: 'Developers' }],
+            ]) };
+        const before = buildSessionListRowViewModels(input);
+        expect(before[0]?.subtitleOverride).toContain('Developers');
+        const renamed = buildSessionListRowViewModels({ ...input,
+            audiencePresentationsBySessionKey: new Map<string, SessionAudiencePresentation | null>([
+                [rowKey(item), { kind: 'group', label: 'Platform engineers' }],
+            ]) });
+        expect(renamed[0]?.subtitleOverride).toContain('Platform engineers');
+        expect(renamed[0]).not.toBe(before[0]);
+        expect(renamed[1]).toBe(before[1]);
+        expect(buildSessionListRowViewModels({ ...input,
+            audiencePresentationsBySessionKey: new Map([[rowKey(item), null]]) })[0]?.subtitleOverride)
             .not.toContain('Developers');
     });
 
@@ -124,7 +239,7 @@ describe('buildSessionListRowViewModels', () => {
         const [row] = buildSessionListRowViewModels({
             listItems: [item], reachableSessionDisplayById: new Map(),
             rowRenderableByKey: new Map([[rowKey(item), session]]), relativeNowMs: 1_000, runtimeNowMs: 1_000,
-            hasMultipleMachines: false, pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
+            pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
             showServerBadge: false, showPinnedServerBadge: false,
         });
         expect(row?.sessionStatus?.state).toBe('background_active');
@@ -163,7 +278,6 @@ describe('buildSessionListRowViewModels', () => {
             rowRenderableByKey: new Map([[rowKey(item), session]]),
             relativeNowMs: 1_000,
             runtimeNowMs: 1_000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -189,24 +303,15 @@ describe('buildSessionListRowViewModels', () => {
             groupKey: 'group-a',
             groupKind: 'date',
         } satisfies SessionListIndexItem;
-        const draft = {
-            listed: true,
-            text: 'Continue this message',
-            preview: 'Continue this message',
-            status: 'clean' as const,
-            conflict: null,
-            updatedAt: 500,
-        };
+        const draft = { hasPreview: true };
 
         const row = buildSessionListRowViewModel({
             item,
-            adjacency: resolveSessionListRowViewModelAdjacency([item], 0),
             unscopedSelectionIsUnique: false,
             reachableSessionDisplayById: new Map(),
             rowRenderableByKey: new Map([[rowKey(item), createRenderableSession(item.sessionId)]]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -241,7 +346,6 @@ describe('buildSessionListRowViewModels', () => {
             ]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: 'sess_selected_current',
@@ -332,7 +436,6 @@ describe('buildSessionListRowViewModels', () => {
             ]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: 'shared-session',
@@ -360,7 +463,6 @@ describe('buildSessionListRowViewModels', () => {
             rowRenderableByKey: new Map([[rowKey(item), session]]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -378,7 +480,6 @@ describe('buildSessionListRowViewModels', () => {
             rowRenderableByKey: new Map([[rowKey(item), equivalentSession]]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -389,7 +490,7 @@ describe('buildSessionListRowViewModels', () => {
         expect(second[0]).toBe(first[0]);
     });
 
-    it('preserves the other 199 row identities when one work headline changes', () => {
+    it('preserves the other 199 row identities when one work headline or authored status changes', () => {
         const listItems = Array.from({ length: 200 }, (_, index) => ({
             type: 'session', sessionId: `awareness-locality-${index}`, serverId: 'server_a',
             storageKind: 'persisted', groupKey: 'locality', groupKind: 'date',
@@ -397,7 +498,7 @@ describe('buildSessionListRowViewModels', () => {
         const sessions = listItems.map((item) => createRenderableSession(item.sessionId));
         const input = {
             listItems, reachableSessionDisplayById: new Map(),
-            relativeNowMs: 1_000, runtimeNowMs: 1_000, hasMultipleMachines: false,
+            relativeNowMs: 1_000, runtimeNowMs: 1_000, 
             pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: null,
             showServerBadge: false, showPinnedServerBadge: false,
         };
@@ -414,9 +515,20 @@ describe('buildSessionListRowViewModels', () => {
         expect(second[100]?.sessionStatus?.awareness?.currentWork?.title).toBe('Review migration');
         expect(second[100]).not.toBe(first[100]);
         expect(second.filter((row, index) => row === first[index])).toHaveLength(199);
+
+        const authoredSession: SessionListRenderableSession = { ...updatedSession, metadata: {
+            ...updatedSession.metadata!, work: { statusReason: 'Running tests', statusProgress: { done: 2, total: 3 } },
+        } };
+        const third = buildSessionListRowViewModels({ ...input,
+            rowRenderableByKey: new Map(listItems.map((item, index) => [rowKey(item), index === 100 ? authoredSession : sessions[index]!])),
+        });
+        expect(third[100]?.sessionStatus?.awareness).toMatchObject({
+            nowLine: 'Running tests', progress: { done: 2, total: 3, complete: false },
+        });
+        expect(third.filter((row, index) => row === second[index])).toHaveLength(199);
     });
 
-    it('derives the canonical working text for working rows', async () => {
+    it('preserves canonical working state and pulse without row-local animation policy', async () => {
         const { t } = await import('@/text');
         const item = {
             type: 'session',
@@ -427,7 +539,7 @@ describe('buildSessionListRowViewModels', () => {
             groupKind: 'date',
         } satisfies SessionListIndexItem;
         const session = createRenderableSession(item.sessionId);
-        const rows = buildSessionListRowViewModels({
+        const input = {
             listItems: [item],
             reachableSessionDisplayById: new Map(),
             rowRenderableByKey: new Map([[rowKey(item), {
@@ -438,16 +550,16 @@ describe('buildSessionListRowViewModels', () => {
             }]]),
             relativeNowMs: 1000,
             runtimeNowMs: 1000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
             showServerBadge: false,
             showPinnedServerBadge: false,
+        } satisfies Parameters<typeof buildSessionListRowViewModels>[0];
+        const rows = buildSessionListRowViewModels(input);
+        expect(rows[0]?.sessionStatus).toMatchObject({
+            state: 'thinking', isPulsing: true, statusText: t('status.working'),
         });
-
-        expect(rows[0]?.sessionStatus?.state).toBe('thinking');
-        expect(rows[0]?.sessionStatus?.statusText).toBe(t('status.working'));
     });
 
     it('uses the optimistic pending first-turn expiration for list-row freshness refreshes', () => {
@@ -473,8 +585,6 @@ describe('buildSessionListRowViewModels', () => {
             }]]),
             relativeNowMs: nowMs,
             runtimeNowMs: nowMs,
-            workingTextMode: 'static',
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -542,8 +652,6 @@ describe('buildSessionListRowViewModels', () => {
             }]]),
             relativeNowMs: 1_000,
             runtimeNowMs: 1_000,
-            workingTextMode: 'static',
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -578,8 +686,6 @@ describe('buildSessionListRowViewModels', () => {
             rowRenderableByKey: new Map([[rowKey(item), rows[0]!.session!]]),
             relativeNowMs: 1_101,
             runtimeNowMs: 1_101,
-            workingTextMode: 'static',
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,
@@ -626,7 +732,6 @@ describe('buildSessionListRowViewModels', () => {
             rowRenderableByKey: new Map([[rowKey(item), malformedSession]]),
             relativeNowMs: 1_000,
             runtimeNowMs: 1_000,
-            hasMultipleMachines: false,
             pinnedSessionKeys: new Set(),
             sessionTags: {},
             selectedSessionId: null,

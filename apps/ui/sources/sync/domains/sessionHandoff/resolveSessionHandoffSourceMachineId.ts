@@ -1,4 +1,4 @@
-import { readExternalSessionLink } from '../session/external/readExternalSessionLink';
+import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import { normalizeSessionHandoffMachineId, type SessionHandoffMachineMetadataLike } from './normalizeSessionHandoffMachineId';
 
 export function resolveSessionHandoffSourceMachineId(input: Readonly<{
@@ -6,11 +6,9 @@ export function resolveSessionHandoffSourceMachineId(input: Readonly<{
     sourceMachineId?: string | null;
     sessionMetadata?: SessionHandoffMachineMetadataLike;
 }>): string | null {
-    return (
+    const source = resolveSessionHandoffSourceMachine(input.sessionMetadata, () =>
         normalizeSessionHandoffMachineId(input.reachableMachineId)
         ?? normalizeSessionHandoffMachineId(input.sourceMachineId)
-        ?? normalizeSessionHandoffMachineId(input.sessionMetadata?.machineId)
-        ?? normalizeSessionHandoffMachineId(readExternalSessionLink(input.sessionMetadata)?.machineId)
-        ?? null
-    );
+        ?? normalizeSessionHandoffMachineId(input.sessionMetadata?.machineId));
+    return source.ok ? source.sourceMachineId : null;
 }

@@ -111,6 +111,7 @@ function createStableMembers() {
         nativePrependTelemetryStateRef: createRef<Deps['nativePrependTelemetryStateRef']['current']>(() => 'none'),
         nativeTranscriptTouchStartYRef: createRef<number | null>(null),
         observeMountSettleMetrics: vi.fn(),
+        observeUncommittedContentHeight: vi.fn(),
         observeNativeBlankRecovery: vi.fn(),
         observeNativeConfirmation: vi.fn(() => false),
         observeNativeEntryRestoreHostFacts: vi.fn<Deps['observeNativeEntryRestoreHostFacts']>(() => []),

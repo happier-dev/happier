@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
@@ -11,7 +11,7 @@ import {
   ProviderCatalogDeclarationV1Schema,
   providerCatalogProbeReportsModelLoadStateV1,
 } from '../catalog/descriptorV1.js';
-import { ProviderApiKeyCredentialRequirementV1Schema } from '../credentials/v1.js';
+import { ProviderApiKeyCredentialRequirementV1Schema, ProviderCredentialDestinationV1Schema } from '../credentials/v1.js';
 import { createProviderFingerprintV1 } from '../fingerprints.js';
 import { ProviderDetectionDescriptorV1Schema } from '../detection/descriptorV1.js';
 import { ProviderLocalIdSchema } from '../ids.js';
@@ -19,6 +19,8 @@ import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
+import { ProviderEndpointPolicyV1Shape } from '../endpointPolicyV1.js';
+export { ProviderEndpointAddressConstraintV1Schema, ProviderModelIdPatternV1Schema, ProviderPublicHeaderHintsV1Schema, providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import { ProviderModelIdSchema } from '../ids.js';
 import { ProviderAgentTargetKeySchema } from '../ids.js';
 import { EnvironmentVariableSchema } from '../../profiles/environmentVariables.js';
@@ -27,7 +29,8 @@ import {
   PluginContributionLocalIdSchema,
   type PluginContributionIdentityV1,
 } from '../../plugins/contributionIdentity.js';
-import type { PluginLocalizedStringV2 } from '../../plugins/contributions/publicTypes.js';
+import { ProviderManagedPurposeOperationRestrictionV1Schema } from '../managedPurposeOperationRestrictionV1.js';
+import { PluginLocalizedStringV2Schema, type PluginLocalizedStringV2 } from '../../plugins/contributions/publicTypes.js';
 import type { ConnectedServiceCredentialKind } from '../../connect/connectedServiceCredentialKind.js';
 import {
   ConnectedAccountPurposeDeclarationV1Schema,
@@ -35,6 +38,7 @@ import {
   type PluginConnectedAccountMaterializationKind,
 } from '../../connect/connectedAccountPurposes.js';
 import {
+  ConnectedAccountRequestAuthMaterializationV1Schema,
   ConnectedAccountRequestAuthUsesV1Schema,
   type ConnectedAccountRequestAuthUseV1,
 } from '../../connect/connectedAccountRequestAuth.js';
@@ -47,7 +51,7 @@ import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import type { ProviderConnectionV1 } from '../connections/v1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { PROVIDER_CATALOG_LIMITS_V1 } from '../catalog/limits.js';
+import { ConnectedServiceQuotaMeterV1Schema } from '../../connect/connectedServiceSchemas.js';
 
 const LegacyProfileEnvironmentNameSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Z_][A-Z0-9_]*$/u), z.maxLength(128)));
 
@@ -96,13 +100,24 @@ export const ProviderEndpointTemplateV1Schema = lazyZodSchema(() => z.strictObje
   baseUrl: z.optional(ProviderEndpointUrlSyntaxSchema),
   localUrlCandidates: z.optional(z.array(ProviderEndpointUrlSyntaxSchema).check(z.minLength(1), z.maxLength(16))),
   publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
+  ...ProviderEndpointPolicyV1Shape,
   capabilities: ProviderCompatibilityCapabilitiesV1Schema,
 }).check(z.superRefine((value, ctx) => {
-  if (Boolean(value.baseUrl) === Boolean(value.localUrlCandidates)) {
-    ctx.addIssue({ code: 'custom', message: 'Exactly one of baseUrl or localUrlCandidates is required' });
+  if ([Boolean(value.baseUrl), Boolean(value.localUrlCandidates), value.requiresEndpointOverride === true].filter(Boolean).length !== 1) {
+    ctx.addIssue({ code: 'custom', message: 'Exactly one endpoint location is required' });
   }
 })));
 export type ProviderEndpointTemplateV1 = z.infer<typeof ProviderEndpointTemplateV1Schema>;
+
+export const ProviderInlineCompletionOperationV1Schema = lazyZodSchema(() => z.strictObject({
+  id: ProviderLocalIdSchema,
+  mode: z.enum(['native-fim', 'raw-fim-template', 'chat-fallback', 'next-edit-codec']),
+  codec: z.optional(z.literal('rewrite-window-v1')),
+  endpointTemplateId: ProviderLocalIdSchema,
+  path: ProviderOriginRelativePathSchema,
+  wireFormat: z.enum(['ollama-generate', 'openai-text-completions', 'openai-chat', 'openai-responses', 'anthropic']),
+}).check(z.refine(value => (value.mode === 'next-edit-codec') === (value.codec !== undefined), 'Only a dedicated next-edit operation selects a codec')));
+export type ProviderInlineCompletionOperationV1 = z.infer<typeof ProviderInlineCompletionOperationV1Schema>;
 
 export const ProviderModelLoadDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   endpointTemplateId: ProviderLocalIdSchema,
@@ -123,21 +138,33 @@ export type ProviderManagedConnectedAccountPurposeBindingPolicyV1 = z.infer<
   typeof ProviderManagedConnectedAccountPurposeBindingPolicyV1Schema
 >;
 
-export const ProviderManagedRuntimeDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managed'),
-  /** Opts connected-account request-auth consumers into daemon connection custody. */
-  sharing: z.optional(z.literal('connectionMachine')),
-  /** Implements the private exact-source envelope consumed by the host broker. */
-  sourceEnvelopeTransport: z.optional(z.literal('cpx-v1')),
-  dependencies: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.maxLength(16))),
+/** Presentation only: no endpoint, materialization or request-auth authority. */
+export const ProviderManagedUnavailableConnectedAccountPurposeV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: ConnectedAccountPurposeDeclarationV1Schema.shape.purpose,
+  service: ConnectedAccountPurposeDeclarationV1Schema.shape.service,
+  title: ConnectedAccountPurposeDeclarationV1Schema.shape.title,
+  unavailableReason: PluginLocalizedStringV2Schema,
+}));
+
+const ProviderConnectedAccountDeclarationsV1Schema = lazyZodSchema(() => z.strictObject({
   connectedAccounts: z.optional(z.array(z.extend(ConnectedAccountPurposeDeclarationV1Schema, {
-    /** Exact managed endpoints supported by this upstream purpose; absent means no broker route. */
+    /** Passive copy for a restriction enforced by the family's operation owner. */
+    operationRestriction: z.optional(ProviderManagedPurposeOperationRestrictionV1Schema),
+    /** Exact Provider endpoints supported by this upstream purpose; absent means no broker route. */
     endpointTemplateIds: z.optional(z.array(ProviderLocalIdSchema).check(z.minLength(1))),
     /** Credential-free compatibility catalog for this exact upstream service, never account entitlement. */
-    staticModels: z.optional(z.array(ProviderModelDescriptorV1Schema).check(z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection))),
+    staticModels: z.optional(z.array(ProviderModelDescriptorV1Schema)),
+    /** Exact installed source that owns this service's account-aware model catalog. */
+    catalogObservation: z.optional(z.union([
+      z.strictObject({ provider: asProtocolZod(PluginContributionIdentityV1Schema) }),
+      z.strictObject({ agent: asProtocolZod(PluginContributionIdentityV1Schema),
+        /** Exact native selector namespace removed before Provider catalog use. */
+        modelIdPrefix: z.optional(ProviderModelIdSchema),
+      }),
+    ])),
   })).check(z.superRefine((declarations, context) => {
     const checked = ConnectedAccountPurposeDeclarationsV1Schema.safeParse(
-      declarations.map(({ endpointTemplateIds: _endpoints, staticModels: _models, ...declaration }) => declaration),
+      declarations.map(({ endpointTemplateIds: _endpoints, staticModels: _models, catalogObservation: _observation, operationRestriction: _restriction, ...declaration }) => declaration),
     );
     if (!checked.success) checked.error.issues.forEach((issue) => context.addIssue({ ...issue }));
     declarations.forEach((declaration, index) => {
@@ -150,28 +177,52 @@ export const ProviderManagedRuntimeDeclarationV1Schema = lazyZodSchema(() => z.s
       }));
     });
   }))),
+  requestAuthUses: z.optional(ConnectedAccountRequestAuthUsesV1Schema),
+}));
+
+const ProviderManagedRuntimeV1Fields = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('managed'),
+  /** The managed runtime always supplies its declared client credential. */
+  credentialRequired: z.optional(z.literal(true)),
+  /** Opts connected-account request-auth consumers into daemon connection custody. */
+  sharing: z.optional(z.literal('connectionMachine')),
+  /** Implements the private exact-source envelope consumed by the host broker. */
+  sourceEnvelopeTransport: z.optional(z.literal('cpx-v1')),
+  dependencies: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.maxLength(16))),
+  unavailableConnectedAccounts: z.optional(z.readonly(z.array(ProviderManagedUnavailableConnectedAccountPurposeV1Schema))),
   connectedAccountPurposeBindingPolicy:
     z.optional(ProviderManagedConnectedAccountPurposeBindingPolicyV1Schema),
-  requestAuthUses: z.optional(ConnectedAccountRequestAuthUsesV1Schema),
   endpointTemplateIds: z.array(ProviderLocalIdSchema).check(z.minLength(1), z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration)),
-}).check(z.superRefine((value, context) => {
+}));
+
+export const ProviderManagedRuntimeDeclarationV1Schema = lazyZodSchema(() => (
+  ProviderManagedRuntimeV1Fields.check(z.superRefine((value, context) =>
+    validateManagedRuntimeV1(value, issue => context.addIssue(issue))))
+));
+export type ProviderManagedRuntimeDeclarationV1 = z.infer<typeof ProviderManagedRuntimeDeclarationV1Schema>;
+
+type AddProviderDeclarationIssue = (issue: { code: 'custom'; path: (string | number)[]; message: string }) => void;
+
+function validateManagedRuntimeV1(
+  value: z.infer<typeof ProviderManagedRuntimeV1Fields>,
+  addIssue: AddProviderDeclarationIssue,
+): void {
   const dependencies = value.dependencies ?? [];
   if (new Set(dependencies).size !== dependencies.length) {
-    context.addIssue({ code: 'custom', path: ['dependencies'], message: 'Managed Provider dependencies must be unique' });
+    addIssue({ code: 'custom', path: ['dependencies'], message: 'Managed Provider dependencies must be unique' });
   }
   if (new Set(value.endpointTemplateIds).size !== value.endpointTemplateIds.length) {
-    context.addIssue({ code: 'custom', path: ['endpointTemplateIds'], message: 'Managed Provider endpoint-template ids must be unique' });
+    addIssue({ code: 'custom', path: ['endpointTemplateIds'], message: 'Managed Provider endpoint-template ids must be unique' });
   }
-  if (
-    value.connectedAccountPurposeBindingPolicy !== undefined
-    && (value.connectedAccounts?.length ?? 0) === 0
-  ) {
-    context.addIssue({
-      code: 'custom',
-      path: ['connectedAccountPurposeBindingPolicy'],
-      message: 'Managed Provider purpose binding policy requires a declared connected-account purpose',
-    });
-  }
+}
+
+type ProviderConnectedAccountDeclarationsV1 = z.infer<typeof ProviderConnectedAccountDeclarationsV1Schema>;
+
+function validateProviderConnectedAccountDeclarationsV1(
+  value: ProviderConnectedAccountDeclarationsV1,
+  allowedEndpointIds: ReadonlySet<string>,
+  addIssue: AddProviderDeclarationIssue,
+): void {
   const declarationsByPurpose = new Map(
     (value.connectedAccounts ?? []).map((declaration) => [
       declaration.purpose,
@@ -181,8 +232,8 @@ export const ProviderManagedRuntimeDeclarationV1Schema = lazyZodSchema(() => z.s
   for (const [index, declaration] of (value.connectedAccounts ?? []).entries()) {
     const purposeEndpoints = new Set<string>();
     for (const endpointTemplateId of declaration.endpointTemplateIds ?? []) {
-      if (!value.endpointTemplateIds.includes(endpointTemplateId) || purposeEndpoints.has(endpointTemplateId)) {
-        context.addIssue({ code: 'custom', path: ['connectedAccounts', index, 'endpointTemplateIds'], message: 'Managed purpose endpoints must be declared and unique within the purpose' });
+      if (!allowedEndpointIds.has(endpointTemplateId) || purposeEndpoints.has(endpointTemplateId)) {
+        addIssue({ code: 'custom', path: ['connectedAccounts', index, 'endpointTemplateIds'], message: 'Provider purpose endpoints must be declared and unique within the purpose' });
       }
       purposeEndpoints.add(endpointTemplateId);
     }
@@ -190,27 +241,52 @@ export const ProviderManagedRuntimeDeclarationV1Schema = lazyZodSchema(() => z.s
   for (const [index, use] of (value.requestAuthUses ?? []).entries()) {
     const declaration = declarationsByPurpose.get(use.purpose);
     if (!declaration) {
-      context.addIssue({
+      addIssue({
         code: 'custom',
         path: ['requestAuthUses', index, 'purpose'],
-        message: 'Managed Provider request-auth purpose must be declared by connectedAccounts',
+        message: 'Provider request-auth purpose must be declared by connectedAccounts',
       });
       continue;
     }
     if (declaration.materializationKinds?.includes(use.materialization.kind) !== true) {
-      context.addIssue({
+      addIssue({
         code: 'custom',
         path: ['requestAuthUses', index, 'materialization', 'kind'],
-        message: 'Managed Provider request-auth materialization kind must be explicitly declared by its connected-account purpose',
+        message: 'Provider request-auth materialization kind must be explicitly declared by its connected-account purpose',
       });
     }
   }
-})));
-export type ProviderManagedRuntimeDeclarationV1 = z.infer<
-  typeof ProviderManagedRuntimeDeclarationV1Schema
->;
+}
 
-export type ResolvedProviderManagedConnectedAccountPurposeDeclarationV1 =
+function validateManagedPurposeBindingPolicyV1(
+  policy: ProviderManagedConnectedAccountPurposeBindingPolicyV1 | undefined,
+  connectedAccounts: ProviderConnectedAccountDeclarationsV1['connectedAccounts'],
+  path: (string | number)[],
+  addIssue: AddProviderDeclarationIssue,
+): void {
+  if (policy && !connectedAccounts?.length) {
+    addIssue({
+      code: 'custom',
+      path: [...path, 'connectedAccountPurposeBindingPolicy'],
+      message: 'Managed Provider purpose binding policy requires a declared connected-account purpose',
+    });
+  }
+}
+
+/** Managed binding metadata stores the derived declarations with the runtime. */
+export const ProviderManagedRuntimeSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ProviderManagedRuntimeV1Fields.shape,
+  ...ProviderConnectedAccountDeclarationsV1Schema.shape,
+}).check(z.superRefine((value, context) => {
+  validateManagedRuntimeV1(value, issue => context.addIssue(issue));
+  validateManagedPurposeBindingPolicyV1(value.connectedAccountPurposeBindingPolicy, value.connectedAccounts, [], issue => context.addIssue(issue));
+  validateProviderConnectedAccountDeclarationsV1(value, new Set(value.endpointTemplateIds), issue => context.addIssue(issue));
+})));
+export type ProviderManagedRuntimeSnapshotV1 = z.infer<typeof ProviderManagedRuntimeSnapshotV1Schema>;
+
+export type ProviderConnectedAccountPurposeDeclarationV1 = NonNullable<ProviderConnectedAccountDeclarationsV1['connectedAccounts']>[number];
+
+export type ResolvedProviderConnectedAccountPurposeDeclarationV1 =
   Readonly<{
     purpose: string;
     service: PluginContributionIdentityV1;
@@ -219,19 +295,32 @@ export type ResolvedProviderManagedConnectedAccountPurposeDeclarationV1 =
     materializationKinds?: PluginConnectedAccountMaterializationKind[];
     credentialKinds?: ConnectedServiceCredentialKind[];
     endpointTemplateIds?: string[];
-    staticModels?: NonNullable<ProviderManagedRuntimeDeclarationV1['connectedAccounts']>[number]['staticModels'];
+    staticModels?: ProviderConnectedAccountPurposeDeclarationV1['staticModels'];
+    catalogObservation?: ProviderConnectedAccountPurposeDeclarationV1['catalogObservation'];
+    operationRestriction?: ProviderConnectedAccountPurposeDeclarationV1['operationRestriction'];
   }>;
 
-export type ResolvedProviderManagedRuntimeDeclarationV1 = Readonly<{
+export type ResolvedProviderManagedConnectedAccountPurposeDeclarationV1 = ResolvedProviderConnectedAccountPurposeDeclarationV1;
+
+export type ResolvedProviderConnectedAccountDeclarationsV1 = Readonly<{
+  connectedAccounts: ResolvedProviderConnectedAccountPurposeDeclarationV1[];
+  requestAuthUses: ConnectedAccountRequestAuthUseV1[];
+}>;
+
+export type ResolvedProviderManagedRuntimeDeclarationV1 = ResolvedProviderConnectedAccountDeclarationsV1 & Readonly<{
   kind: 'managed';
+  credentialRequired?: true;
   sharing?: 'connectionMachine';
   sourceEnvelopeTransport?: 'cpx-v1';
   dependencies: string[];
-  connectedAccounts:
-    ResolvedProviderManagedConnectedAccountPurposeDeclarationV1[];
+  unavailableConnectedAccounts?: ReadonlyArray<Readonly<{
+    purpose: string;
+    service: PluginContributionIdentityV1;
+    title?: PluginLocalizedStringV2;
+    unavailableReason: PluginLocalizedStringV2;
+  }>>;
   connectedAccountPurposeBindingPolicy?:
     ProviderManagedConnectedAccountPurposeBindingPolicyV1;
-  requestAuthUses: ConnectedAccountRequestAuthUseV1[];
   endpointTemplateIds: string[];
 }>;
 
@@ -283,36 +372,19 @@ export function createProviderManagedPurposeBindingsEqualityKeyV1(
   return JSON.stringify(canonicalProviderManagedPurposeBindingsV1(input));
 }
 
-/**
- * Canonical resolution boundary for a public managed Provider declaration.
- * Contribution-local Connected Account references become immutable qualified
- * identities here so registry, authorization, fingerprints, and invocation
- * custody cannot interpret the same declaration differently.
- */
-export function resolveProviderManagedRuntimeDeclarationV1(input: Readonly<{
-  implementationIdentity: PluginContributionIdentityV1;
-  managedRuntime:
-    | ProviderManagedRuntimeDeclarationV1
-    | ResolvedProviderManagedRuntimeDeclarationV1;
-}>): ResolvedProviderManagedRuntimeDeclarationV1 {
-  const implementationIdentity = PluginContributionIdentityV1Schema.parse(
-    input.implementationIdentity,
-  );
-  const parsed = ProviderManagedRuntimeDeclarationV1Schema.parse(
-    input.managedRuntime,
-  );
-  const dependencies = [...(parsed.dependencies ?? [])].sort(
-    compareProviderCanonicalStringsV1,
-  );
-  const endpointTemplateIds = [...parsed.endpointTemplateIds];
+/** Qualify contribution-local Connected Account references at the Provider boundary. */
+export function resolveProviderConnectedAccountDeclarationsV1({ identity, definition }: Readonly<{
+  identity: PluginContributionIdentityV1;
+  definition: ProviderConnectedAccountDeclarationsV1;
+}>): ResolvedProviderConnectedAccountDeclarationsV1 {
   const connectedAccounts:
-    ResolvedProviderManagedConnectedAccountPurposeDeclarationV1[] = (
-      parsed.connectedAccounts ?? []
+    ResolvedProviderConnectedAccountPurposeDeclarationV1[] = (
+      definition.connectedAccounts ?? []
     ).map((declaration) => {
       const service = PluginContributionIdentityV1Schema.parse(
         typeof declaration.service === 'string'
           ? {
-              pluginId: implementationIdentity.pluginId,
+              pluginId: identity.pluginId,
               localId: declaration.service,
             }
           : declaration.service,
@@ -348,34 +420,76 @@ export function resolveProviderManagedRuntimeDeclarationV1(input: Readonly<{
         ...(credentialKinds === undefined ? {} : { credentialKinds }),
         ...(purposeEndpointTemplateIds === undefined ? {} : { endpointTemplateIds: purposeEndpointTemplateIds }),
         ...(staticModels === undefined ? {} : { staticModels }),
+        ...(declaration.catalogObservation === undefined ? {} : { catalogObservation: Object.freeze(declaration.catalogObservation) }),
+        ...(declaration.operationRestriction === undefined ? {} : { operationRestriction: Object.freeze(declaration.operationRestriction) }),
       });
     }).sort((left, right) =>
       compareProviderCanonicalStringsV1(left.purpose, right.purpose));
-  const connectedAccountPurposeBindingPolicy =
-    parsed.connectedAccountPurposeBindingPolicy === undefined
-      ? undefined
-      : Object.freeze({ ...parsed.connectedAccountPurposeBindingPolicy });
   const requestAuthUses: ConnectedAccountRequestAuthUseV1[] = (
-    parsed.requestAuthUses ?? []
+    definition.requestAuthUses ?? []
   ).map((use) => Object.freeze({
     purpose: use.purpose,
     materialization: Object.freeze({
       ...use.materialization,
+      ...(use.materialization.queryParameterNames === undefined ? {} : {
+        queryParameterNames: Object.freeze([...use.materialization.queryParameterNames].sort(compareProviderCanonicalStringsV1)),
+      }),
       headerNames: Object.freeze([
         ...use.materialization.headerNames,
       ].sort(compareProviderCanonicalStringsV1)),
     }),
   })).sort((left, right) =>
     compareProviderCanonicalStringsV1(left.purpose, right.purpose));
-  Object.freeze(dependencies);
   Object.freeze(connectedAccounts);
   Object.freeze(requestAuthUses);
+  return Object.freeze({ connectedAccounts, requestAuthUses });
+}
+
+/** Parse the runtime and its purpose facts from a managed binding snapshot. */
+export function resolveProviderManagedRuntimeDeclarationV1(input: Readonly<{
+  implementationIdentity: PluginContributionIdentityV1;
+  managedRuntime:
+    | ProviderManagedRuntimeSnapshotV1
+    | ResolvedProviderManagedRuntimeDeclarationV1;
+}>): ResolvedProviderManagedRuntimeDeclarationV1 {
+  const implementationIdentity = PluginContributionIdentityV1Schema.parse(
+    input.implementationIdentity,
+  );
+  const parsed = ProviderManagedRuntimeSnapshotV1Schema.parse(
+    input.managedRuntime,
+  );
+  return normalizeProviderManagedRuntimeV1(implementationIdentity, parsed,
+    resolveProviderConnectedAccountDeclarationsV1({ identity: implementationIdentity, definition: parsed }));
+}
+
+function normalizeProviderManagedRuntimeV1(
+  implementationIdentity: PluginContributionIdentityV1,
+  parsed: ProviderManagedRuntimeDeclarationV1,
+  { connectedAccounts, requestAuthUses }: ResolvedProviderConnectedAccountDeclarationsV1,
+): ResolvedProviderManagedRuntimeDeclarationV1 {
+  const dependencies = [...(parsed.dependencies ?? [])].sort(
+    compareProviderCanonicalStringsV1,
+  );
+  const endpointTemplateIds = [...parsed.endpointTemplateIds];
+  const unavailableConnectedAccounts = parsed.unavailableConnectedAccounts?.map(declaration => Object.freeze({
+    ...declaration,
+    service: Object.freeze(PluginContributionIdentityV1Schema.parse(typeof declaration.service === 'string'
+      ? { pluginId: implementationIdentity.pluginId, localId: declaration.service } : declaration.service)),
+  }));
+  if (unavailableConnectedAccounts) Object.freeze(unavailableConnectedAccounts);
+  const connectedAccountPurposeBindingPolicy =
+    parsed.connectedAccountPurposeBindingPolicy === undefined
+      ? undefined
+      : Object.freeze({ ...parsed.connectedAccountPurposeBindingPolicy });
+  Object.freeze(dependencies);
   Object.freeze(endpointTemplateIds);
   return Object.freeze({
     kind: 'managed',
+    ...(parsed.credentialRequired === undefined ? {} : { credentialRequired: parsed.credentialRequired }),
     ...(parsed.sharing === undefined ? {} : { sharing: parsed.sharing }),
     ...(parsed.sourceEnvelopeTransport === undefined ? {} : { sourceEnvelopeTransport: parsed.sourceEnvelopeTransport }),
     dependencies,
+    ...(unavailableConnectedAccounts === undefined ? {} : { unavailableConnectedAccounts }),
     connectedAccounts,
     ...(connectedAccountPurposeBindingPolicy === undefined
       ? {}
@@ -383,6 +497,18 @@ export function resolveProviderManagedRuntimeDeclarationV1(input: Readonly<{
     requestAuthUses,
     endpointTemplateIds,
   });
+}
+
+/** Derive the managed binding snapshot from the single Provider declaration. */
+export function resolveProviderManagedRuntimeFromContributionV1(input: Readonly<{
+  implementationIdentity: PluginContributionIdentityV1;
+  definition: ProviderConnectedAccountDeclarationsV1 & Readonly<{ managedRuntime: ProviderManagedRuntimeDeclarationV1 }>;
+  connectedAccountDeclarations?: ResolvedProviderConnectedAccountDeclarationsV1;
+}>): ResolvedProviderManagedRuntimeDeclarationV1 {
+  return normalizeProviderManagedRuntimeV1(input.implementationIdentity, input.definition.managedRuntime,
+    input.connectedAccountDeclarations ?? resolveProviderConnectedAccountDeclarationsV1({
+      identity: input.implementationIdentity, definition: input.definition,
+    }));
 }
 
 /**
@@ -394,7 +520,7 @@ export function resolveProviderManagedRuntimeDeclarationV1(input: Readonly<{
 export function createProviderManagedRuntimeDeclarationEqualityKeyV1(input: Readonly<{
   implementationIdentity: PluginContributionIdentityV1;
   managedRuntime:
-    | ProviderManagedRuntimeDeclarationV1
+    | ProviderManagedRuntimeSnapshotV1
     | ResolvedProviderManagedRuntimeDeclarationV1;
 }>): string {
   const implementationIdentity = PluginContributionIdentityV1Schema.parse(
@@ -404,12 +530,13 @@ export function createProviderManagedRuntimeDeclarationEqualityKeyV1(input: Read
     implementationIdentity,
     managedRuntime: input.managedRuntime,
   });
+  const { unavailableConnectedAccounts: _unavailable, ...runtimeEffects } = managedRuntime;
   return JSON.stringify({
     implementationIdentity,
     managedRuntime: {
-      ...managedRuntime,
+      ...runtimeEffects,
       connectedAccounts: managedRuntime.connectedAccounts.map(
-        ({ title: _title, ...declaration }) => declaration,
+        ({ title: _title, operationRestriction: _restriction, ...declaration }) => declaration,
       ),
     },
   });
@@ -422,7 +549,7 @@ export function createProviderManagedRuntimeDeclarationEqualityKeyV1(input: Read
 export function createProviderManagedRuntimeBindingEqualityKeyV1(input: Readonly<{
   implementationIdentity: PluginContributionIdentityV1;
   managedRuntime:
-    | ProviderManagedRuntimeDeclarationV1
+    | ProviderManagedRuntimeSnapshotV1
     | ResolvedProviderManagedRuntimeDeclarationV1;
   purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
 }>): string {
@@ -446,6 +573,35 @@ export function createProviderManagedRuntimeBindingFingerprintV1(
     createProviderManagedRuntimeBindingEqualityKeyV1(input));
 }
 
+export const ProviderUsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  id: ProviderLocalIdSchema,
+  endpointTemplateId: ProviderLocalIdSchema,
+  path: ProviderOriginRelativePathSchema,
+  parser: ProviderLocalIdSchema,
+  /** Reuse the declared purpose's materialization and forward only these headers. */
+  connectedAccount: z.optional(z.strictObject({
+    purpose: ConnectedAccountPurposeDeclarationV1Schema.shape.purpose,
+    headerNames: ConnectedAccountRequestAuthMaterializationV1Schema.shape.headerNames,
+    /** Project only meters that apply to the selected Connected Account's reported plan. */
+    omitMetersByPlan: z.optional(z.readonly(z.array(z.strictObject({
+      planLabel: z.string().check(z.trim(), z.minLength(1)),
+      meterIds: z.readonly(z.array(ProviderLocalIdSchema)),
+    })))),
+  })),
+  /** Optional billing access; an unbound slot omits this source. */
+  billingCredential: z.optional(z.strictObject({
+    slotId: ProviderLocalIdSchema,
+    title: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    keyUrl: z.optional(ProviderHttpsUrlSchema),
+    destination: ProviderCredentialDestinationV1Schema,
+  })),
+}));
+export type ProviderUsageSourceV1 = z.infer<typeof ProviderUsageSourceV1Schema>;
+export const ProviderUsageParseResultV1Schema = lazyZodSchema(() => z.strictObject({
+  meters: z.array(ConnectedServiceQuotaMeterV1Schema),
+}));
+export type ProviderUsageParseResultV1 = z.infer<typeof ProviderUsageParseResultV1Schema>;
+
 export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   id: ProviderLocalIdSchema,
@@ -459,7 +615,23 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   credential: z.optional(ProviderApiKeyCredentialRequirementV1Schema),
   catalog: ProviderCatalogDeclarationV1Schema,
   modelLoad: z.optional(ProviderModelLoadDescriptorV1Schema),
+  inlineCompletion: z.optional(z.array(ProviderInlineCompletionOperationV1Schema)),
+  usageSources: z.optional(z.array(ProviderUsageSourceV1Schema)),
+  /** Provider quota metadata stripped from inference when the share hides quota. */
+  quotaTelemetry: z.optional(z.strictObject({
+    /** Lowercase header names with at most one wildcard. */
+    headers: z.optional(z.array(z.string().check(z.regex(/^[a-z0-9!#$%&'+.^_`|~-]+(?:\*[a-z0-9!#$%&'+.^_`|~-]*)?$/u)))),
+    /** SSE event names or JSON payload type values. */
+    sseEvents: z.optional(z.array(z.string().check(z.minLength(1)))),
+    /** Concealed properties of a typed Provider error (HTTP JSON or SSE). */
+    errorFields: z.optional(z.record(z.string().check(z.minLength(1)), z.array(z.string().check(z.minLength(1))))),
+  })),
+  /** Endpoints whose terminal usage carries a plugin-decoded charged USD amount. */
+  requestCost: z.optional(z.strictObject({
+    endpointTemplateIds: z.array(ProviderLocalIdSchema).check(z.minLength(1)),
+  })),
   discovery: z.optional(ProviderDetectionDescriptorV1Schema),
+  ...ProviderConnectedAccountDeclarationsV1Schema.shape,
   managedRuntime: z.optional(ProviderManagedRuntimeDeclarationV1Schema),
   compatibilityOverrides: z.optional(ProviderCompatibilityOverridesV1Schema),
   legacyProfileMigrations: z.optional(z.array(ProviderLegacyProfileMigrationDescriptorV1Schema).check(z.maxLength(8))),
@@ -483,6 +655,55 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
     transport.protocols.forEach((protocol) => {
       if (!protocols.has(protocol)) ctx.addIssue({ code: 'custom', path: ['credential', 'transports', index, 'protocols'], message: 'Credential transport protocol is undeclared' });
     });
+  });
+  const usageIds = new Set<string>();
+  const costEndpoints = value.requestCost?.endpointTemplateIds ?? [];
+  if (new Set(costEndpoints).size !== costEndpoints.length || costEndpoints.some(id => !endpointIds.has(id))) {
+    ctx.addIssue({ code: 'custom', path: ['requestCost', 'endpointTemplateIds'], message: 'Request cost endpoints must be unique declared endpoints' });
+  }
+  const billingSlots = new Map<string, string>();
+  value.usageSources?.forEach((source, index) => {
+    if (usageIds.has(source.id) || !endpointIds.has(source.endpointTemplateId)) {
+      ctx.addIssue({ code: 'custom', path: ['usageSources', index], message: 'Usage source ids must be unique and name a declared endpoint' });
+    }
+    usageIds.add(source.id);
+    if (source.connectedAccount) {
+      const { purpose, headerNames } = source.connectedAccount;
+      const family = value.connectedAccounts?.find(candidate => candidate.purpose === purpose);
+      const use = value.requestAuthUses?.find(candidate => candidate.purpose === purpose);
+      if (source.billingCredential || !family?.endpointTemplateIds?.includes(source.endpointTemplateId)
+        || !use || headerNames.some(name => !use.materialization.headerNames.includes(name))) {
+        ctx.addIssue({ code: 'custom', path: ['usageSources', index, 'connectedAccount'],
+          message: 'Account usage must use a declared purpose, its endpoint and its materialized headers' });
+      }
+    }
+    if (source.billingCredential) {
+      const { slotId } = source.billingCredential;
+      const descriptor = JSON.stringify(source.billingCredential);
+      if (slotId === (value.credential?.slotId ?? 'apiKey') || (billingSlots.has(slotId) && billingSlots.get(slotId) !== descriptor)) {
+        ctx.addIssue({ code: 'custom', path: ['usageSources', index, 'billingCredential'], message: 'Billing slots must be distinct from the connection key and have one descriptor' });
+      }
+      billingSlots.set(slotId, descriptor);
+    }
+  });
+  const operationIds = new Set<string>();
+  value.inlineCompletion?.forEach((operation, index) => {
+    const endpoint = value.endpointTemplates.find(candidate => candidate.id === operation.endpointTemplateId);
+    if (!endpoint || operationIds.has(operation.id)) {
+      ctx.addIssue({ code: 'custom', path: ['inlineCompletion', index], message: 'Inline completion operation ids must be unique and name a declared endpoint' });
+    }
+    operationIds.add(operation.id);
+    if (endpoint && value.credential && value.credential.transports.filter(transport => transport.protocols.includes(endpoint.protocol) && transport.uses.includes('runtime')).length !== 1) {
+      ctx.addIssue({ code: 'custom', path: ['inlineCompletion', index], message: 'Inline completion requires one runtime credential transport' });
+    }
+    const protocol = operation.wireFormat === 'ollama-generate' ? 'ollama-native' : operation.wireFormat === 'openai-text-completions' ? 'openai-completions' : operation.wireFormat;
+    if (endpoint && endpoint.protocol !== protocol) {
+      ctx.addIssue({ code: 'custom', path: ['inlineCompletion', index], message: 'Inline completion wire format must match its endpoint protocol' });
+    }
+    if (operation.mode === 'chat-fallback' && !['openai-chat', 'openai-responses', 'anthropic'].includes(operation.wireFormat)
+      || operation.mode !== 'chat-fallback' && ['openai-chat', 'openai-responses', 'anthropic'].includes(operation.wireFormat)) {
+      ctx.addIssue({ code: 'custom', path: ['inlineCompletion', index], message: 'Inline completion mode must match its wire format' });
+    }
   });
   if ('probes' in value.catalog) {
     value.catalog.probes.forEach((probe, index) => {
@@ -537,6 +758,11 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
       });
     }
   });
+  validateProviderConnectedAccountDeclarationsV1(value,
+    value.managedRuntime ? new Set(value.managedRuntime.endpointTemplateIds) : endpointIds,
+    issue => ctx.addIssue(issue));
+  validateManagedPurposeBindingPolicyV1(value.managedRuntime?.connectedAccountPurposeBindingPolicy, value.connectedAccounts,
+    ['managedRuntime'], issue => ctx.addIssue(issue));
   value.managedRuntime?.endpointTemplateIds.forEach((endpointTemplateId, index) => {
     if (!endpointIds.has(endpointTemplateId)) {
       ctx.addIssue({

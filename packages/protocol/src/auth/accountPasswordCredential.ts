@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../crypto/accountMlDsa65.js';
+import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 
@@ -273,6 +275,20 @@ export const PasswordWrappedRecoverySecretV1Schema = lazyZodSchema(() => z.stric
 }));
 export type PasswordWrappedRecoverySecretV1 = z.infer<typeof PasswordWrappedRecoverySecretV1Schema>;
 
+export const PasswordWrappedRecoverySecretV2Schema = lazyZodSchema(() => z.strictObject({
+    ...PasswordWrappedRecoverySecretV1Schema.shape,
+    v: z.literal(2),
+    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+    accountId: z.string().check(z.minLength(1), z.maxLength(256)),
+    mlDsa65Pk: base64UrlOfExactBytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+}));
+export type PasswordWrappedRecoverySecretV2 = z.infer<typeof PasswordWrappedRecoverySecretV2Schema>;
+
+export const PasswordWrappedRecoverySecretSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
+    PasswordWrappedRecoverySecretV1Schema, PasswordWrappedRecoverySecretV2Schema,
+]));
+export type PasswordWrappedRecoverySecret = z.infer<typeof PasswordWrappedRecoverySecretSchema>;
+
 export const PASSWORD_ENVELOPE_AAD_DOMAIN_V1 = 'happier.password-wrapped-recovery-secret.v1';
 
 /**
@@ -301,6 +317,28 @@ export function createPasswordEnvelopeAadV1(
     ]);
 }
 
+export function createPasswordEnvelopeAadV2(
+    envelope: Omit<PasswordWrappedRecoverySecretV2, 'cipher'> & Readonly<{
+        cipher: Omit<PasswordWrappedRecoverySecretV2['cipher'], 'ciphertext'>;
+    }>,
+): Uint8Array {
+    return encodeCanonicalLengthDelimited([
+        'happier.password-wrapped-recovery-secret.v2',
+        String(envelope.v),
+        envelope.homeId,
+        envelope.accountId,
+        envelope.accountSigningPublicKey,
+        envelope.mlDsa65Pk,
+        envelope.kdf.algorithm,
+        envelope.kdf.salt,
+        String(envelope.kdf.opsLimit),
+        String(envelope.kdf.memLimitBytes),
+        String(envelope.kdf.outputBytes),
+        envelope.cipher.algorithm,
+        envelope.cipher.nonce,
+    ]);
+}
+
 // ---------------------------------------------------------------------------
 // Closed mode-qualified credential union
 // ---------------------------------------------------------------------------
@@ -315,7 +353,7 @@ export type PlainAccountPasswordCredentialV1 = z.infer<typeof PlainAccountPasswo
 export const E2eeAccountPasswordCredentialV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     kind: z.literal('e2ee_password_envelope'),
-    envelope: PasswordWrappedRecoverySecretV1Schema,
+    envelope: PasswordWrappedRecoverySecretSchema,
     authVerifier: PasswordDerivedAuthenticationVerifierV1Schema,
 }));
 export type E2eeAccountPasswordCredentialV1 = z.infer<typeof E2eeAccountPasswordCredentialV1Schema>;

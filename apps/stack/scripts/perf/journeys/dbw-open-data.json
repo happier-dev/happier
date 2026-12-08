@@ -1,0 +1,37 @@
+{
+  "id": "dbw-open-data",
+  "intent": "Open a populated database table on the Workbench Data tab and wait for its first visible row. Bind REPLACE_WITH_DATA_PATH to the exact mounted Machine or Environment Workbench path ending in /data/<schema>/<table>, in a per-run copy passed with --journey.",
+  "prepare": [
+    {
+      "op": "open",
+      "path": "/?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "[data-testid=\"app-rail\"]"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "(() => { if ([\"REPLACE_WITH_DATA_PATH\"].some(id => id.includes('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable fixture address before capture'); return true; })()"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "open",
+      "path": "/REPLACE_WITH_DATA_PATH?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "[data-testid^=\"database-data-row:\"]"
+      ]
+    }
+  ]
+}

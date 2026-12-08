@@ -39,6 +39,16 @@ const service = {
   localId: 'subscription',
 } as const;
 
+const plainStoredLabel = (value: string) => ({
+  content: { t: 'plain' as const, v: value },
+  recipients: [],
+});
+
+const plainReadLabel = (value: string) => ({
+  content: { t: 'plain' as const, v: value },
+  recipientEnvelope: null,
+});
+
 describe('TeamResourceConnectedServiceSelectionV2Schema', () => {
   it('accepts only the Session-owned resource selection facts for brokered and direct use', () => {
     expect(TeamResourceConnectedServiceSelectionV2Schema.parse({
@@ -108,19 +118,38 @@ const validSources = [
 ] as const;
 
 describe('TeamCredentialResourceCreateInputV1Schema', () => {
+  it('defaults a new normalized resource to broker-only while keeping native consent explicit and closed', () => {
+    const draft = { teamId: 'team-1', resourceId: 'native-resource', displayName: plainStoredLabel('Shared'), source: validSources[2],
+      sessionUsePolicy: 'personal_allowed', brokerPlacement: null, requestPolicy: null,
+      allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], usageLimits: [] };
+    expect(TeamCredentialResourceCreateInputV1Schema.parse(draft)).toMatchObject({
+      deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+    });
+    expect(TeamCredentialResourceCreateInputV1Schema.safeParse({ ...draft,
+      deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'direct'] },
+      allMembersAllowedRoutes: ['vendor-native'],
+    }).success).toBe(true);
+    expect(TeamCredentialResourceCreateInputV1Schema.safeParse({ ...draft,
+      deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'vendor-native'] },
+    }).success).toBe(false);
+    expect(TeamCredentialResourceCreateInputV1Schema.safeParse({ ...draft,
+      deliveryPolicy: { preferredAllowedModes: ['brokered'], futureAuthority: true },
+    }).success).toBe(false);
+  });
+
   it('requires the complete one-save draft and accepts audience, placement, policy, and limits together', () => {
-    const narrow = { teamId: 'team-1', resourceId: 'resource-1', displayName: 'Shared', source: validSources[0], disclosureCeiling: 'brokered_only' };
+    const narrow = { teamId: 'team-1', resourceId: 'resource-1', displayName: plainStoredLabel('Shared'), source: validSources[0], deliveryPolicy: { preferredAllowedModes: ['brokered'] } };
     expect(TeamCredentialResourceCreateInputV1Schema.safeParse(narrow).success).toBe(false);
     expect(TeamCredentialResourceCreateInputV1Schema.parse({
       ...narrow,
       sessionUsePolicy: 'team_context_required',
       brokerPlacement: { kind: 'machine', machineId: 'machine-1' },
       requestPolicy: { allowedProtocolKinds: ['openai_responses'], allowedModelIds: ['gpt-5'], reasoningEffort: null },
-      allMembersDeliveryMode: 'brokered',
-      groupGrants: [{ teamGroupId: 'group-1', deliveryMode: 'brokered' }],
-      memberGrants: [{ teamMembershipId: 'membership-1', deliveryMode: 'brokered' }],
+      allMembersAllowedRoutes: ['brokered'],
+      groupGrants: [{ teamGroupId: 'group-1', allowedRoutes: ['brokered'] }],
+      memberGrants: [{ teamMembershipId: 'membership-1', allowedRoutes: ['brokered'] }],
       usageLimits: [{ subjectKind: 'resource', subjectId: '', period: 'month', metric: 'inference_requests', maximum: '100', enabled: true }],
-    })).toMatchObject({ sessionUsePolicy: 'team_context_required', allMembersDeliveryMode: 'brokered' });
+    })).toMatchObject({ sessionUsePolicy: 'team_context_required', allMembersAllowedRoutes: ['brokered'] });
   });
 });
 
@@ -320,12 +349,12 @@ describe('TeamCredentialBrokerPlacementV1Schema', () => {
 describe('TeamCredentialResourceUpdateInputV1Schema', () => {
   const replacement = {
     enabled: true,
-    displayName: 'Shared provider',
+    displayName: plainStoredLabel('Shared provider'),
     sessionUsePolicy: 'team_context_required' as const,
     requestPolicy: null,
-    allMembersDeliveryMode: 'brokered' as const,
-    groupGrants: [{ teamGroupId: 'group-1', deliveryMode: 'brokered' as const }],
-    memberGrants: [{ teamMembershipId: 'membership-1', deliveryMode: 'brokered' as const }],
+    allMembersAllowedRoutes: ['brokered'] as const,
+    groupGrants: [{ teamGroupId: 'group-1', allowedRoutes: ['brokered'] as const }],
+    memberGrants: [{ teamMembershipId: 'membership-1', allowedRoutes: ['brokered'] as const }],
     usageLimitDelta: {
       upserts: [{
         id: 'limit-1', subjectKind: 'resource' as const, subjectId: '', period: 'month' as const,
@@ -341,7 +370,7 @@ describe('TeamCredentialResourceUpdateInputV1Schema', () => {
         connectionSecurityFingerprint: 'connection-security:v1:test',
         credentialSlotId: 'apiKey',
       },
-      disclosureCeiling: 'brokered_only' as const,
+      deliveryPolicy: { preferredAllowedModes: ['brokered'] as const },
       brokerPlacement: { kind: 'machine' as const, machineId: 'machine-1' },
     },
   };
@@ -355,11 +384,16 @@ describe('TeamCredentialResourceUpdateInputV1Schema', () => {
       replacement: { ...replacement, custodian: undefined },
     }).success).toBe(true);
     expect(TeamCredentialResourceUpdateInputV1Schema.parse({
-      resourceId: 'resource-1', expectedRevision: 2, displayName: 'Legacy patch',
-    }).displayName).toBe('Legacy patch');
+      resourceId: 'resource-1', expectedRevision: 2, displayName: plainStoredLabel('Legacy patch'),
+    }).displayName).toEqual(plainStoredLabel('Legacy patch'));
   });
 
-  it('rejects partial replacements, unknown fields, duplicate deletes, and mixed mutation modes', () => {
+  it('accepts a custodian-only replacement without manufacturing manager fields', () => {
+    const input = { resourceId: 'resource-1', expectedRevision: 2, replacement: { custodian: replacement.custodian } };
+    expect(TeamCredentialResourceUpdateInputV1Schema.parse(input)).toEqual(input);
+  });
+
+  it('rejects incomplete custodian blocks, unknown fields, duplicate deletes, and mixed mutation modes', () => {
     expect(TeamCredentialResourceUpdateInputV1Schema.safeParse({
       resourceId: 'resource-1', expectedRevision: 2,
       replacement: { ...replacement, custodian: { ...replacement.custodian, source: undefined } },
@@ -403,26 +437,30 @@ describe('TeamCredentialResourcePageV1Schema', () => {
     }).success).toBe(false);
   });
 
-  it('binds an opaque stable-name cursor to the exact list query', () => {
+  it('rejects server-side text search and binds an opaque-id cursor to the exact non-content query', () => {
     const input = TeamCredentialResourceListInputV1Schema.parse({
-      teamId: 'team-1', search: 'Build', filter: 'needs_attention', limit: 2,
+      teamId: 'team-1', filter: 'needs_attention', limit: 2,
     });
+    if (!('teamId' in input)) throw new Error('Expected a Team-scoped fixture');
     const queryKey = teamCredentialResourcesQueryKeyV1(input);
     const cursor = encodeTeamCredentialResourcesCursorV1({
-      queryKey, displayName: 'Equal name', id: 'resource-2',
+      queryKey, id: 'resource-2',
     });
     expect(decodeTeamCredentialResourcesCursorV1(cursor, queryKey)).toEqual({
-      status: 'ok', cursor: { displayName: 'Equal name', id: 'resource-2' },
+      status: 'ok', cursor: { id: 'resource-2' },
     });
     expect(decodeTeamCredentialResourcesCursorV1(
       cursor,
-      teamCredentialResourcesQueryKeyV1({ ...input, search: 'Other' }),
+      teamCredentialResourcesQueryKeyV1({ ...input, filter: 'all' }),
     )).toEqual({ status: 'invalid' });
+    expect(TeamCredentialResourceListInputV1Schema.safeParse({
+      teamId: 'team-1', search: 'Build', filter: 'all',
+    }).success).toBe(false);
   });
 
   it('keeps recipient catalog rows least-privilege while carrying the safe CAS and provider identity', () => {
     const entry = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: 'resource-1', teamId: 'team-1', displayName: 'Build provider',
+      id: 'resource-1', teamId: 'team-1', displayName: plainReadLabel('Build provider'),
       resourceRevision: 7,
       readiness: { kind: 'source_unavailable' },
       recoveryAction: 'source_owner_action',
@@ -441,6 +479,10 @@ describe('TeamCredentialResourcePageV1Schema', () => {
     expect(entry).not.toHaveProperty('custodianAccountId');
     expect(entry).not.toHaveProperty('source');
     expect(entry).not.toHaveProperty('brokerMachineId');
+    expect(entry.sourceOwnerDisplayName).toBeNull();
+    expect(TeamCredentialResourceCatalogEntryV1Schema.parse({
+      ...entry, sourceOwnerDisplayName: ' Rina Okafor ',
+    }).sourceOwnerDisplayName).toBe('Rina Okafor');
     expect(entry.resourceRevision).toBe(7);
     expect(entry.connectedServiceSelections).toEqual([]);
     expect(entry).not.toHaveProperty('groupGrants');
@@ -455,7 +497,7 @@ describe('TeamCredentialResourcePageV1Schema', () => {
 
   it('publishes only exact content-free Connected Service selection witnesses', () => {
     const entry = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: 'resource-1', teamId: 'team-1', displayName: 'Shared account',
+      id: 'resource-1', teamId: 'team-1', displayName: plainReadLabel('Shared account'),
       resourceRevision: 7,
       readiness: { kind: 'available' }, recoveryAction: null,
       mayBroker: false, mayReceiveDirect: true,
@@ -487,7 +529,7 @@ describe('TeamCredentialResourcePageV1Schema', () => {
 
   it('rejects private source authority in recipient rows and binds selections to the catalog revision', () => {
     const entry = {
-      id: 'resource-1', teamId: 'team-1', displayName: 'Build provider',
+      id: 'resource-1', teamId: 'team-1', displayName: plainReadLabel('Build provider'),
       resourceRevision: 7,
       readiness: { kind: 'source_unavailable' }, recoveryAction: 'source_owner_action',
       mayBroker: false, mayReceiveDirect: false, sessionUsePolicy: 'personal_allowed',
@@ -544,6 +586,9 @@ describe('TeamCredentialResourcePageV1Schema', () => {
       sourceMemberKey: model.direct.sourceMemberKey,
       sourceVersion: model.direct.sourceVersion,
     });
+    const catalog = { ...model, confidence: 'account_unverified',
+      sources: { manual: false, static: true, probe: false } };
+    expect(TeamCredentialProviderModelCatalogEntryV1Schema.parse(catalog)).toMatchObject(catalog);
     for (const privateField of [
       'custodianAccountId', 'source', 'brokerMachineId', 'audience', 'revision',
       'quota', 'encryptedMaterial', 'endpoint', 'normalizedUrl', 'publicHeaders',
@@ -575,9 +620,28 @@ describe('TeamCredentialResourcePageV1Schema', () => {
       failures: [{ teamId: 'team-2', error: 'forbidden', authority: 'owner' }] }).success).toBe(false);
   });
 
+  it('adds bounded selected and batched discovery to the same strict V1 envelopes', () => {
+    const application = {
+      agentTargetKey: 'agent:happier.agent.codex/codex',
+      implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+      endpointTemplateId: 'responses',
+      protocol: 'openai-responses',
+    } as const;
+    const applications = [application, { ...application, endpointTemplateId: 'alternate' }];
+    expect(TeamCredentialResourceDiscoverInputV1Schema.parse({ teamIds: [], resourceIds: ['selected'], applications }))
+      .toMatchObject({ teamIds: [], resourceIds: ['selected'], applications, limit: 50 });
+    for (const input of [{ applications: [] }, { applications, application }, { resourceIds: [] }]) {
+      expect(TeamCredentialResourceDiscoverInputV1Schema.safeParse({ teamIds: [], ...input }).success).toBe(false);
+    }
+    expect(TeamCredentialResourceDiscoveryPageV1Schema.parse({
+      resources: [], failures: [], nextCursor: null,
+      applicationPages: applications.map(() => ({ resources: [], nextCursor: null })),
+    }).applicationPages).toHaveLength(2);
+  });
+
   it('keeps a corrupt recipient row visible when no source identity can be parsed safely', () => {
     const row = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: 'resource-corrupt', teamId: 'team-1', displayName: 'Unavailable source',
+      id: 'resource-corrupt', teamId: 'team-1', displayName: plainReadLabel('Unavailable source'),
       resourceRevision: 8,
       readiness: { kind: 'resource_corrupt' },
       recoveryAction: 'source_owner_action',
@@ -595,30 +659,37 @@ describe('TeamCredentialResourcePageV1Schema', () => {
 describe('team credential resource errors', () => {
   it('exports one strict error vocabulary with its canonical HTTP status mapping', () => {
     const expectedStatuses = {
+      connected_service_credential_reconnect_required: 400,
       invalid_resource_input: 400,
       not_found_or_not_visible: 404,
       forbidden: 403,
       resource_changed: 409,
       team_authentication_required: 403,
+      team_seat_required: 403,
       team_authentication_policy_unavailable: 503,
       feature_disabled: 503,
       source_owner_required: 400,
       source_replaced_or_missing: 400,
       invalid_audience: 400,
+      access_only_expiry_unavailable: 400,
       disclosure_not_allowed: 400,
       broker_unavailable: 400,
       update_required: 400,
       resource_corrupt: 400,
       resource_not_found: 404,
       resource_forbidden: 403,
+      model_not_allowed: 403,
       member_not_eligible: 403,
       session_policy_incompatible: 409,
+      team_context_required: 409,
+      team_visibility_required: 409,
       invalid_limit: 400,
       limit_identity_immutable: 400,
       subject_not_in_team: 400,
       token_limit_unavailable: 400,
       cost_limit_unavailable: 400,
       team_credential_usage_limit: 400,
+      plugin_declaration_not_found: 404,
     } as const;
 
     expect(TeamCredentialErrorCodeV1Schema.options).toEqual(Object.keys(expectedStatuses));
@@ -638,22 +709,37 @@ describe('TeamCredentialResourceActivity schemas', () => {
     expect(input).toEqual({ resourceId: 'resource', limit: 25 });
     const event = TeamCredentialResourceActivityEventV1Schema.parse({
       kind: 'audience_changed', actorDisplayName: 'Maya',
-      subjectDisplayName: 'Developers', createdAt: new Date(0).toISOString(),
+      subjectDisplayName: plainReadLabel('Developers'), createdAt: new Date(0).toISOString(),
     });
     expect(event).not.toHaveProperty('resourceId');
     expect(TeamCredentialResourceActivityPageV1Schema.parse({
       items: [event], nextCursor: 'event-2',
     })).toMatchObject({ items: [event], nextCursor: 'event-2' });
+    // Resource events carry a sealed resource snapshot; external-key events
+    // remain a distinct label domain and must not be opened with that binding.
+    expect(TeamCredentialResourceActivityEventV1Schema.parse({
+      kind: 'external_key_created', actorDisplayName: 'Maya',
+      externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',
+      subjectDisplayName: plainReadLabel('CI runner key'), createdAt: new Date(0).toISOString(),
+    }).subjectDisplayName).toEqual(plainReadLabel('CI runner key'));
+    expect(TeamCredentialResourceActivityEventV1Schema.safeParse({
+      kind: 'external_key_created', actorDisplayName: 'Maya',
+      subjectDisplayName: 'CI runner key', createdAt: new Date(0).toISOString(),
+    }).success).toBe(false);
+    expect(TeamCredentialResourceActivityEventV1Schema.safeParse({
+      kind: 'resource_updated', actorDisplayName: 'Maya',
+      subjectDisplayName: 'Developers', createdAt: new Date(0).toISOString(),
+    }).success).toBe(false);
   });
 
   it('rejects hidden identifiers, unsupported event kinds, and oversized pages', () => {
     expect(TeamCredentialResourceActivityEventV1Schema.safeParse({
       kind: 'audience_changed', actorDisplayName: 'Maya',
-      subjectDisplayName: 'Developers', createdAt: new Date(0).toISOString(), resourceId: 'secret',
+      subjectDisplayName: plainReadLabel('Developers'), createdAt: new Date(0).toISOString(), resourceId: 'secret',
     }).success).toBe(false);
     expect(TeamCredentialResourceActivityEventV1Schema.safeParse({
       kind: 'request_log', actorDisplayName: 'Maya',
-      subjectDisplayName: 'Developers', createdAt: new Date(0).toISOString(),
+      subjectDisplayName: plainReadLabel('Developers'), createdAt: new Date(0).toISOString(),
     }).success).toBe(false);
     expect(TeamCredentialResourceActivityReadInputV1Schema.safeParse({ resourceId: 'r', limit: 101 }).success).toBe(false);
   });

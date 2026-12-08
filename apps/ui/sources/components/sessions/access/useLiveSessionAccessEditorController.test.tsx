@@ -3,14 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import tweetnacl from 'tweetnacl';
 import {
-    type AccountDisplayProfileV1,
-    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-    encodeSessionDataKeyEnvelopeCursorV1,
-    signAccountContentKeyBindingV1,
+    type AccountDisplayProfileV1} from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import {
+    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
+    encodeSessionDataKeyEnvelopeCursorV1} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import {
+    signAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import {
     tryWriteServerEnabledBitInPlace,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/features/serverEnabledBit';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -19,7 +24,7 @@ import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { teamMembershipFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { encodeBase64 } from '@/encryption/base64';
@@ -43,6 +48,9 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { t } from '@/text';
 import { useLiveSessionAccessEditorController } from './useLiveSessionAccessEditorController';
 import type { SessionAccessEditorController } from './sessionAccessEditorTypes';
+
+// The real Action presenter runs up to the modal host, where the test supplies the person's answer.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -174,6 +182,9 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         granted: false,
         grantAccessLevel: 'view' as 'view' | 'edit' | 'admin',
         grantMode: 'normal' as 'normal' | 'malformed_after_commit' | 'malformed_without_commit',
+        grantListFailure: null as null | Readonly<{ status: number; code: string; signInTeamId?: string }>,
+        grantFailure: null as null | Readonly<{ status: number; code: string }>,
+        removeFailure: null as null | Readonly<{ status: number; code: string }>,
         mutationChanged: true,
         mutationGate: null as Promise<void> | null,
         primaryTeamId: null as string | null,
@@ -183,6 +194,9 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         contextMode: 'normal' as 'normal' | 'denied' | 'malformed_after_commit' | 'malformed_without_commit',
         contextArchived: false,
         candidatePolicyUnavailable: false,
+        contextAuthenticationRefusal: null as null | 'session_access_authentication_required' | 'session_access_authentication_unavailable',
+        candidatePolicyFailure: null as null | Readonly<{ status: number; code: string }>,
+        candidatePolicyGate: null as Promise<void> | null,
         envelopePages: sessionEncrypted ? [{ summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] }] as EnvelopePage[] : [],
         envelopeStatus: 200,
         uploaded: null as null | { recipientAccountId: string; encryptedDataKey: string },
@@ -257,11 +271,15 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         }
         if (path === '/v2/sessions/access-candidates/inspect') {
             candidatePaths.push(path);
-            if (state.candidatePolicyUnavailable) return Response.json({ error: 'not_found' }, { status: 404 });
+            await state.candidatePolicyGate;
+            if (state.candidatePolicyFailure) return Response.json(
+                { error: state.candidatePolicyFailure.code }, { status: state.candidatePolicyFailure.status },
+            );
+            if (state.candidatePolicyUnavailable) return Response.json({ error: 'Not Found' }, { status: 404 });
             const body = JSON.parse(String(init?.body)) as { subjects: Array<{ kind: string; teamId?: string }> };
             const team = TEAM_DIRECTORY.items.find((item) => item.id === state.primaryTeamId);
             const reason = state.contextArchived || team?.policy.externalSharingPolicy === 'disabled'
-                ? 'session_access_external_sharing_disabled' : null;
+                ? 'session_access_external_sharing_disabled' : state.contextAuthenticationRefusal;
             return Response.json({ v: 1, context: state.primaryTeamId ? {
                 teamId: state.primaryTeamId, name: team?.name ?? 'Acme', archived: state.contextArchived,
                 externalSharingReason: reason,
@@ -312,6 +330,10 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             } }));
         }
         if (path === '/v2/sessions/access-grants/list') {
+            if (state.grantListFailure) {
+                const { status, code, signInTeamId } = state.grantListFailure;
+                return Response.json({ error: code, ...(signInTeamId ? { signInTeamId } : {}) }, { status });
+            }
             return new Response(JSON.stringify({
                 visibility: 'complete', owner: OWNER, primaryTeamId: state.primaryTeamId,
                 grants: [...(state.granted ? [{...GRANT_ROW,grant:{...GRANT_ROW.grant,accessLevel:state.grantAccessLevel}}] : []), ...(state.includeRequiredTeamGrant ? [TEAM_GRANT_ROW] : []), ...state.additionalTeamIds.map(teamId => ({
@@ -319,7 +341,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
                     principal: { kind: 'team', teamId, name: teamId },
                 })), ...(state.includeContextGroupGrant ? [{
                     grant: { subject: { kind: 'group', teamId: 'team-acme', groupId: 'reviewers' }, accessLevel: 'view', canApprovePermissions: false },
-                    principal: { kind: 'group', teamId: 'team-acme', groupId: 'reviewers', name: 'Reviewers', teamName: 'Product Reliability' },
+                    principal: { kind: 'group', teamId: 'team-acme', groupId: 'reviewers', name: teamGroupFixture({ name: 'Reviewers' }).name, teamName: 'Product Reliability' },
                     allowedTransitions: { accessLevels: ['view'], canChangePermissionDelegation: false, canRemove: true },
                 }] : [])],
                 effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: CAPABILITIES },
@@ -337,6 +359,10 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             return new Response(JSON.stringify({ changed: state.mutationChanged, primaryTeamId: state.primaryTeamId }));
         }
         if (path === '/v2/sessions/access-grants/set') {
+            if (state.grantFailure) return Response.json({
+                error: state.grantFailure.code,
+                ...(state.grantFailure.code.startsWith('database_') ? { statusCode: state.grantFailure.status } : {}),
+            }, { status: state.grantFailure.status });
             const body = JSON.parse(String(init?.body)) as {
                 accessLevel: 'view' | 'edit' | 'admin';
                 accountEnvelopeInput?: { encryptedDataKey: string };
@@ -350,6 +376,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             return new Response(JSON.stringify({ changed: state.mutationChanged, grant: {...GRANT_ROW.grant,accessLevel:state.grantAccessLevel} }));
         }
         if (path === '/v2/sessions/access-grants/remove') {
+            if (state.removeFailure) return Response.json({ error: state.removeFailure.code }, { status: state.removeFailure.status });
             state.granted = false;
             await state.mutationGate;
             return new Response(JSON.stringify({ changed: state.mutationChanged, subject: GRANT_ROW.grant.subject }));
@@ -462,6 +489,7 @@ async function mountController(serverId: string, options?: Readonly<{ metadataLa
 }
 
 beforeEach(async () => {
+    vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
     webLocks = installWebLockManagerMock();
     await loadSyncSingletonForTests();
     TEAM_DIRECTORY.failed = false;
@@ -481,7 +509,121 @@ afterEach(async () => {
     webLocks.restore();
 });
 
+describe('Team grant refusals', () => {
+    it.each([
+        ['session_access_session_not_found', 404, /session.*no longer available/i],
+        ['session_access_subject_not_found', 404, /person, group, or team.*no longer available/i],
+        ['session_access_subject_ineligible', 400, /can no longer receive access/i],
+        ['session_access_permission_delegation_forbidden', 403, /session owner.*permission requests/i],
+        ['session_access_permission_delegation_requires_edit', 400, /can steer.*permission requests/i],
+        ['session_access_external_sharing_disabled', 403, /sharing outside the Team.*not allowed/i],
+        ['session_access_external_sharing_requires_team_admin', 403, /team admin/i],
+        ['session_access_team_policy_required', 409, /team policy requires this access/i],
+    ] as const)('explains %s once on the failed row without a Retry', async (code, status, message) => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+        } }];
+        home.state.grantFailure = { code, status };
+        const controller = await mountController(home.profile.id);
+        const candidate = () => controller().model.directory.sections.find(section => section.kind === 'team')?.candidates[0];
+        await vi.waitFor(() => expect(candidate()).toBeDefined());
+
+        await act(async () => { controller().actions.addPrincipal({ kind: 'team', teamId: 'team-design' }); });
+        await vi.waitFor(() => expect(candidate()?.operation).toMatchObject({
+            kind: 'error', error: { code, message: expect.stringMatching(message), retryable: false },
+        }));
+        expect(controller().model.content.issue).toBeUndefined();
+        expect(controller().model.grants).toHaveLength(0);
+    });
+});
+
+describe('Share grant inspection refusals', () => {
+    it.each([
+        { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired', signInTeamId: 'actual-granting-team' },
+        { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired' },
+        { code: 'session_access_authentication_unavailable', status: 503, label: 'session.access.authenticationUnavailable' },
+        { code: 'session_access_forbidden', status: 403, label: 'errors.permissionDenied' },
+        { code: 'not_found', status: 404, label: 'session.collaboration.accessUnavailableReason' },
+        { code: 'unexpected', status: 500, label: 'errors.operationFailed', retryable: true },
+    ] as const)('present $code using the authoritative grant instead of the Session context', async scenario => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'different-context';
+        const controller = await mountController(home.profile.id);
+        home.state.grantListFailure = {
+            code: scenario.code, status: scenario.status,
+            ...('signInTeamId' in scenario ? { signInTeamId: scenario.signInTeamId } : {}),
+        };
+        await act(async () => { controller().actions.retryContent(); });
+        await vi.waitFor(() => expect(controller().model.content.issue).toBeDefined());
+        const issue = controller().model.content.issue;
+        expect(issue?.retryable).toBe('retryable' in scenario);
+        if ('signInTeamId' in scenario) {
+            expect(issue).toMatchObject({ message: t(scenario.label), action: { label: t('teams.errors.signInRequiredAction') } });
+        } else {
+            expect(issue).toMatchObject({ message: t(scenario.label) });
+            expect(issue?.action).toBeUndefined();
+        }
+    });
+});
+
+describe('Share removal refusals', () => {
+    it.each([
+        { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired' },
+        { code: 'session_access_authentication_unavailable', status: 503, label: 'session.access.authenticationUnavailable' },
+        { code: 'session_access_forbidden', status: 403, label: 'errors.permissionDenied' },
+        { code: 'session_access_subject_not_found', status: 404, label: 'session.access.subjectNotFound' },
+        { code: 'session_access_session_not_found', status: 404, label: 'session.access.sessionNotAvailable' },
+        { code: 'session_access_team_policy_required', status: 409, label: 'session.access.teamPolicyRequired' },
+        { code: 'session_access_self_grant_invalid', status: 400, label: 'session.access.selfGrantManaged' },
+        { code: 'session_access_owner_grant_invalid', status: 400, label: 'session.access.ownerGrantManaged' },
+    ] as const)('settles $code on the row without a stale confirmation or a guess at sign-in', async ({ code, status, label }) => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.includeContextGroupGrant = true;
+        home.state.removeFailure = { code, status };
+        const controller = await mountController(home.profile.id);
+        const subject = { kind: 'group', teamId: 'team-acme', groupId: 'reviewers' } as const;
+        const row = () => controller().model.grants.find(grant => grant.grant.kind === 'group');
+        await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
+        act(() => { controller().actions.requestRemove(subject); });
+        expect(row()?.removal.kind).toBe('confirming');
+
+        await act(async () => { controller().actions.confirmRemove(subject); });
+        await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
+        const operation = row()?.operation;
+        expect(operation).toMatchObject({ kind: 'error', error: { code, message: t(label), retryable: false } });
+        expect(operation?.kind === 'error' && operation.error.action).toBeUndefined();
+        expect(row()?.removal.kind).toBe('allowed');
+        await act(async () => { controller().actions.confirmRemove(subject); });
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/remove')).toHaveLength(1);
+    });
+});
+
 describe('useLiveSessionAccessEditorController encrypted-access preparation', () => {
+    it.each(['database_transaction_conflict_exhausted', 'database_connection_unavailable'])(
+        'keeps a refused Team Add unchanged and explains the retryable Home failure: %s', async code => {
+            const home = await setupHome({ sharing: true, encrypted: false });
+            TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
+                sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+            } }];
+            home.state.grantFailure = { status: 503, code };
+            const controller = await mountController(home.profile.id);
+            const teamSection = () => controller().model.directory.sections.find(section => section.kind === 'team')!;
+            await vi.waitFor(() => expect(teamSection().candidates).toHaveLength(1));
+
+            await act(async () => { controller().actions.addPrincipal({ kind: 'team', teamId: 'team-design' }); });
+            await vi.waitFor(() => expect(teamSection().candidates[0]?.operation.kind).toBe('error'));
+            expect(teamSection().candidates[0]?.operation).toMatchObject({ kind: 'error', error: {
+                code, message: t(code === 'database_connection_unavailable' ? 'session.access.outcomeUnknown' : 'approvals.transientFailure'), retryable: true,
+            } });
+            expect(controller().model.grants).toHaveLength(0);
+            expect(home.state.granted).toBe(false);
+            // The failed intent settles; only the person's retry can send another write.
+            await act(async () => { await Promise.resolve(); });
+            expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        },
+    );
+
     it.each([undefined, RECIPIENT_ID])('admits manual preparation through its exact Action before sealing: %s', async recipient => {
         const home = await setupHome({ sharing: true, encrypted: true });
         home.state.granted = true;
@@ -534,13 +676,13 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await act(async () => { publishHomeAccountChange(home.profile.id, [SESSION_ID]); });
         await vi.waitFor(() => expect(latest!.model.grants).toHaveLength(0));
         expect([home.envelopeStates.length, home.teamPaths.length, home.candidatePaths.length]).toEqual(detailCounts);
-        expect(latest!.model.directory.query).toBe('Alice');
+        expect(latest!.query.read()).toBe('Alice');
 
         home.state.envelopePages.push({ summary: { prepared: 0, pending: 1, invalid: 0, recipientKeyUnavailable: 0 }, items: [] });
         await screen.update(<Probe serverId={home.profile.id} detailsDemanded onRender={onRender} />);
         await vi.waitFor(() => expect(home.envelopeStates.length).toBeGreaterThan(detailCounts[0]!));
         await vi.waitFor(() => expect(latest!.model.encryption?.statusKey).toBe('needs_attention'));
-        expect(latest!.model.directory.query).toBe('Alice');
+        expect(latest!.query.read()).toBe('Alice');
     });
 
     it('starts preparation for a replacement Session while the previous scope is still in flight', async () => {
@@ -612,6 +754,31 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.context?.primaryTeamId).toBe('team-acme'));
         expect(home.paths).toContain('/v2/sessions/access-context/set');
         expect(home.teamPaths).toContain('/v1/teams/list');
+    });
+
+    it('keeps a successful context change quiet while its admitted policy is revalidated', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        TEAM_DIRECTORY.items = [{
+            id: 'team-acme',
+            name: 'Acme',
+            policy: { sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed' },
+        }];
+        let releasePolicyInspection = () => {};
+        home.state.candidatePolicyGate = new Promise<void>((resolve) => { releasePolicyInspection = resolve; });
+        const controller = await mountController(home.profile.id);
+        await vi.waitFor(() => expect(controller().model.context?.options).toEqual(expect.arrayContaining([
+            expect.objectContaining({ teamId: 'team-acme', label: 'Acme' }),
+        ])));
+
+        act(() => { controller().actions.setContext('team-acme'); });
+        await vi.waitFor(() => expect(controller().model.context?.primaryTeamId).toBe('team-acme'));
+        await vi.waitFor(() => expect(home.candidatePaths).toHaveLength(1));
+
+        expect(controller().model.notice).toBeUndefined();
+        await act(async () => { releasePolicyInspection(); });
+        await vi.waitFor(() => expect(controller().model.context?.operation).toBe('idle'));
+        expect(controller().model.notice).toBeUndefined();
+        expect(home.candidatePaths).toHaveLength(1);
     });
 
     it('keeps a typed context denial visible without changing the acknowledged context', async () => {
@@ -728,6 +895,18 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.context?.primaryTeamId).toBeNull());
     });
 
+    it('says under the context, not only inside the list, that a Team the person left is no longer a primary Team', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'team-acme';
+        TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+        } }];
+        const controller = await mountController(home.profile.id);
+        const gone = t('session.access.contextTeamUnavailable', { team: 'Acme' });
+        await vi.waitFor(() => expect(controller().model.context?.unavailableReason?.message).toBe(gone));
+        expect(controller().model.context?.options.find((option) => option.teamId === 'team-acme')?.blockedReason?.message).toBe(gone);
+    });
+
     it('makes refused context-policy candidates unavailable and explains the archived Team by name', async () => {
         const home = await setupHome({ sharing: true, encrypted: false });
         home.state.primaryTeamId = 'team-acme';
@@ -761,6 +940,77 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
             .resolveCandidates!('', new AbortController().signal);
         expect(candidates.find((row) => row.principal.key === 'team:team-acme')?.addition).toEqual({ kind: 'allowed' });
         expect(candidates.find((row) => row.principal.key === 'team:team-design')?.addition.kind).toBe('blocked');
+    });
+
+    it('reuses the admitted preview on Add and shows a current writer refusal', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'team-acme';
+        TEAM_DIRECTORY.items = [{ id: 'team-design', name: 'Design', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+        } }];
+        const controller = await mountController(home.profile.id);
+        const teamSection = () => controller().model.directory.sections.find(section => section.kind === 'team')!;
+        const [row] = await teamSection().resolveCandidates!('', new AbortController().signal);
+        expect(row?.addition.kind).toBe('allowed');
+        const inspected = home.candidatePaths.length;
+
+        home.state.contextArchived = true;
+        home.state.grantFailure = { status: 403, code: 'session_access_external_sharing_disabled' };
+        await act(async () => { controller().actions.addPrincipal(row!.principal.ref); });
+        await vi.waitFor(() => expect(teamSection().candidates[0]?.operation).toMatchObject({
+            kind: 'error', error: { code: 'session_access_external_sharing_disabled', retryable: false },
+        }));
+        expect(home.candidatePaths).toHaveLength(inspected);
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expect(controller().model.grants).toHaveLength(0);
+    });
+
+    it.each([
+        { status: 403, code: 'session_access_authentication_required', message: 'session.access.authenticationRequired' },
+        { status: 503, code: 'session_access_authentication_unavailable', message: 'session.access.authenticationUnavailable' },
+        { status: 403, code: 'session_access_forbidden', message: 'errors.permissionDenied' },
+        { status: 404, code: 'not_found', presentedCode: 'session_access_sharing_unavailable', message: 'session.collaboration.accessUnavailableReason' },
+        { status: 500, code: 'Internal Server Error', presentedCode: 'session_access_request_failed', message: 'errors.operationFailed', retry: true },
+    ] as const)('keeps the $status $code candidate inspection result and its recovery under the context', async (scenario) => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'team-acme';
+        // Acme stays an active Team, so a retry that succeeds leaves no reason under the context.
+        TEAM_DIRECTORY.items = [{ id: 'team-acme', name: 'Acme', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'allowed',
+        } }];
+        home.state.candidatePolicyFailure = { status: scenario.status, code: scenario.code };
+        const controller = await mountController(home.profile.id);
+        await vi.waitFor(() => expect(controller().model.context?.unavailableReason).toMatchObject({
+            code: 'presentedCode' in scenario ? scenario.presentedCode : scenario.code,
+            message: t(scenario.message),
+        }));
+        const action = controller().model.context?.unavailableReason?.action;
+        if ('retry' in scenario) {
+            expect(action?.label).toBe(t('common.retry'));
+            home.state.candidatePolicyFailure = null;
+            await act(async () => { action?.onPress(); });
+            await vi.waitFor(() => expect(controller().model.context?.unavailableReason).toBeUndefined());
+            expect(home.candidatePaths).toHaveLength(2);
+        } else {
+            expect(action?.label).not.toBe(t('common.retry'));
+        }
+    });
+
+    it.each([
+        { code: 'session_access_authentication_required', message: 'session.access.authenticationRequired', signIn: true },
+        { code: 'session_access_authentication_unavailable', message: 'session.access.authenticationUnavailable', signIn: false },
+    ] as const)('uses the exact Team context admission for $code', async ({ code, message, signIn }) => {
+        const home = await setupHome({ sharing: true, encrypted: false });
+        home.state.primaryTeamId = 'team-acme';
+        home.state.contextAuthenticationRefusal = code;
+        TEAM_DIRECTORY.items = [{ id: 'team-acme', name: 'Acme', policy: {
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'team_admins_only',
+        } }];
+        const controller = await mountController(home.profile.id);
+        await vi.waitFor(() => expect(controller().model.context?.unavailableReason).toMatchObject({
+            code, message: t(message),
+        }));
+        expect(controller().model.context?.unavailableReason?.action?.label).toBe(signIn ? t('teams.errors.signInRequiredAction') : undefined);
     });
 
     it('does not offer additions when an older Home cannot inspect the context policy', async () => {
@@ -850,15 +1100,13 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
 
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
-        await vi.waitFor(() => expect(controller().model.encryption).toBeDefined());
+        await vi.waitFor(() => expect(controller().model.encryption?.error?.code)
+            .toBe('session_data_key_envelope_request_failed'));
 
         // The grant committed. Only the separate encryption obligation failed.
         expect(controller().model.grants).toHaveLength(1);
         expect(controller().model.grants[0]?.operation).toEqual({ kind: 'idle' });
         expect(controller().model.content.issue).toBeUndefined();
-        // The line names the key owner's own failure, so it stays distinguishable
-        // from a grant failure the row would have to own instead.
-        expect(controller().model.encryption?.error?.code).toBe('session_data_key_envelope_request_failed');
     });
 
     it('clears the typed search only after an add, never under a level change', async () => {
@@ -869,18 +1117,18 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.grants[0]?.level).toMatchObject({ value: 'view' }));
 
         await act(async () => { controller().actions.setQuery('ada'); });
-        expect(controller().model.directory.query).toBe('ada');
+        expect(controller().query.read()).toBe('ada');
 
         await act(async () => { controller().actions.setAccessLevel(GRANT_ROW.grant.subject, 'edit'); });
         await vi.waitFor(() => expect(controller().model.grants[0]?.level).toMatchObject({ value: 'edit' }));
         // Editing a live row is not a new search: the candidate list the user was
         // reading must not be rebuilt under the pointer.
-        expect(controller().model.directory.query).toBe('ada');
+        expect(controller().query.read()).toBe('ada');
 
         const operationBeforeAdd = controller().model.grants[0]?.operation;
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
         try {
-            await vi.waitFor(() => expect(controller().model.directory.query).toBe(''));
+            await vi.waitFor(() => expect(controller().query.read()).toBe(''));
         } catch {
             const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
             const { readSessionSnapshotForAuthority, SessionSnapshotReadError } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
@@ -893,7 +1141,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
                     ...(error instanceof SessionSnapshotReadError ? { errorCode: error.errorCode, httpStatus: error.httpStatus }
                         : error instanceof Error ? { message: error.message } : {}) }),
             );
-            expect(controller().model.directory.query, JSON.stringify({
+            expect(controller().query.read(), JSON.stringify({
                 operationBeforeAdd, snapshotProbe, grants: controller().model.grants,
                 issue: controller().model.content.issue, paths: home.paths,
             })).toBe('');
@@ -1202,8 +1450,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
  * The Account's own explicit choice, in the canonical Actions settings owner, to
  * confirm these in-app Actions — activated for the live Account the way the sync
  * owner activates it (`activateAccountSettingsScope`: settings and profile scopes
- * together), which is what lets the approval writer publish the settled Artifact
- * to the mounted continuation.
+ * together), so the real executor reads the person’s saved UI Ask.
  */
 async function requireSharedActionConfirmation(scope: Readonly<{ serverId: string; accountId: string }>, actionIds: readonly string[]) {
     const settingsScope = createAccountSettingsScope(scope.serverId, scope.accountId);
@@ -1230,28 +1477,35 @@ function approvalIds(home: Readonly<{ artifacts: ReturnType<typeof createArtifac
     return home.artifacts.list().map((row) => row.id);
 }
 
-// teams-lane-04-session-access-sharing-authorship-presence.md §5: "Pending Action
-// approval, known rejection, unknown outcome ... are rendered and recoverable."
-//
-// The Account is E2EE: the approval is sealed by the real Artifact codec, stored by
-// the Home's stateful Artifact routes, decided through the Inbox's generic executor,
-// and observed by the editor through the real approval reader.
-describe('useLiveSessionAccessEditorController deferred approval', () => {
-    it('cancels manual preparation without losing the acknowledged encryption state or writing an envelope', async () => {
+function holdNativeConfirmation() {
+    const answer = createDeferred<boolean>();
+    vi.mocked(Modal.confirm).mockImplementationOnce(() => answer.promise);
+    return answer;
+}
+
+function expectNoDurableApproval(home: Parameters<typeof approvalIds>[0], controller: SessionAccessEditorController) {
+    expect(approvalIds(home)).toEqual([]);
+    expect(controller.model.pendingApproval).toBeUndefined();
+}
+
+describe('useLiveSessionAccessEditorController native confirmation', () => {
+    it('settles a declined manual preparation without reading or writing envelopes', async () => {
         const home = await setupHome({ sharing: true, encrypted: true });
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.encryption.prepare']);
         const controller = await mountController(home.profile.id);
         await vi.waitFor(() => expect(controller().model.encryption?.statusKey).toBe('ready'));
         const reads = home.envelopeStates.length;
+        const answer = holdNativeConfirmation();
         await act(async () => { controller().actions.prepareAccess(); });
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
-        expect((await decideApprovalAsInbox(home.profile.id, approvalIds(home)[0]!, 'cancel')).ok).toBe(true);
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeUndefined());
-        expect(controller().model.encryption?.statusKey).toBe('ready');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await act(async () => { answer.resolve(false); });
+        await vi.waitFor(() => expect(controller().model.encryption?.error?.code).toBe('approval_canceled'));
         expect(home.state.uploaded).toBeNull();
         expect(home.envelopeStates).toHaveLength(reads);
+        expectNoDurableApproval(home, controller());
     });
-    it.each([undefined, RECIPIENT_ID])('settles a manual preparation approval through the real client family owner: %s', async recipient => {
+
+    it.each([undefined, RECIPIENT_ID])('prepares encrypted access after the person confirms: %s', async recipient => {
         const home = await setupHome({ sharing: true, encrypted: true });
         home.state.granted = true;
         const actionId = recipient === undefined ? 'session.access.encryption.prepare' : 'session.access.encryption.reprepare';
@@ -1263,75 +1517,89 @@ describe('useLiveSessionAccessEditorController deferred approval', () => {
             { summary: { prepared: 1, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] },
             { summary: { prepared: 1, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] },
         );
+        const answer = holdNativeConfirmation();
         await act(async () => { controller().actions.prepareAccess(recipient); });
-        await vi.waitFor(() => {
-            expect(controller().model.encryption?.error).toBeUndefined();
-            expect(controller().model.pendingApproval).toBeDefined();
-        });
-        expect(controller().model.encryption?.statusKey).toBe('ready');
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(home.state.uploaded).toBeNull();
-        const decision = await decideApprovalAsInbox(home.profile.id, approvalIds(home)[0]!, 'approve');
-        expect(decision.ok).toBe(true);
+        expectNoDurableApproval(home, controller());
+
+        await act(async () => { answer.resolve(true); });
         await vi.waitFor(() => expect(home.state.uploaded?.recipientAccountId).toBe(RECIPIENT_ID));
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeUndefined());
-        expect(approvalIds(home)).toHaveLength(1);
+        await vi.waitFor(() => expect(controller().model.encryption?.statusKey).toBe('ready'));
+        expect(home.paths.filter(path => path.startsWith('PATCH ') && path.endsWith('/data-key/envelopes'))).toHaveLength(1);
+        expectNoDurableApproval(home, controller());
     });
 
-    it('renders an approval-routed add as pending, holds further edits, and applies the executed approval once', async () => {
+    it('holds a repeated Add during native confirmation and applies the confirmed grant once', async () => {
         const home = await setupHome({ sharing: true, encrypted: true, sessionEncrypted: false });
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.grant.set']);
         const controller = await mountController(home.profile.id);
+        const answer = holdNativeConfirmation();
 
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
-        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(1));
-        const approvalId = approvalIds(home)[0]!;
-        // An E2EE Account's approval never reaches its Home as plaintext.
-        expect(home.artifacts.readPlainBody(approvalId)).toBeNull();
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toEqual({
-            artifactId: approvalId, serverId: home.profile.id,
-        }));
-        // The real front door routed the intent to an approval: nothing reached the
-        // grant writer, nothing is committed, and it is not an unknown outcome.
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(home.paths).not.toContain('/v2/sessions/access-grants/set');
         expect(controller().model.grants).toHaveLength(0);
         expect(controller().model.content.issue).toBeUndefined();
+        expectNoDurableApproval(home, controller());
 
-        // One approval at a time: a second intent is held, not silently submitted.
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
-        expect(approvalIds(home)).toEqual([approvalId]);
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        await act(async () => { answer.resolve(true); });
 
-        // The Inbox approves: its replay is the one grant write on the Home.
-        const decision = await decideApprovalAsInbox(home.profile.id, approvalId, 'approve');
-        expect(decision, JSON.stringify(decision)).toMatchObject({
-            ok: true, result: { status: 'executed' },
-        });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
-        expect(controller().model.pendingApproval).toBeUndefined();
         expect(controller().model.grants[0]?.operation).toEqual({ kind: 'idle' });
-        expect(home.paths.filter((path) => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expectNoDurableApproval(home, controller());
     });
 
-    it('releases the pending state without any change when the approval is rejected', async () => {
+    it('leaves access unchanged on decline and lets the person try Add again', async () => {
         const home = await setupHome({ sharing: true, encrypted: true, sessionEncrypted: false });
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.grant.set']);
         const controller = await mountController(home.profile.id);
+        const answer = holdNativeConfirmation();
 
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
-        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(1));
-        const approvalId = approvalIds(home)[0]!;
-        await vi.waitFor(() => expect(controller().model.pendingApproval?.artifactId).toBe(approvalId));
-
-        const decision = await decideApprovalAsInbox(home.profile.id, approvalId, 'reject');
-        expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeUndefined());
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await act(async () => { answer.resolve(false); });
         expect(controller().model.grants).toHaveLength(0);
         expect(controller().model.content.issue).toBeUndefined();
         expect(home.paths).not.toContain('/v2/sessions/access-grants/set');
+        expectNoDurableApproval(home, controller());
 
-        // The editor is usable again: the next intent opens a fresh approval.
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
-        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(2));
-        await vi.waitFor(() => expect(controller().model.pendingApproval?.artifactId).toBe(approvalIds(home)[1]));
+        await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
+        expect(Modal.confirm).toHaveBeenCalledTimes(2);
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expectNoDurableApproval(home, controller());
+    });
+
+    it('holds the same access widening for durable approval when requested by automation', async () => {
+        const home = await setupHome({ sharing: true, encrypted: true, sessionEncrypted: false });
+        const controller = await mountController(home.profile.id);
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => null });
+        const result = await executor.execute('session.access.grant.set', {
+            sessionId: SESSION_ID, subject: { kind: 'account', accountId: RECIPIENT_ID },
+            accessLevel: 'view', canApprovePermissions: false,
+        }, {
+            serverId: home.profile.id, surface: 'agent', authority: 'account_automation',
+            actionRequestId: 'agent-request-session-access',
+        });
+        const [artifactId] = approvalIds(home);
+        expect(artifactId).toBeDefined();
+        expect(approvalIds(home)).toHaveLength(1);
+        expect(result).toMatchObject({ ok: true, result: { artifactId } });
+        expect(home.artifacts.readPlainBody(artifactId!)).toBeNull();
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(home.paths).not.toContain('/v2/sessions/access-grants/set');
+        expect(controller().model.grants).toHaveLength(0);
+
+        const decision = await decideApprovalAsInbox(home.profile.id, artifactId!, 'approve');
+        expect(decision).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
+        expect(home.state.granted).toBe(true);
     });
 });
 
@@ -1397,17 +1665,19 @@ describe('useLiveSessionAccessEditorController historical (0.2) Session', () => 
         expect(home.state.grantAccessLevel).toBe('view');
     });
 
-    it('keeps the historical layout offer when its Update approval is rejected', async () => {
+    it('keeps the historical layout offer when the person declines Update', async () => {
         const home = await setupHome({ sharing: true, encrypted: true });
         await storePredecessorSession(home);
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, ['session.access.layout.update']);
         const controller = await mountController(home.profile.id, { metadataLayoutVersion: 0 });
+        const answer = holdNativeConfirmation();
         await act(async () => { controller().actions.updateHistoricalLayout?.(); });
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
-        expect((await decideApprovalAsInbox(home.profile.id, approvalIds(home)[0]!, 'reject')).ok).toBe(true);
-        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeUndefined());
-        expect(controller().model.historicalLayout).toEqual({ updating: false });
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await act(async () => { answer.resolve(false); });
+        await vi.waitFor(() => expect(controller().model.historicalLayout).toMatchObject({ updating: false }));
+        expect(controller().actions.updateHistoricalLayout).toBeDefined();
         expect(home.state.metadataPatches).toHaveLength(0);
+        expectNoDurableApproval(home, controller());
     });
 
     it('offers its owner an explicit update that splits it through the one tuple owner without changing content', async () => {
@@ -1417,18 +1687,19 @@ describe('useLiveSessionAccessEditorController historical (0.2) Session', () => 
         const controller = await mountController(home.profile.id, { metadataLayoutVersion: 0 });
         await vi.waitFor(() => expect(controller().model.historicalLayout).toEqual({ updating: false }));
 
+        const answer = holdNativeConfirmation();
         await act(async () => { controller().actions.updateHistoricalLayout?.(); });
-        await vi.waitFor(() => {
-            expect(controller().model.historicalLayout?.error).toBeUndefined();
-            expect(controller().model.pendingApproval).toBeDefined();
-        });
-        expect(controller().model.historicalLayout?.updating).toBe(false);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        expect(controller().model.historicalLayout?.error).toBeUndefined();
         expect(home.state.metadataPatches).toHaveLength(0);
-        expect((await decideApprovalAsInbox(home.profile.id, approvalIds(home)[0]!, 'approve')).ok).toBe(true);
+        expectNoDurableApproval(home, controller());
+
+        await act(async () => { answer.resolve(true); });
         await vi.waitFor(() => expect(home.paths).toContain(`PATCH /v2/sessions/${SESSION_ID}`));
         await vi.waitFor(() => expect(controller().model.historicalLayout).toBeUndefined());
 
         expect(home.state.metadataPatches).toHaveLength(1);
+        expectNoDurableApproval(home, controller());
         const patch = home.state.metadataPatches[0] as {
             mode: string;
             source: { metadataLayoutVersion: number; metadata: { version: number }; agentState: { version: number } };

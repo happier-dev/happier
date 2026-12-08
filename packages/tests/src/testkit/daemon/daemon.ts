@@ -32,6 +32,7 @@ export type DaemonState = {
   startedWithCliVersion?: string;
   lastHeartbeat?: string;
   daemonLogPath?: string;
+  machineControlReady?: boolean;
 };
 
 export function daemonStatePath(happyHomeDir: string): string {
@@ -282,14 +283,16 @@ function recordDaemonStatePresence(
 
 export async function waitForDaemonState(
   happyHomeDir: string,
-  opts?: { timeoutMs?: number; statePresence?: DaemonStatePresenceTracker },
+  opts?: { timeoutMs?: number; statePresence?: DaemonStatePresenceTracker; requireMachineControlReady?: boolean; expectedPid?: number },
 ): Promise<DaemonState> {
   const timeoutMs = opts?.timeoutMs ?? 30_000;
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     recordDaemonStatePresence(opts?.statePresence, await observeDaemonStatePresence(happyHomeDir));
     const state = await readDaemonState(happyHomeDir);
-    if (state && state.httpPort > 0 && state.pid > 0) return state;
+    if (state && state.httpPort > 0 && state.pid > 0
+      && (opts?.expectedPid === undefined || state.pid === opts.expectedPid)
+      && (!opts?.requireMachineControlReady || state.machineControlReady === true)) return state;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`Timed out waiting for daemon.state.json in ${happyHomeDir}`);
@@ -311,7 +314,6 @@ function looksLikeDaemonCommand(command: string): boolean {
     normalized.includes('dist/index.js') ||
     normalized.includes('happier') && normalized.includes('daemon start-sync') && normalized.includes('dist/index');
   const hasCliSourceSnapshotEntrypoint =
-    normalized.includes('tsx') &&
     normalized.includes('src/index.ts') &&
     (
       normalized.includes('apps/cli') ||
@@ -454,13 +456,14 @@ async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> 
 async function waitForReplacementDaemonState(
   happyHomeDir: string,
   originalPid: number,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; requireMachineControlReady?: boolean },
 ): Promise<DaemonState> {
   const timeoutMs = opts?.timeoutMs ?? 45_000;
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const state = await readDaemonState(happyHomeDir);
-    if (state && state.httpPort > 0 && state.pid > 0 && state.pid !== originalPid) {
+    if (state && state.httpPort > 0 && state.pid > 0 && state.pid !== originalPid
+        && (!opts?.requireMachineControlReady || state.machineControlReady === true)) {
       try {
         process.kill(state.pid, 0);
         return state;
@@ -503,7 +506,7 @@ function parsePositiveInteger(raw: string | undefined): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-function resolveDaemonStartupPhaseTimeoutMs(env: NodeJS.ProcessEnv, startupTimeoutMs: number | undefined): number {
+export function resolveDaemonStartupPhaseTimeoutMs(env: NodeJS.ProcessEnv, startupTimeoutMs: number | undefined): number {
   return parsePositiveInteger(env.HAPPIER_E2E_DAEMON_STARTUP_PHASE_TIMEOUT_MS) ?? startupTimeoutMs ?? 300_000;
 }
 
@@ -820,6 +823,16 @@ export type StartedDaemon = {
   stop: () => Promise<void>;
 };
 
+/** Read the live fixture's redacted logs before its owned cleanup removes them. */
+export async function readDaemonDiagnostics(daemon: StartedDaemon) {
+  const [stdout, stderr, internal] = await Promise.all([
+    readSanitizedDiagnosticTail(daemon.proc.stdoutPath),
+    readSanitizedDiagnosticTail(daemon.proc.stderrPath),
+    readInternalDaemonLogTail(daemon.happyHomeDir),
+  ]);
+  return { stdout, stderr, internal };
+}
+
 function createStartedDaemon(params: Readonly<{
   happyHomeDir: string;
   state: DaemonState;
@@ -946,6 +959,13 @@ export async function startTestDaemon(params: {
   env: NodeJS.ProcessEnv;
   snapshotDir?: string;
   startupTimeoutMs?: number;
+  /** Enrollment needs acknowledged server presence and Machine RPC registration, beyond the local HTTP listener. */
+  requireMachineControlReady?: boolean;
+  /**
+   * Default true: when the daemon process exits, the harness terminates every descendant it
+   * observed (runners, Session holders, Agents). A test of what survives daemon death must pass
+   * false, or it measures this cleanup instead of the product.
+   */
   cleanupDescendantsOnExit?: boolean;
   cliLaunchSpec?: CliTestLaunchSpec;
   /** Test-only artifact preparation after daemon setup and immediately before process spawn. */
@@ -987,9 +1007,10 @@ export async function startTestDaemon(params: {
           testDir: params.testDir,
           env: buildIsolatedDaemonServiceEnv({
             ...params.env,
-            // Use an isolated snapshot node_modules copy by default. Symlink mode aliases the live
-            // workspace tree and can observe transient file gaps while shared deps are being rebuilt.
-            HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: params.env.HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE ?? 'copy',
+            // Source launches use the shared launch owner's workspace default.
+            // Distribution launches retain their isolated dependency copy.
+            HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: params.env.HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE
+              ?? (shouldUseCliSourceEntrypoint(params.env) ? undefined : 'copy'),
           }, params.happyHomeDir),
         },
         {
@@ -1071,7 +1092,9 @@ export async function startTestDaemon(params: {
     const state = await runDaemonStartupPhase(
       'waitForDaemonState',
       Promise.race([
-        waitForDaemonState(params.happyHomeDir, { timeoutMs: startupTimeoutMs, statePresence }),
+        waitForDaemonState(params.happyHomeDir, { timeoutMs: startupTimeoutMs, statePresence,
+          expectedPid: spawnedProc.child.pid,
+          requireMachineControlReady: params.requireMachineControlReady }),
         new Promise<DaemonState>((resolveState, rejectState) => {
           spawnedProc.child.once('exit', (code, signal) => {
             void (async () => {
@@ -1079,6 +1102,8 @@ export async function startTestDaemon(params: {
                 const exitedState = await waitForDaemonState(params.happyHomeDir, {
                   timeoutMs: exitStateGraceTimeoutMs,
                   statePresence,
+                  expectedPid: spawnedProc.child.pid,
+                  requireMachineControlReady: params.requireMachineControlReady,
                 });
                 resolveState(exitedState);
               } catch {
@@ -1125,6 +1150,8 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
   stdoutPath?: string;
   stderrPath?: string;
   afterOriginalDaemonExit?: () => void | Promise<void>;
+  cleanupDescendantsOnExit?: boolean;
+  requireMachineControlReady?: boolean;
   cliLaunchSpec?: CliTestLaunchSpec;
 }): Promise<StartedDaemon> {
   await mkdir(params.testDir, { recursive: true });
@@ -1241,6 +1268,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       }),
       stdoutPath,
       stderrPath,
+      cleanupDescendantsOnExit: params.cleanupDescendantsOnExit,
       cleanup: cliLaunchSpec.cleanup,
     });
 
@@ -1259,7 +1287,9 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
 
     const state = await runDaemonStartupPhase(
       'waitForReplacementDaemonState',
-      waitForReplacementDaemonState(params.happyHomeDir, originalState.pid, { timeoutMs: phaseTimeoutMs }),
+      waitForReplacementDaemonState(params.happyHomeDir, originalState.pid, {
+        timeoutMs: phaseTimeoutMs, requireMachineControlReady: params.requireMachineControlReady,
+      }),
       {
         ...baseDiagnostics,
         processPid: proc.child.pid ?? null,

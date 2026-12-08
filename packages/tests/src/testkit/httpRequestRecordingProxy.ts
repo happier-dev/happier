@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
 
@@ -10,6 +11,8 @@ export type RecordedHttpProxyRequest = Readonly<{
   method: string;
   path: string;
   headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  /** Loopback source port of the caller's connection; lets a test attribute the request to its process. */
+  clientPort: number | null;
   startedAtMs: number;
   endedAtMs: number | null;
   statusCode: number | null;
@@ -26,7 +29,7 @@ export type RecordedHttpProxyRequest = Readonly<{
     truncated: boolean;
     complete: boolean;
   }> | null;
-  /** Upstream response bytes, retained only when `captureResponseBody` is enabled. */
+  /** Decoded upstream response text; byteLength counts encoded bytes. Capture is opt-in. */
   responseBody: Readonly<{
     text: string;
     byteLength: number;
@@ -49,6 +52,7 @@ type MutableRecordedHttpProxyRequest = {
   method: string;
   path: string;
   headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  clientPort: number | null;
   startedAtMs: number;
   endedAtMs: number | null;
   statusCode: number | null;
@@ -101,18 +105,27 @@ function headerLinesFromRawHeaders(rawHeaders: readonly string[]): string {
 
 export async function startHttpRequestRecordingProxy(params: Readonly<{
   targetBaseUrl: string;
+  /** Bind a real fixture ingress reachable from its guest network. */
+  listenHost?: string;
   /** Expose the proxy through HTTPS while keeping its upstream target on loopback HTTP. */
   tls?: Readonly<{ key: string | Buffer; cert: string | Buffer }>;
   delayRequestMs?: (request: RecordedHttpProxyRequest) => number | Promise<number>;
-  captureRequestBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /**
-   * Retain the upstream response bytes each proxied request observed. Off by default so
+   * Awaited once per request (HTTP and upgrade) while the caller's connection is still open, before
+   * forwarding, so a test can attribute `clientPort` to the calling process.
+   */
+  onRequestStart?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
+  captureRequestBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
+  /** Opt in to the observed endpoint's body bound when the default capture would truncate it. */
+  requestBodyMaxBytes?: number;
+  /**
+   * Retain decoded upstream response text each proxied request observed. Off by default so
    * ordinary proxy use keeps streaming responses without buffering credential material.
    */
   captureResponseBody?: boolean;
   /**
-   * Replace selected upstream response bodies before forwarding them, modelling an endpoint that
-   * answers with something other than what the real target said.
+   * Replace selected upstream response bodies and optionally their status before forwarding,
+   * modelling an endpoint that answers with something other than what the real target said.
    *
    * `when` decides eligibility from the request alone, before the request is forwarded. Enabling
    * rewrite therefore buffers only eligible responses — they are requested with
@@ -124,6 +137,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   rewriteResponseBody?: Readonly<{
     when: (request: RecordedHttpProxyRequest) => boolean;
     rewrite: (request: RecordedHttpProxyRequest, upstreamBody: string) => string;
+    /** Model a typed HTTP refusal while retaining the real upstream evidence. */
+    statusCode?: number;
     maxBufferedBytes?: number;
   }>;
   beforeForwardResponse?: (
@@ -152,6 +167,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       method: req.method ?? 'GET',
       path: req.url ?? '/',
       headers: cloneHeaders(req.headers),
+      clientPort: req.socket.remotePort ?? null,
       startedAtMs: Date.now(),
       endedAtMs: null,
       statusCode: null,
@@ -184,7 +200,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     req.on('data', (chunk: Buffer | string) => {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       body.byteLength += bytes.byteLength;
-      const remaining = RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES
+      const remaining = (params.requestBodyMaxBytes ?? RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES)
         - recordedBodyByteLength;
       if (remaining > 0) {
         const recorded = bytes.subarray(0, remaining);
@@ -192,7 +208,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
         recordedBodyByteLength += recorded.byteLength;
       }
       body.truncated =
-        body.byteLength > RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES;
+        body.byteLength > (params.requestBodyMaxBytes ?? RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES);
     });
     req.once('end', () => {
       body.text = Buffer.concat(bodyChunks).toString('utf8');
@@ -225,8 +241,24 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       body.truncated = body.byteLength > RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES;
     });
     upstreamRes.once('end', () => {
-      body.text = Buffer.concat(bodyChunks).toString('utf8');
-      body.complete = true;
+      const encoding = entry.responseContentEncoding?.trim().toLowerCase();
+      // A truncated compressed stream cannot be decoded. The original body still
+      // streams to the caller unchanged, and the capture remains incomplete.
+      if (body.truncated && (encoding === 'br' || encoding === 'gzip')) return;
+      try {
+        const captured = Buffer.concat(bodyChunks);
+        const options = { maxOutputLength: RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES };
+        const decoded = encoding === 'br' ? brotliDecompressSync(captured, options)
+          : encoding === 'gzip' ? gunzipSync(captured, options) : captured;
+        body.text = decoded.toString('utf8');
+        body.complete = true;
+      } catch (error) {
+        // Capture failures must not interrupt or alter the real forwarded response.
+        entry.error = error instanceof Error ? error.message : String(error);
+        if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') {
+          body.truncated = true;
+        }
+      }
     });
   };
 
@@ -243,6 +275,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   const forwardRewrittenResponse = (
     rewriter: NonNullable<typeof params.rewriteResponseBody>,
     upstreamRes: IncomingMessage,
+    clientHeaders: IncomingMessage['headers'],
     res: ServerResponse,
     entry: MutableRecordedHttpProxyRequest,
     statusCode: number,
@@ -288,14 +321,15 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       }
       const forwardedBytes = Buffer.from(forwarded, 'utf8');
       const forwardedHeaders: Record<string, string | string[] | number> = {};
-      for (const [key, value] of Object.entries(upstreamRes.headers)) {
+      for (const [key, value] of Object.entries(clientHeaders)) {
         if (value === undefined) continue;
         const lowered = key.toLowerCase();
         if (lowered === 'content-length' || lowered === 'transfer-encoding') continue;
         forwardedHeaders[key] = value;
       }
       forwardedHeaders['content-length'] = forwardedBytes.byteLength;
-      res.writeHead(statusCode, upstreamRes.statusMessage, forwardedHeaders);
+      res.writeHead(rewriter.statusCode ?? statusCode,
+        rewriter.statusCode === undefined ? upstreamRes.statusMessage : undefined, forwardedHeaders);
       res.end(forwardedBytes);
       finish(entry, { statusCode });
     });
@@ -313,6 +347,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const entry = begin(req, false);
     let captureRequestBody = false;
     try {
+      await params.onRequestStart?.(snapshot(entry));
       const delayMs = normalizeDelayMs(await params.delayRequestMs?.(entry));
       if (delayMs > 0) await sleep(delayMs);
       captureRequestBody = params.captureRequestBody === true
@@ -353,6 +388,12 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     }, (upstreamRes) => {
       const statusCode = upstreamRes.statusCode ?? 502;
       entry.statusCode = statusCode;
+      const { connection, 'keep-alive': _upstreamKeepAlive, ...clientHeaders } = upstreamRes.headers;
+      // Node advertises the lifetime of this client socket. Home's headers
+      // describe the separate socket between the recorder and Home.
+      for (const name of connection?.split(',') ?? []) {
+        delete clientHeaders[name.trim().toLowerCase()];
+      }
       upstreamRes.pause();
       const encoding = upstreamRes.headers['content-encoding'];
       entry.responseContentEncoding = Array.isArray(encoding) ? encoding.join(', ') : encoding ?? null;
@@ -369,16 +410,22 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
             return;
           }
           if (rewriteResponseBody) {
-            forwardRewrittenResponse(rewriteResponseBody, upstreamRes, res, entry, statusCode);
+            forwardRewrittenResponse(rewriteResponseBody, upstreamRes, clientHeaders, res, entry, statusCode);
             return;
           }
-          res.writeHead(statusCode, upstreamRes.statusMessage, upstreamRes.headers);
+          res.writeHead(statusCode, upstreamRes.statusMessage, clientHeaders);
           if (params.captureResponseBody === true) observeResponseBody(upstreamRes, entry);
           upstreamRes.pipe(res);
           upstreamRes.once('end', () => finish(entry, { statusCode }));
           upstreamRes.once('error', (error) => finish(entry, { error: error.message }));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          // A fixture hook failure becomes the client's 502; record why so the journey's
+          // downstream refusal can be traced to it. Bodies are never logged.
+          console.error('[http-recording-proxy] beforeForwardResponse failed; answering 502', {
+            method: entry.method, path: entry.path.split('?', 1)[0], upstreamStatus: statusCode, message,
+            stack: error instanceof Error ? error.stack : undefined,
+          });
           upstreamRes.destroy();
           if (!res.headersSent) {
             res.statusCode = 502;
@@ -410,6 +457,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
 
   server.on('upgrade', (req, socket, head) => {
     const entry = begin(req, true);
+    // Upgraded connections stay open, so attribution may complete while the tunnel is established.
+    void Promise.resolve(params.onRequestStart?.(snapshot(entry))).catch(() => {});
     const targetSocket = trackSocket(connect({
       host: target.hostname,
       port: Number(target.port),
@@ -437,13 +486,14 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     socket.once('error', () => targetSocket.destroy());
   });
 
-  server.listen(0, '127.0.0.1');
+  const listenHost = params.listenHost ?? '127.0.0.1';
+  server.listen(0, listenHost);
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address !== 'object') throw new Error('http request recording proxy missing address');
 
   return {
-    baseUrl: `${params.tls ? 'https' : 'http'}://127.0.0.1:${address.port}`,
+    baseUrl: `${params.tls ? 'https' : 'http'}://${listenHost.includes(':') ? `[${listenHost}]` : listenHost}:${address.port}`,
     entries: () => entries.map(snapshot),
     clear: () => {
       entries.length = 0;

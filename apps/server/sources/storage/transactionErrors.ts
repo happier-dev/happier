@@ -28,7 +28,8 @@ export class TransactionAcquisitionUnavailableError extends Error {
 export class TransactionDeadlineExceededError extends Error {
     readonly code = "database_transaction_timeout";
 
-    constructor(readonly cause: unknown, readonly transactionClass?: string) {
+    constructor(readonly cause: unknown, readonly transactionClass?: string,
+        readonly transactionOutcome?: 'rolled_back') {
         super("Database transaction deadline expired");
         this.name = "TransactionDeadlineExceededError";
     }
@@ -59,6 +60,10 @@ export function readDatabaseErrorCode(error: unknown): 'database_transaction_con
     }
     if (isTransactionDeadlineExceededError(error)) {
         return error.code;
+    }
+    // pg-pool's pending-acquisition timeout crosses adapter-pg without a Prisma code.
+    if (error instanceof Error && error.message === "timeout exceeded when trying to connect") {
+        return "database_connection_unavailable";
     }
     // Availability is not proof of rollback: connection loss must never opt
     // an unknown transaction outcome into the confirmed-no-effect replay path.

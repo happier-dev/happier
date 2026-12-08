@@ -69,6 +69,19 @@ export const { manifest, activate } = definePlugin({
 });
 ```
 
+In current 0.3 development source, custom tooling can inspect the same static
+declaration through the public Collections entrypoint:
+
+```ts
+import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
+
+const declaration = projectPluginAccountCollectionDeclaration('review-statuses', reviewStatuses);
+```
+
+The projection keeps the declared migration identities and schema while leaving
+out executable migration callbacks. It shares the projection used by
+`definePlugin(...)`; the manifest parser still owns validation and admission.
+
 The host accepts one ordered source-to-target chain only: each callback must
 match its declared migration id and adjacent source/target versions in order.
 List every version that remains readable in `readableSchemaVersions`, including
@@ -113,8 +126,12 @@ A few rules keep that claim predictable:
   replaces it.
 - When machines run different plugin versions, the Account keeps the newest
   claimed manifest and the highest `schemaVersion` for each Collection. Until
-  it updates, a machine running an older version receives no webhook
-  deliveries, admits no Events, and cannot write. It reads a Collection only
+  it updates, a machine running an older version admits no new webhook
+  executions or Events, and cannot write. In unreleased 0.3 development source,
+  an already-started finite webhook attempt may finish under its exact captured
+  endpoint and live delivery lease; later endpoint or plugin-policy changes
+  apply at the next admission. This does not extend the delivery lease or
+  override caller cancellation. It reads a Collection only
   when its declaration already lists the newer version in
   `readableSchemaVersions`. A compatible retained contract at the same schema
   version can read but cannot write after another digest becomes current.
@@ -131,7 +148,8 @@ A few rules keep that claim predictable:
   decision also applies to JSON Schemas imported from another package.
   The daemon retains the typed
   `plugin_collection_contract_conflict` for unchanged claim inputs, so repeated
-  mutations do not resend the manifest. Reads still ask the server to admit the
+  mutations do not resend the manifest. The refusal names the conflicting
+  Collection when Home supplies its ID. Reads still ask the server to admit the
   exact retained contract: compatible readers can read without reclaiming the
   writer; refused reads retain the typed conflict instead of looking empty.
   For incompatible changes, update the plugin's `schemaVersion` and migration,
@@ -147,6 +165,10 @@ A few rules keep that claim predictable:
   succeeds, the old writer remains admitted. Missing callbacks, changed source
   rows, cancellation or failed validation leave the writer and retained data
   unchanged; a later operation can retry. Data erasure is not an upgrade step.
+  A compatible newer reader can continue reading while the upgrade is pending,
+  including when a static query only widens a string operand's byte bound.
+  A migration can carry forward an active Session link on the same source row
+  revision. Candidate promotion refuses new or retargeted host links.
   Schema-proven widenings use the same atomic identity adoption for release and
   daemon claims. An older narrower declaration cannot reclaim the writer.
 
@@ -164,11 +186,62 @@ do not copy or rebuild a second manifest in the migration entry. The compiled
 export returns `{ manifest, collectionMigrations }` for the candidate loader's
 existing validation. Node built-ins remain unsupported in portable artifacts.
 
+## Sorting a Collection table
+
+The UI query owner already supports both directions. Declare the index beside
+the field that presents it, and let the shared connector own keyset cursors:
+
+```tsx
+import { Collection } from '@happier-dev/plugin-ui/components';
+import { createPluginCollectionTableQuery } from '@happier-dev/plugin-ui/data';
+
+const fields = [
+  {
+    key: 'title', title: 'Title', collectionIndex: 'by-title', sortable: true,
+    minWidth: 220, priority: 1, render: (row) => row.value.title,
+  },
+] as const;
+
+const table = createPluginCollectionTableQuery({
+  fields,
+  pageSize: 25,
+  initialSort: { field: 'title', direction: 'ascending' },
+  query: (request) => dataClient.collection(reviewStatuses).query(request),
+});
+
+// Render table.getSnapshot().rows through Collection and pass the connector's
+// sort state to Collection.sort. Call table.loadMore() at the end of the list.
+```
+
+Changing the field or direction starts a new query at the first page. Loading
+the next page sends the cursor returned by the previous page, so a table never
+sorts only the rows already loaded. Every sortable field must name a declared
+Collection index; fields without one remain presentation-only.
+
+## Selecting cells and resizing columns
+
+In 0.3 development builds, pass `tableCells` to a Collection table to keep a
+controlled selection by row key and column key. The title cell uses a `null`
+column key. Arrow keys move the selection, Enter and Space select the focused
+cell, and F2 calls `onEdit` for that cell when supplied. The caller owns the edit
+flow and decides whether the cell is editable.
+
+`tableColumnSizing` accepts current widths and a `renderHandle` that receives
+`resizeEnd`. Call `resizeEnd` when the gesture completes. Collection applies the
+column's minimum and emits one `onResizeEnd` intent when the width changes. Keep
+widths in local interaction state.
+
 ## Writing more rows than one batch carries
 
 `batch` is atomic: every operation in one call applies together or none does.
 A deployment bounds how many operations and how many encoded bytes one call may
 carry, so writing a large set means splitting it into several atomic batches.
+
+In 0.3 development, a batch can include a live-row revision assertion against
+a sibling Collection in the same Account and plugin. Set `collectionId` on
+the `assert` operation to select the sibling. A failed assertion returns a
+conflict before the batch applies any writes. Sibling conflicts identify their
+Collection.
 
 Do not guess those bounds. Read them from the collection handle:
 

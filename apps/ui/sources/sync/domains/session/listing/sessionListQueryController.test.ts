@@ -1,12 +1,24 @@
-import { describe, expect, it } from 'vitest';
-import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+// The app entry creates the store before any listing module; this suite loads in the same order.
+import { storage } from '@/sync/domains/state/storageStore';
 
 import {
     createSessionListQueryHomeController,
+    canSessionListOrdinaryPageAnswerQuery,
     type SessionListQueryHomeState,
     type SessionListQueryPageRequest,
 } from './sessionListQueryController';
 import { buildSessionListQueryKey } from './sessionListQueryKey';
+import { HappyError } from '@/utils/errors/errors';
+import { planSyncActionsFromChanges, plannedChangesAffectSessionListQuery, plannedSessionListRowMembershipFacets } from '@/sync/runtime/orchestration/changesPlanner';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeSessionListQueryHomeInvalidation } from './sessionListQueryInvalidation';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
+import { isSessionListQueryHomeCoverageComplete } from './sessionListHomeObservation';
+import { resolveSessionListQueryPresentation } from './sessionListIndexPresentation';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 const QUERY_A: SessionListQueryV1 = {
     v: 1,
@@ -14,21 +26,23 @@ const QUERY_A: SessionListQueryV1 = {
     includeInactive: false,
     scope: 'all_accessible',
     attention: 'any',
-    audiences: [{ kind: 'team', teamId: 'team-a' }],
-    tagIds: [],
+    audiences: { include: [{ kind: 'team', teamId: 'team-a' }], exclude: [] },
+    tagIds: { include: [], exclude: [] },
     includeAttention: true,
+    // These progressive-page fixtures return one visible row per response.
+    limit: 1,
 };
 
 const QUERY_B: SessionListQueryV1 = {
     ...QUERY_A,
-    audiences: [{ kind: 'team', teamId: 'team-b' }],
+    audiences: { include: [{ kind: 'team', teamId: 'team-b' }], exclude: [] },
 };
 
 const QUERY_ARCHIVED: SessionListQueryV1 = { ...QUERY_A, storage: 'archived' };
 const QUERY_ORDINARY: SessionListQueryV1 = {
     ...QUERY_A,
     scope: 'my_work',
-    audiences: [],
+    audiences: { include: [], exclude: [] },
 };
 
 const KEY_A = buildSessionListQueryKey('home-a', QUERY_A);
@@ -57,6 +71,595 @@ function result(
 }
 
 describe('SessionListQueryHomeController', () => {
+    it('marks a Follow coverage miss before the full fallback walk', async () => {
+        const observed: string[] = [];
+        const wasEnabled = syncPerformanceTelemetry.isEnabled();
+        syncPerformanceTelemetry.configure({ enabled: true });
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            openCompleteQueryCoverage: async () => null,
+            fetchPage: async request => {
+                if (!request.cursor) {
+                    observed.push(...syncPerformanceTelemetry.snapshot().events.map(event => event.name));
+                    return result(['first'], { hasNext: true, nextCursor: 'next' });
+                }
+                return result(['last']);
+            },
+        });
+        try {
+            await controller.update({
+                query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeAttention: false, accountFollowCandidates: true },
+                selected: true, supported: true, online: true, queryMembership: 'rowOnly', readMode: 'complete',
+            });
+            expect(observed.filter(name => name.startsWith('ui.app.phase.session-follow-'))).toEqual([
+                'ui.app.phase.session-follow-coverage-miss', 'ui.app.phase.session-follow-full-walk',
+            ]);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['first', 'last']);
+        } finally {
+            controller.dispose();
+            syncPerformanceTelemetry.configure({ enabled: wasEnabled });
+        }
+    });
+
+    it('reports the full Follow fallback once before paging with performance capture disabled', async () => {
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const wasEnabled = syncPerformanceTelemetry.isEnabled();
+        syncPerformanceTelemetry.configure({ enabled: false });
+        const warningsAtFirstPage: unknown[][] = [];
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            openCompleteQueryCoverage: async () => null,
+            fetchPage: async request => {
+                if (request.cursor) return result(['last']);
+                warningsAtFirstPage.push(...warning.mock.calls);
+                return result(['first'], { hasNext: true, nextCursor: 'next' });
+            },
+        });
+        try {
+            await controller.update({
+                query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeAttention: false, accountFollowCandidates: true },
+                selected: true, supported: true, online: true, queryMembership: 'rowOnly', readMode: 'complete',
+            });
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['first', 'last']);
+            expect(warningsAtFirstPage).toContainEqual(['[sync] Coverage miss → full read.', { owner: 'activity-follow' }]);
+            expect(warning.mock.calls.filter(([message]) => message === '[sync] Coverage miss → full read.')).toHaveLength(1);
+        } finally {
+            controller.dispose();
+            syncPerformanceTelemetry.configure({ enabled: wasEnabled });
+            warning.mockRestore();
+        }
+    });
+
+    // P03 ORCH ruling 2026-12-01 10:50Z: a first view reads one candidate window; every further window is a demand
+    // (scroll, Load more, Search older). Filling a page through sparse windows drained whole corpora at boot.
+    it('reads one candidate window for a first view and the next window only on demand', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request);
+            if (!request.cursor) return result([], { nextCursor: 'window-1', hasNext: true });
+            if (request.cursor === 'window-1') return result(['a'], { nextCursor: 'window-2', hasNext: true });
+            return result(['b', 'c'], { nextCursor: 'window-3', hasNext: true });
+        } });
+        try {
+            const input = { query: { ...QUERY_ORDINARY, limit: 3 }, selected: true, online: true, supported: true } as const;
+            await controller.update(input);
+            expect(requests.map(request => request.cursor)).toEqual([undefined]);
+            // An empty window with more behind it is "more available", not an empty corpus.
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [], nextCursor: 'window-1', hasNext: true });
+            // Re-applying the same first view is not a new demand.
+            await controller.update(input);
+            expect(requests).toHaveLength(1);
+            await controller.loadNext();
+            expect(requests.map(request => request.cursor)).toEqual([undefined, 'window-1']);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['a']);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', nextCursor: 'window-2', hasNext: true });
+        } finally { controller.dispose(); }
+    });
+
+    it('costs one request per demand on an entirely quiet corpus, never a walk to exhaustion', async () => {
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests += 1;
+            const index = Number(request.cursor ?? 0) + 1;
+            return result([], { nextCursor: index < 24 ? String(index) : null, hasNext: index < 24 });
+        } });
+        try {
+            await controller.update({ query: { ...QUERY_ORDINARY, limit: 3 }, selected: true, online: true, supported: true });
+            expect(requests).toBe(1);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [], hasNext: true, nextCursor: '1' });
+        } finally { controller.dispose(); }
+    });
+
+    it('retains manual pages while an unavailable smart branch keeps coverage partial', async () => {
+        const query = { ...QUERY_ORDINARY, membership: { mode: 'filter_or_manual' as const, tagIds: ['member'] } };
+        let smartAvailable = false;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => ({
+            ...result(['manual']), ...(smartAvailable ? {} : { membershipUnavailableReason: 'following' as const }),
+        }) });
+        try {
+            await controller.update({ query, selected: true, online: true, supported: true });
+            const state = controller.getSnapshot();
+            expect(state.addresses.map(address => address.sessionId)).toEqual(['manual']);
+            expect(isSessionListQueryHomeCoverageComplete({ state, requestedQueryKey: buildSessionListQueryKey('home-a', query), query })).toBe(false);
+            expect(resolveSessionListQueryPresentation({ selectedServerIds: ['home-a'], statesByServerId: { 'home-a': state },
+                coverageComplete: false, retainedRowCount: 1 })).toEqual({ kind: 'partial', unavailableHomes: [{ serverId: 'home-a', reason: 'unsupported' }] });
+            smartAvailable = true;
+            await controller.refresh();
+            expect(isSessionListQueryHomeCoverageComplete({ state: controller.getSnapshot(),
+                requestedQueryKey: buildSessionListQueryKey('home-a', query), query })).toBe(true);
+        } finally { controller.dispose(); }
+    });
+    it('keeps manual membership corpora distinct and refuses an ordinary GET adapter', () => {
+        const query = { ...QUERY_ORDINARY, membership: { mode: 'filter_or_manual' as const, tagIds: ['b', 'a'],
+            filter: { scope: 'all_accessible' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: ['smart-b', 'smart-a'], exclude: [] } } } };
+        const key = buildSessionListQueryKey('home-a', query);
+        expect(key).toBe(buildSessionListQueryKey('home-a', { ...query, membership: { ...query.membership,
+            tagIds: ['a', 'b'], filter: { ...query.membership.filter, tagIds: { include: ['smart-a', 'smart-b'], exclude: [] } } } }));
+        expect(key).not.toBe(buildSessionListQueryKey('home-a', { ...query, membership: { ...query.membership, tagIds: ['other'] } }));
+        expect(key).not.toBe(buildSessionListQueryKey('home-a', { ...query, membership: { ...query.membership, mode: 'manual_only' } }));
+        expect(canSessionListOrdinaryPageAnswerQuery(query)).toBe(false);
+    });
+    it('publishes zero complete membership changes for equal pages and replaces only one address for a real id change', async () => {
+        const rows = Array.from({ length: 1_000 }, (_, index) => `identity-${index}`);
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests++;
+            const offset = Number(request.cursor ?? 0);
+            return result(rows.slice(offset, offset + 500), offset === 0 ? { hasNext: true, nextCursor: '500' } : {});
+        } });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' });
+            const original = controller.getSnapshot().addresses;
+            let previous = original;
+            let membershipChanges = 0;
+            controller.subscribe(() => {
+                const next = controller.getSnapshot().addresses;
+                if (next !== previous) membershipChanges++;
+                previous = next;
+            });
+            await controller.refresh();
+            expect(controller.getSnapshot().addresses).toBe(original);
+            expect(membershipChanges).toBe(0);
+            rows[500] = 'replaced-id';
+            await controller.refresh();
+            const changed = controller.getSnapshot().addresses;
+            expect(changed.map(address => address.sessionId)).toEqual(rows);
+            expect(changed.filter((address, index) => address !== original[index])).toHaveLength(1);
+            expect(membershipChanges).toBe(1);
+            expect(requests).toBe(6);
+        } finally { controller.dispose(); }
+    });
+
+    it('keeps a progressive first page and its committed membership when a refetch answers the same ids', async () => {
+        const rows = ['one', 'two', 'three'];
+        const committed: (readonly string[] | null)[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a',
+            commitMembership: (_key, ids) => { committed.push(ids); },
+            fetchPage: async () => result([...rows]) });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
+            const original = controller.getSnapshot().addresses;
+            let previous = original;
+            let membershipChanges = 0;
+            controller.subscribe(() => {
+                const next = controller.getSnapshot().addresses;
+                if (next !== previous) membershipChanges++;
+                previous = next;
+            });
+            await controller.refresh();
+            await controller.invalidate();
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready' });
+            expect(controller.getSnapshot().addresses).toBe(original);
+            expect(membershipChanges).toBe(0);
+            expect(committed).toHaveLength(1);
+            rows[1] = 'replaced';
+            await controller.refresh();
+            const changed = controller.getSnapshot().addresses;
+            expect(changed.map(address => address.sessionId)).toEqual(rows);
+            expect(changed.filter((address, index) => address !== original[index])).toHaveLength(1);
+            expect(membershipChanges).toBe(1);
+            expect(committed).toHaveLength(2);
+        } finally { controller.dispose(); }
+    });
+
+    it('applies a complete read once after ordinary and attention pages exhaust', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const applied: string[][] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a',
+            commitMembership: (_key, ids) => { if (ids) applied.push([...ids]); },
+            fetchPage: async request => {
+                requests.push(request);
+                if (request.attentionCursor) return { ...result(['attention']), metadataUpgradeRequiredCount: 3 };
+                if (request.cursor) return { ...result(['middle']), metadataUpgradeRequiredCount: 2 };
+                return { ...result(['head'], { nextCursor: 'ordinary', hasNext: true,
+                    attentionNextCursor: 'attention', attentionHasNext: true }), metadataUpgradeRequiredCount: 1 };
+            } });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' });
+            expect(requests.map(request => [request.cursor ?? null, request.attentionCursor ?? null]))
+                .toEqual([[null, null], ['ordinary', null], [null, 'attention']]);
+            expect(applied).toEqual([['head', 'middle', 'attention']]);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'ready', hasNext: false, attentionHasNext: false,
+                metadataUpgradeRequiredCount: 6 });
+        } finally { controller.dispose(); }
+    });
+
+    it('rechecks early-page retirement at complete commit and retains that answer while queued refresh starts', async () => {
+        const tail = createDeferred<ReturnType<typeof result>>();
+        const replacement = createDeferred<ReturnType<typeof result>>();
+        const previousState = storage.getState();
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => {
+            requests++;
+            if (requests === 1) {
+                const fence = captureSessionListRetirementFence();
+                return { ...result(['keep', 'complete-retired'], { hasNext: true, nextCursor: 'tail' }),
+                    isSessionCurrent: (id: string) => !wasSessionRetiredSinceFence(fence, 'home-a', id) };
+            }
+            return requests === 2 ? tail.promise : replacement.promise;
+        } });
+        const input = { query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' } as const;
+        const initial = controller.update(input);
+        let invalidation: Promise<void> | undefined;
+        try {
+            await Promise.resolve();
+            expect(requests).toBe(2);
+            expect(controller.getSnapshot().appliedQueryKey).toBeNull();
+            storage.getState().deleteSession('complete-retired', 'home-a');
+            controller.retire('complete-retired');
+            invalidation = controller.invalidate('structural');
+            tail.resolve(result(['tail']));
+            await initial;
+            expect(requests).toBe(3);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'refreshing', appliedQueryKey: KEY_A,
+                hasNext: false, attentionHasNext: false,
+                addresses: [{ serverId: 'home-a', sessionId: 'keep' }, { serverId: 'home-a', sessionId: 'tail' }] });
+        } finally {
+            controller.dispose();
+            tail.resolve(result([]));
+            replacement.resolve(result([]));
+            await Promise.all([initial, invalidation]);
+            storage.setState(previousState, true);
+        }
+    });
+
+    it.each([{ ids: [] }, { ids: ['one'] }])('keeps a complete answer applied when its queued replacement fails immediately: %j', async ({ ids }) => {
+        const first = createDeferred<ReturnType<typeof result>>();
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => {
+            if (++requests === 1) return first.promise;
+            throw new Error('Home unavailable');
+        } });
+        const initial = controller.update({ query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' });
+        const invalidation = controller.invalidate();
+        try {
+            first.resolve(result(ids));
+            await Promise.all([initial, invalidation]);
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'error', appliedQueryKey: KEY_A,
+                hasNext: false, attentionHasNext: false });
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(ids);
+        } finally { controller.dispose(); first.resolve(result([])); await Promise.all([initial, invalidation]); }
+    });
+
+    it('keeps the last complete answer after a continuation fails and restarts the whole read on retry', async () => {
+        const requests: Array<string | null> = [];
+        let failing = false;
+        let version = 'old';
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request.cursor ?? null);
+            if (request.cursor && failing) throw new Error('Home unavailable');
+            return request.cursor ? result([`${version}-tail`]) : result([`${version}-head`], { hasNext: true, nextCursor: 'tail' });
+        } });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' });
+            const answer = controller.getSnapshot().addresses;
+            failing = true;
+            version = 'new';
+            await controller.refresh();
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'error', failedOperation: 'replace' });
+            expect(controller.getSnapshot().addresses).toBe(answer);
+            expect(answer.map(address => address.sessionId)).toEqual(['old-head', 'old-tail']);
+            failing = false;
+            await controller.retry();
+            expect(requests).toEqual([null, 'tail', null, 'tail', null, 'tail']);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['new-head', 'new-tail']);
+        } finally { controller.dispose(); }
+    });
+
+    it.each(['ordinary', 'attention'] as const)('rejects a non-advancing complete %s cursor without applying a prefix', async family => {
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => result(['prefix'],
+            family === 'ordinary' ? { hasNext: true, nextCursor: 'same' } : { attentionHasNext: true, attentionNextCursor: 'same' }) });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' });
+            expect(controller.getSnapshot()).toMatchObject({ phase: 'error', failureReason: 'cursor_not_advancing',
+                appliedQueryKey: null, addresses: [] });
+        } finally { controller.dispose(); }
+    });
+
+    it('withdraws a progressive prefix when complete mode replaces an in-flight continuation', async () => {
+        const held = createDeferred<ReturnType<typeof result>>();
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request);
+            if (requests.length === 1) return result(['prefix'], { hasNext: true, nextCursor: 'tail' });
+            if (requests.length === 2) return held.promise;
+            return result(['complete']);
+        } });
+        const input = { query: QUERY_A, selected: true, online: true, supported: true } as const;
+        let pending: Promise<void> | undefined;
+        try {
+            await controller.update(input);
+            pending = controller.loadNext();
+            await controller.update({ ...input, readMode: 'complete' });
+            expect(requests[1]?.signal.aborted).toBe(true);
+            expect(requests[2]?.cursor).toBeUndefined();
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['complete']);
+            held.resolve(result(['late-prefix-tail']));
+            await pending;
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['complete']);
+        } finally { controller.dispose(); held.resolve(result([])); await pending; }
+    });
+
+    it.each(['offline', 'support', 'dispose'] as const)('fences a complete read between pages on %s retirement', async reason => {
+        const held = createDeferred<ReturnType<typeof result>>();
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request);
+            return requests.length === 1 ? result(['prefix'], { hasNext: true, nextCursor: 'tail' }) : held.promise;
+        } });
+        const input = { query: QUERY_A, selected: true, online: true, supported: true, readMode: 'complete' } as const;
+        const initial = controller.update(input);
+        try {
+            await Promise.resolve();
+            expect(requests).toHaveLength(2);
+            if (reason === 'dispose') controller.dispose();
+            else await controller.update({ ...input, ...(reason === 'offline' ? { online: false } : { supported: false }) });
+            expect(requests[1]?.signal.aborted).toBe(true);
+            held.resolve(result(['late-tail']));
+            await initial;
+            expect(controller.getSnapshot().addresses).toEqual([]);
+            expect(controller.getSnapshot().appliedQueryKey).toBeNull();
+        } finally { controller.dispose(); held.resolve(result([])); await initial; }
+    });
+
+    it('keeps a settled 1,000-row receiver corpus through row-only arrivals and pages only the changed Home', async () => {
+        const requests: Array<{ serverId: string; cursor: string | null }> = [];
+        const rows = Array.from({ length: 1_000 }, (_, index) => `session-${index}`);
+        const query: SessionListQueryV1 = { ...QUERY_ORDINARY, scope: 'all_accessible', includeInactive: true, includeAttention: false, limit: 50 };
+        const makeController = (serverId: string) => createSessionListQueryHomeController({ serverId,
+            fetchPage: async request => {
+                requests.push({ serverId, cursor: request.cursor ?? null });
+                const offset = Number(request.cursor ?? 0);
+                const next = offset + (request.limit ?? 50);
+                return result(rows.slice(offset, next), { hasNext: next < rows.length, nextCursor: next < rows.length ? String(next) : null });
+            },
+        });
+        const changed = makeController('home-a');
+        const untouched = makeController('home-b');
+        const controllers = new Map([['home-a', changed], ['home-b', untouched]]);
+        const unsubscribe = subscribeSessionListQueryHomeInvalidation(() => controllers);
+        // The receiver's passive effect demands the next ready page until its corpus is settled.
+        const settle = async () => {
+            for (const controller of controllers.values()) {
+                await controller.loadNext();
+                while (controller.getSnapshot().phase === 'ready' && controller.getSnapshot().hasNext) await controller.loadNext();
+            }
+        };
+        const input = { query, selected: true, online: true, supported: true, queryMembership: 'rowOnly' } as const;
+        try {
+            await Promise.all([...controllers.values()].map(controller => controller.update(input)));
+            await settle();
+            expect(requests).toHaveLength(40);
+            const settledA = changed.getSnapshot();
+            const settledB = untouched.getSnapshot();
+            requests.length = 0;
+            for (let index = 0; index < 32; index++) {
+                // Real detailed catch-up classifies a known-row transcript/metadata write.
+                const plan = planSyncActionsFromChanges([{ cursor: index + 1, kind: 'session',
+                    entityId: rows[index]!, changedAt: index + 1, hint: { lastMessageSeq: index + 1, lastMessageId: `message-${index}` } }],
+                { isSessionListMember: id => rows.includes(id) });
+                expect(plannedChangesAffectSessionListQuery(plan)).toBe('structural');
+                publishHomeAccountChange('home-a', plan.sessionRowRefreshIds, {
+                    changeKinds: ['session'], sessionListQueryAffects: plannedChangesAffectSessionListQuery(plan),
+                });
+                await changed.update({ ...input, query: { ...query } });
+                await settle();
+            }
+            expect(requests).toHaveLength(0);
+            expect(changed.getSnapshot()).toBe(settledA);
+            expect(untouched.getSnapshot()).toBe(settledB);
+
+            // A real membership change still re-reads every demanded page of exactly that Home.
+            rows.push('new-session');
+            publishHomeAccountChange('home-a', ['new-session'], { changeKinds: ['session'], sessionListQueryAffects: true });
+            await settle();
+            expect(requests).toHaveLength(21);
+            expect(new Set(requests.map(request => request.serverId))).toEqual(new Set(['home-a']));
+            expect(changed.getSnapshot().addresses).toHaveLength(1_001);
+            expect(changed.getSnapshot().addresses.at(-1)?.sessionId).toBe('new-session');
+            expect(untouched.getSnapshot()).toBe(settledB);
+        } finally {
+            unsubscribe();
+            for (const controller of controllers.values()) controller.dispose();
+        }
+    });
+
+    it('pages nothing for a Project corpus through streamed row writes and Machine changes, but re-reads movable membership', async () => {
+        const requests: string[] = [];
+        const projectQuery: SessionListQueryV1 = { ...QUERY_ORDINARY, scope: 'all_accessible', includeInactive: true,
+            includeAttention: false, projectKeys: { include: ['project-a'], exclude: [] } };
+        const attentionQuery: SessionListQueryV1 = { ...QUERY_ORDINARY, scope: 'all_accessible', includeInactive: true,
+            includeAttention: false, attention: 'needs_my_attention' };
+        const project = createSessionListQueryHomeController({ serverId: 'home-a',
+            fetchPage: async () => { requests.push('project'); return result(['session-1']); } });
+        const attention = createSessionListQueryHomeController({ serverId: 'home-b',
+            fetchPage: async () => { requests.push('attention'); return result(['session-1']); } });
+        const controllers = new Map([['home-a', project], ['home-b', attention]]);
+        const unsubscribe = subscribeSessionListQueryHomeInvalidation(() => controllers);
+        // Mirrors the focused-Home catch-up publication of each consumed page.
+        const publishPage = (serverId: string, changes: Parameters<typeof planSyncActionsFromChanges>[0]) => {
+            const plan = planSyncActionsFromChanges(changes, { isSessionListMember: id => id === 'session-1' });
+            publishHomeAccountChange(serverId, changes.map(change => change.entityId), {
+                feedPageConsumed: true, changeKinds: changes.map(change => change.kind),
+                sessionListQueryAffects: plannedChangesAffectSessionListQuery(plan),
+                sessionListRowFacets: plannedSessionListRowMembershipFacets(plan),
+            });
+        };
+        try {
+            await project.update({ query: projectQuery, selected: true, online: true, supported: true });
+            await attention.update({ query: attentionQuery, selected: true, online: true, supported: true });
+            requests.length = 0;
+            for (let index = 1; index <= 20; index++) {
+                publishPage('home-a', [
+                    { cursor: index * 3, kind: 'session', entityId: 'session-1', changedAt: index, hint: { lastMessageSeq: index, lastMessageId: `m-${index}` } },
+                    { cursor: index * 3 + 1, kind: 'session', entityId: 'session-1', changedAt: index, hint: { agentStateVersion: index } },
+                    { cursor: index * 3 + 2, kind: 'machine', entityId: 'machine-1', changedAt: index },
+                ]);
+                await project.update({ query: { ...projectQuery }, selected: true, online: true, supported: true });
+            }
+            // 20 streamed turns of transcript, Agent-state and Machine rows: zero Project list re-reads.
+            expect(requests).toEqual([]);
+
+            // A metadata write can move the Project key, so that corpus still re-reads.
+            publishPage('home-a', [{ cursor: 100, kind: 'session', entityId: 'session-1', changedAt: 100, hint: { metadataVersion: 7 } }]);
+            await project.update({ query: { ...projectQuery }, selected: true, online: true, supported: true });
+            expect(requests).toEqual(['project']);
+
+            // An attention corpus is decided by the batch-read row's published attention
+            // fact, so it is placed in place (sessionListRowPlacement) rather than re-read.
+            publishPage('home-b', [{ cursor: 101, kind: 'session', entityId: 'session-1', changedAt: 101, hint: { lastMessageSeq: 50, lastMessageId: 'm-50' } }]);
+            await attention.update({ query: { ...attentionQuery }, selected: true, online: true, supported: true });
+            expect(requests).toEqual(['project']);
+        } finally {
+            unsubscribe();
+            project.dispose();
+            attention.dispose();
+        }
+    });
+
+    it.each([
+        { includeInactive: false }, { includeAttention: true }, { attention: 'needs_my_attention' as const },
+    ])('leaves a row-decided all-accessible corpus to in-place placement after a row write: %j', async selector => {
+        let pages = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => {
+            pages++;
+            return result(['before']);
+        } });
+        try {
+            await controller.update({ query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeInactive: true,
+                includeAttention: false, ...selector }, selected: true, online: true, supported: true });
+            await controller.invalidate('structural');
+            expect(pages).toBe(1);
+        } finally { controller.dispose(); }
+    });
+
+    it.each([
+        { scope: 'following' as const }, { tagIds: { include: ['tag-a'], exclude: [] } }, { folderIds: ['folder-a'] },
+        { projectKeys: { include: ['project-a'], exclude: [] } },
+        { audiences: QUERY_A.audiences }, { coordinator: 'coordinator' as const }, { underSessionId: 'parent' },
+    ])('refreshes a row-dependent all-accessible corpus after a row write: %j', async selector => {
+        let pages = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async () => {
+            pages++;
+            return result(pages === 1 ? ['before'] : ['after']);
+        } });
+        try {
+            await controller.update({ query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeInactive: true,
+                includeAttention: false, ...selector }, selected: true, online: true, supported: true });
+            await controller.invalidate('structural');
+            expect(pages).toBe(2);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['after']);
+        } finally { controller.dispose(); }
+    });
+
+    it.each([
+        { error: new HappyError('Invalid response', false, { code: 'invalid_response' }), reason: 'response', code: 'invalid_response' },
+        { error: { status: 503, code: 'list_failed' }, reason: 'response', code: 'list_failed' },
+        { error: { status: 404 }, reason: 'response', code: null },
+        { error: { status: 429 }, reason: 'response', code: null },
+        { error: new TypeError('Failed to fetch'), reason: 'network', code: null },
+        { error: { status: 0, code: 'ECONNRESET' }, reason: 'network', code: 'ECONNRESET' },
+    ])('classifies a failed page as $reason for $error', async ({ error, reason, code }) => {
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            fetchPage: async () => { throw error; },
+        });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
+            expect(controller.getSnapshot()).toMatchObject({
+                phase: 'error', failureReason: reason, failureCode: code, failedOperation: 'replace',
+            });
+        } finally { controller.dispose(); }
+    });
+
+    it('replaces membership when accepted Project selection changes and cannot broaden it to an ordinary GET', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request);
+            return result([request.source.kind === 'query' ? request.source.body.projectKeys?.include[0] ?? 'all' : 'ordinary']);
+        } });
+        const update = (include: string[]) => controller.update({ query: { ...QUERY_ORDINARY, projectKeys: { include, exclude: [] } },
+            selected: true, online: true, supported: true });
+        try {
+            expect(canSessionListOrdinaryPageAnswerQuery({ ...QUERY_ORDINARY, projectKeys: { include: ['one'], exclude: [] } })).toBe(false);
+            await update(['one', 'two']);
+            await update(['two', 'one']);
+            expect(requests).toHaveLength(1);
+            await update(['different']);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['different']);
+            expect(requests).toHaveLength(2);
+        } finally { controller.dispose(); }
+    });
+
+    it('changes structural Section corpus before paging and refetches on switch-back without per-space caching', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async request => {
+            requests.push(request);
+            return result([request.source.kind === 'query' ? request.source.body.folderIds?.[0] ?? 'all' : 'ordinary']);
+        } });
+        const update = (folderIds: string[]) => controller.update({ query: { ...QUERY_A, folderIds },
+            selected: true, online: true, supported: true });
+        try {
+            expect(canSessionListOrdinaryPageAnswerQuery({ ...QUERY_ORDINARY, folderIds: ['one'] })).toBe(false);
+            await update(['one', 'two']);
+            await update(['two', 'one', 'one']);
+            expect(requests).toHaveLength(1);
+            await update(['different']);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['different']);
+            await update(['one', 'two']);
+            expect(requests).toHaveLength(3);
+            expect(requests.every(request => request.cursor === undefined && request.attentionCursor === undefined)).toBe(true);
+        } finally { controller.dispose(); }
+    });
+    it('publishes currentness independently of corpus changes and retains the ordinary success fallback through first failure', async () => {
+        let failing = true;
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a', now: () => 3_000,
+            fetchPage: async () => {
+                if (failing) throw new Error('Home unavailable');
+                return result(['one', 'two']);
+            },
+        });
+        try {
+            controller.observeOrdinaryLastSuccessAt(1_000);
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
+            expect(controller.getSnapshot().homeObservation).toEqual({ phase: 'error', lastSuccessAt: 1_000 });
+            controller.observeOrdinaryLastSuccessAt(2_000);
+            expect(controller.getSnapshot().homeObservation).toEqual({ phase: 'error', lastSuccessAt: 2_000 });
+            failing = false;
+            await controller.retry();
+            const success = controller.getSnapshot().homeObservation;
+            expect(success).toEqual({ phase: 'ready', lastSuccessAt: 3_000 });
+            controller.retire('two');
+            controller.observeOrdinaryLastSuccessAt(4_000);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['one']);
+            expect(controller.getSnapshot().homeObservation).toBe(success);
+            failing = true;
+            await controller.refresh();
+            expect(controller.getSnapshot().homeObservation).toEqual({ phase: 'error', lastSuccessAt: 3_000 });
+        } finally { controller.dispose(); }
+    });
+
     it.each(['replace', 'ordinary', 'attention'] as const)('retries the failed %s operation and clears its recovery state after success', async (operation) => {
         const requests: SessionListQueryPageRequest[] = [];
         let failing = false;
@@ -175,7 +778,7 @@ describe('SessionListQueryHomeController', () => {
             addresses: [{ serverId: 'home-a', sessionId: 'private-row' }],
             nextCursor: 'ordinary-next', hasNext: true,
             attentionNextCursor: 'attention-next', attentionHasNext: true,
-            phase: 'error', failureReason: 'network',
+            phase: 'error', failureReason: 'response',
         } : {
             addresses: [], appliedQueryKey: null, freshnessAt: null,
             nextCursor: null, hasNext: false,
@@ -228,8 +831,8 @@ describe('SessionListQueryHomeController', () => {
         });
         const controller = createSessionListQueryHomeController({
             serverId: 'home-a',
-            fetchPage: async ({ source }) => source.kind === 'query' && source.body.audiences[0]?.kind === 'team'
-                && source.body.audiences[0].teamId === 'team-a'
+            fetchPage: async ({ source }) => source.kind === 'query' && source.body.audiences.include[0]?.kind === 'team'
+                && source.body.audiences.include[0].teamId === 'team-a'
                 ? slowA
                 : result(['b']),
             now: () => 100,
@@ -532,6 +1135,96 @@ describe('SessionListQueryHomeController', () => {
         });
     });
 
+    it('keeps a row placement that lands while a replacement read is in flight', async () => {
+        // P03-RECONNECT-REST: after a return, rows that left the corpus while its re-read was in
+        // flight came back when that read (answered before the change) published, and stayed for minutes.
+        const facts = (active: boolean, sortKey: number) => ({ sortKey, pinned: false, needsAttention: false, archived: false,
+            active, relevant: true, ownerOrDirect: true });
+        const sortKeys: Record<string, number> = { a: 30, b: 20, c: 10, d: 25 };
+        let reads = 0;
+        const held = createDeferred<ReturnType<typeof result>>();
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            fetchPage: async () => (++reads === 1 ? result(['a', 'b', 'c']) : held.promise),
+        });
+        const online = { query: QUERY_ORDINARY, selected: true, online: true, supported: true };
+        await controller.update(online);
+        const replacing = controller.refresh();
+        // Presence recovery reads b (now inactive) and d (newly active) while the re-read is in flight.
+        controller.place([{ sessionId: 'b', facts: facts(false, 20) }, { sessionId: 'd', facts: facts(true, 25) }],
+            sessionId => sortKeys[sessionId] ?? null);
+        // The server answered the re-read before those changes.
+        held.resolve(result(['a', 'b', 'c']));
+        await replacing;
+
+        expect(reads).toBe(2);
+        expect(controller.getSnapshot()).toMatchObject({
+            phase: 'ready',
+            addresses: [
+                { serverId: 'home-a', sessionId: 'a' },
+                { serverId: 'home-a', sessionId: 'd' },
+                { serverId: 'home-a', sessionId: 'c' },
+            ],
+        });
+    });
+
+    it('keeps a current corpus through an outage that missed no change, and still places fresh rows', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            fetchPage: async (request) => {
+                requests.push(request);
+                return result(['older', 'oldest']);
+            },
+        });
+        const online = { query: QUERY_ORDINARY, selected: true, online: true, supported: true };
+        await controller.update(online);
+        const held = controller.getSnapshot();
+
+        await controller.update({ ...online, online: false });
+        // The recovered presence of a row arrives over HTTP while the socket is still down.
+        controller.place([{
+            sessionId: 'newest',
+            facts: { sortKey: 30, pinned: false, needsAttention: false, archived: false, active: true, relevant: true, ownerOrDirect: true },
+        }], (sessionId) => (sessionId === 'older' ? 20 : 10));
+        // A row write this row-decided corpus places from the batch read, and a reconnect
+        // wake that asks only for a lost answer, are not missed changes.
+        await controller.invalidate('structural');
+        await controller.invalidate('recover');
+        await controller.update(online);
+
+        // Foreground recovery re-reads what can have changed (the changes catch-up and
+        // presence placement), not the whole corpus it already held.
+        expect(requests).toHaveLength(1);
+        expect(controller.getSnapshot()).toMatchObject({
+            phase: 'ready',
+            appliedQueryKey: held.appliedQueryKey,
+            addresses: [
+                { serverId: 'home-a', sessionId: 'newest' },
+                { serverId: 'home-a', sessionId: 'older' },
+                { serverId: 'home-a', sessionId: 'oldest' },
+            ],
+        });
+
+        // A corpus whose read was still in flight when the transport dropped is not current.
+        let finish!: (value: ReturnType<typeof result>) => void;
+        const pending = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            fetchPage: (request) => {
+                requests.push(request);
+                if (requests.length === 2) return new Promise((resolve) => { finish = resolve; });
+                return Promise.resolve(result(['fresh']));
+            },
+        });
+        const first = pending.update(online);
+        await pending.update({ ...online, online: false });
+        finish(result(['stale']));
+        await first;
+        await pending.update(online);
+        expect(requests).toHaveLength(3);
+        expect(pending.getSnapshot()).toMatchObject({ phase: 'ready', addresses: [{ serverId: 'home-a', sessionId: 'fresh' }] });
+    });
+
     it('replaces a settled offline corpus immediately on reconnect without reusing either cursor', async () => {
         const requests: SessionListQueryPageRequest[] = [];
         let finishReconnect!: (value: ReturnType<typeof result>) => void;
@@ -560,6 +1253,9 @@ describe('SessionListQueryHomeController', () => {
             nextCursor: 'ordinary-next',
             attentionNextCursor: 'attention-next',
         });
+        // A change reached this Home while its corpus could not read it.
+        await controller.invalidate();
+        expect(requests).toHaveLength(1);
 
         const reconnect = controller.update(online);
         expect(requests).toHaveLength(2);
@@ -578,6 +1274,83 @@ describe('SessionListQueryHomeController', () => {
             nextCursor: null,
             attentionNextCursor: null,
         });
+    });
+
+    it('re-reads a ready corpus on a secondary Home reconnect, whose transport has no changes catch-up', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        const pending: Array<() => void> = [];
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-secondary',
+            fetchPage: (request) => {
+                requests.push(request);
+                return new Promise((resolve) => { pending.push(() => resolve(result(['row']))); });
+            },
+        });
+        const dispose = subscribeSessionListQueryHomeInvalidation(() => new Map([['home-secondary', controller]]));
+        const settle = async () => { while (pending.length) pending.shift()!(); await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); };
+        try {
+            const first = controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
+            await settle(); await first;
+            expect(controller.getSnapshot().phase).toBe('ready');
+            requests.length = 0;
+            // A Session created during a socket-only blip is visible only through a re-read.
+            publishHomeAccountChange('home-secondary', undefined, { source: 'connected' });
+            await settle();
+            expect(requests).toHaveLength(1);
+        } finally { dispose(); controller.dispose(); }
+    });
+
+    it('re-reads on a socket reconnect only the corpus the outage left without a current answer', async () => {
+        const requests: SessionListQueryPageRequest[] = [];
+        let failNext = false;
+        const pending: Array<() => void> = [];
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-reconnect',
+            fetchPage: (request) => {
+                requests.push(request);
+                if (failNext) { failNext = false; return Promise.reject(new Error('network down')); }
+                return new Promise((resolve) => { pending.push(() => resolve(result(['row']))); });
+            },
+        });
+        const dispose = subscribeSessionListQueryHomeInvalidation(() => new Map([['home-reconnect', controller]]));
+        const settle = async () => { while (pending.length) pending.shift()!(); await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); };
+        const online = { query: QUERY_A, selected: true, online: true, supported: true };
+        try {
+            const first = controller.update(online);
+            await settle(); await first;
+            expect(controller.getSnapshot().phase).toBe('ready');
+            // A socket drop on a reachable Home: the changes catch-up owns what changed while away.
+            requests.length = 0;
+            publishHomeAccountChange('home-reconnect', undefined, { source: 'connected', changesCatchUp: true });
+            await settle();
+            expect(requests).toHaveLength(0);
+
+            // A transport outage that missed no change: the held corpus is still current, so neither
+            // going online nor the reconnect wake re-reads it.
+            await controller.update({ ...online, online: false });
+            const back = controller.update(online);
+            publishHomeAccountChange('home-reconnect', undefined, { source: 'connected', changesCatchUp: true });
+            await settle(); await back; await settle();
+            expect(requests).toHaveLength(0);
+            expect(controller.getSnapshot().phase).toBe('ready');
+
+            // A change published while offline: going online replaces the corpus once; the wake joins it.
+            await controller.update({ ...online, online: false });
+            publishHomeAccountChange('home-reconnect');
+            const backAfterChange = controller.update(online);
+            publishHomeAccountChange('home-reconnect', undefined, { source: 'connected', changesCatchUp: true });
+            await settle(); await backAfterChange; await settle();
+            expect(requests).toHaveLength(1);
+
+            // A corpus whose last read failed has no current answer: the reconnect retries it.
+            requests.length = 0;
+            failNext = true;
+            await controller.invalidate().catch(() => undefined);
+            expect(controller.getSnapshot().phase).toBe('error');
+            publishHomeAccountChange('home-reconnect', undefined, { source: 'connected', changesCatchUp: true });
+            await settle();
+            expect(requests).toHaveLength(2);
+        } finally { dispose(); controller.dispose(); }
     });
 
     it('keeps retained membership refreshing while Home transport ownership is transferring', async () => {
@@ -824,8 +1597,8 @@ describe('SessionListQueryHomeController', () => {
             includeInactive: false,
             scope: 'my_work',
             attention: 'any',
-            audiences: [],
-            tagIds: [],
+            audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             includeAttention: true,
         };
         const controller = createSessionListQueryHomeController({
@@ -974,7 +1747,7 @@ describe('SessionListQueryHomeController', () => {
         expect(requests.every((request) => request.attentionCursor === undefined)).toBe(true);
     });
 
-    it('sends the requested page limit on the initial page and on both continuation families', async () => {
+    it('reads one full visible page per demand across both continuation families', async () => {
         const requests: SessionListQueryPageRequest[] = [];
         const controller = createSessionListQueryHomeController({
             serverId: 'home-a',
@@ -999,6 +1772,7 @@ describe('SessionListQueryHomeController', () => {
         await controller.loadNext();
 
         expect(requests).toHaveLength(3);
+        // Each demand is one window of the caller's page size; a short window does not shrink the next one.
         expect(requests.map((request) => request.limit)).toEqual([12, 12, 12]);
         expect(requests.map((request) => (
             request.source.kind === 'query' ? request.source.body.limit : null
@@ -1019,13 +1793,13 @@ describe('SessionListQueryHomeController', () => {
 
         const reordered: SessionListQueryV1 = {
             ...QUERY_A,
-            audiences: [{ kind: 'team', teamId: 'team-b' }, { kind: 'team', teamId: 'team-a' }],
-            tagIds: ['tag-b', 'tag-a'],
+            audiences: { include: [{ kind: 'team', teamId: 'team-b' }, { kind: 'team', teamId: 'team-a' }], exclude: [] },
+            tagIds: { include: ['tag-b', 'tag-a'], exclude: [] },
         };
         const sameCorpus: SessionListQueryV1 = {
             ...QUERY_A,
-            audiences: [{ kind: 'team', teamId: 'team-a' }, { kind: 'team', teamId: 'team-b' }],
-            tagIds: ['tag-a', 'tag-b'],
+            audiences: { include: [{ kind: 'team', teamId: 'team-a' }, { kind: 'team', teamId: 'team-b' }], exclude: [] },
+            tagIds: { include: ['tag-a', 'tag-b'], exclude: [] },
         };
 
         await controller.update({ query: reordered, selected: true, online: true, supported: true });

@@ -6,18 +6,20 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { machineCollectionValues, findMachineInCollection, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
-import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import {
+    resolveSessionBasePathForMachine,
     resolveSessionDisplayTarget,
     resolveSessionRpcTarget,
 } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
 import { normalizeKnownProjectMachineId } from '@/sync/runtime/orchestration/projectManager';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerScopedMachineInventory, resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 
 type MachineTargetLikeState = SessionListLookupStateLike & Readonly<{
     sessions?: Record<string, {
@@ -97,10 +99,40 @@ function readSessionMachines(state: SessionMachineTargetState, serverId?: string
     return resolveServerScopedMachines({
         serverId,
         activeServerId: getActiveServerSnapshot().serverId,
-        activeMachines: Object.values(state.machines ?? {}),
+        get activeMachines() { return Object.values(state.machines ?? {}); },
         machineListByServerId: state.machineListByServerId ?? {},
         machineListStatusByServerId: state.machineListStatusByServerId,
     }) ?? [];
+}
+
+/**
+ * Structural Machine facts Session display attribution reads. Live RPC availability
+ * belongs to the activity slice and does not change display attribution.
+ */
+function areMachineTargetFactsEqual(previous: Machine | undefined, next: Machine | undefined): boolean {
+    if (previous === next) return true;
+    if (!previous || !next) return false;
+    return previous.id === next.id
+        && Boolean(previous.revokedAt && previous.revokedAt > 0) === Boolean(next.revokedAt && next.revokedAt > 0)
+        && normalizeNonEmptyString(previous.replacedByMachineId) === normalizeNonEmptyString(next.replacedByMachineId)
+        && normalizeNonEmptyString(previous.metadata?.host) === normalizeNonEmptyString(next.metadata?.host)
+        && normalizeNonEmptyString(previous.metadata?.homeDir) === normalizeNonEmptyString(next.metadata?.homeDir);
+}
+
+/**
+ * Whether two Machine inventories give every Session the same display target.
+ * Display readers compare these structural facts rather than inventory identity;
+ * live RPC/control readers observe activity separately.
+ */
+export function areSessionMachineTargetInputsEqual(
+    previous: MachineCollection<Machine> | null | undefined,
+    next: MachineCollection<Machine> | null | undefined,
+): boolean {
+    if (previous === next) return true;
+    if (!previous || !next || Array.isArray(previous) !== Array.isArray(next)) return false;
+    const left = machineCollectionValues(previous);
+    const right = machineCollectionValues(next);
+    return left.length === right.length && left.every((machine, index) => areMachineTargetFactsEqual(machine, right[index]));
 }
 
 function resolveUniqueActiveMachineByHost(
@@ -110,33 +142,9 @@ function resolveUniqueActiveMachineByHost(
     if (!host) return null;
     const matches = machineCollectionValues(machines).filter((machine) => {
         const machineHost = normalizeNonEmptyString(machine.metadata?.host);
-        return machine.active === true
-            && !machine.revokedAt
+        return isMachineOnline(machine) === true
             && !machine.replacedByMachineId
             && machineHost === host;
-    });
-    return matches.length === 1 ? matches[0] ?? null : null;
-}
-
-function resolveUniqueActiveMachineByLocality(input: Readonly<{
-    machines: MachineCollection<Machine>;
-    sessionHost: string | null;
-    sessionHomeDir: string | null;
-}>): Machine | null {
-    if (!input.sessionHost || !input.sessionHomeDir) return null;
-    const matches = machineCollectionValues(input.machines).filter((machine) => {
-        const machineHost = normalizeNonEmptyString(machine.metadata?.host);
-        const machineHomeDir = normalizeNonEmptyString(machine.metadata?.homeDir);
-        return machine.active === true
-            && !machine.revokedAt
-            && !machine.replacedByMachineId
-            && isSameMachineLocality({
-                sessionHost: input.sessionHost,
-                sessionHomeDir: input.sessionHomeDir,
-                currentHost: machineHost,
-                currentHomeDir: machineHomeDir,
-                homeDir: machineHomeDir,
-            });
     });
     return matches.length === 1 ? matches[0] ?? null : null;
 }
@@ -169,42 +177,29 @@ function readSessionTargetInputForMetadata(
         sessionActive: options?.sessionActive ?? session?.active === true,
         sessionMachineId: resolveSessionMachineId(metadata),
         sessionPath: normalizeNonEmptyString(metadata?.path),
+        sessionWorkspaceMetadata: metadata,
         projectMachineId: normalizeKnownProjectMachineId(project?.key?.machineId),
         projectPath: normalizeNonEmptyString(project?.key?.rootPath),
         machines: options?.machines ?? readSessionMachines(state, options?.serverId),
     };
 }
 
-function resolveLegacyHostMachineTarget(input: Readonly<{
-    metadata: SessionTargetMetadataLike;
-    projectMachineId?: string | null;
-    machines: MachineCollection<Machine>;
-}>): { machineId: string; basePath: string } | null {
-    if (resolveSessionMachineId(input.metadata)) return null;
+function resolveLegacyHostMachineTarget(
+    input: ReturnType<typeof readSessionTargetInputForMetadata>,
+): { machineId: string; basePath: string } | null {
+    if (input.sessionMachineId) return null;
     if (normalizeNonEmptyString(input.projectMachineId)) return null;
 
-    const basePath = normalizeNonEmptyString(input.metadata?.path);
-    if (!basePath) return null;
-
     const machine = resolveUniqueActiveMachineByHost(input.machines, normalizeNonEmptyString(input.metadata?.host));
-    return machine ? { machineId: machine.id, basePath } : null;
-}
-
-function resolveSameLocalityReplacementMachineTarget(input: Readonly<{
-    metadata: SessionTargetMetadataLike;
-    machines: MachineCollection<Machine>;
-}>): { machineId: string; basePath: string } | null {
-    if (!resolveSessionMachineId(input.metadata)) return null;
-
-    const basePath = normalizeNonEmptyString(input.metadata?.path);
-    if (!basePath) return null;
-
-    const machine = resolveUniqueActiveMachineByLocality({
-        machines: input.machines,
-        sessionHost: normalizeNonEmptyString(input.metadata?.host),
-        sessionHomeDir: normalizeNonEmptyString(input.metadata?.homeDir),
+    if (!machine) return null;
+    const basePath = resolveSessionBasePathForMachine({
+        ...input,
+        // Host-only legacy attribution cannot transfer a host-scoped project root.
+        projectPath: null,
+        originMachineId: input.sessionMachineId,
+        targetMachineId: machine.id,
     });
-    return machine ? { machineId: machine.id, basePath } : null;
+    return basePath ? { machineId: machine.id, basePath } : null;
 }
 
 function resolveWorkspaceLocationForMachineTarget(
@@ -261,44 +256,49 @@ function normalizeExactSessionTargetIdentity(
     return serverId && sessionId ? { serverId, sessionId } : null;
 }
 
-function readExactSessionTargetInputs(
+function readExactSessionOwnerTarget(
     state: SessionMachineTargetState,
     target: SessionAddress,
 ) {
-    const machines = readSessionMachines(state, target.serverId);
+    const directSession = state.sessions?.[target.sessionId];
+    if (directSession && areServerProfileIdentifiersEquivalent(directSession.serverId, target.serverId)) {
+        return { metadata: readSessionOwnerMetadataView(directSession), active: directSession.active === true };
+    }
     const scopedRow = readSessionListRowForServerId(
         state.sessionListRowsByServerId,
         target.serverId,
         target.sessionId,
     );
-    if (scopedRow) {
-        const metadata = toSessionTargetMetadataLike(scopedRow.metadata);
-        return metadata
-            ? [readSessionTargetInputForMetadata(state, target.sessionId, metadata, {
-                sessionActive: scopedRow.active === true,
-                // Control targets use scoped Session facts, not display attribution.
-                allowProjectLookup: false,
-                machines,
-            })]
-            : [];
-    }
+    return scopedRow
+        ? { metadata: readSessionListRenderableOwnerMetadataView(scopedRow), active: scopedRow.active === true }
+        : null;
+}
 
-    const directSession = state.sessions?.[target.sessionId];
-    if (
-        !directSession
-        || !areServerProfileIdentifiersEquivalent(directSession.serverId, target.serverId)
-    ) return [];
-    const metadataValue = readSessionOwnerMetadataView({
-        metadataLayoutVersion: directSession.metadataLayoutVersion,
-        metadata: directSession.metadata as Metadata | null,
-        ownerMetadataView: directSession.ownerMetadataView,
-    });
-    const metadata = toSessionTargetMetadataLike(metadataValue);
+export function readSessionTargetOwnerMetadataFromState(
+    state: SessionMachineTargetState,
+    target: SessionMachineTargetIdentity,
+) {
+    if (typeof target === 'string') {
+        const session = state.sessions?.[normalizeSessionId(target)];
+        return session ? readSessionOwnerMetadataView(session) : null;
+    }
+    const exact = normalizeExactSessionTargetIdentity(target);
+    return exact ? readExactSessionOwnerTarget(state, exact)?.metadata ?? null : null;
+}
+
+function readExactSessionTargetInputs(
+    state: SessionMachineTargetState,
+    target: SessionAddress,
+) {
+    const owner = readExactSessionOwnerTarget(state, target);
+    const metadata = toSessionTargetMetadataLike(owner?.metadata);
     return metadata
         ? [readSessionTargetInputForMetadata(state, target.sessionId, metadata, {
-            sessionActive: directSession.active === true,
+            serverId: target.serverId,
+            sessionActive: owner?.active,
+            // Control targets use scoped Session facts, not display attribution.
             allowProjectLookup: false,
-            machines,
+            machines: readSessionMachines(state, target.serverId),
         })]
         : [];
 }
@@ -325,6 +325,27 @@ function readPrivateSessionTargetInput(state: SessionMachineTargetState, session
     return readPrivateSessionTargetInputs(state, sessionId)[0] ?? null;
 }
 
+/** The retained rows whose liveness can change this Session's RPC/control target. */
+export function readSessionMachineTargetActivityInputs(
+    state: SessionMachineTargetState,
+    target: SessionMachineTargetIdentity,
+): readonly Machine[] {
+    const machines = new Set<Machine>();
+    for (const input of readSessionTargetInputs(state, target)) {
+        const direct = resolveSessionDisplayTarget(input);
+        const directMachine = direct && findMachineInCollection(input.machines, direct.machineId);
+        if (directMachine) machines.add(directMachine);
+        const host = normalizeNonEmptyString(input.metadata?.host);
+        const usesLegacyHost = !input.sessionMachineId && !input.projectMachineId;
+        if (!host || !usesLegacyHost) continue;
+        for (const machine of machineCollectionValues(input.machines)) {
+            if (machine.revokedAt || machine.replacedByMachineId) continue;
+            if (normalizeNonEmptyString(machine.metadata?.host) === host) machines.add(machine);
+        }
+    }
+    return [...machines];
+}
+
 export function resolveMachineTargetForSessionFromState(
     state: SessionMachineTargetState,
     target: SessionMachineTargetIdentity,
@@ -339,28 +360,16 @@ export function resolveMachineTargetForSessionFromState(
         });
     }
     for (const input of inputs) {
-        const target = resolveLegacyHostMachineTarget({
-            metadata: input.metadata,
-            projectMachineId: input.projectMachineId,
-            machines: input.machines,
-        });
+        const target = resolveLegacyHostMachineTarget(input);
         if (target) return resolveWorkspaceLocationForMachineTarget(input.metadata, target);
     }
-    for (const input of inputs) {
-        const target = resolveSameLocalityReplacementMachineTarget({
-            metadata: input.metadata,
-            machines: input.machines,
-        });
-        if (target) return resolveWorkspaceLocationForMachineTarget(input.metadata, target);
-    }
+    // Host/home strings can be shared by distinct VMs. Explicit Machine identity
+    // follows only the canonical replacement chain, including while it is offline.
     return null;
 }
 
-function hasKnownUnavailableMachineState(machine: Machine | undefined): boolean {
-    if (!machine) return false;
-    if (machine.revokedAt && machine.revokedAt > 0) return true;
-    if (machine.replacedByMachineId) return true;
-    return machine.active !== true;
+function hasKnownRetiredMachineState(machine: Machine | undefined): boolean {
+    return Boolean(machine?.revokedAt || machine?.replacedByMachineId);
 }
 
 function hasConflictingDirectSessionMachine(input: ReturnType<typeof readPrivateSessionTargetInput>): boolean {
@@ -391,13 +400,20 @@ export function resolveMachineControlTargetForSessionFromState(
         ?? (typeof target === 'string' ? readPrivateSessionTargetInput(state, resolvedSessionId) : null);
     if (!input) return null;
     const displayTarget = resolveSessionDisplayTarget(input);
-    if (!displayTarget) return null;
+    const machineId = displayTarget?.machineId;
+    if (!machineId) return null;
     if (hasConflictingDirectSessionMachine(input)) return null;
 
-    const knownMachine = findMachineInCollection(input.machines, displayTarget.machineId) ?? undefined;
-    if (hasKnownUnavailableMachineState(knownMachine)) return null;
+    const knownMachine = findMachineInCollection(input.machines, machineId) ?? undefined;
+    // Control routing needs identity even while the Machine sleeps; Home owns
+    // wake admission. RPC routing above still requires answered reachability.
+    if (hasKnownRetiredMachineState(knownMachine)) return null;
+    const basePath = resolveSessionBasePathForMachine({
+        ...input, originMachineId: input.sessionMachineId, targetMachineId: machineId,
+    });
+    if (!basePath) return null;
 
-    const workspaceTarget = resolveWorkspaceLocationForMachineTarget(input.metadata, displayTarget);
+    const workspaceTarget = resolveWorkspaceLocationForMachineTarget(input.metadata, { machineId, basePath });
     if (!workspaceTarget) return null;
     return {
         ...workspaceTarget,
@@ -459,9 +475,14 @@ export function resolveDisplayIdentityForSessionFromState(input: Readonly<{
     const target = targetInput
         ? resolveSessionDisplayTarget(targetInput)
         : null;
+    const machineId = target?.machineId || resolveSessionMachineId(input.metadata) || '';
     return {
-        machineId: target?.machineId || resolveSessionMachineId(input.metadata) || '',
-        basePath: target?.basePath || normalizeNonEmptyString(input.metadata?.path) || '',
+        machineId,
+        basePath: target?.basePath || resolveSessionBasePathForMachine({
+            sessionPath: normalizeNonEmptyString(input.metadata?.path),
+            sessionWorkspaceMetadata: input.metadata,
+            targetMachineId: machineId,
+        }) || '',
     };
 }
 
@@ -508,9 +529,29 @@ export function resolveDisplayMachineTargetForSessionFromState(input: Readonly<{
     }
 
     const machineId = resolveSessionMachineId(input.metadata);
-    const basePath = normalizeNonEmptyString(input.metadata?.path);
+    const basePath = resolveSessionBasePathForMachine({
+        sessionPath: normalizeNonEmptyString(input.metadata?.path),
+        sessionWorkspaceMetadata: input.metadata,
+        targetMachineId: machineId,
+    });
     if (!machineId || !basePath) return null;
     return { machineId, basePath };
+}
+
+/** Terminal admission keeps the display binding while offline, but uses the machine-side path. */
+export function resolveMachineTerminalTargetForSessionFromState(input: Readonly<{
+    state: SessionMachineTargetState;
+    serverId?: string | null;
+    sessionId?: string | null;
+}>): { machineId: string; basePath: string } | null {
+    const sessionId = normalizeNonEmptyString(input.sessionId);
+    if (!sessionId) return null;
+    const displayTarget = resolveDisplayMachineTargetForSessionFromState({
+        state: input.state, sessionId, serverId: input.serverId,
+    });
+    if (!displayTarget) return null;
+    const metadata = readSessionDisplayTargetInput(input.state, sessionId, input.serverId)?.metadata;
+    return resolveWorkspaceLocationForMachineTarget(metadata, displayTarget);
 }
 
 export function resolveDisplayPathForSessionFromState(input: Readonly<{

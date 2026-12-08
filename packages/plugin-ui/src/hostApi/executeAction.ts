@@ -8,6 +8,10 @@ import type {
   SurfaceContext,
 } from '@happier-dev/plugin-sdk/ui';
 
+import {
+  projectPluginActionRejectionV1,
+  type PluginActionExecution,
+} from '../actionSettlement/index.js';
 import { useHappierUiLocalization } from '../environment/context.js';
 import { usePluginHostApi } from './context.js';
 import { useSurfaceContext } from '../components/PluginUiProvider.js';
@@ -23,37 +27,12 @@ export type {
   PluginUiActionResultFor as PluginActionResultFor,
 } from '@happier-dev/plugin-sdk/ui';
 
-/**
- * The settled fact about one execution (§3.9).
- *
- * `outcomeUnknown` preserves the client's explicit dispatched-timeout fact.
- * A generic rejection does not prove whether the action ran; only an explicit
- * domain result can establish no effect. Neither rejection is replayed here.
- */
-export type PluginActionExecution<Result = unknown> =
-  | Readonly<{ status: 'idle' }>
-  | Readonly<{ status: 'pending' }>
-  | Readonly<{ status: 'success'; result: Result }>
-  | Readonly<{ status: 'error'; code: string; message: string; retryable: boolean }>
-  | Readonly<{ status: 'outcomeUnknown'; code: string; message: string }>;
-
-/**
- * The rejection codes that mean "the request reached the host and we stopped
- * waiting", as opposed to "the host declined it".
- *
- * These are the canonical `@happier-dev/plugin-sdk/ui` client's own codes:
- * `timeout` fires after the request was written to the transport, and `aborted`
- * settles an already-dispatched request when the caller's signal fires. Neither
- * tells the author whether the action ran.
- *
- * Read structurally from `error.code` and never with `instanceof` (§3.5): a
- * hosted-web surface receives its errors as postMessage payloads from another
- * realm, and a packed React Native plugin carries its own copy of the error
- * class, so identity is false across exactly the boundaries that matter.
- */
-const OUTCOME_UNKNOWN_ERROR_CODES: ReadonlySet<string> = new Set(['timeout', 'aborted']);
-
-const UNKNOWN_ERROR_CODE = 'plugin_action_failed';
+export {
+  isPluginActionConfirmationDeclined,
+  projectPluginActionControlExecutionV1,
+  projectPluginActionRejectionV1,
+  type PluginActionExecution,
+} from '../actionSettlement/index.js';
 
 type PluginUiActionExecutionWithOptionalInput = (
   action: PluginUiActionReference,
@@ -65,63 +44,6 @@ function actionIdentityKey(action: PluginUiActionReference): string {
   return typeof action === 'string'
     ? JSON.stringify(['local', action])
     : JSON.stringify(['qualified', action.pluginId, action.localId]);
-}
-
-function readErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && code.trim() !== '' ? code : UNKNOWN_ERROR_CODE;
-}
-
-/**
- * The sentence a refusal stands for when nobody wrote one.
- *
- * Host API refusals cross the mount as a bare `{ code }`, so the client error's
- * `message` is the code itself (`unavailable`). A page that shows
- * `execution.message` must read as words in the reader's language, so a missing
- * message, or one that only repeats its code, becomes the host-translated
- * sentence for that code. An author's or a host's real sentence is kept as is.
- */
-const REFUSAL_SENTENCES: Readonly<Record<string, readonly [key: string, fallback: string]>> = {
-  unavailable: ['happier.plugin-ui.action.error.unavailable', 'This isn\u2019t available right now. Try again in a moment.'],
-  denied: ['happier.plugin-ui.action.error.denied', 'This isn\u2019t allowed here.'],
-  expired_resource: ['happier.plugin-ui.action.error.stale', 'This page is out of date. Reopen it and try again.'],
-  timeout: ['happier.plugin-ui.action.error.noAnswer', 'No answer came back in time, so it may still finish.'],
-  aborted: ['happier.plugin-ui.action.error.noAnswer', 'No answer came back in time, so it may still finish.'],
-};
-const FAILED_SENTENCE = ['happier.plugin-ui.state.error', 'Something went wrong'] as const;
-
-type Translate = (key: string, fallback?: string) => string;
-
-function readErrorMessage(error: unknown, code: string, translate: Translate): string {
-  const message = (error as { message?: unknown } | null)?.message;
-  const written = typeof message === 'string' ? message.trim() : '';
-  if (written !== '' && written !== code) return written;
-  const [key, fallback] = REFUSAL_SENTENCES[code] ?? FAILED_SENTENCE;
-  return translate(key, fallback);
-}
-
-function settledFromRejection<Result>(error: unknown, translate: Translate): PluginActionExecution<Result> {
-  const code = readErrorCode(error);
-  // The host has withdrawn this mount's occurrence and is establishing its
-  // successor. Readiness/rebinding owns recovery; never replay an Action here.
-  if (code === 'stale_surface') return { status: 'pending' };
-  const diagnostics = (error as { diagnostics?: unknown } | null)?.diagnostics;
-  // The host binds this diagnostic to a declined confirmation. A generic
-  // permission denial remains an error rather than being treated as consent.
-  if (code === 'denied' && Array.isArray(diagnostics)
-    && diagnostics.includes('plugin_action_current_intent_rejected')) {
-    return { status: 'idle' };
-  }
-  const message = readErrorMessage(error, code, translate);
-  if (OUTCOME_UNKNOWN_ERROR_CODES.has(code)) {
-    return { status: 'outcomeUnknown', code, message };
-  }
-  return {
-    status: 'error',
-    code,
-    message,
-    retryable: (error as { retryable?: unknown } | null)?.retryable === true,
-  };
 }
 
 function settledFromResult<Result>(result: Result): PluginActionExecution<Result> {
@@ -141,7 +63,8 @@ export type PluginActionExecutionController<Result, Input = JsonValue> = Readonl
    * one typed outcome instead of writing a second try/catch beside this state.
    * A call made while one is already in flight is ignored and resolves with the
    * pending state: this hook owns the action's identity, so a second dispatch
-   * would be the same mutation running twice.
+   * would be the same mutation running twice. A replacement waits for an
+   * explicitly cancelled predecessor to settle before dispatching.
    */
   execute: (
     input?: Input,
@@ -194,7 +117,11 @@ export function useExecutePluginAction(
   // `pending` yet when a second press arrives in the same tick, so a state-only
   // guard dispatches the action twice (the same defect the shared pressable
   // owner fixes for presses).
-  const pendingRef = useRef<object | null>(null);
+  const pendingRef = useRef<Readonly<{
+    token: object;
+    signal: AbortSignal | undefined;
+    settled: Promise<void>;
+  }> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -210,8 +137,18 @@ export function useExecutePluginAction(
     overrideInput?: JsonValue,
     options?: PluginUiActionExecutionOptions,
   ): Promise<PluginActionExecution<JsonValue>> => {
-    if (pendingRef.current === bindingToken) return { status: 'pending' };
-    pendingRef.current = bindingToken;
+    while (pendingRef.current?.token === bindingToken) {
+      const previous = pendingRef.current;
+      if (!previous.signal?.aborted) return { status: 'pending' };
+      // Cancellation may settle asynchronously at the host boundary. The
+      // successor consumes that settlement instead of mistaking it for a
+      // duplicate live operation. Re-check the slot after another waiter wakes.
+      await previous.settled;
+    }
+    let finish!: () => void;
+    const pending = { token: bindingToken, signal: options?.signal,
+      settled: new Promise<void>((resolve) => { finish = resolve; }) };
+    pendingRef.current = pending;
     setExecutionRecord({ token: bindingToken, execution: { status: 'pending' } });
 
     let settled: PluginActionExecution<JsonValue>;
@@ -224,17 +161,21 @@ export function useExecutePluginAction(
       // intentionally absent.
       const actionInput = overrideInput === undefined ? input : overrideInput;
       const executeAction = hostApi.executeAction as PluginUiActionExecutionWithOptionalInput;
-      const result = options === undefined
-        ? actionInput === undefined
-          ? await executeAction(action)
-          : await executeAction(action, actionInput)
-        : await executeAction(action, actionInput, options);
-      settled = settledFromResult(result);
+      let requestId: string | undefined;
+      const result = await executeAction(action, actionInput, {
+        ...options,
+        onIssued: (issuedRequestId) => {
+          requestId = issuedRequestId;
+          options?.onIssued?.(issuedRequestId);
+        },
+      });
+      settled = { ...settledFromResult(result), ...(requestId === undefined ? {} : { requestId }) };
     } catch (error) {
-      settled = settledFromRejection<JsonValue>(error, translateRef.current);
+      settled = projectPluginActionRejectionV1<JsonValue>(error, translateRef.current);
     }
 
-    if (pendingRef.current === bindingToken) pendingRef.current = null;
+    if (pendingRef.current === pending) pendingRef.current = null;
+    finish();
     if (mountedRef.current) {
       setExecutionRecord((current) => current.token === bindingToken
         ? { token: bindingToken, execution: settled }
@@ -244,7 +185,7 @@ export function useExecutePluginAction(
   }, [action, bindingToken, hostApi, input]);
 
   const reset = useCallback(() => {
-    if (pendingRef.current !== bindingToken) {
+    if (pendingRef.current?.token !== bindingToken) {
       setExecutionRecord({ token: bindingToken, execution: { status: 'idle' } });
     }
   }, [bindingToken]);

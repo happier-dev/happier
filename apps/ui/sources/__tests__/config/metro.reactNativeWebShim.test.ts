@@ -49,6 +49,24 @@ function loadMetroConfig(uiDir: string, envOverrides: Record<string, string | nu
 }
 
 describe('metro.config.js (web)', () => {
+    it('uses the smallest measured transformer pool on the full web bundle latency plateau', () => {
+        // METROPOOL 2026-10-25, nl1: same web-dev cold/warm workload, isolated
+        // caches per pool; terminal evidence in the METROPOOL lane report.
+        const measurements = [
+            { workers: 4, coldMs: 168956, warmMs: 45534 },
+            { workers: 8, coldMs: 116644, warmMs: 47041 },
+            { workers: 16, coldMs: 98400, warmMs: 47716 },
+            { workers: 24, coldMs: 97193, warmMs: 49778 },
+        ];
+        const baseline = measurements[measurements.length - 1]!;
+        // The 16/default cold difference is 1.24%; use a 2% comparison band
+        // and require no warm slowdown. This is measurement selection, not a timeout.
+        const plateau = measurements.filter(row => row.coldMs <= baseline.coldMs * 1.02
+            && row.warmMs <= baseline.warmMs);
+        const smallestMeasuredPool = Math.min(...plateau.map(row => row.workers));
+        expect(loadMetroConfig(getUiDir()).maxWorkers).toBe(smallestMeasuredPool);
+    });
+
     it.each(['ios', 'android', 'web'])('resolves workspace sources, canonical runtime peers and private ESM dependencies on %s', (platform) => {
         const uiDir = getUiDir();
         const config = loadMetroConfig(uiDir);
@@ -140,6 +158,19 @@ describe('metro.config.js (web)', () => {
                 const privateThemingRoot = join(pierreRoot, 'node_modules/@pierre/theming');
                 const theming = JSON.parse(readFileSync(join(themingRoot, 'package.json'), 'utf8'));
                 const expected = resolve(themingRoot, theming.exports['./themes'].import);
+                const protocolDir = join(repoRoot, 'packages/protocol');
+                const protocolRequire = createRequire(join(protocolDir, 'package.json'));
+                const hybridPath = protocolRequire.resolve('@noble/post-quantum/hybrid.js');
+                const hybridRequire = createRequire(hybridPath);
+                const curvesRequest = '@noble/curves/utils.js';
+                const privateCurves = hybridRequire.resolve(curvesRequest);
+                const protocolCurvesRoot = getInstalledPackageDir('@noble/curves', protocolDir);
+                const protocolCurves = JSON.parse(readFileSync(join(protocolCurvesRoot, 'package.json'), 'utf8'));
+                const protocolCurvesRequest = '@noble/curves/ed25519';
+                const protocolCurvesEntry = resolve(protocolCurvesRoot, protocolCurves.exports['./ed25519'].import);
+                const hashesRequest = '@noble/hashes/utils.js';
+                const privateHashes = createRequire(privateCurves).resolve(hashesRequest);
+                expect(privateCurves).not.toBe(protocolRequire.resolve(curvesRequest));
                 for (const dev of [true, false]) {
                     const modeConfig = loadMetroConfig(uiDir, {
                         CI: dev ? null : '1',
@@ -152,14 +183,14 @@ describe('metro.config.js (web)', () => {
                     );
                     // Model the real crawl boundary on the filesystem adapter;
                     // a direct filesystem fallback must not hide excluded files.
-                    const pierreContext: ResolutionContext = {
+                    const installedPackageContext: ResolutionContext = {
                         ...context, ...modeConfig.resolver,
                         assetExts: context.assetExts, dev, isESMImport: true,
                         resolveRequest: resolveMetro,
                         nodeModulesPaths: modeConfig.resolver.nodeModulesPaths ?? [],
-                        originModulePath: join(pierreRoot, 'dist/highlighter/shared_highlighter.js'),
                         fileSystemLookup: (file) => isBlocked(file) ? { exists: false } : context.fileSystemLookup(file),
                     };
+                    const pierreContext = { ...installedPackageContext, originModulePath: join(pierreRoot, 'dist/highlighter/shared_highlighter.js') };
                     expect(modeConfig.resolver.resolveRequest(pierreContext, '@pierre/theming/themes', 'web')).toEqual({
                         type: 'sourceFile', filePath: expected,
                     });
@@ -172,6 +203,17 @@ describe('metro.config.js (web)', () => {
                     expect(isBlocked(join(privateThemingRoot, 'node_modules/react/index.js'))).toBe(true);
                     expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming\dist\themes.js`)).toBe(false);
                     expect(isBlocked(String.raw`C:\repo\apps\ui\node_modules\@pierre\diffs\node_modules\@pierre\theming-other\dist\themes.js`)).toBe(true);
+
+                    // The bundle must reach the private dependency and its transitive hash
+                    // implementation. The ordinary Protocol caller still uses its own curves.
+                    for (const [originModulePath, specifier, filePath] of [
+                        [hybridPath, curvesRequest, privateCurves],
+                        [privateCurves, hashesRequest, privateHashes],
+                        [join(protocolDir, 'src/crypto/boxBundle.ts'), protocolCurvesRequest, protocolCurvesEntry],
+                    ]) {
+                        expect(modeConfig.resolver.resolveRequest({ ...installedPackageContext, originModulePath }, specifier, platform))
+                            .toEqual({ type: 'sourceFile', filePath });
+                    }
                 }
             }
         } finally {
@@ -182,6 +224,76 @@ describe('metro.config.js (web)', () => {
     afterEach(() => {
         vi.doUnmock('@sentry/react-native/metro');
         vi.resetModules();
+    });
+
+    it.each([
+        ['browser', 'Mozilla/5.0 Chrome/142.0'],
+        ['curl', 'curl/8.0'],
+        ['node', 'undici'],
+        ['other', 'custom-client/1.0'],
+    ])('attributes platform-less Metro bundles once for %s clients without disclosing request details', (userAgentFamily, userAgent) => {
+        const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
+        const requests: unknown[] = [];
+        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), {});
+        const request = {
+            url: '/index.bundle?lazy=true&modulesOnly=1&details=not-for-output',
+            headers: {
+                'user-agent': userAgent,
+                'x-forwarded-for': '203.0.113.8, 198.51.100.9',
+                referer: 'https://caller.example/private-page?details=not-for-output',
+                'x-extra': 'not-for-output',
+            },
+        };
+        const output = vi.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+            middleware(request, {}, () => {});
+            expect(output.mock.calls).toEqual([[
+                '[metro-request-attribution] ' + JSON.stringify({
+                    path: '/index.bundle', userAgentFamily, callerHost: '203.0.113.8', lazy: true, modulesOnly: true,
+                }),
+            ]]);
+            expect(requests).toEqual([request]);
+        } finally {
+            output.mockRestore();
+        }
+    });
+
+    it('attributes platform-less Metro bundles with only the referer host and boolean flags when forwarding is unavailable', () => {
+        const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
+        const middleware = config.server.enhanceMiddleware(() => {}, {});
+        const output = vi.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+            middleware({
+                url: '/index.bundle?lazy=false&modulesOnly=not-for-output&details=not-for-output',
+                headers: { 'x-forwarded-for': 'not-an-address', referer: 'https://caller.example:9443/private-page?details=not-for-output' },
+            }, {}, () => {});
+            middleware({ url: '/index.bundle', headers: { referer: 'not-a-url' } }, {}, () => {});
+            expect(output.mock.calls).toEqual([
+                ['[metro-request-attribution] ' + JSON.stringify({
+                    path: '/index.bundle', userAgentFamily: 'other', callerHost: 'caller.example:9443', lazy: false, modulesOnly: null,
+                })],
+                ['[metro-request-attribution] ' + JSON.stringify({
+                    path: '/index.bundle', userAgentFamily: 'other', callerHost: null, lazy: null, modulesOnly: null,
+                })],
+            ]);
+        } finally {
+            output.mockRestore();
+        }
+    });
+
+    it('keeps normal Metro requests silent and forwards them unchanged', () => {
+        const config = loadMetroConfig(getUiDir(), { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: null });
+        const requests: unknown[] = [];
+        const middleware = config.server.enhanceMiddleware((req: unknown) => requests.push(req), {});
+        const urls = ['/status', '/index.map', '/index.bundle?platform=web', '/index.bundle?platform=ios', '/index.bundle?platform=android', '/index.bundle?platform='];
+        const output = vi.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+            for (const url of urls) middleware({ url, headers: {} }, {}, () => {});
+            expect(output).not.toHaveBeenCalled();
+            expect(requests).toEqual(urls.map(url => ({ url, headers: {} })));
+        } finally {
+            output.mockRestore();
+        }
     });
 
     it('enables require.context for Expo Router lazy route loading on web', () => {
@@ -222,6 +334,23 @@ describe('metro.config.js (web)', () => {
         ]) {
             expect(isBlocked(candidate), candidate).toBe(false);
         }
+    });
+
+    it('crawls a dependency generation tree while still pruning nested package-private copies', () => {
+        const uiDir = getUiDir();
+        const repoRoot = resolve(uiDir, '..', '..');
+        const config = loadMetroConfig(uiDir);
+        const blockList = Array.isArray(config.resolver.blockList)
+            ? config.resolver.blockList
+            : [config.resolver.blockList];
+        const isBlocked = (candidate: string) => blockList.some(
+            (pattern: unknown) => pattern instanceof RegExp && pattern.test(candidate),
+        );
+        // The real path behind a generation-managed checkout's linked node_modules.
+        const generation = resolve(repoRoot, '.happier/deps/node_modules/g0mwkj013b-67804c41');
+        expect(isBlocked(resolve(generation, 'node_modules/react/index.js'))).toBe(false);
+        expect(isBlocked(resolve(generation, 'apps/ui/node_modules/expo-router/build/index.js'))).toBe(false);
+        expect(isBlocked(resolve(generation, 'node_modules/foo/node_modules/bar/index.js'))).toBe(true);
     });
 
     it('keeps Expo default workspace watch folders in local development', () => {
@@ -366,7 +495,7 @@ describe('metro.config.js (web)', () => {
         });
         const symlinkedSourcePath = resolve(
             repoRoot,
-            'node_modules/@happier-dev/voice-modelpacks/src/index.ts',
+            'node_modules/@happier-dev/model-packs/src/index.ts',
         );
 
         const resolved = config.resolver.resolveRequest(
@@ -374,13 +503,13 @@ describe('metro.config.js (web)', () => {
                 originModulePath: join(uiDir, 'index.ts'),
                 resolveRequest: () => ({ type: 'sourceFile', filePath: symlinkedSourcePath }),
             },
-            '@happier-dev/voice-modelpacks',
+            '@happier-dev/model-packs',
             'web',
         );
 
         expect(resolved).toEqual({
             type: 'sourceFile',
-            filePath: resolve(repoRoot, 'packages/voice-modelpacks/src/index.ts'),
+            filePath: resolve(repoRoot, 'packages/model-packs/src/index.ts'),
         });
     });
 
@@ -702,6 +831,21 @@ describe('metro.config.js (web)', () => {
         expect(isBlocked(join(packageRoot, 'dist/index.js'))).toBe(true);
         expect(isBlocked(join(packageRoot, '.tmp/index.ts'))).toBe(false);
         expect(isBlocked(join(packageRoot, 'dist.staging/index.js'))).toBe(false);
+        for (const scratch of [
+            resolve(repoRoot, 'node_modules/packages/skia/artifacts'),
+            String.raw`C:\repo\node_modules\packages\skia\artifacts`,
+        ]) {
+            expect(isBlocked(scratch), scratch).toBe(true);
+            expect(isBlocked(`${scratch}/probe.js`), scratch).toBe(true);
+        }
+        for (const retained of [
+            resolve(repoRoot, 'node_modules/@shopify/react-native-skia/lib/module/index.js'),
+            resolve(repoRoot, 'node_modules/packages/skia/artifacts-other/index.js'),
+            resolve(uiDir, '.happier-other/index.js'),
+            resolve(uiDir, '.happier/consumer/inventory.js'),
+            String.raw`C:\repo\apps\ui\.happier\consumer\inventory.js`,
+            String.raw`C:\Users\dev\.happier\stacks\dev\plugin-ui\artifacts\entry.cjs.bundle`,
+        ]) expect(isBlocked(retained), retained).toBe(false);
     });
 
     it('excludes workspace-private dependency trees at every discovered package depth while retaining bundle inputs', () => {

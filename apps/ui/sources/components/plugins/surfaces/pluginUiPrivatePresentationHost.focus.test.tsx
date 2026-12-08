@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
-import { act, renderHook } from '@/dev/testkit';
+import { act, renderHook, renderScreen } from '@/dev/testkit';
+import { DiffViewer as AppDiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { loadLocalSettings } from '@/sync/domains/state/settingsPersistence';
 
@@ -83,7 +84,24 @@ describe('createPluginUiPrivatePresentationHost focus transfer', () => {
         });
     });
 
-    it('draws a prose before/after with the same prose diff viewer core uses for its own proposals', () => {
+    it('lets a filling diff be its panel\u2019s one scroller: virtualized, uncapped, its leading content inside it', async () => {
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        const leading = <></>;
+        const screen = await renderScreen(<>{host.renderDiffViewer({
+            unifiedDiff: '@@ -1 +1 @@\n-old\n+new', fill: true, leadingContent: leading, testID: 'panel-diff',
+        })}</>);
+        try {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const viewer = screen.findByType(AppDiffViewer);
+            expect(viewer.props).toMatchObject({ virtualized: true, leadingContent: leading });
+            // No fixed-height viewport of its own: the panel gives it the height it fills.
+            const frame = viewer.parent?.props.style as Readonly<Record<string, unknown>> | undefined;
+            expect(frame).toMatchObject({ flex: 1, minHeight: 0 });
+            expect(frame).not.toHaveProperty('maxHeight');
+        } finally { await screen.unmount(); }
+    });
+
+    it('draws a prose before/after with the same prose diff viewer core uses for its own proposals', async () => {
         const host = createPluginUiPrivatePresentationHost(undefined);
         const rendered = host.renderDiffViewer({
             before: 'Two rows.',
@@ -93,12 +111,15 @@ describe('createPluginUiPrivatePresentationHost focus transfer', () => {
             testID: 'proposal.diff',
         });
 
-        expect(rendered.type).toBe(ProseDiffViewer);
-        expect(rendered.props).toMatchObject({
-            testID: 'proposal.diff',
-            oldText: 'Two rows.',
-            newText: 'One row.',
-            prose: { oldLabel: 'Before', newLabel: 'After' },
-        });
+        const screen = await renderScreen(<>{rendered}</>);
+        try {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(screen.findByType(ProseDiffViewer).props).toMatchObject({
+                testID: 'proposal.diff',
+                oldText: 'Two rows.',
+                newText: 'One row.',
+                prose: { oldLabel: 'Before', newLabel: 'After' },
+            });
+        } finally { await screen.unmount(); }
     });
 });

@@ -10,7 +10,10 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V2,
+    SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    SessionTranscriptObservationBatchAckV1Schema,
+    SessionTranscriptObservationBatchInputV1Schema,
     SessionTranscriptObservationAckV1Schema,
     SessionTranscriptObservationCapabilityAckSchema,
     SessionTranscriptObservationCapabilityRequestSchema,
@@ -18,6 +21,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 type SocketEventHandler = (...args: unknown[]) => void;
+type SocketAnyEventHandler = (event: string, ...args: unknown[]) => void;
 
 /** Socket.IO Manager boundary: its public timeout setter is chainable and accepts false. */
 class SocketIoManagerStub extends EventEmitter {
@@ -52,6 +56,20 @@ export function createAvailableSessionSpawnMachineSnapshot(
     };
 }
 
+export function createSessionCreationTargetPreparationRpcResult(request: Readonly<{ directory?: unknown }>) {
+    const directory = request.directory && typeof request.directory === 'object'
+        ? request.directory : null;
+    return SessionCreationTargetPreparationResultV1Schema.parse({
+        ok: true,
+        directory: typeof request.directory === 'string' ? request.directory
+            : directory && 'kind' in directory && directory.kind === 'path'
+                && 'path' in directory && typeof directory.path === 'string' ? directory.path : process.cwd(),
+        directoryKind: directory && 'kind' in directory && directory.kind === 'managed' ? 'managed' : 'path',
+        directoryCreationRequired: false,
+        checkout: null,
+    });
+}
+
 export function respondToExactMachineSessionSpawnRpc(params: Readonly<{
     event: string;
     args: unknown[];
@@ -80,16 +98,7 @@ export function respondToExactMachineSessionSpawnRpc(params: Readonly<{
         const request = decodedParams && typeof decodedParams === 'object' && !Array.isArray(decodedParams)
             ? decodedParams as Readonly<Record<string, unknown>>
             : {};
-        const directory = request.directory && typeof request.directory === 'object'
-            ? request.directory as Readonly<{ kind?: unknown; path?: unknown }> : null;
-        const result = SessionCreationTargetPreparationResultV1Schema.parse({
-            ok: true,
-            directory: typeof request.directory === 'string' ? request.directory
-                : directory?.kind === 'path' && typeof directory.path === 'string' ? directory.path : process.cwd(),
-            directoryKind: directory?.kind === 'managed' ? 'managed' : 'path',
-            directoryCreationRequired: false,
-            checkout: null,
-        });
+        const result = createSessionCreationTargetPreparationRpcResult(request);
         callback({ ok: true, result: params.rpcCodec?.encode(result) ?? result });
         return true;
     }
@@ -145,6 +154,13 @@ export function createSessionTurnMutationAppliedSocketAck(mutation: SessionTurnM
 /** Acknowledge the actual transcript producer, preserving its exact local identity. */
 export function createSessionTranscriptHomeStub() {
     let sequence = 0;
+    const observe = (observation: ReturnType<typeof SessionTranscriptObservationInputSchema.parse>) => {
+        sequence += 1;
+        return SessionTranscriptObservationAckV1Schema.parse({
+            ok: true, status: 'observed', id: `message-${sequence}`, seq: sequence,
+            localId: observation.localId, didWrite: true, ingestedAt: observation.updatedAt,
+        });
+    };
     return Object.freeze({
         answer(event: string, payload: unknown): unknown | null {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
@@ -153,13 +169,22 @@ export function createSessionTranscriptHomeStub() {
                     ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V2,
                 });
             }
-            if (event !== SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) return null;
-            const observation = SessionTranscriptObservationInputSchema.parse(payload);
-            sequence += 1;
-            return SessionTranscriptObservationAckV1Schema.parse({
-                ok: true, status: 'observed', id: `message-${sequence}`, seq: sequence,
-                localId: observation.localId, didWrite: true, ingestedAt: observation.updatedAt,
-            });
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+                const batch = SessionTranscriptObservationBatchInputV1Schema.safeParse(payload);
+                if (!batch.success) return SessionTranscriptObservationBatchAckV1Schema.parse({ ok: false, error: 'invalid_observation' });
+                const acks: ReturnType<typeof SessionTranscriptObservationAckV1Schema.parse>[] = [];
+                for (const raw of batch.data.observations) {
+                    const observation = SessionTranscriptObservationInputSchema.safeParse(raw);
+                    if (!observation.success || observation.data.sessionId !== batch.data.sessionId) {
+                        acks.push({ ok: false, error: 'invalid_observation' });
+                        break;
+                    }
+                    acks.push(observe(observation.data));
+                }
+                return SessionTranscriptObservationBatchAckV1Schema.parse({ ok: true, acks });
+            }
+            return event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
+                ? observe(SessionTranscriptObservationInputSchema.parse(payload)) : null;
         },
     });
 }
@@ -269,6 +294,8 @@ export type ApiSessionSocketStub = {
     connected: boolean;
     on: ReturnType<typeof vi.fn>;
     off: ReturnType<typeof vi.fn>;
+    onAny: ReturnType<typeof vi.fn>;
+    offAny: ReturnType<typeof vi.fn>;
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
@@ -314,6 +341,7 @@ export function createApiSessionSocketStub(options: {
     ) => Promise<unknown> | unknown;
 } = {}): ApiSessionSocketStub {
     const handlers = new Map<string, Set<SocketEventHandler>>();
+    const anyHandlers = new Set<SocketAnyEventHandler>();
 
     const socket = {
         io: createSocketIoManagerStub(),
@@ -335,6 +363,15 @@ export function createApiSessionSocketStub(options: {
             if (listeners && listeners.size === 0) {
                 handlers.delete(event);
             }
+            return socket;
+        }),
+        onAny: vi.fn((handler: SocketAnyEventHandler) => {
+            anyHandlers.add(handler);
+            return socket;
+        }),
+        offAny: vi.fn((handler?: SocketAnyEventHandler) => {
+            if (handler) anyHandlers.delete(handler);
+            else anyHandlers.clear();
             return socket;
         }),
         connect: vi.fn(() => {
@@ -373,6 +410,9 @@ export function createApiSessionSocketStub(options: {
             emit: vi.fn(),
         },
         trigger(event: string, ...args: unknown[]) {
+            if (event !== 'connect' && event !== 'disconnect' && event !== 'connect_error') {
+                for (const handler of anyHandlers) handler(event, ...args);
+            }
             for (const handler of handlers.get(event) ?? []) {
                 handler(...args);
             }
@@ -405,13 +445,18 @@ export function bindApiSessionSocketPairMock(
     }>,
 ): void {
     mockIo.mockReset();
-    mockIo
-        .mockImplementationOnce(() => params.userSocket)
-        .mockImplementationOnce(() => params.sessionSocket);
-
-    if (params.fallbackSocket) {
-        mockIo.mockImplementation(() => params.fallbackSocket);
-    }
+    let createdSessionSocket = false;
+    mockIo.mockImplementation((_url: string, options?: { auth?: { clientType?: string } }) => {
+        switch (options?.auth?.clientType) {
+            case 'user-scoped': return params.userSocket;
+            case 'session-scoped': {
+                const socket = createdSessionSocket ? params.fallbackSocket ?? params.sessionSocket : params.sessionSocket;
+                createdSessionSocket = true;
+                return socket;
+            }
+            default: throw new Error('Expected a Session or Account Socket.IO connection');
+        }
+    });
 }
 
 export function bindApiSessionSocketSequenceMock(
@@ -429,12 +474,4 @@ export function bindApiSessionSocketSequenceMock(
     }
 
     mockIo.mockImplementation(() => fallbackSocket);
-}
-
-export async function flushApiSessionClientMessageCommitQueue(client: {
-    messageCommitQueueTail: Promise<unknown>;
-    providerTranscriptDispatchTail?: Promise<unknown>;
-}): Promise<void> {
-    await client.providerTranscriptDispatchTail;
-    await client.messageCommitQueueTail;
 }

@@ -12,8 +12,9 @@ import {
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { StatusDot } from '@/components/ui/status/StatusDot';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { t } from '@/text';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 
 import type { ProjectOpenUse } from './projectOpenChoices';
 
@@ -33,9 +34,13 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
     items: readonly DropdownMenuItem[];
     selectedId: string | null;
     machineName: string | null;
+    isThisComputer: boolean;
+    platform: string | null;
     status: ProjectOpenWhereStatus;
     compact: boolean;
     onSelect: (machineId: string) => void;
+    /** An attached workspace folder: the workspace is the place ("via" its controller) and no other Machine can hold it. */
+    managedPlace?: Readonly<{ name: string; hint: string | null }> | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -67,6 +72,18 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
       : props.machineName
         ? t('projects.open.change')
         : t('common.choose');
+  if (props.managedPlace) {
+    return (
+      <ItemGroup title={t('projects.open.where')}>
+        <Item
+          testID="projects.open.where.row"
+          title={props.managedPlace.name}
+          subtitle={props.managedPlace.hint ?? undefined}
+          icon={<Icon name="terminal" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+        />
+      </ItemGroup>
+    );
+  }
   return (
     <ItemGroup title={t('projects.open.where')}>
       <DropdownMenu
@@ -74,6 +91,9 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
         open={open}
         onOpenChange={setOpen}
         items={items}
+        // The canonical machine-picker rows (MachineSelector's dropdown): item rows with the chosen one checked.
+        rowKind="item"
+        variant="selectable"
         // The same rule as the other Machine pickers: a long inventory gets a search field.
         search={props.items.length >= 10}
         searchPlaceholder={t('newSession.machinePicker.searchPlaceholder')}
@@ -86,15 +106,11 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
           <Item
             testID="projects.open.where.row"
             title={props.machineName ?? t('projects.open.chooseMachine')}
-            subtitle={subtitle}
-            subtitleLeading={
-              status.kind === 'online' ? (
-                <StatusDot color={theme.colors.status.connected} size={6} />
-              ) : undefined
-            }
+            // An online Machine says so through the one inline Status (UI refinements 2026-11-15 08:57Z).
+            subtitle={status.kind === 'online' ? <InlineStatus tone="success" label={subtitle} /> : subtitle}
             icon={
               <Icon
-                name="desktop"
+                name={resolveMachineKindGlyph({ isThisComputer: props.isThisComputer, platform: props.platform })}
                 size={ICON_SIZE.md}
                 color={theme.colors.text.secondary}
               />
@@ -137,7 +153,9 @@ export type ProjectOpenUseRowModel = Readonly<{
 /**
  * "Use" (lab `openForm` Use): the reachable ways to open, existing first. Two or more are a radio
  * group; exactly one is a statement, not a choice. The selected clone or copy carries its
- * destination inline with a quiet Change; a worktree names its new branch under its row.
+ * destination inline with a quiet Change; a worktree names its new branch under its row. The selected
+ * copy discloses only what the person decides in place, in this same sheet: its folder, then the
+ * host's `copyFields` (sync mode and a folded Files row).
  */
 export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
   props: Readonly<{
@@ -149,6 +167,8 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
     onSelect: (use: ProjectOpenUse) => void;
     onChangeDestination: (path: string) => void;
     onChangeBranch: (branch: string) => void;
+    /** Rows the selected copy discloses after its folder. */
+    copyFields?: React.ReactNode;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -226,7 +246,7 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
             <FieldValueItem
               key={`${row.use}:destination`}
               testID="projects.open.destination"
-              title={t('projects.open.folder')}
+              title={t(row.use === 'clone' ? 'projects.open.cloneInto' : 'projects.open.copyInto')}
               value={props.destination}
               placeholder={props.destinationPlaceholder}
               autoCapitalize="none"
@@ -244,6 +264,9 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
               }}
             />,
           );
+        }
+        if (selected && row.use === 'copy' && props.copyFields) {
+          nodes.push(<React.Fragment key="copy:fields">{props.copyFields}</React.Fragment>);
         }
         if (selected && row.use === 'worktree') {
           nodes.push(
@@ -276,6 +299,10 @@ function ProjectOpenCheckoutChoice(props: Readonly<{ use: ProjectOpenUse; choice
       open={open}
       onOpenChange={setOpen}
       items={props.choice.items}
+      // The checkouts' names and folders set the menu's width, not the small Change button.
+      matchTriggerWidth={false}
+      rowKind="item"
+      variant="selectable"
       selectedId={props.choice.selectedId}
       onSelect={(id) => {
         setOpen(false);

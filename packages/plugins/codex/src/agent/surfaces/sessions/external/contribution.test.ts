@@ -22,6 +22,7 @@ import { ExternalSessionCandidateV1Schema, ExternalSessionCandidateMatchV1Schema
 import { parseCodexContentSearchProgress } from './transcriptSource.js';
 import { decodeCodexExternalSessionIndexCursor } from './candidates.js';
 import { parseCodexRolloutPreparationState } from '../../../rollout/discovery/preparation.js';
+import { admitTestExecSpawn } from '../../../runtime/appServer/client.test-support.js';
 
 // Native startup locks are per OS user; keep fixture processes separate from live Agents.
 const startupHome = vi.hoisted(() => ({ path: '' }));
@@ -36,6 +37,7 @@ const contentReadClock = vi.hoisted(() => ({ advance: null as (() => void) | nul
   nativeProxyAvailable: true,
   onDirectoryRead: null as (() => void) | null,
   onMetadataRead: null as (() => void) | null,
+  onLogStat: null as ((path: string, phase: 'start' | 'finish') => void) | null,
   slowOffset: 64 * 1024,
   onRead: null as ((position: number, length: number) => Promise<void>) | null }));
 // Native filesystem and clock are the only substituted boundaries.
@@ -50,6 +52,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     const metadata = await actual.stat(...args);
     contentReadClock.onMetadataRead?.();
     return metadata;
+  }, lstat: async (...args: Parameters<typeof actual.lstat>) => {
+    const path = String(args[0]);
+    contentReadClock.onLogStat?.(path, 'start');
+    try {
+      return await actual.lstat(...args);
+    } finally {
+      contentReadClock.onLogStat?.(path, 'finish');
+    }
   }, readdir: async (...args: Parameters<typeof actual.readdir>) => {
     const entries = await actual.readdir(...args);
     contentReadClock.onDirectoryRead?.();
@@ -101,7 +111,7 @@ function createThreadListingExec(
     updatedAt: 1_768_000_100,
     cwd: '/repo/native',
   }],
-  nativeHistory?: { items: Record<string, unknown>[]; onLaunch?: (spec: unknown) => void; readFailure?: Error; onThreadRead?: (threadId: string, includeTurns: unknown) => void; threadReadFailure?: Error; threadReadResult?: unknown },
+  nativeHistory?: { items: Record<string, unknown>[]; onLaunch?: (spec: unknown) => void; onDispose?: () => Promise<void>; readFailure?: Error; onThreadRead?: (threadId: string, includeTurns: unknown) => void | Promise<void>; threadReadFailure?: Error; threadReadResult?: unknown },
 ): ExecService {
   const never = new Promise<PluginProcessResult>(() => undefined);
   const client: PluginJsonRpcClient = {
@@ -123,7 +133,7 @@ function createThreadListingExec(
       }
       if (method === 'thread/read') {
         const input = value as { threadId: string; includeTurns?: boolean };
-        nativeHistory?.onThreadRead?.(input.threadId, input.includeTurns);
+        await nativeHistory?.onThreadRead?.(input.threadId, input.includeTurns);
         if (nativeHistory?.threadReadFailure) throw nativeHistory.threadReadFailure;
         return nativeHistory?.threadReadResult ?? { thread: threads.find((thread) => thread.id === input.threadId) ?? { id: input.threadId } };
       }
@@ -144,12 +154,13 @@ function createThreadListingExec(
       pid: 123,
       write: async () => undefined,
       closeStdin: async () => undefined,
+      async waitForExit() { return (await this.wait()).termination; },
       wait: () => never,
       onOutput: () => ({ dispose: () => undefined }),
       dispose: async () => undefined,
     },
     wait: () => never,
-    dispose: async () => undefined,
+    dispose: async () => { await nativeHistory?.onDispose?.(); },
   };
   return {
     agentCli: { checkReadiness: async () => ({ launchable: [] }) },
@@ -167,6 +178,7 @@ function createThreadListingExec(
     spawn: vi.fn(async () => {
       throw new Error('The native app-server path must use exec.clients.spawn');
     }),
+    withSpawnAdmission: admitTestExecSpawn,
     clients: {
       spawn: async (spec: unknown) => { nativeHistory?.onLaunch?.(spec); return handle; },
     },
@@ -191,6 +203,123 @@ function invocation(overrides: Readonly<{
 }
 
 describe('Codex public Agent External Sessions contribution', () => {
+  it('lists local log facts without reading bodies and describes selected paths without a corpus walk', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-local-log-facts-'));
+    try {
+      const dir = join(home, 'sessions', '2026', '09', '26');
+      await mkdir(dir, { recursive: true });
+      await mkdir(join(home, 'archived_sessions'));
+      const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+      const filePath = join(dir, `rollout-2026-09-26T10-00-00-${remoteSessionId}.jsonl`);
+      // A metadata-only pass is valid even before Codex populates the file.
+      await writeFile(filePath, '');
+      const canonicalFile = await realpath(filePath);
+      const source = { kind: 'codexHome' as const, home: 'user' as const, homePath: home };
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation(), source };
+      const continuationId = '22222222-2222-2222-2222-222222222222';
+      const independentId = '33333333-3333-3333-3333-333333333333';
+      const continuation = join(dir, `rollout-2026-09-26T10-02-00-${remoteSessionId}_${continuationId}.jsonl`);
+      const independent = join(dir, `rollout-2026-09-26T10-01-00-${independentId}.jsonl`);
+      await writeFile(continuation, 'metadata-only fixture');
+      await writeFile(independent, 'belongs to another thread');
+      const canonicalContinuation = await realpath(continuation);
+      const canonicalIndependent = await realpath(independent);
+      let bodyReads = 0;
+      contentReadClock.onRead = async () => { bodyReads += 1; };
+      const candidates = [];
+      let cursor: string | undefined;
+      for (let index = 0; index < 3; index += 1) {
+        const page = await contribution.listCandidates({ ...request, cursor, logFacts: true, includeTitles: false, maxItems: 1 });
+        if (!page.ok) throw new Error(page.code);
+        candidates.push(...page.value.candidates);
+        cursor = page.value.nextCursor ?? undefined;
+      }
+      expect(cursor).toBeUndefined();
+      expect(candidates).toMatchObject([
+        { remoteSessionId, logFacts: { primaryPath: canonicalContinuation, sizeBytes: 21, segments: [{ path: canonicalContinuation, sizeBytes: 21 }] } },
+        { remoteSessionId: independentId, logFacts: { primaryPath: canonicalIndependent, sizeBytes: 25 } },
+        { remoteSessionId, logFacts: { primaryPath: canonicalFile, sizeBytes: 0, segments: [{ path: canonicalFile, sizeBytes: 0 }] } },
+      ]);
+      expect(bodyReads).toBe(0);
+      let reads = 0;
+      contentReadClock.onDirectoryRead = () => { reads += 1; };
+      let pendingFileStats = 0;
+      let peakFileStats = 0;
+      contentReadClock.onLogStat = (path, phase) => {
+        if (!path.endsWith('.jsonl')) return;
+        pendingFileStats += phase === 'start' ? 1 : -1;
+        peakFileStats = Math.max(peakFileStats, pendingFileStats);
+      };
+      const census = await contribution.listCandidates({
+        ...request, logFacts: true, includeTitles: false,
+        maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: Number.MAX_SAFE_INTEGER,
+      });
+      expect(census).toMatchObject({ ok: true, value: { nextCursor: null } });
+      if (!census.ok) throw new Error(census.code);
+      expect(census.value.candidates).toHaveLength(2);
+      expect(reads).toBe(5); // sessions, year, month, day, archive
+      expect(peakFileStats).toBeGreaterThan(1);
+      expect(pendingFileStats).toBe(0);
+      reads = 0;
+      const paths = candidates.filter(candidate => candidate.remoteSessionId === remoteSessionId)
+        .flatMap(candidate => candidate.logFacts?.segments?.map(segment => segment.path) ?? []);
+      await expect(contribution.localHistory!.describeLogs({ ...request, candidates: [{ remoteSessionId, paths }] })).resolves.toMatchObject({
+        ok: true, value: { logs: [{ remoteSessionId, exists: true, sizeBytes: 21, paths: [canonicalContinuation, canonicalFile], subagentTranscripts: null }] },
+      });
+      await expect(contribution.localHistory!.describeLogs({
+        ...request, candidates: [{ remoteSessionId, paths: [independent] }],
+      })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+      await expect(contribution.localHistory!.resolveRoots!(request)).resolves.toEqual({
+        ok: true, value: { roots: [await realpath(join(home, 'sessions')), await realpath(join(home, 'archived_sessions'))] },
+      });
+      expect(reads).toBe(0);
+      expect(bodyReads).toBe(0);
+      const touched: string[] = [];
+      contentReadClock.onLogStat = (path, phase) => {
+        if (phase === 'start') touched.push(path);
+      };
+      await expect(contribution.localHistory!.findCandidates!({ ...request, paths: [filePath] })).resolves.toMatchObject({
+        ok: true, value: { candidates: [{ remoteSessionId, logFacts: {
+          sizeBytes: 21, segments: [{ path: canonicalContinuation, sizeBytes: 21 }, { path: canonicalFile, sizeBytes: 0 }],
+        } }] },
+      });
+      expect(touched).not.toContain(canonicalIndependent);
+      await expect(contribution.localHistory!.findCandidates!({
+        ...request, paths: [join(home, 'outside', 'rollout-2026-09-26T10-00-00-' + remoteSessionId + '.jsonl')],
+      })).resolves.toEqual({ ok: true, value: { candidates: [] } });
+      expect(bodyReads).toBe(0);
+    } finally {
+      contentReadClock.onDirectoryRead = null;
+      contentReadClock.onRead = null;
+      contentReadClock.onLogStat = null;
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the physical storage paths for rollouts under a linked native root', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-local-log-shared-root-'));
+    try {
+      const shared = join(home, 'shared-rollouts');
+      await mkdir(shared);
+      await symlink(shared, join(home, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+      const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+      const path = join(shared, `rollout-2026-09-26T10-00-00-${remoteSessionId}.jsonl`);
+      await writeFile(path, 'log');
+      const physicalPath = await realpath(path);
+      const source = { kind: 'codexHome' as const, home: 'user' as const, homePath: home };
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation(), source };
+      const expected = { ok: true, value: { candidates: [{ remoteSessionId, logFacts: {
+        primaryPath: physicalPath, segments: [{ path: physicalPath, sizeBytes: 3 }],
+      } }] } };
+      await expect(contribution.listCandidates({ ...request, logFacts: true, maxItems: 10 })).resolves.toMatchObject(expected);
+      await expect(contribution.localHistory!.findCandidates!({ ...request, paths: [physicalPath] })).resolves.toMatchObject(expected);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('hydrates only selected native names through one existing proxy and falls back freshly after failure', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-selected-native-names-'));
     try {
@@ -202,8 +331,17 @@ describe('Codex public Agent External Sessions contribution', () => {
       const requests: string[] = [];
       const launches: unknown[] = [];
       const reads: string[] = [];
+      let inFlight = 0;
+      let peak = 0;
       const boundary = { items: [] as Record<string, unknown>[], onLaunch: (spec: unknown) => launches.push(spec),
-        onThreadRead: (id: string, includeTurns: unknown) => { expect(includeTurns).toBe(false); reads.push(id); },
+        onThreadRead: async (id: string, includeTurns: unknown) => {
+          expect(includeTurns).toBe(false);
+          reads.push(id);
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await Promise.resolve();
+          inFlight -= 1;
+        },
         threadReadFailure: undefined as Error | undefined, threadReadResult: undefined as unknown };
       const exec = createThreadListingExec(requests, threads, boundary);
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
@@ -215,12 +353,20 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(launches).toHaveLength(1);
       expect(launches[0]).toMatchObject({ kind: 'jsonRpc', framing: 'webSocket', launch: { args: ['app-server', 'proxy'] } });
       expect(reads).toEqual(['thread-119', 'thread-117']);
+      expect(peak).toBe(2);
       expect(requests.filter((method) => method === 'initialize')).toHaveLength(1);
       expect(requests).not.toContain('thread/list');
       threads[119]!.name = 'Renamed native session';
       await expect(contribution.hydrateCandidates!(request)).resolves.toMatchObject({ ok: true, value: {
         candidates: [{ title: 'Renamed native session' }, { title: 'Native 117' }],
       } });
+      threads[119]!.name = 'v'.repeat(10_001);
+      const longTitleResult = await contribution.hydrateCandidates!(request);
+      expect(longTitleResult.ok).toBe(true);
+      if (!longTitleResult.ok) throw new Error(longTitleResult.code);
+      const longTitleCandidate = longTitleResult.value.candidates[0]!;
+      expect(ExternalSessionCandidateV1Schema.safeParse(longTitleCandidate).success).toBe(true);
+      expect(longTitleCandidate.title).toBe(`${'v'.repeat(9_997)}...`);
       boundary.threadReadFailure = new Error('private native failure');
       await expect(contribution.hydrateCandidates!(request)).resolves.toEqual({ ok: true, value: { candidates } });
       boundary.threadReadFailure = undefined;
@@ -257,9 +403,15 @@ describe('Codex public Agent External Sessions contribution', () => {
   });
 
 
-  it('reports an absent native proxy without launching it and keeps complete rollouts readable', async () => {
+  it.each(['configured', 'extra'] as const)('reads complete native history with an absent native proxy in the %s home', async homeKind => {
     const home = await mkdtemp(join(tmpdir(), 'codex-proxy-unavailable-'));
-    const launches: unknown[] = [];
+    const launches: Array<{ args: readonly string[]; env: Record<string, string> }> = [];
+    const methods: string[] = [];
+    const entry = (id: string, text: string) => ({ turnId: 'turn', startedAtMs: 1, completedAtMs: 2,
+      item: { id, type: 'agentMessage', text } });
+    const history = { items: [entry('native-first', 'native history, not preview')], onLaunch: (spec: unknown) => {
+      launches.push((spec as { launch: { args: string[]; env: Record<string, string> } }).launch);
+    } };
     try {
       contentReadClock.nativeProxyAvailable = false;
       const sessions = join(home, 'sessions'); await mkdir(sessions);
@@ -268,19 +420,29 @@ describe('Codex public Agent External Sessions contribution', () => {
           jsonl({ type: 'session_meta', payload: { id, ...(paginated ? { history_mode: 'paginated' } : {}) } })
           + jsonl({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'readable quartz' }] } }));
       }
-      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
-      const request = { ...invocation({ exec: createThreadListingExec([], [], { items: [], onLaunch: spec => launches.push(spec) }) }),
-        source: { kind: 'codexHome', home: 'user' }, direction: 'older' as const, maxItems: 10 };
-      for (let tick = 0; tick < 2; tick++) {
-        for (const remoteSessionId of ['paginated', 'native-only']) {
-          expect(await contribution.pageTranscript({ ...request, remoteSessionId }))
-            .toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
-        }
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homeKind === 'extra' ? join(home, 'ambient-home') : home } });
+      const request = { ...invocation({ exec: createThreadListingExec(methods, [], history) }),
+        source: { kind: 'codexHome', home: 'user', homePath: home }, direction: 'older' as const, maxItems: 10 };
+      for (const remoteSessionId of ['paginated', 'native-only']) {
+        const page = await contribution.pageTranscript({ ...request, remoteSessionId });
+        expect(page.ok, JSON.stringify(page)).toBe(true);
+        if (!page.ok || !page.value.tailCursor) throw new Error(JSON.stringify(page));
+        expect(JSON.stringify(page.value.items)).toContain('native history, not preview');
+        expect(JSON.stringify(page.value.items)).not.toContain('readable quartz');
+        history.items.push(entry(`append-${remoteSessionId}`, `native append-${remoteSessionId}`));
+        const follow = await contribution.readAfterTranscript({ ...request, remoteSessionId, cursor: page.value.tailCursor });
+        expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced' } });
+        expect(JSON.stringify(follow)).toContain(`native append-${remoteSessionId}`);
       }
+      const nativeLaunches = launches.length;
       const complete = await contribution.pageTranscript({ ...request, remoteSessionId: 'complete' });
       expect(complete.ok).toBe(true);
       expect(JSON.stringify(complete)).toContain('readable quartz');
-      expect(launches).toEqual([]);
+      expect(nativeLaunches).toBeGreaterThan(0);
+      expect(launches).toHaveLength(nativeLaunches);
+      expect(launches.every(launch => launch.args.includes('app-server') && !launch.args.includes('proxy') && launch.env.CODEX_HOME === home)).toBe(true);
+      expect(methods).toContain('thread/items/list');
+      expect(methods.some(method => ['thread/start', 'thread/resume', 'turn/start', 'thread/unarchive'].includes(method))).toBe(false);
     } finally { contentReadClock.nativeProxyAvailable = true; await rm(home, { recursive: true, force: true }); }
   });
 
@@ -298,7 +460,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       await appendFile(file, jsonl({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'after' }], padding: 'x'.repeat(9 * 1024 * 1024) } }));
       const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
         : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-      expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+      expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
     } finally { await rm(home, { recursive: true, force: true }); }
   });
   it('pages complete native history through the existing plugin execution boundary and follows appends', async () => {
@@ -307,8 +469,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       const entry = (index: number) => ({ turnId: `turn-${index}`, startedAtMs: index * 1000, completedAtMs: index * 1000 + 1,
         item: { id: `item-${index}`, type: index % 2 ? 'userMessage' : 'agentMessage',
           ...(index % 2 ? { content: [{ type: 'text', text: `message-${index}` }] } : { text: `message-${index}` }) } });
-      const launches: unknown[] = [];
-      const history = { items: [1, 2, 3, 4].map(entry), onLaunch: (spec: unknown) => launches.push(spec) };
+      const history = { items: [1, 2, 3, 4].map(entry) };
       const methods: string[] = [];
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
       const request = { ...invocation({ exec: createThreadListingExec(methods, [], history) }),
@@ -328,22 +489,11 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(JSON.stringify(items)).toContain('message-1');
       expect(methods).toContain('thread/items/list');
       expect(methods.some(method => ['thread/resume', 'turn/start', 'thread/unarchive'].includes(method))).toBe(false);
-      // Native history is a read of an already-running vendor server. Starting
-      // a fresh server can backfill/migrate its store and contend with live work.
-      expect(launches.map(spec => (spec as { launch: { args: string[] } }).launch.args))
-        .toEqual([['app-server', 'proxy'], ['app-server', 'proxy']]);
       history.items.push(entry(5));
       const appended = await contribution.readAfterTranscript({ ...request, cursor: tail! });
       expect(appended.ok, JSON.stringify(appended)).toBe(true);
       if (!appended.ok) throw new Error(appended.message);
       expect(appended.value).toMatchObject({ outcome: 'advanced', items: [expect.objectContaining({ raw: { role: 'user', content: { type: 'text', text: 'message-5' } } })] });
-      const beforeUnavailable = launches.length;
-      contentReadClock.nativeProxyAvailable = false;
-      expect(await contribution.pageTranscript({ ...request, cursor: tail! }))
-        .toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
-      expect(await contribution.readAfterTranscript({ ...request, cursor: tail! }))
-        .toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
-      expect(launches).toHaveLength(beforeUnavailable);
     } finally { contentReadClock.nativeProxyAvailable = true; await rm(home, { recursive: true, force: true }); }
   });
 
@@ -356,7 +506,10 @@ describe('Codex public Agent External Sessions contribution', () => {
         { id: 'view', type: 'imageView', path: '/repo/plot.png' },
         { id: 'sleep', type: 'sleep', durationMs: 30_000 },
       ].map(item => ({ turnId: 'turn-tools', startedAtMs: 1000, completedAtMs: 2000, item }));
-      const history = { items: tools };
+      const history: { items: Record<string, unknown>[] } = { items: tools };
+      // A real paginated thread retains compaction lifecycle items between tools.
+      history.items.splice(1, 0, { turnId: 'turn-tools', startedAtMs: 1000, completedAtMs: 2000,
+        item: { id: 'compaction', type: 'contextCompaction' } });
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
       const request = { ...invocation({ exec: createThreadListingExec([], [], history) }),
         source: { kind: 'codexHome', home: 'user' }, remoteSessionId: 'native-thread', maxItems: 1 };
@@ -438,7 +591,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       }) }), logger: { debug }, source: { kind: 'codexHome', home: 'user' }, remoteSessionId: 'native-thread', direction: 'older', maxItems: 2 });
       expect(result).toMatchObject({ ok: false, code: 'agent_error', message: 'external_sessions_transcript_read_failed' });
       expect(debug).toHaveBeenCalledWith('[codex] Native transcript read failed', {
-        exceptionClass: 'Error', code, phase: 'pageTranscript', sourceItemId: 'native-thread', byteOffset: null,
+        exceptionClass: 'Error', code, phase: 'pageTranscript', sourceItemId: 'native-thread',
       });
       expect(JSON.stringify(debug.mock.calls)).not.toContain('private native error');
     } finally { await rm(home, { recursive: true, force: true }); }
@@ -461,7 +614,7 @@ describe('Codex public Agent External Sessions contribution', () => {
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
-  it('rejects mixed native media instead of reporting its text as complete history', async () => {
+  it('reports unavailable media previews alongside text through public history', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-native-media-plugin-'));
     try {
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
@@ -469,7 +622,9 @@ describe('Codex public Agent External Sessions contribution', () => {
         turnId: 'turn', startedAtMs: 1, completedAtMs: 2, item: { id: 'mixed', type: 'userMessage',
           content: [{ type: 'text', text: 'question with image' }, { type: 'image', url: 'https://example.invalid/image.png' }] },
       }] }) }), source: { kind: 'codexHome', home: 'user' }, remoteSessionId: 'native-thread', direction: 'older', maxItems: 2 });
-      expect(page.ok).toBe(false);
+      expect(page).toMatchObject({ ok: true, value: { items: [{ raw: {
+        role: 'user', content: { type: 'text', text: expect.stringMatching(/question with image\n\[Codex image:.*preview unavailable\]/) },
+      } }] } });
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
@@ -499,6 +654,95 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(methods).toContain('thread/items/list');
       history.items = [];
       expect((await contribution.pageTranscript(request)).ok).toBe(false);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('pages and follows a self-contained copied rollout across native history recovery', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-copied-rollout-plugin-'));
+    try {
+      const remoteSessionId = 'aaaaaaaa-1111-4111-8111-111111111111';
+      const sessions = join(home, 'sessions');
+      await mkdir(sessions);
+      const file = join(sessions, `rollout-2026-10-20T10-00-00-${remoteSessionId}.jsonl`);
+      const timestamp = '2026-10-20T10:00:00.000Z';
+      const imageUrl = 'https://example.invalid/copied.png';
+      const image = { type: 'input_image', image_url: imageUrl };
+      const text = { type: 'input_text', text: 'copied question' };
+      const user = (content: ReadonlyArray<unknown>) => jsonl({ type: 'response_item', timestamp,
+        payload: { type: 'message', role: 'user', content } });
+      await writeFile(file, jsonl({ type: 'session_meta', timestamp,
+        payload: { id: remoteSessionId, session_id: remoteSessionId, history_mode: 'paginated' } })
+        + user([image]) + user([text, image]));
+      const nativeFailure = new Error('private native path unavailable');
+      const history = { items: [{ turnId: 'turn', startedAtMs: 1, completedAtMs: 2,
+        item: { id: 'reply', type: 'agentMessage', text: 'native recovered' } }],
+        readFailure: nativeFailure as Error | undefined };
+      const methods: string[] = [];
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation({ exec: createThreadListingExec(methods, [], history) }),
+        source: { kind: 'codexHome', home: 'user' }, remoteSessionId, direction: 'older' as const, maxItems: 1 };
+      const latest = await contribution.pageTranscript(request);
+      expect(latest).toMatchObject({ ok: true, value: { items: [{ createdAtMs: Date.parse(timestamp), raw: {
+        role: 'user', content: { text: expect.stringMatching(/copied question\n\[Codex image:.*preview unavailable\]/) },
+      } }] } });
+      if (!latest.ok || !latest.value.nextCursor || !latest.value.tailCursor) throw new Error(JSON.stringify(latest));
+      expect(methods.filter(method => method === 'thread/items/list')).toHaveLength(1);
+
+      history.readFailure = undefined;
+      const older = await contribution.pageTranscript({ ...request, cursor: latest.value.nextCursor });
+      expect(older).toMatchObject({ ok: true, value: { hasMore: false, items: [{ createdAtMs: Date.parse(timestamp), raw: {
+        role: 'user', content: { text: expect.stringMatching(/^\[Codex image:.*preview unavailable\]/) },
+      } }] } });
+      if (!older.ok) throw new Error(JSON.stringify(older));
+      expect(older.value.items[0]?.id).not.toBe(latest.value.items[0]?.id);
+      expect(await contribution.pageTranscript({ ...request, cursor: latest.value.nextCursor })).toEqual(older);
+
+      await appendFile(file, user([text]));
+      const followed = await contribution.readAfterTranscript({ ...request, cursor: latest.value.tailCursor });
+      expect(followed).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{ raw: {
+        role: 'user', content: { text: text.text },
+      } }] } });
+      expect(methods.filter(method => method === 'thread/items/list')).toHaveLength(1);
+
+      const native = await contribution.pageTranscript(request);
+      expect(native).toMatchObject({ ok: true, value: { items: [{ raw: { content: { data: { message: 'native recovered' } } } }] } });
+      if (!native.ok || !native.value.tailCursor) throw new Error(JSON.stringify(native));
+      history.readFailure = nativeFailure;
+      await expect(contribution.readAfterTranscript({ ...request, cursor: native.value.tailCursor }))
+        .resolves.toEqual({ ok: true, value: { outcome: 'read_failed' } });
+      await expect(contribution.readAfterTranscript({ ...request, cursor: 'tail' }))
+        .resolves.toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['inherited', { history_base: { thread_id: 'ancestor', end_byte_offset: 100, end_ordinal_exclusive: 1 } }],
+    ['malformed base', { history_base: false }],
+    ['unreadable head', null],
+    ['unreadable family member', {}],
+    ['unidentified metadata', { id: 'different-thread' }],
+  ])('preserves native history failure without complete %s rollout lineage', async (kind, metadata) => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-incomplete-rollout-plugin-'));
+    try {
+      const remoteSessionId = 'aaaaaaaa-1111-4111-8111-111111111111';
+      const sessions = join(home, 'sessions');
+      await mkdir(sessions);
+      const message = jsonl({ type: 'response_item', payload: { type: 'message', role: 'user',
+        content: [{ type: 'input_text', text: 'suffix alone is incomplete' }] } });
+      const header = metadata === null ? '{unreadable}\n'
+        : jsonl({ type: 'session_meta', payload: { id: remoteSessionId, history_mode: 'paginated', ...metadata } });
+      await writeFile(join(sessions, `rollout-2026-10-20T10-00-00-${remoteSessionId}.jsonl`), header + message);
+      if (kind === 'unreadable family member') {
+        await writeFile(join(sessions, `rollout-2026-10-20T11-00-00-${remoteSessionId}.jsonl`), '{unreadable}\n' + message);
+      }
+      const methods: string[] = [];
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation({ exec: createThreadListingExec(methods, [], { items: [], readFailure: new Error('private path') }) }),
+        source: { kind: 'codexHome', home: 'user' }, remoteSessionId, direction: 'older' as const, maxItems: 2 };
+      await expect(contribution.pageTranscript(request)).resolves.toMatchObject({
+        ok: false, code: 'agent_error', message: 'external_sessions_transcript_read_failed',
+      });
+      expect(methods).toContain('thread/items/list');
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
@@ -996,6 +1240,54 @@ describe('Codex public Agent External Sessions contribution', () => {
     }
   });
 
+  it.each(['native cleanup', 'caller deadline'] as const)(
+    'keeps native listing cleanup under the %s lifetime',
+    async (ending) => {
+      const root = await mkdtemp(join(tmpdir(), 'codex-list-cleanup-lifetime-'));
+      let releaseCleanup!: () => void;
+      const cleanup = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+      let reportCleanupStarted!: () => void;
+      const cleanupStarted = new Promise<void>((resolve) => { reportCleanupStarted = resolve; });
+      let pendingRead: ReturnType<ReturnType<typeof createCodexExternalSessionsContribution>['listCandidates']> | undefined;
+      try {
+        const codexHome = join(root, 'codex-home');
+        await mkdir(codexHome, { recursive: true });
+        const boundary = { items: [], onDispose: async () => { reportCleanupStarted(); await cleanup; } };
+        const exec = createThreadListingExec([], undefined, boundary);
+        const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: codexHome } });
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        let settled = false;
+        pendingRead = contribution.listCandidates({
+          source: { kind: 'codexHome', home: 'user' },
+          maxItems: 10,
+          searchTerm: '33333333',
+          searchMode: 'full',
+          ...invocation({ exec }),
+        });
+        void pendingRead.then(() => { settled = true; });
+        await cleanupStarted;
+        await vi.advanceTimersByTimeAsync(1_001);
+        expect(settled).toBe(false);
+
+        if (ending === 'caller deadline') {
+          await vi.advanceTimersByTimeAsync(30_000);
+          await expect(pendingRead).resolves.toMatchObject({ ok: false, code: 'timeout' });
+        } else {
+          releaseCleanup();
+          await expect(pendingRead).resolves.toMatchObject({
+            ok: true,
+            value: { candidates: [{ remoteSessionId: '33333333-3333-3333-3333-333333333333' }] },
+          });
+        }
+      } finally {
+        releaseCleanup();
+        vi.useRealTimers();
+        await pendingRead;
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([
     ['tail', 'a missing source'],
     [
@@ -1133,30 +1425,41 @@ describe('Codex public Agent External Sessions contribution', () => {
     }
   });
 
-  it('reports an unreadable rollout as an Agent fault rather than an unavailable Agent', async () => {
+  it('preserves readable rollout messages and identifies the skipped invalid UTF-8 record', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-public-unreadable-rollout-'));
     try {
       const codexHome = join(root, 'codex-home');
       const sessionsDir = join(codexHome, 'sessions', '2026', '07', '23');
       const remoteSessionId = '11111111-1111-1111-1111-111111111111';
       await mkdir(sessionsDir, { recursive: true });
+      const sessionHeader = jsonl({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } });
+      const malformedRecordPrefix = '{"type":"response_item","payload":{"type":"message","role":"user","content":"';
       await writeFile(join(sessionsDir, `rollout-2026-07-23T08-00-00-${remoteSessionId}.jsonl`), Buffer.concat([
-        Buffer.from(jsonl({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } })),
-        Buffer.from('{"type":"response_item","payload":{"type":"message","role":"user","content":"'),
+        Buffer.from(sessionHeader),
+        Buffer.from(malformedRecordPrefix),
         Buffer.from([0xff, 0xfe]),
         Buffer.from('"}}\n'),
+        Buffer.from(jsonl({ type: 'response_item', payload: {
+          type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Readable message after the gap' }],
+        } })),
       ]));
       const contribution = createCodexExternalSessionsContribution({
         env: { CODEX_HOME: codexHome } as NodeJS.ProcessEnv,
       });
 
-      await expect(contribution.pageTranscript({
+      const page = await contribution.pageTranscript({
         source: { kind: 'codexHome', home: 'user', homePath: codexHome },
         remoteSessionId,
         direction: 'older',
         maxItems: 20,
         ...invocation(),
-      })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+      });
+      expect(page).toMatchObject({ ok: true, value: { diagnostics: [
+        { code: 'malformed_source_utf8', severity: 'required', count: 1,
+          positions: [Buffer.byteLength(sessionHeader + malformedRecordPrefix)] },
+      ] } });
+      if (!page.ok) throw new Error(page.message);
+      expect(JSON.stringify(page.value.items)).toContain('Readable message after the gap');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1252,6 +1555,11 @@ describe('Codex public Agent External Sessions contribution', () => {
         'utf8',
       );
 
+      // Browse activity is native file mtime, not the session creation timestamp
+      // (activity pager contract adopted in 07b618411b4).
+      await utimes(firstFile, new Date('2026-07-23T08:02:00Z'), new Date('2026-07-23T08:02:00Z'));
+      await utimes(join(sessionsDir, `rollout-2026-07-23T09-00-00-${secondSessionId}.jsonl`),
+        new Date('2026-07-23T09:00:00Z'), new Date('2026-07-23T09:00:00Z'));
       const env = { CODEX_HOME: codexHome } as NodeJS.ProcessEnv;
       const activeServerDir = join(root, 'active-server');
       const contribution = createCodexExternalSessionsContribution({ env });
@@ -1748,6 +2056,28 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(resolvedVerified.value.transcriptMediaReadRoots).toEqual([await realpath(verifiedHome)]);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the spawn nickname of a linked native child from its admitted rollout', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-link-nickname-'));
+    const remoteSessionId = '0197b9d0-224d-7f97-9638-efc35fc10679';
+    try {
+      const sessions = join(home, 'sessions');
+      await mkdir(sessions);
+      await writeFile(join(sessions, `rollout-2026-06-01T00-00-00-${remoteSessionId}.jsonl`), jsonl({
+        type: 'session_meta',
+        payload: { id: remoteSessionId, source: { subagent: { thread_spawn: {} } }, agent_nickname: 'Scout' },
+      }));
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      await expect(contribution.resolveLinkIdentity({
+        source: { kind: 'codexHome', home: 'user', homePath: home },
+        remoteSessionId,
+        linkData: { nativeAgentNickname: 'Unverified' },
+        ...invocation(),
+      })).resolves.toMatchObject({ ok: true, value: { linkData: { nativeAgentNickname: 'Scout' } } });
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 

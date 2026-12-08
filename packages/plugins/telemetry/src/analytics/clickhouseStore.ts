@@ -1,0 +1,451 @@
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
+import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
+import { projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
+import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
+import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+
+const minute = 60_000;
+const liveMinutes = 30;
+const millisecond = 'toUnixTimestamp64Milli(at)';
+const eventColumns = {
+    partition: 'LowCardinality(String)',
+    id: 'String',
+    at: "DateTime64(3, 'UTC')",
+    name: 'LowCardinality(String)',
+    path: 'Nullable(String)',
+    referrer: 'Nullable(String)',
+    actor_id: 'String',
+    service_name: 'LowCardinality(Nullable(String))',
+    service_version: 'LowCardinality(Nullable(String))',
+    utm_source: 'LowCardinality(Nullable(String))',
+    utm_medium: 'LowCardinality(Nullable(String))',
+    utm_campaign: 'LowCardinality(Nullable(String))',
+    device: 'LowCardinality(Nullable(String))',
+    browser: 'LowCardinality(Nullable(String))',
+    os: 'LowCardinality(Nullable(String))',
+    properties: 'Map(String, String)',
+    position: 'UInt64',
+} as const;
+const createTable = `CREATE TABLE IF NOT EXISTS analytics_events (
+    ${Object.entries(eventColumns).map(([name, type]) => `${name} ${type}`).join(',\n    ')},
+    inserted_at DateTime64(9, 'UTC'),
+    version UInt64
+) ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(at)
+ORDER BY (partition, id)`;
+
+const columnByDimension = {
+    event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
+    utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'service_version', service: 'service_name',
+} as const satisfies Record<Exclude<AnalyticsFilterV1['kind'], 'property'>, keyof typeof eventColumns>;
+const counts = "count() AS events, uniqExact(nullIf(actor_id, '')) AS actors";
+
+type Bindings = Record<string, string | number>;
+function escapeParameter(value: string) {
+    // The HTTP parameter parser uses ClickHouse's escaped format after percent decoding.
+    return value.replaceAll('\\', '\\\\').replaceAll('\t', '\\t').replaceAll('\n', '\\n')
+        .replaceAll('\r', '\\r').replaceAll('\0', '\\0');
+}
+
+function storedProperty(key: string) {
+    return `properties[{${key}:String}]`;
+}
+
+function selection(input: AnalyticsWindow & { event?: string }) {
+    const params: Bindings = { partition: input.partition, since: input.since, until: input.until };
+    const clauses = ['partition = {partition:String}', 'at >= fromUnixTimestamp64Milli({since:Int64})',
+        'at < fromUnixTimestamp64Milli({until:Int64})'];
+    if (input.serviceName !== undefined) {
+        params.service = input.serviceName;
+        clauses.push('service_name = {service:String}');
+    }
+    if (input.event !== undefined) {
+        params.event = input.event;
+        clauses.push('name = {event:String}');
+    }
+    for (const [index, filter] of (input.filters ?? []).entries()) {
+        const name = `filter${index}`;
+        if (filter.kind === 'property') {
+            params[`${name}_key`] = filter.key;
+            params[`${name}_value`] = JSON.stringify(filter.value);
+            // Map lookup yields the empty string for a missing key. Every scalar encodes to nonempty JSON.
+            const operator = filter.operator === 'is' ? '=' : '!=';
+            clauses.push(`${storedProperty(`${name}_key`)} ${operator} {${name}_value:String}`);
+        } else {
+            params[name] = filter.value;
+            const match = `ifNull(${columnByDimension[filter.kind]} = {${name}:String}, false)`;
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+        }
+    }
+    return { where: clauses.join(' AND '), params };
+}
+
+function eventRow(partition: string, event: AnalyticsEventV1, position: number) {
+    return {
+        partition, id: event.id, at: event.at, name: event.name, path: event.path ?? null,
+        referrer: event.referrer ?? null, actor_id: event.actorId ?? '',
+        service_name: event.serviceName ?? null, service_version: event.serviceVersion ?? null,
+        utm_source: event.utm_source ?? null, utm_medium: event.utm_medium ?? null, utm_campaign: event.utm_campaign ?? null,
+        device: event.device ?? null, browser: event.browser ?? null, os: event.os ?? null, position,
+        properties: Object.fromEntries(Object.entries(event.properties ?? {}).map(([key, value]) => [key, JSON.stringify(value)])),
+    };
+}
+
+type Counts = { events: number; actors: number };
+type Bucket = { at: number; events: number; uniqueActors: number | null };
+type CatalogWindow = AnalyticsWindow & { limit: number; offset?: number };
+type CatalogNames = { events: { name: string; count: number }[]; hasMore: boolean };
+type CatalogProperties = { propertyKeys: string[]; hasMore: boolean };
+
+function httpError(status?: number, clickhouseCode?: string | null) {
+    if (status === undefined || status >= 500) {
+        return Object.assign(new Error('ClickHouse analytics store is unavailable'), {
+            code: 'analytics_store_unavailable' as const, status, clickhouseCode,
+        });
+    }
+    return Object.assign(new Error(`ClickHouse analytics request failed (HTTP ${status})`), { status, clickhouseCode });
+}
+
+export function createClickHouseAnalyticsStore(options: {
+    url: string | URL;
+    retentionDays?: number;
+    publish?: (partition: string) => void;
+    fetch?: typeof globalThis.fetch;
+}): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> } {
+    const transport = options.fetch ?? globalThis.fetch;
+
+    function connection() {
+        const endpoint = new URL(options.url);
+        const headers: Record<string, string> = {};
+        if (endpoint.username || endpoint.password) {
+            headers['X-ClickHouse-User'] = decodeURIComponent(endpoint.username);
+            headers['X-ClickHouse-Key'] = decodeURIComponent(endpoint.password);
+            endpoint.username = '';
+            endpoint.password = '';
+        }
+        endpoint.searchParams.set('wait_end_of_query', '1');
+        endpoint.searchParams.set('output_format_json_quote_64bit_integers', '0');
+        endpoint.searchParams.set('do_not_merge_across_partitions_select_final', '0');
+        return { endpoint, headers };
+    }
+    let connected: ReturnType<typeof connection> | undefined;
+    async function send(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
+        try { connected ??= connection(); }
+        catch { throw httpError(); }
+        const { endpoint, headers } = connected;
+        const url = new URL(endpoint);
+        for (const [name, value] of Object.entries(params)) {
+            url.searchParams.set(`param_${name}`, typeof value === 'string' ? escapeParameter(value) : String(value));
+        }
+        if (incoming) {
+            url.searchParams.set('query', sql);
+            url.searchParams.set('incoming_format', 'JSONEachRow');
+            url.searchParams.set('incoming_structure', Object.entries(eventColumns)
+                .map(([name, type]) => `${name} ${name === 'at' ? 'Int64' : type}`).join(', '));
+        }
+        let response: Response;
+        let body: string;
+        try {
+            response = await transport(url, { method: 'POST', headers, body: incoming ?? sql, redirect: 'error', signal });
+            body = await response.text();
+        } catch {
+            throw httpError();
+        }
+        const code = response.headers.get('X-ClickHouse-Exception-Code');
+        if (!response.ok || code) throw httpError(response.status, code);
+        return { body, headers: response.headers };
+    }
+
+    async function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
+        const { body } = await request(`${sql} FORMAT JSONEachRow`, params, undefined, signal);
+        return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
+    }
+
+    let ready: Promise<unknown> | undefined;
+    async function initialize(signal?: AbortSignal) {
+        const days = options.retentionDays;
+        if (days !== undefined && (!Number.isSafeInteger(days) || days < 1)) {
+            throw new RangeError('Analytics retention requires positive whole days');
+        }
+        await send(createTable, {}, undefined, signal);
+        if (days !== undefined) {
+            // Let background merges expire existing parts without an immediate full-table mutation.
+            await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
+                SETTINGS materialize_ttl_after_modify = 0`, {}, undefined, signal);
+        }
+    }
+
+    async function request(sql: string, params: Bindings = {}, incoming?: FormData, signal?: AbortSignal) {
+        await (ready ??= initialize(signal).catch(error => { ready = undefined; throw error; }));
+        return send(sql, params, incoming, signal);
+    }
+
+    let pendingClear = Promise.resolve();
+    function serializeClear<T>(operation: () => Promise<T>) {
+        const result = pendingClear.then(operation);
+        pendingClear = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
+    const trend: AnalyticsStore['queryTrend'] = async input => {
+        const { where, params } = selection(input);
+        const rows = await query<Counts & { bucket: number; isTotal: number }>(`
+            SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
+                grouping(bucket) AS isTotal, ${counts}
+            FROM analytics_events FINAL WHERE ${where}
+            GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs }, input.signal);
+        const total = rows.find(row => row.isTotal);
+        return { totalEvents: total?.events ?? 0, uniqueActors: total?.actors || null,
+            buckets: rows.filter(row => !row.isTotal)
+                .map(row => ({ at: row.bucket, events: row.events, uniqueActors: row.actors || null })) };
+    };
+
+    const breakdown: AnalyticsStore['queryBreakdown'] = async input => {
+        const { where, params } = selection(input);
+        const dimension = input.dimension;
+        let source: string;
+        if (dimension.kind === 'entry' || dimension.kind === 'exit') {
+            const endpointPath = dimension.kind === 'entry' ? 'argMin' : 'argMax';
+            source = `SELECT ${endpointPath}(path, (at, inserted_at, position)) AS key, actor_id
+                FROM analytics_events FINAL WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actor_id != ''
+                GROUP BY actor_id`;
+        } else if (dimension.kind === 'property') {
+            params.dimensionKey = dimension.key;
+            // Decode text for display. SQLite's JSON scalar projection exposes booleans as 0/1.
+            const raw = storedProperty('dimensionKey');
+            source = `WITH ${raw} AS value
+                SELECT multiIf(startsWith(value, '"'), JSONExtractString(value), value = 'true', '1',
+                value = 'false', '0', value) AS key, actor_id
+                FROM analytics_events FINAL WHERE ${where} AND value != ''`;
+        } else {
+            source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
+        }
+        const rows = await query<Counts & { key: string }>(`
+            SELECT key, ${counts} FROM (${source}) WHERE key IS NOT NULL
+            GROUP BY key ORDER BY events DESC, key
+            LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+        { ...params, limit: input.limit + 1, offset: input.offset ?? 0 }, input.signal);
+        return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({ key, events, uniqueActors: actors || null })),
+            hasMore: rows.length > input.limit };
+    };
+
+    async function listCatalog(input: CatalogWindow & { kind: 'names' }): Promise<CatalogNames>;
+    async function listCatalog(input: CatalogWindow & { kind: 'properties'; event?: string }): Promise<CatalogProperties>;
+    async function listCatalog(input: CatalogWindow & { kind: 'names' | 'properties'; event?: string }) {
+        const { where, params } = selection(input);
+        const paging = { ...params, limit: input.limit + 1, offset: input.offset ?? 0 };
+        if (input.kind === 'names') {
+            const rows = await query<{ name: string; count: number }>(`
+                SELECT name, count() AS count FROM analytics_events FINAL WHERE ${where}
+                GROUP BY name ORDER BY count DESC, name LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
+            return { events: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+        }
+        const rows = await query<{ key: string }>(`
+            SELECT DISTINCT arrayJoin(mapKeys(properties)) AS key FROM analytics_events FINAL WHERE ${where}
+            ORDER BY key LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging);
+        return { propertyKeys: rows.slice(0, input.limit).map(row => row.key), hasMore: rows.length > input.limit };
+    }
+
+    async function lastSampleAt(partition: string) {
+        const [row] = await query<{ at: number }>(`
+            SELECT toUnixTimestamp64Milli(analytics_events.at) AS at FROM analytics_events FINAL
+            WHERE partition = {partition:String} ORDER BY analytics_events.at DESC LIMIT 1`, { partition });
+        return row?.at ?? null;
+    }
+
+    return {
+        async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+            if (!ids.length) return new Set();
+            const rows = await query<{ id: string }>(
+                'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
+                { partition, ids: JSON.stringify(ids) },
+            );
+            return new Set(rows.map(row => row.id));
+        },
+        async ingest(partition, events) {
+            if (!events.length) return { accepted: 0 };
+            const seen = new Set<string>();
+            const rows = events.flatMap((event, position) => {
+                if (seen.has(event.id)) return [];
+                seen.add(event.id);
+                return [JSON.stringify(eventRow(partition, event, position))];
+            });
+            const incoming = new FormData();
+            incoming.set('incoming', new Blob([rows.join('\n')]), 'events.jsonl');
+            const columns = Object.keys(eventColumns);
+            const values = columns.map(column => column === 'at' ? "fromUnixTimestamp64Milli(at, 'UTC')" : column);
+            // ReplacingMergeTree(version) keeps the highest version per (partition, id).
+            // Subtracting now64(9) nanos from Int64 max makes deduplication first-write-wins across replicas.
+            const { headers } = await request(`
+                INSERT INTO analytics_events (${columns.join(', ')}, inserted_at, version)
+                SELECT ${values.join(', ')}, now64(9), toUInt64(9223372036854775807 - toUnixTimestamp64Nano(now64(9)))
+                FROM incoming SETTINGS async_insert = 0`.trim(), { partition }, incoming);
+            const accepted = Number(JSON.parse(headers.get('X-ClickHouse-Summary') ?? '{}').written_rows);
+            if (!Number.isSafeInteger(accepted) || accepted < 0 || accepted > rows.length) {
+                throw new Error('ClickHouse did not report the number of inserted analytics events');
+            }
+            if (accepted) options.publish?.(partition);
+            return { accepted };
+        },
+        queryTrend: trend,
+        async queryWebVitals(input) {
+            const { where, params } = selection({ ...input, event: webVitalEvent });
+            const limit = input.limit ?? webVitalPageSize;
+            const rows = await query<WebVitalsRow>(`
+                SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
+                    quantileExactInclusive(0.75)(value) AS p75
+                FROM (
+                    SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket, path,
+                        JSONExtract(properties['metric'], 'String') AS metric,
+                        nullIf(JSONExtract(properties['deploymentId'], 'String'), '') AS deploymentId,
+                        toFloat64OrNull(properties['value']) AS value
+                    FROM analytics_events FINAL WHERE ${where}
+                )
+                WHERE isFinite(value) AND value >= 0 AND metric IN (${webVitalMetricSql})
+                    AND ({metric:String} = '' OR metric = {metric:String})
+                GROUP BY bucket, metric, path, deploymentId
+                ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+            { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 });
+            return projectWebVitalsPage(rows, limit);
+        },
+        async queryReferralChannels(input) {
+            const { where, params } = selection({ ...input, event: pageview });
+            const rows = await query<ReferralChannelRow>(`
+                SELECT channel, count() AS entries FROM (
+                    SELECT ${referralChannelSql} AS channel FROM (
+                        SELECT utm_medium, lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
+                            referrer, concat('https://', referrer))))) AS host
+                        FROM analytics_events FINAL WHERE ${where}
+                    )
+                ) WHERE channel != '' GROUP BY channel`, params);
+            return projectReferralChannels(rows);
+        },
+        queryBreakdown: breakdown,
+        async queryRetention(input) {
+            const { where, params } = selection(input);
+            const retention = retentionQuery(input, {
+                actorDays: dayMs => `SELECT DISTINCT actor_id AS actor, intDiv(${millisecond}, ${dayMs}) AS day
+                    FROM analytics_events FINAL WHERE ${where} AND actor_id != ''`,
+                requestedOffset: 'has({dayOffsets:Array(Int64)}, dayOffset)',
+                lastDay: '{lastDay:Int64}',
+            });
+            const { dayOffsets, lastDay } = retention;
+            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets: JSON.stringify(dayOffsets) }, input.signal);
+            return projectRetention(rows, dayOffsets, lastDay);
+        },
+        async queryFunnel(input) {
+            if (!input.steps.length) return { steps: [] };
+            const { where, params } = selection(input);
+            const eventNames = input.steps.map(({ event }, index) => {
+                params[`step${index}_event`] = event;
+                return `{step${index}_event:String}`;
+            });
+            const matches = input.steps.map(({ propertyFilter }, index) => {
+                const name = `name = ${eventNames[index]}`;
+                if (!propertyFilter) return name;
+                if (propertyFilter.key === 'path' && typeof propertyFilter.value === 'string') {
+                    params[`step${index}_path`] = propertyFilter.value;
+                    params[`step${index}_key`] = propertyFilter.key;
+                    params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+                    return `${name} AND (path = {step${index}_path:String} OR ${storedProperty(`step${index}_key`)} = {step${index}_value:String})`;
+                }
+                params[`step${index}_key`] = propertyFilter.key;
+                params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+                return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
+            });
+            // windowFunnel can find possible conversions, but cannot distinguish ingest order
+            // within a millisecond or ensure that overlapping step rules consume distinct events.
+            // Use its first two steps to skip the ordered scan for actors who cannot convert.
+            const rows = await query<{ step: number; actors: number; median: number | null }>(`
+                SELECT step, count() AS actors,
+                    if(step = 1, NULL, quantileExactInclusive(0.5)(elapsed) / 1000.) AS median
+                FROM (
+                    SELECT if(prefix = 1, [toUInt64(0)], arrayFold(
+                        (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),
+                        arraySort(event -> (event.1, event.2, event.3), events), CAST([], 'Array(UInt64)')
+                    )) AS times
+                    FROM (
+                        WITH [${matches.map(match => `(${match})`).join(', ')}] AS matches
+                        SELECT windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
+                            matches[1], matches[2]) AS prefix,
+                            groupArray((toUInt64(${millisecond}), inserted_at, position, matches)) AS events
+                        FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                            AND name IN (${eventNames.join(', ')})
+                            AND arrayExists(match -> match, matches)
+                        GROUP BY actor_id HAVING prefix > 0
+                    )
+                )
+                ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed
+                GROUP BY step
+                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since }, input.signal);
+            const byStep = new Map(rows.map(row => [row.step - 1, row]));
+            const start = byStep.get(0)?.actors ?? 0;
+            return { steps: input.steps.map(({ event }, index) => {
+                const actors = byStep.get(index)?.actors ?? 0;
+                const previous = byStep.get(index - 1)?.actors ?? 0;
+                return { index, event, actors, conversionFromStart: start ? actors / start : 0,
+                    dropoffFromPrevious: previous ? (previous - actors) / previous : 0,
+                    medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
+            }) };
+        },
+        async queryLive({ partition, until }) {
+            const end = Math.ceil(until / minute) * minute;
+            const since = Math.max(0, end - liveMinutes * minute);
+            const window = { partition, since, until };
+            const { where, params } = selection(window);
+            const [{ buckets }, { rows: activePages }, recentEvents] = await Promise.all([
+                trend({ ...window, bucketMs: minute }),
+                breakdown({ ...window, dimension: { kind: 'path' }, limit: limits.maximumResultRows - 1,
+                    filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
+                query<{ id: string; sampled_at: number; name: string; path: string | null }>(`
+                    SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events FINAL
+                    WHERE ${where} ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params),
+            ]);
+            const byTime = new Map<number, Bucket>(buckets.map(bucket => [bucket.at, bucket]));
+            return { since, until, buckets: Array.from({ length: (end - since) / minute }, (_, index) => {
+                const at = since + index * minute;
+                return byTime.get(at) ?? { at, events: 0, uniqueActors: null };
+            }), activePages, recentEvents: recentEvents.map(({ sampled_at, ...event }) => ({ ...event, at: sampled_at })) };
+        },
+        listCatalog,
+        lastSampleAt,
+        async exportEvents(input) {
+            const { where, params } = selection(input);
+            type Row = Omit<AnalyticsExportEvent, 'properties' | 'at'> & { event_at: number; encodedProperties: Record<string, string> };
+            const rows = await query<Row>(`SELECT id, ${millisecond} AS event_at, name, path, referrer, nullIf(actor_id, '') AS actorId,
+                service_name AS serviceName, service_version AS serviceVersion, utm_source, utm_medium, utm_campaign,
+                device, browser, os, properties AS encodedProperties
+                FROM analytics_events FINAL WHERE ${where}
+                ORDER BY analytics_events.at, id LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+            { ...params, limit: input.limit + 1, offset: input.offset ?? 0 });
+            return projectAnalyticsExport(input, rows.slice(0, input.limit).map(({ event_at, encodedProperties, ...row }) => ({
+                ...row, at: event_at, ...(Object.keys(encodedProperties).length ? {
+                    properties: Object.fromEntries(Object.entries(encodedProperties).map(([key, value]) => [
+                        key, JSON.parse(value) as string | number | boolean,
+                    ])),
+                } : {}),
+            })), rows.length > input.limit);
+        },
+        async deleteActor(partition, actorId) {
+            return serializeClear(async () => {
+                const params = { partition, actorId };
+                const where = 'partition = {partition:String} AND actor_id = {actorId:String}';
+                const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, params);
+                const deleted = row?.deleted ?? 0;
+                await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, params);
+                if (deleted) options.publish?.(partition);
+                return { deleted };
+            });
+        },
+        async clear(partition) {
+            return serializeClear(async () => {
+                if (await lastSampleAt(partition) === null) return;
+                await request('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String} SETTINGS mutations_sync = 1',
+                    { partition });
+                options.publish?.(partition);
+            });
+        },
+        async close() { await pendingClear; },
+    };
+}

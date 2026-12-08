@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { PluginUiHostApi, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { usePluginHostApi, usePluginHostApiResourceActive } from './context.js';
 
@@ -8,22 +9,30 @@ import { usePluginHostApi, usePluginHostApiResourceActive } from './context.js';
  *
  * - `loading`: the first read has not settled.
  * - `ready`: `state` is the current host snapshot.
- * - `unavailable`: this Account cannot reach the Session, or the read failed.
+ * - `missing`: the Session does not exist or this Account cannot access it.
+ * - `unavailable`: the read failed; `retryable` preserves the host's recovery fact.
  * - `unsupported`: the mounted host does not advertise `readSession`.
  */
 export type SessionStateReadV1<T = SessionStateV1> = Readonly<{
-  status: 'loading' | 'ready' | 'unavailable' | 'unsupported';
+  status: 'loading' | 'ready' | 'missing' | 'unavailable' | 'unsupported';
   state: T | null;
+  /** Present for a failed read; known absence is `missing`, not a failed read. */
+  retryable?: boolean;
 }>;
 
 const LOADING: SessionStateReadV1<never> = Object.freeze({ status: 'loading', state: null });
-const UNAVAILABLE: SessionStateReadV1<never> = Object.freeze({ status: 'unavailable', state: null });
+const MISSING: SessionStateReadV1<never> = Object.freeze({ status: 'missing', state: null });
+const UNAVAILABLE: SessionStateReadV1<never> = Object.freeze({ status: 'unavailable', state: null, retryable: true });
+const NON_RETRYABLE: SessionStateReadV1<never> = Object.freeze({ status: 'unavailable', state: null, retryable: false });
 const UNSUPPORTED: SessionStateReadV1<never> = Object.freeze({ status: 'unsupported', state: null });
 
 export type SessionStatesReadV1<T = SessionStateV1> = Readonly<{
   sessions: ReadonlyMap<string, SessionStateReadV1<T>>;
   refresh(): void;
 }>;
+
+type SessionActivityOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity'>;
+const selectSessionState = (state: SessionStateV1) => state;
 
 /**
  * Read and follow the live state of one Session — typically one linked to this
@@ -37,9 +46,17 @@ export type SessionStatesReadV1<T = SessionStateV1> = Readonly<{
  * activity re-reads it. Providers without an activity fact remain live. A host
  * that serves reads but not watches yields a truthful one-shot snapshot.
  */
-export function useSessionState(sessionId: string | null): SessionStateReadV1 {
+export function useSessionState(sessionId: string | null, options?: SessionActivityOptions): SessionStateReadV1;
+export function useSessionState<T>(
+  sessionId: string | null, options: SessionActivityOptions & Readonly<{ select(state: SessionStateV1): T }>,
+): SessionStateReadV1<T>;
+export function useSessionState<T>(
+  sessionId: string | null, options?: SessionActivityOptions & Readonly<{ select?(state: SessionStateV1): T }>,
+): SessionStateReadV1<T | SessionStateV1> {
   const ids = React.useMemo(() => sessionId === null ? [] : [sessionId], [sessionId]);
-  return useSessionStates(ids).sessions.get(sessionId ?? '') ?? UNAVAILABLE;
+  return useSessionStates<T | SessionStateV1>(ids, {
+    includeActivity: options?.includeActivity, select: options?.select ?? selectSessionState,
+  }).sessions.get(sessionId ?? '') ?? MISSING;
 }
 
 /**
@@ -48,13 +65,15 @@ export function useSessionState(sessionId: string | null): SessionStateReadV1 {
  * meaning. This is a mount-local projection, with no polling or persistence.
  * An optional stable selector narrows the serializable facts this consumer
  * follows; changes outside that projection do not publish a new snapshot.
+ * Set `includeActivity: false` when that projection does not need latestActivity;
+ * the host then skips transcript-tail reads and transcript-only invalidations.
  */
-export function useSessionStates(sessionIds: readonly string[]): SessionStatesReadV1;
+export function useSessionStates(sessionIds: readonly string[], options?: SessionActivityOptions): SessionStatesReadV1;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options: Readonly<{ select(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options: SessionActivityOptions & Readonly<{ select(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T>;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options?: Readonly<{ select(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options?: SessionActivityOptions & Readonly<{ select?(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T | SessionStateV1> {
   const host = usePluginHostApi();
   const active = usePluginHostApiResourceActive();
@@ -64,55 +83,95 @@ export function useSessionStates<T>(
   const ids = Array.from(new Set(sessionIds)).sort();
   const sessionKey = JSON.stringify(ids);
   const select = options?.select;
-  const [reads, setReads] = React.useState<ReadonlyMap<string, SessionStateReadV1<T | SessionStateV1>>>(() => new Map());
+  const includeActivity = options?.includeActivity;
+  type Read = SessionStateReadV1<T | SessionStateV1>;
+  const [reads, setReads] = React.useState<ReadonlyMap<string, Read>>(() => new Map());
+  const snapshots = React.useRef(new Map<string, Read>());
+  const readers = React.useRef(new Map<string, () => void>());
   const [demand, setDemand] = React.useState(0);
   const refresh = React.useCallback(() => setDemand((value) => value + 1), []);
   const previousHost = React.useRef(host);
   const previousSelect = React.useRef(select);
 
+  // Only a change to the read's context (or a deliberate refresh) retires the
+  // entire set. A virtualized list changing membership reconciles below.
   React.useEffect(() => {
-    let current = true;
-    const cancellation = new AbortController();
-    const subscriptions: Readonly<{ dispose(): void }>[] = [];
+    const activeReaders = readers.current;
+    const currentReads = snapshots.current;
     const retain = previousHost.current === host && previousSelect.current === select;
     previousHost.current = host;
     previousSelect.current = select;
-    const snapshots = new Map(ids.map((id) => [id, !canRead ? UNSUPPORTED
-      : retain && reads.get(id)?.status === 'ready' ? reads.get(id)! : LOADING]));
-    setReads((previous) => (sameSessionReads(previous, snapshots) ? previous : new Map(snapshots)));
-    if (!active) return;
-    const publish = (sessionId: string, read: SessionStateReadV1<T | SessionStateV1>): void => {
-      if (!current) return;
-      // A watch invalidates on any Session change, including fields no consumer reads; an equal re-read keeps
-      // the snapshot every consumer already holds rather than handing them a new map to recompute from.
-      const previous = snapshots.get(sessionId);
-      if (previous !== undefined && sameSessionRead(previous, read)) return;
-      snapshots.set(sessionId, read);
-      setReads(new Map(snapshots));
+    let pruned = false;
+    for (const [id, read] of currentReads) {
+      if (!retain || !canRead || read.status !== 'ready') {
+        currentReads.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned) setReads(new Map(currentReads));
+    return () => {
+      for (const stop of activeReaders.values()) stop();
+      activeReaders.clear();
     };
-    if (canRead) for (const sessionId of ids) {
+  }, [active, canRead, canWatch, demand, host, includeActivity, select]);
+
+  React.useEffect(() => {
+    const activeReaders = readers.current;
+    const currentReads = snapshots.current;
+    const wanted = new Set(ids);
+    for (const [id, stop] of activeReaders) {
+      if (wanted.has(id)) continue;
+      stop();
+      activeReaders.delete(id);
+    }
+    let pruned = false;
+    for (const id of currentReads.keys()) {
+      if (!wanted.has(id)) {
+        currentReads.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned) setReads(new Map(currentReads));
+    if (!active || !canRead) return;
+    for (const sessionId of ids) {
+      if (activeReaders.has(sessionId)) continue;
+      const cancellation = new AbortController();
+      let subscription: Readonly<{ dispose(): void }> | undefined;
+      activeReaders.set(sessionId, () => {
+        cancellation.abort();
+        subscription?.dispose();
+      });
+      const publish = (read: Read): void => {
+        if (cancellation.signal.aborted) return;
+        // A watch can invalidate on fields the selector omits. Keep the published
+        // snapshot if the facts this consumer reads are equal.
+        const previous = currentReads.get(sessionId);
+        if (previous !== undefined && sameSessionRead(previous, read)) return;
+        currentReads.set(sessionId, read);
+        setReads(new Map(currentReads));
+      };
       const refresh = async (): Promise<void> => {
-        if (!current) return;
+        if (cancellation.signal.aborted) return;
         try {
-          const state = await host.readSession(sessionId, { signal: cancellation.signal });
-          publish(sessionId, state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : UNAVAILABLE);
-        } catch {
-          publish(sessionId, UNAVAILABLE);
+          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity });
+          publish(state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : MISSING);
+        } catch (error) {
+          publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
         }
       };
       void (async () => {
         if (canWatch) {
           try {
-            const established = await host.watchSession(sessionId, (event) => {
-              if (!current) return;
-              if (event.kind === 'invalidated') void refresh();
-              else publish(sessionId, UNAVAILABLE);
-            }, { signal: cancellation.signal });
-            if (!current) {
+            const established = await host.watchSession(sessionId, () => {
+              // A terminated watch establishes no snapshot fact. Read once to distinguish
+              // terminal absence from a failed read, without reopening the watch or polling.
+              void refresh();
+            }, { signal: cancellation.signal, includeActivity });
+            if (cancellation.signal.aborted) {
               established.dispose();
               return;
             }
-            subscriptions.push(established);
+            subscription = established;
           } catch {
             // An unreachable Session refuses its watch; the read below reports it.
           }
@@ -121,14 +180,9 @@ export function useSessionStates<T>(
       })();
     }
 
-    return () => {
-      current = false;
-      cancellation.abort();
-      for (const subscription of subscriptions) subscription.dispose();
-    };
     // The key encodes the deduplicated set, so equivalent input arrays do not
     // retire and recreate the host subscriptions.
-  }, [active, canRead, canWatch, demand, host, select, sessionKey]);
+  }, [active, canRead, canWatch, demand, host, includeActivity, select, sessionKey]);
 
   const sessions = React.useMemo(() => new Map(ids.map((id) => [
     id, reads.get(id) ?? (canRead ? LOADING : UNSUPPORTED),
@@ -143,18 +197,7 @@ export function useSessionStates<T>(
 function sameSessionRead<T>(left: SessionStateReadV1<T>, right: SessionStateReadV1<T>): boolean {
   if (left === right) return true;
   if (left.status !== right.status) return false;
+  if (left.retryable !== right.retryable) return false;
   if (left.state === right.state) return true;
   return left.state !== null && right.state !== null && JSON.stringify(left.state) === JSON.stringify(right.state);
-}
-
-function sameSessionReads<T>(
-  left: ReadonlyMap<string, SessionStateReadV1<T>>,
-  right: ReadonlyMap<string, SessionStateReadV1<T>>,
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [id, read] of right) {
-    const previous = left.get(id);
-    if (previous === undefined || !sameSessionRead(previous, read)) return false;
-  }
-  return true;
 }

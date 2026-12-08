@@ -1,21 +1,29 @@
+import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { ChildProcess } from 'node:child_process';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol';
+import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { configuration } from '@/configuration';
+import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
+import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import {
-  createAgentRuntimeDaemonServiceAuthorityPath,
   publishAgentRuntimeDaemonServiceAuthority,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { logger } from '@/ui/logger';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import type { TrackedSession } from '@/daemon/types';
 import * as privateBearerFile from '@/daemon/privateBearerFile';
 import { prepareRunnerDaemonPluginServices } from './runnerDaemonPluginServices';
 import { encodeRunnerDaemonPluginServiceWireValueV1 } from './agentRuntimeDaemonPluginServicesProtocol';
@@ -28,10 +36,16 @@ import {
   attestCurrentRunnerAgentSessionOpen,
   isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition,
   openCurrentRunnerTeamCredentialProviderBinding,
-  readCurrentRunnerTeamCredentialBrokerDenial,
+  readCurrentRunnerTeamCredentialBrokerFailureEvidence,
   RUNNER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_TRANSITION_CODE,
   resolveCurrentAgentRuntimeDaemonTurnContributions,
 } from './agentRuntimeDaemonServiceAuthorityClient';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+
+const sessionChanges = createSessionLiveWorkProducer({
+  readSessions: () => [],
+  readActivity: async () => ({ session: 'unknown', input: 'unknown' }),
+});
 
 const roots: string[] = [];
 const processIdentityMock = vi.hoisted(() => vi.fn());
@@ -40,6 +54,15 @@ const runnerIdentityMock = vi.hoisted(() => vi.fn());
 vi.mock('@/daemon/processIdentity', () => ({
   readProcessIdentityByPid: processIdentityMock,
 }));
+vi.mock('@/utils/loadUndici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/loadUndici')>();
+  return {
+    loadUndici: async () => {
+      const undici = await actual.loadUndici();
+      return vi.isMockFunction(globalThis.fetch) ? { ...undici, fetch: globalThis.fetch } : undici;
+    },
+  };
+});
 vi.mock(
   '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity',
   () => ({
@@ -56,55 +79,122 @@ afterEach(async () => {
   })));
 });
 
-async function createTestAuthority(input: Readonly<{
-  happyHomeDir: string;
-  runner: Readonly<{
-    pid: number;
-    processStartTimeMs: number;
-    processCommandHash: string;
-    snapshotIdentity: string;
-  }>;
-}>): Promise<Readonly<{
-  path: string;
-  happyHomeDir: string;
-  publicReleaseRing: 'stable';
-  sessionId: string;
-  runner: typeof input.runner;
-  retainedAgent: ReturnType<typeof createAgentSessionRunnerFactoryBinding>;
-}>> {
-  return {
-    path: await createAgentRuntimeDaemonServiceAuthorityPath({
-      happyHomeDir: input.happyHomeDir,
-      publicReleaseRing: 'stable',
-    }),
-    happyHomeDir: input.happyHomeDir,
-    publicReleaseRing: 'stable',
-    sessionId: 'session-1',
-    runner: input.runner,
-    retainedAgent: createAgentSessionRunnerFactoryBinding({
-      v: 1,
-      pluginId: 'acme.plugin',
-      pluginVersion: '1.2.3',
-      agentId: 'acme-agent',
-      localAgentId: 'acme-agent',
-      sourceCustody: {
-        kind: 'managed',
-        immutableGenerationId: `sha256:${'1'.repeat(64)}`,
-        installSource: 'localPath',
-      },
-      locator: {
-        module: './runtime.mjs',
-        export: 'createRuntime',
-        runtimeApiVersion: 1,
-      },
-      normalizedModulePath: '/immutable/acme/runtime.mjs',
-      loadMode: 'immutable-js',
-    }),
-  };
-}
 
 describe('current Agent runtime daemon service authority client', () => {
-  it.each(['hit', 'miss', 'failed', 'cancelled', 'logger_failed'] as const)(
+
+  it('preserves a typed Session-open refusal through the native startup boundary without upstream prose', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-open-attestation-refusal-'));
+    roots.push(happyHomeDir);
+    const command = 'node /probe/.runner-snapshots/runner-a/index.mjs';
+    const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: process.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    const { resolveSessionRunnerEntrypointIdentityFromProcessCommand } = await vi.importActual<
+      typeof import('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity')
+    >('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity');
+    runnerIdentityMock.mockImplementation(resolveSessionRunnerEntrypointIdentityFromProcessCommand);
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
+    // Substitute OS observation and daemon HTTP; retain real runner parsing, authority and error projection.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: false, error: { code: 'agent_runtime_daemon_service_session_open_attestation_unavailable',
+        message: 'PRIVATE_DAEMON_RESPONSE_BODY' },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const failure = await attestCurrentRunnerAgentSessionOpen({ authority, requestId: 'attest-refused',
+      phase: 'prepare', request: { kind: 'create', sessionId: authority.sessionId, cwd: '/workspace' },
+      providerSessionId: null,
+    }).then(() => null, (error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));
+    expect(failure).toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
+      failureCause: { phase: 'turn_start', actionCause: {
+        phase: 'agent_runtime.daemon_result', errorClass: 'Error',
+        errorCode: 'agent_runtime_daemon_service_session_open_attestation_unavailable', httpStatus: null } } });
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_DAEMON_RESPONSE_BODY');
+  });
+
+  it('reports a failed Grok Team binding as before the native effect, with its daemon response status', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-grok-team-binding-refusal-'));
+    roots.push(happyHomeDir);
+    const command = 'node /probe/.runner-snapshots/runner-a/index.mjs';
+    const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    const { resolveSessionRunnerEntrypointIdentityFromProcessCommand } = await vi.importActual<
+      typeof import('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity')
+    >('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity');
+    runnerIdentityMock.mockImplementation(resolveSessionRunnerEntrypointIdentityFromProcessCommand);
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
+    // The failed daemon HTTP hop is outside the runner; the binding and runtime issue owners stay real.
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ statusCode: 500, error: 'Internal Server Error',
+      message: 'PRIVATE_DAEMON_RESPONSE_BODY' }, { status: 500 })));
+    const refusal = await openCurrentRunnerTeamCredentialProviderBinding({ authority,
+      operation: { kind: 'provider_broker.binding.open', resourceId: 'resource-1', expectedResourceRevision: 3,
+        agentTargetKey: 'agent:happier.agent.grok/grok', modelId: 'muse-spark-1.3-contributor' },
+    }).then(() => null, (error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal,
+      occurredAt: runner.processStartTimeMs + 1 });
+    expect(issue).toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
+      failureCause: { code: 'native_agent_privileged_effect_authority_unavailable', phase: 'turn_start',
+        actionCause: { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', httpStatus: 500 } } });
+    expect(JSON.stringify(issue)).not.toContain('PRIVATE_DAEMON_RESPONSE_BODY');
+  });
+
+  it.each([
+    ['connected_service_credential_reconnect_required', 'team_credential'],
+    ['provider_compatibility_unverified', 'agent_session_error'],
+    ['broker_unavailable', 'team_credential'],
+    ['update_required', 'team_credential'],
+    ['team_credential_usage_limit', 'team_credential'],
+    ['team_credential_provider_selection_not_current', 'agent_session_error'],
+    ['provider_endpoint_unavailable', 'agent_session_error'],
+  ] as const)('retains native binding refusal %s through exact-runner startup attribution', async (code, source) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-native-binding-refusal-'));
+    roots.push(happyHomeDir);
+    const command = `${process.execPath} /fixture/.runner-snapshots/runner-a/index.mjs daemon start-sync`;
+    const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    const { resolveSessionRunnerEntrypointIdentityFromProcessCommand } = await vi.importActual<
+      typeof import('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity')
+    >('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity');
+    runnerIdentityMock.mockImplementation(resolveSessionRunnerEntrypointIdentityFromProcessCommand);
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
+    // Only the daemon HTTP transport and OS child-exit observation are substituted.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: false, error: { code, message: 'PRIVATE_UPSTREAM_DIAGNOSTIC' },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const refusal = await openCurrentRunnerTeamCredentialProviderBinding({ authority,
+      operation: { kind: 'provider_broker.binding.open', resourceId: 'resource-1',
+        expectedResourceRevision: 3, agentTargetKey: 'agent:acme.plugin/acme-agent', modelId: 'model-1' },
+    }).then(() => null, (error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Error);
+    if (code === 'connected_service_credential_reconnect_required' || code === 'provider_compatibility_unverified') {
+      expect(refusal).toMatchObject({ code, retryable: false });
+    } else if (code === 'provider_endpoint_unavailable') {
+      expect(refusal).toMatchObject({ code, retryable: true, action: 'retry' });
+    }
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal,
+      occurredAt: runner.processStartTimeMs + 1 });
+    expect(issue).toMatchObject({ code, source });
+    const childProcess = new ChildProcess();
+    Object.defineProperty(childProcess, 'exitCode', { value: 1 });
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', pid: runner.pid, happySessionId: authority.sessionId,
+      runnerProcessIdentity: runner, processStartTimeMs: runner.processStartTimeMs,
+      processCommandHash: runner.processCommandHash, childProcess };
+    const observed = await awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), sessionId: authority.sessionId,
+      getTrackedSessions: () => [tracked], readStartupFailure: async () => issue, timeoutMs: null });
+    expect(observed).toEqual({ status: 'runner_exited', code,
+      ...(issue?.failureCause ? { failureCause: issue.failureCause } : {}) });
+    if (observed.status !== 'runner_exited' || !observed.code) throw new Error('Missing native refusal attribution');
+    if (code === 'connected_service_credential_reconnect_required' || code === 'provider_compatibility_unverified') {
+      expect(projectSessionSpawnFailure({ errorCode: 'SPAWN_FAILED', errorMessage: 'Native startup refused',
+        errorDetail: { kind: 'launch_error', code: observed.code, message: 'Native startup refused' },
+      })).toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false, launchError: { code } });
+    }
+  });
+
+  it.each(['hit', 'miss', 'carrier', 'failed', 'cancelled', 'logger_failed'] as const)(
     'records a payload-free runner refusal read once without additional authority reads or RPCs (%s)',
     async outcome => {
       const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-refusal-read-'));
@@ -125,7 +215,8 @@ describe('current Agent runtime daemon service authority client', () => {
         }
         return new Response(JSON.stringify(outcome === 'failed'
           ? { ok: false, error: { code: 'private_failure', message: 'PRIVATE_RESPONSE_BODY' } }
-          : { ok: true, result: { kind: 'provider_broker.refusal', denial: outcome === 'miss' ? null : denial } }),
+          : { ok: true, result: { kind: 'provider_broker.refusal', denial: outcome === 'miss' || outcome === 'carrier' ? null : denial,
+            ...(outcome === 'carrier' ? { carrierFailure: { closingSide: 'initiator', closingStage: 'local_http_head' } } : {}) } }),
         { status: 200, headers: { 'content-type': 'application/json' } });
       });
       vi.stubGlobal('fetch', fetchMock);
@@ -135,15 +226,16 @@ describe('current Agent runtime daemon service authority client', () => {
       const privateReads = vi.spyOn(privateBearerFile, 'readPrivateBearerFile');
       processIdentityMock.mockClear();
       try {
-        const read = readCurrentRunnerTeamCredentialBrokerDenial({ authority, turnId: 'turn-1', signal: cancellation.signal });
+        const read = readCurrentRunnerTeamCredentialBrokerFailureEvidence({ authority, turnId: 'turn-1', signal: cancellation.signal });
         if (outcome === 'cancelled') await expect(read).rejects.toThrow('PRIVATE_CANCELLATION');
-        else await expect(read).resolves.toEqual(outcome === 'miss' || outcome === 'failed' ? null : denial);
+        else await expect(read).resolves.toEqual(outcome === 'failed' ? null : { denial: outcome === 'miss' || outcome === 'carrier' ? null : denial,
+          ...(outcome === 'carrier' ? { carrierFailure: { closingSide: 'initiator', closingStage: 'local_http_head' } } : {}) });
         expect(log.mock.calls.filter(([message]) => message === '[provider-broker-application]')).toEqual([
           ['[provider-broker-application]', { stage: 'runner-refusal-read', sessionId: 'session-1', turnId: 'turn-1',
             pid: runner.pid, processStartTimeMs: runner.processStartTimeMs,
-            outcome: outcome === 'failed' || outcome === 'cancelled' ? 'failed' : outcome === 'miss' ? 'miss' : 'hit',
+            outcome: outcome === 'failed' || outcome === 'cancelled' ? 'failed' : outcome === 'miss' || outcome === 'carrier' ? 'miss' : 'hit',
             ...(outcome === 'failed' || outcome === 'cancelled' ? { reason: 'read_failed' }
-              : outcome === 'miss' ? { reason: 'no_evidence' } : {}) }],
+              : outcome === 'miss' || outcome === 'carrier' ? { reason: 'no_evidence' } : {}) }],
         ]);
         expect(fetchMock).toHaveBeenCalledOnce();
         expect(privateReads).toHaveBeenCalledTimes(1);
@@ -306,24 +398,45 @@ describe('current Agent runtime daemon service authority client', () => {
     },
   );
 
-  it('preserves a settled Provider transition failure instead of reporting missing daemon authority', async () => {
+  it.each(['provider_endpoint_unavailable', 'agent_runtime_daemon_service_admission_invalid', 'not_found_or_not_visible'] as const)('preserves a settled Provider transition failure instead of reporting missing daemon authority (%s)', async code => {
+    const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-transition-error-'));
     roots.push(happyHomeDir);
     const authority = await createTestAuthority({ happyHomeDir, runner: {
       pid: 1234, processStartTimeMs: 1_717_171_717_000,
       processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:runner-a',
     } });
-    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
-    // The daemon HTTP transport is the boundary; authority reading and strict response decoding stay real.
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
-      ok: false, error: { code: 'provider_endpoint_unavailable', message: 'provider_endpoint_unavailable' },
-    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const server = createServer((_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ ok: false, error: {
+        code, message: code, failureCause,
+      } }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback daemon port');
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
     const selection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:acme.plugin/acme-agent', providerConnectionId: 'pc_test', modelId: 'model' });
     if (selection.providerConnectionId === null) throw new Error('Expected a Provider-bound model fixture');
-    await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({
+    try { await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({
       authority, requestId: 'model-transition-failure', timeoutMs: null,
       selection,
-    })).rejects.toMatchObject({ code: 'provider_endpoint_unavailable', message: 'provider_endpoint_unavailable' });
+    })).rejects.toMatchObject(code === 'provider_endpoint_unavailable'
+      ? { code, message: code, failureCause }
+      : { code: 'native_agent_privileged_effect_authority_unavailable', failureCause: { actionCause: failureCause } });
+      const binding = openCurrentRunnerTeamCredentialProviderBinding({ authority,
+        operation: { kind: 'provider_broker.binding.open', resourceId: 'resource-1',
+          expectedResourceRevision: 3, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId },
+      });
+      if (code === 'not_found_or_not_visible') await expect(binding).rejects.toBeInstanceOf(TeamCredentialDirectMaterialOperationError);
+      await expect(binding).rejects.toMatchObject(code === 'provider_endpoint_unavailable' || code === 'not_found_or_not_visible'
+        ? { code, failureCause }
+        : { code: 'native_agent_privileged_effect_authority_unavailable', failureCause: { actionCause: failureCause } });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   it('admits a new prompt after daemon replacement changes only the runner command witness', async () => {
@@ -953,7 +1066,7 @@ describe('current Agent runtime daemon service authority client', () => {
           },
         }),
       });
-    await expect(dispatch()).resolves.toEqual({
+    await expect(dispatch()).resolves.toMatchObject({
       ok: false,
       error: {
         code: 'native_agent_privileged_effect_authority_unavailable',
@@ -961,7 +1074,7 @@ describe('current Agent runtime daemon service authority client', () => {
           'Native Agent privileged effect authority is unavailable before dispatch',
       },
     });
-    await expect(dispatch()).resolves.toEqual({
+    await expect(dispatch()).resolves.toMatchObject({
       ok: false,
       error: {
         code: 'native_agent_privileged_effect_outcome_unknown',
@@ -984,6 +1097,95 @@ describe('current Agent runtime daemon service authority client', () => {
       retryable: true,
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('holds retained prompt preparation across the daemon attachment gap', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-turn-'));
+    roots.push(happyHomeDir);
+    const authority = await createTestAuthority({
+      happyHomeDir,
+      runner: {
+        pid: process.pid,
+        processStartTimeMs: 23_346,
+        processCommandHash: hashProcessCommand('happier runner --existing-session session-1'),
+        snapshotIdentity: 'snapshot:runner-a',
+      },
+    });
+    const requests: unknown[] = [];
+    const startDaemon = async () => {
+      const server = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({
+          ok: true,
+          result: { kind: 'turn_contributions', status: 'resolved',
+            contributions: { kind: 'transformAgentContext', payload: { input: 'prepared' } } },
+        }));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      return {
+        port: address.port,
+        close: () => new Promise<void>(resolve => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+      };
+    };
+    const incumbent = await startDaemon();
+    const replacement = await startDaemon();
+    const lifetime = new AbortController();
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previousDaemonStateFile = configuration.daemonStateFile;
+    Object.assign(configuration, { daemonStateFile });
+    const publishReadyDaemon = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
+      pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+    });
+    const prepare = (requestId: string) => resolveCurrentAgentRuntimeDaemonTurnContributions({
+      authority, requestId, signal: lifetime.signal,
+      request: { kind: 'transformAgentContext', payload: { input: 'prompt' } },
+    });
+    try {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: incumbent.port, capability: 'A'.repeat(43) });
+      publishReadyDaemon(incumbent.port);
+      const prepared = { kind: 'transformAgentContext', payload: { input: 'prepared' } };
+      await expect(prepare('before-replacement')).resolves.toEqual(prepared);
+      await incumbent.close();
+
+      const pending = prepare('during-replacement');
+      const settled = vi.fn();
+      void pending.then(settled, settled);
+      // Give the old loopback connection time to refuse while attachment is held.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(settled).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(1);
+
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: replacement.port, capability: 'B'.repeat(43) });
+      expect(requests).toHaveLength(1);
+      publishReadyDaemon(replacement.port);
+      await expect(pending).resolves.toEqual(prepared);
+      expect(requests).toEqual([
+        expect.objectContaining({ operation: expect.objectContaining({ requestId: 'before-replacement' }) }),
+        expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) }),
+      ]);
+
+      await replacement.close();
+      const cancelled = prepare('runner-exits-during-replacement');
+      const cancelledAssertion = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      lifetime.abort();
+      await cancelledAssertion;
+      expect(requests).toHaveLength(2);
+    } finally {
+      lifetime.abort();
+      Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
+      await incumbent.close();
+      await replacement.close();
+    }
   });
 
   it('classifies a daemon-settled post-dispatch custody 503 as outcome unknown and keeps a quiescing 503 a proven pre-dispatch miss', async () => {
@@ -1062,7 +1264,7 @@ describe('current Agent runtime daemon service authority client', () => {
     // The daemon settled the request after dispatch: the admission custody
     // effect may already have been recorded, so the closed typed outcome is
     // unknown — never "unavailable before dispatch".
-    await expect(dispatch('custody-503')).resolves.toEqual({
+    await expect(dispatch('custody-503')).resolves.toMatchObject({
       ok: false,
       error: {
         code: 'native_agent_privileged_effect_outcome_unknown',
@@ -1071,7 +1273,7 @@ describe('current Agent runtime daemon service authority client', () => {
       },
     });
     // A merely typed 503 is not evidence that dispatch occurred.
-    await expect(dispatch('typed-predispatch-503')).resolves.toEqual({
+    await expect(dispatch('typed-predispatch-503')).resolves.toMatchObject({
       ok: false,
       error: {
         code: 'native_agent_privileged_effect_authority_unavailable',
@@ -1080,7 +1282,7 @@ describe('current Agent runtime daemon service authority client', () => {
       },
     });
     // The route refused before dispatch while quiescing: not attempted.
-    await expect(dispatch('quiescing-503')).resolves.toEqual({
+    await expect(dispatch('quiescing-503')).resolves.toMatchObject({
       ok: false,
       error: {
         code: 'native_agent_privileged_effect_authority_unavailable',

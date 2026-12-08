@@ -2,7 +2,7 @@ import { createExternalSessionActionOperationOwner, projectExternalSessionAction
 import { createExternalSessionMaterializeActionExecutor } from '@/session/actions/externalSessions/materializeAction';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { createExternalSessionOperationPrivateStagingStore } from '@/session/external/staging/operationPrivateStaging';
-import { readExternalSessionOperationRecord } from '@/session/actions/externalSessions/operationRecordStore';
+import { captureExternalSessionOperationAccountAdmission, readExternalSessionOperationRecord } from '@/session/actions/externalSessions/operationRecordStore';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,10 +10,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalSessionOperationRecordV1Schema, resolveExternalSessionOperationTimelineV1, type ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { registerActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { acknowledgeExternalSessionOperationProgressProjection, compactExternalSessionOperationRecordToTerminalReceipt, mutateExternalSessionOperationRecordAtRevision, writeExternalSessionOperationRecord } from '@/session/actions/externalSessions/operationRecordStore';
 import { registerMachineExternalSessionsRpcHandlers } from './rpcHandlers.externalSessions';
+import type { ActionOperationDomainOwner } from '@/daemon/actionOperations/actionOperationTypes';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
-const environment = vi.hoisted(() => ({ activeServerDir: '', accountId: 'account-1' as string | null }));
+const environment = vi.hoisted(() => ({ activeServerDir: '', accountId: 'account-1' as string | null,
+  afterCredentialRead: null as (() => void) | null,
+  session: null as null | { id: string; metadata: string; metadataVersion: number; metadataLayoutVersion: 1;
+    ownerMetadata: import('@happier-dev/protocol').SessionOwnerMetadataEnvelopeV1;
+    agentState: string | null; agentStateVersion: number; encryptionMode: 'plain' },
+}));
 // Configuration and credential storage are genuine environment boundaries.
 vi.mock('@/configuration', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/configuration')>();
@@ -21,21 +34,55 @@ vi.mock('@/configuration', async (importOriginal) => {
 });
 vi.mock('@/persistence', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/persistence')>();
-  return { ...actual, readStoredCredentials: async () => environment.accountId ? ({
-    token: `e30.${Buffer.from(JSON.stringify({ sub: environment.accountId })).toString('base64url')}.signature`,
-    encryption: { type: 'legacy' as const, secret: new Uint8Array(32) },
-  }) : null };
+  return { ...actual, readStoredCredentials: async () => {
+    const credentials = environment.accountId ? ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: environment.accountId })).toString('base64url')}.signature`,
+      encryption: null,
+    }) : null;
+    environment.afterCredentialRead?.();
+    return credentials;
+  } };
 });
 
 // The boot/reconnect repair path runs real owner logic; HTTP session lookup is offline in this fixture.
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>();
-  return { ...actual, fetchSessionById: async () => null };
+  return { ...actual, fetchSessionById: async (request: Parameters<typeof actual.fetchSessionById>[0]) => {
+      if (environment.session && request.token !== 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature') throw new Error('Wrong Account Session read');
+      return environment.session;
+    },
+    patchSessionMetadataEnvelopeTuple: async (request: Parameters<typeof actual.patchSessionMetadataEnvelopeTuple>[0]) => {
+      const session = environment.session;
+      if (!session || request.patch.mode !== 'owner') throw new Error('Unexpected Session tuple write');
+      if (request.token !== 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature') throw new Error('Wrong Account Session write');
+      session.metadata = request.patch.sharedMetadata.ciphertext;
+      session.ownerMetadata = request.patch.ownerMetadata;
+      session.agentState = request.patch.agentState.ciphertext;
+      session.metadataVersion += 1;
+      session.agentStateVersion += 1;
+      return { success: true as const, metadataLayoutVersion: 1 as const,
+        sharedMetadata: { version: session.metadataVersion }, ownerMetadata: { version: session.metadataVersion },
+        agentState: { version: session.agentStateVersion } };
+    },
+  };
+});
+
+vi.mock('@/api/client/credentialAxios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client/credentialAxios')>();
+  return { ...actual, default: { ...actual.default, get: async (url: string) => {
+    if (new URL(url).pathname !== '/v1/account/encryption/currentness') throw new Error('Unexpected Home GET');
+    return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+  } } };
 });
 
 const roots: string[] = [];
 const registrations: ReturnType<typeof registerMachineExternalSessionsRpcHandlers>[] = [];
 afterEach(async () => {
+  environment.afterCredentialRead = null;
+  environment.accountId = 'account-1';
+  environment.session = null;
   for (const registration of registrations.splice(0)) await registration.dispose();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
@@ -63,22 +110,167 @@ async function register(retainedDirectory?: string) {
   environment.activeServerDir = retainedDirectory ?? await mkdtemp(join(tmpdir(), 'happier-external-activity-'));
   if (!retainedDirectory) roots.push(environment.activeServerDir);
   const snapshots: unknown[] = [];
-  const runtime = createHostActionOperationRuntime({ machineId: 'machine-1', resolveAccountId: async () => 'account-1', publishSnapshot: (snapshot) => snapshots.push(snapshot) });
+  const runtime = createHostActionOperationRuntime({ machineId: 'machine-1', resolveAccountId: async () => 'account-1', publishSnapshot: (snapshot) => { snapshots.push(snapshot); } });
+  let installedOwner: ActionOperationDomainOwner | undefined;
   let onDeleted: Parameters<NonNullable<Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0]['subscribeSessionDeletedChanges']>>[0] | null = null;
+  const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain' });
   const registration = registerMachineExternalSessionsRpcHandlers({
-    rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain' }),
-    machineId: 'machine-1', actionOperations: runtime,
+    rpcHandlerManager,
+    machineId: 'machine-1', actionOperations: {
+      attachOwner(owner) { installedOwner = owner; return runtime.attachOwner(owner); },
+    },
     executeExternalSessionHistoricalImportCommand: async () => { throw new Error('Unexpected historical import network command in observation fixture'); },
     subscribeSessionDeletedChanges: (listener) => { onDeleted = listener; return () => { onDeleted = null; }; },
   });
   registrations.push(registration);
-  return { runtime, snapshots, deleteSession: async () => {
+  if (!installedOwner) throw new Error('External Action operation owner was not installed');
+  return { runtime, snapshots, owner: installedOwner, rpcHandlerManager, hostActionExecutor: registration.hostExternalSessionActionExecutor, deleteSession: async () => {
     if (!onDeleted) throw new Error('Session deletion feed is not attached');
     await onDeleted({ sessionId: 'session-1', cursor: 1, accountScope: { activeServerDir: environment.activeServerDir, accountSubject: 'account-1' } });
   } };
 }
 
 describe('durable external operations in shared Action Operations', () => {
+  it('returns the interrupted import public reference through the local Action adapter', async () => {
+    const { hostActionExecutor } = await register();
+    const initial = ExternalSessionOperationRecordV1Schema.parse({ ...record(), revision: 2,
+      phase: 'staging', retryTargetPhase: 'staging',
+      error: { code: 'source_unavailable', message: 'Source is unavailable', retryable: true, occurredAtMs: Date.now() } });
+    await writeExternalSessionOperationRecord(environment.activeServerDir, initial);
+    const reference = { sessionId: initial.request.sessionId, operationId: initial.operationId, revision: initial.revision };
+    const actionId = 'sessions.external.operation.status.get';
+    const spec = getActionSpec(actionId);
+    const context = { surface: 'cli' as const };
+    // Control: the same registered owner serves the captured running-daemon
+    // RPC shape before the semantic Action consumer applies its stricter output.
+    const raw = await hostActionExecutor.execute(actionId, reference, context);
+    expect(raw.ok && spec.surfaceBindings?.rpc?.outputSchema.safeParse(raw.result).success).toBe(true);
+    expect(raw).toMatchObject({ ok: true, result: { ok: true, progress: {
+      operationId: initial.operationId, revision: 2, status: 'awaiting_user_resume', phase: 'staging',
+    } } });
+    const execute = createHostExternalSessionActionAdapter({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      execute: ({ actionId, input, context }) => hostActionExecutor.execute(actionId, input, context),
+    });
+    const result = await execute({ actionId, input: reference, context });
+    expect(result).toEqual({ ok: true, result: { ok: true, operation: reference, presentation: {
+      v: 1, operationId: initial.operationId, revision: 2, kind: 'materialize',
+      status: 'awaiting_user_resume', phase: 'staging',
+    } } });
+    expect(result.ok && spec.outputSchema.safeParse(result.result).success).toBe(true);
+  });
+
+  it.each([
+    { status: 'completed', revision: 5, stale: false },
+    { status: 'cancelled', revision: 5, stale: false },
+    { status: 'completed', revision: 4, stale: true },
+  ] as const)('reads compacted $status status at revision $revision through the local Action adapter', async ({ status, revision, stale }) => {
+    const { hostActionExecutor, rpcHandlerManager } = await register();
+    const initial = record();
+    const completed = status === 'completed';
+    // A cancelled initial import still has an actionable Discard. Use a
+    // cancelled external-linked takeover, which the owner can compact.
+    const request = completed ? initial.request : {
+      ...initial.request, plan: 'takeover' as const, targetDirectory: '/workspace', targetRuntimeMode: 'terminal' as const,
+    };
+    const phase = completed ? 'publishing' : 'finalizing';
+    const settled = ExternalSessionOperationRecordV1Schema.parse({
+      ...initial,
+      revision: 5,
+      request,
+      timeline: resolveExternalSessionOperationTimelineV1(request),
+      status,
+      phase,
+      currentStorageState: completed ? 'snapshot_complete' : 'machine_only',
+      retryTargetPhase: undefined,
+      ...(completed ? {
+        checkpoint: { ...initial.checkpoint, acceptedThroughServerSeq: 0, acknowledgedBatchId: 'final-batch' },
+        publication: {
+          materializationPublicationId: 'publication-1', materializedThroughSourceAt: 2, publishedThroughServerSeq: 0,
+        },
+      } : { cancellation: { requestedAtMs: initial.updatedAtMs, requestedAtRevision: 4 } }),
+      terminalResult: { kind: status },
+    });
+    await writeExternalSessionOperationRecord(environment.activeServerDir, settled);
+    await acknowledgeExternalSessionOperationProgressProjection({
+      activeServerDir: environment.activeServerDir, operationId: settled.operationId, projectedRevision: settled.revision,
+    });
+    await expect(compactExternalSessionOperationRecordToTerminalReceipt({
+      activeServerDir: environment.activeServerDir, operationId: settled.operationId,
+      expectedRevision: settled.revision, stagingDisposition: completed ? 'missing' : 'not_applicable',
+    })).resolves.toEqual(expect.objectContaining({ status: 'compacted' }));
+
+    const actionId = 'sessions.external.operation.status.get';
+    const reference = { sessionId: settled.request.sessionId, operationId: settled.operationId, revision };
+    const context = { surface: 'cli' as const };
+    const execute = createHostExternalSessionActionAdapter({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      execute: ({ actionId, input, context }) => hostActionExecutor.execute(actionId, input, context),
+    });
+    const result = await execute({ actionId, input: reference, context });
+    if (stale) {
+      expect(result).toMatchObject({ ok: true, result: { ok: false, error: { code: 'stale_revision' } } });
+    } else {
+      expect(result).toEqual({ ok: true, result: { ok: true, operation: reference, presentation: {
+        v: 1, operationId: settled.operationId, revision, kind: completed ? 'materialize' : 'takeover_external_linked', status, phase,
+      } } });
+    }
+    if (!result.ok) throw new Error('Expected operation status result.');
+    await expect(rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET, reference))
+      .resolves.toEqual(result.result);
+  });
+
+  it('reads semantic linked status through the same local transport owner', async () => {
+    const { hostActionExecutor } = await register();
+    const fields = buildSessionMetadataEnvelopeFields({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { machineId: 'machine-1', externalSessionV1: { v: 1, machineId: 'machine-1',
+        agentId: 'example', remoteSessionId: 'remote-1', source: { kind: 'jsonl' }, linkedAtMs: 1,
+        qualifiedIdentity: record().request.source.qualifiedIdentity } },
+    });
+    environment.session = { id: 'session-1', metadata: fields.sharedMetadata.ciphertext,
+      metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, agentStateVersion: 0, encryptionMode: 'plain' };
+    const actionId = 'sessions.external.status.get';
+    const context = { surface: 'cli' as const };
+    const transportInput = { sessionId: 'session-1', machineId: 'machine-1', agentId: 'example',
+      remoteSessionId: 'remote-1', source: { kind: 'jsonl' } };
+    const raw = await hostActionExecutor.execute(actionId, transportInput, context);
+    expect(raw).toMatchObject({ ok: true, result: { ok: true, machineOnline: true } });
+    const execute = createHostExternalSessionActionAdapter({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      execute: ({ actionId, input, context }) => hostActionExecutor.execute(actionId, input, context),
+    });
+    const result = await execute({ actionId, input: { sessionId: 'session-1' }, context });
+    expect(result).toMatchObject({ ok: true, result: { ok: true, machineOnline: true,
+      canTakeOverDirect: false, canTakeOverPersist: false } });
+    expect(result.ok && getActionSpec(actionId).outputSchema.safeParse(result.result).success).toBe(true);
+  });
+
+  it('keeps shared Stop in its admitted Account when the selected Account changes before local dispatch', async () => {
+    const { owner } = await register();
+    const initial = record();
+    const scopeA = { activeServerDir: environment.activeServerDir, accountSubject: 'account-1' };
+    await writeExternalSessionOperationRecord(environment.activeServerDir, initial, { accountScope: scopeA });
+    const fields = buildSessionMetadataEnvelopeFields({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: {}, agentState: null,
+    });
+    environment.session = { id: initial.request.sessionId, metadata: fields.sharedMetadata.ciphertext,
+      metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadata,
+      agentState: fields.agentState, agentStateVersion: 0, encryptionMode: 'plain' };
+    environment.afterCredentialRead = () => {
+      environment.afterCredentialRead = null;
+      environment.accountId = 'account-2';
+    };
+    await expect(owner.cancel({ accountId: 'account-1', machineId: 'machine-1' }, initial.operationId))
+      .resolves.toEqual({ kind: 'requested' });
+    await expect(readExternalSessionOperationRecord(environment.activeServerDir, initial.operationId, scopeA))
+      .resolves.toMatchObject({ status: 'cancelled' });
+    await expect(owner.get({ accountId: 'account-2', machineId: 'machine-1' }, initial.operationId)).resolves.toBeNull();
+  });
+
   it('keeps a foreign requester Browser operation readable without probing the custodian external-session partition', async () => {
     const { runtime } = await register();
     const initial = record();
@@ -188,31 +380,53 @@ describe('durable external operations in shared Action Operations', () => {
       .toMatchObject({ state: 'running', progress: { kind: 'phase', phase: 'importing' } });
   });
 
-  it('delegates shared Stop to the real import executor and observes its durable cancellation', async () => {
+  it.each(['action_refusal', 'domain_refusal', 'cancelled'] as const)('keeps the shared Stop outcome %s through Machine RPC', async outcome => {
     environment.activeServerDir = await mkdtemp(join(tmpdir(), 'happier-external-activity-stop-'));
     roots.push(environment.activeServerDir);
     const initial = record();
     await writeExternalSessionOperationRecord(environment.activeServerDir, initial);
+    let denyAccountRead = false;
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir: environment.activeServerDir,
       operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: environment.activeServerDir, ownerId: 'shared-stop-fixture' }),
-      staging: createExternalSessionOperationPrivateStagingStore({ activeServerDir: environment.activeServerDir,
-        limits: { perOperation: { maxItems: 20, maxBytes: 50_000 }, aggregate: { maxItems: 40, maxBytes: 100_000 } } }),
+      staging: createExternalSessionOperationPrivateStagingStore({ activeServerDir: environment.activeServerDir }),
       revalidateSource: async () => { throw new Error('Provider validation must not start during Stop'); },
       describeSource: async () => { throw new Error('Provider capture must not start during Stop'); },
       readNewestFirstPages: async function* () { throw new Error('Provider pages must not be read during Stop'); },
       readFinalCatchUpPages: async function* () { throw new Error('Provider pages must not be read during Stop'); },
       sendHistoricalCommand: async () => { throw new Error('No import job exists to send a network command'); },
+      captureAccount: async () => {
+        if (denyAccountRead) throw new Error('Credential store unavailable');
+        const admission = await captureExternalSessionOperationAccountAdmission(environment.activeServerDir);
+        if (!admission) throw new Error('Expected credentials');
+        return admission;
+      },
     });
     const runtime = createHostActionOperationRuntime({ machineId: 'machine-1', resolveAccountId: async () => 'account-1' });
+    await expect(executor.cancel({ sessionId: 'foreign-session', operationId: initial.operationId, revision: 0 }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
+    await expect(executor.cancel({ sessionId: 'session-1', operationId: 'another-operation', revision: 0 }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
+    await expect(readExternalSessionOperationRecord(environment.activeServerDir, initial.operationId))
+      .resolves.toMatchObject({ status: 'awaiting_user_resume', revision: 0 });
+    const owningRefusal = ActionExecuteFailureSchema.parse({
+      ok: false, errorCode: 'custodian_only', error: 'Forbidden', requestId: 'cancel-admitted', effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain' });
+    registerActionOperationRpcHandlers(rpc, runtime.handlers);
     let racedProgressCommit = false;
+    let cancelRequests = 0;
     const detach = runtime.attachOwner(createExternalSessionActionOperationOwner({
       activeServerDir: environment.activeServerDir,
-      // A transport adapter to the real domain executor, with no fabricated lifecycle outcomes.
+      // A refusing Action transport can block delivery before the real import executor runs.
       execute: async (actionId, input) => {
         if (actionId !== 'sessions.external.operation.cancel') throw new Error('Unexpected Action');
-        // A progress commit while the transport delivers Stop must use the owner's stale-revision response.
-        if (!racedProgressCommit) {
+        cancelRequests += 1;
+        if (outcome === 'action_refusal') return owningRefusal;
+        denyAccountRead = outcome === 'domain_refusal';
+        // Stop operates on the latest committed progress for this operation.
+        if (outcome === 'cancelled' && !racedProgressCommit) {
           racedProgressCommit = true;
           const advanced = await mutateExternalSessionOperationRecordAtRevision(environment.activeServerDir, initial.operationId, 0,
             (current) => ({ ...current, revision: 1, updatedAtMs: Date.now() }));
@@ -222,9 +436,24 @@ describe('durable external operations in shared Action Operations', () => {
       },
     }));
     try {
-      await expect(runtime.handlers.cancel({ operationId: initial.operationId })).resolves.toEqual({ kind: 'requested' });
-      await expect(readExternalSessionOperationRecord(environment.activeServerDir, initial.operationId)).resolves.toMatchObject({ status: 'cancelled', currentStorageState: 'machine_only', cancellation: { requestedAtRevision: 1 } });
-      await expect(runtime.handlers.get({ operationId: initial.operationId })).resolves.toMatchObject({ kind: 'found', operation: { state: 'cancelled', cancellation: 'unsupported' } });
+      const response = await rpc.handleRequest({ method: `machine-1:${ACTION_OPERATION_RPC_METHODS_V1.cancel}`,
+        params: { operationId: initial.operationId } });
+      if (outcome === 'action_refusal') {
+        expect(response).toMatchObject({ error: owningRefusal.error, errorCode: owningRefusal.errorCode,
+          failureCause: owningRefusal.failureCause });
+      } else if (outcome === 'domain_refusal') {
+        expect(response).toMatchObject({ error: 'Materialization operation identity is unavailable.', errorCode: 'source_unavailable' });
+      } else {
+        expect(response).toEqual({ kind: 'requested' });
+      }
+      expect(cancelRequests).toBe(1);
+      const settled = await readExternalSessionOperationRecord(environment.activeServerDir, initial.operationId);
+      if (outcome === 'cancelled') {
+        expect(settled).toMatchObject({ status: 'cancelled', currentStorageState: 'machine_only', cancellation: { requestedAtRevision: 1 } });
+        await expect(runtime.handlers.get({ operationId: initial.operationId })).resolves.toMatchObject({ kind: 'found', operation: { state: 'cancelled', cancellation: 'unsupported' } });
+      } else {
+        expect(settled).toMatchObject({ status: initial.status, revision: initial.revision });
+      }
     } finally { detach(); }
   });
 

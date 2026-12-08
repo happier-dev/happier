@@ -4,6 +4,7 @@ import type { Socket } from "socket.io";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMetadata } from "@/app/session/sessionWriteService";
@@ -29,6 +30,16 @@ import { listSessionsForAccount } from "@/app/session/listing/service";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
+import { setAccountFollowRule } from "@/app/session/follow/accountFollowRuleService";
+import { normalizeSessionListFilterV1 } from "@happier-dev/protocol/sessions/listFilter/sessionListFilterV1";
+import { readSessionDetail } from "@/app/api/routes/session/registerSessionListingRoutes";
+import { evaluateAccountStoredContentCompatibility } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { SessionViewerProjectionV1Schema } from "@happier-dev/protocol/sessions/personal/viewer";
+import { registerSessionReadBatchRoute } from "@/app/api/routes/session/registerSessionReadBatchRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { SessionReadBatchResponseV1Schema } from "@happier-dev/protocol/sessions/read/sessionReadBatchV1";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -39,6 +50,7 @@ describe("private viewer read state (SQLite integration)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-viewer-read-state-",
             initAuth: false,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -51,7 +63,8 @@ describe("private viewer read state (SQLite integration)", () => {
             () => db.discussionReadState.deleteMany(),
             () => db.discussion.deleteMany(),
             () => db.accountSessionReadState.deleteMany(),
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
+            () => db.userKVStore.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
@@ -73,11 +86,11 @@ describe("private viewer read state (SQLite integration)", () => {
                 active: true,
             },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedWithUserId: collaborator.id,
-                sharedByUserId: owner.id,
+                accountId: collaborator.id,
+                createdByAccountId: owner.id,
                 accessLevel: "edit",
             },
         });
@@ -91,6 +104,102 @@ describe("private viewer read state (SQLite integration)", () => {
         return { owner, collaborator, session };
     }
 
+    it("inserts the owner cursor for a fresh Session with one SQL statement", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const sessionId = await inTx(async tx => {
+            const session = await tx.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}" } });
+            const { summary } = await captureSqlTelemetry(() => initializeSessionOwnerReadStateInTx(tx, {
+                accountId: owner.id, sessionId: session.id,
+            }));
+            expect(summary?.sqlCount).toBe(1);
+            return session.id;
+        });
+        expect(await db.accountSessionReadState.findUnique({
+            where: { accountId_sessionId: { accountId: owner.id, sessionId } },
+        })).toMatchObject({ lastViewedSessionSeq: 0, unreadSince: null });
+    });
+
+    it("projects a never-opened personal rule's inception boundary without enrollment and clears it through the normal read cursor", async () => {
+        const { collaborator, session } = await createSharedSession({ seq: 0 });
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain", metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }) } });
+        const append = async (createdAt: number) => inTx(tx => writeSessionTranscriptMessageInTx(tx, {
+            sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "plain", storagePolicy: "optional",
+            content: { t: "plain", v: { role: "user", content: { type: "text", text: "Original" } } },
+            localId: crypto.randomUUID(), sidechainId: null, messageRole: "user", createdAt: new Date(createdAt),
+        }));
+        expect(await append(0)).toMatchObject({ ok: true });
+        const ruleId = crypto.randomUUID();
+        const created = await setAccountFollowRule({ accountId: collaborator.id, authentication, ruleId,
+            mutation: { receiver: { kind: "account" }, expectedVersion: -1, content: { t: "plain", v: {
+                v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: "important" },
+            } } } });
+        if (!created.ok) throw new Error(created.error);
+        const inception = created.value.rule.inception;
+        if (!inception) throw new Error("Missing rule inception");
+        const read = () => loadSessionViewerProjection({ accountId: collaborator.id, sessionId: session.id, authentication });
+        const ruleState = { ruleId, ruleVersion: created.value.rule.version,
+            readState: { state: "tracking", lastViewedSessionSeq: 1, unreadSince: null } };
+        expect(await read()).toMatchObject({ readState: { state: "not_started" }, ruleReadStates: [ruleState] });
+        expect(await append(inception.createdAt + 1)).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ readState: { state: "not_started" }, ruleReadStates: [{ ...ruleState,
+            readState: { ...ruleState.readState, unreadSince: inception.createdAt } }] });
+        const detail = await readSessionDetail({ userId: collaborator.id, sessionId: session.id, authentication,
+            accessProjectionVersion: 1, storedContentCompatibility: evaluateAccountStoredContentCompatibility({
+                status: "valid", declaration: { v: 1, protocolVersion: 4 },
+            }) });
+        expect(detail.status).toBe(200);
+        if (detail.status !== 200) throw new Error("Detail read did not succeed");
+        expect(SessionViewerProjectionV1Schema.parse(detail.body.session.viewer)).toMatchObject({ ruleReadStates: [{ ...ruleState,
+            readState: { ...ruleState.readState, unreadSince: inception.createdAt } }] });
+        const second = await db.session.create({ data: { accountId: session.accountId, tag: crypto.randomUUID(),
+            encryptionMode: "plain", metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+            ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }), currentStorageState: "hosted" } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: second.id, createdByAccountId: session.accountId,
+            accountId: collaborator.id, accessLevel: "view" } });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            let ruleCensusReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === "UserKVStore" && request.action === "findMany") ruleCensusReads += 1;
+            } });
+            try {
+                const response = await app.inject({ method: "POST", url: "/v2/sessions/read-batch",
+                    headers: { "x-test-user-id": collaborator.id, "x-happier-account-stored-content-protocol": "4" }, payload: {
+                        sessionIds: [session.id, second.id, "inaccessible-source", session.id], accessProjectionVersion: 1,
+                        includeSnapshot: true, includeTurns: false, includeMessages: false,
+                    } });
+                expect(response.statusCode).toBe(200);
+                const batch = SessionReadBatchResponseV1Schema.parse(response.json());
+                expect(batch.results[0]?.detail).toMatchObject({ status: 200, body: { session: { viewer: { ruleReadStates: [{ ...ruleState,
+                    readState: { ...ruleState.readState, unreadSince: inception.createdAt } }] } } } });
+                expect(batch.results[1]?.detail).toMatchObject({ status: 200, body: { session: { viewer: { ruleReadStates: [{ ...ruleState,
+                    readState: { ...ruleState.readState, lastViewedSessionSeq: 0 } }] } } } });
+                expect(batch.results[2]?.detail).toMatchObject({ status: 404 });
+                expect(batch.results[3]?.detail).toEqual(batch.results[0]?.detail);
+                expect(ruleCensusReads).toBe(1);
+            } finally { stop(); }
+        });
+        for (const initialLegacy of [false, true]) {
+            const listed = await listSessionsForAccount({ userId: collaborator.id, authentication,
+                source: initialLegacy ? { kind: "legacy", storage: "active", includeAttention: true } : {
+                    kind: "query", query: { v: 1, storage: "active", includeInactive: true,
+                        scope: "all_accessible", attention: "any", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50 } },
+                rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+            });
+            expect(listed?.sessions.find(row => row.id === session.id)?.viewer).toMatchObject({ ruleReadStates: [{ ...ruleState,
+                readState: { ...ruleState.readState, unreadSince: inception.createdAt } }] });
+        }
+        const identity = { accountId: collaborator.id, sessionId: session.id };
+        expect(await db.accountSessionReadState.count({ where: identity })).toBe(0);
+        expect(await db.accountSessionFollow.count({ where: identity })).toBe(0);
+        expect(await applyViewerReadCursorOperation({ ...identity, operation: { kind: "mark-read" }, authentication }))
+            .toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ ruleReadStates: [{ ...ruleState,
+            readState: { ...ruleState.readState, lastViewedSessionSeq: 2 } }] });
+        expect(await db.accountSessionReadState.count({ where: identity })).toBe(1);
+        expect(await db.accountSessionFollow.count({ where: identity })).toBe(0);
+    });
+
     it("clears only the reading viewer's committed failure anchor and preserves it across unrelated updates and reload", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
         await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain" } });
@@ -102,7 +211,7 @@ describe("private viewer read state (SQLite integration)", () => {
         const list = async (initialLegacy = false) => listSessionsForAccount({ userId: owner.id, authentication,
             source: initialLegacy ? { kind: "legacy", storage: "active", includeAttention: true } : {
                 kind: "query", query: { v: 1, storage: "active", includeInactive: true,
-                    scope: "all_accessible", attention: "any", audiences: [], tagIds: [], limit: 50 } },
+                    scope: "all_accessible", attention: "any", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50 } },
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
         });
         const failWithoutAssistantOutput = async (turnId: string, observedAt: number) => {
@@ -227,7 +336,7 @@ describe("private viewer read state (SQLite integration)", () => {
 
     it("lets a tracked view-only reader change its own frontier without changing another Account", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: collaborator.id }, data: { accessLevel: "view" } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: collaborator.id }, data: { accessLevel: "view" } });
         await db.accountSessionFollow.create({ data: { accountId: collaborator.id, sessionId: session.id, following: true, followPolicy: JSON.stringify({ preset: "custom", events: {} }) } });
         await inTx(async (tx) => {
             await beginViewerReadTrackingOnFollowEntryInTx({
@@ -239,13 +348,20 @@ describe("private viewer read state (SQLite integration)", () => {
         });
         await db.session.update({ where: { id: session.id }, data: { seq: 9 } });
 
-        const marked = await applyViewerReadCursorOperation({
-            accountId: collaborator.id,
-            sessionId: session.id,
-            operation: { kind: "mark-read" },
-            authentication,
-        });
-        expect(marked.ok).toBe(true);
+        let frontierReads = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === "AccountSessionReadState" && request.action === "findUnique") frontierReads += 1;
+        } });
+        try {
+            const marked = await applyViewerReadCursorOperation({
+                accountId: collaborator.id,
+                sessionId: session.id,
+                operation: { kind: "mark-read" },
+                authentication,
+            });
+            expect(marked).toMatchObject({ ok: true, didChange: true, lastViewedSessionSeq: 9 });
+            expect(frontierReads).toBe(1);
+        } finally { stop(); }
 
         const rows = await db.accountSessionReadState.findMany({
             where: { sessionId: session.id },
@@ -258,7 +374,7 @@ describe("private viewer read state (SQLite integration)", () => {
 
     it("lets an accessible untracked reader mark its own frontier without enrolling it in attention", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: collaborator.id }, data: { accessLevel: "view" } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: collaborator.id }, data: { accessLevel: "view" } });
 
         const marked = await applyViewerReadCursorOperation({
             accountId: collaborator.id,
@@ -288,7 +404,7 @@ describe("private viewer read state (SQLite integration)", () => {
 
     it("seeds only the main frontier when an untracked reader marks a Session that has Discussions", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
-        await db.sessionShare.updateMany({ where: { sessionId: session.id, sharedWithUserId: collaborator.id }, data: { accessLevel: "view" } });
+        await db.sessionGrant.updateMany({ where: { principalKind: 'account', sessionId: session.id, accountId: collaborator.id }, data: { accessLevel: "view" } });
         await db.discussion.create({
             data: {
                 ownerAccountId: owner.id, encryptionMode: "plain", dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
@@ -548,9 +664,41 @@ describe("private viewer read state (SQLite integration)", () => {
             where: { accountId_sessionId: { accountId: owner.id, sessionId: session.id } },
         });
         expect(ownerRead?.lastViewedSessionSeq).toBe(9);
-        const changes = await db.accountChange.findMany({ select: { accountId: true } });
-        expect(changes.map((change) => change.accountId)).toEqual([owner.id]);
+        const changes = await db.accountChange.findMany({ select: { accountId: true, kind: true, hint: true } });
+        expect(changes).toEqual([{
+            accountId: owner.id,
+            kind: 'session',
+            hint: expect.objectContaining({
+                lastViewedSessionSeq: 9, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: 0,
+            }),
+        }]);
         expect(changes.some((change) => change.accountId === collaborator.id)).toBe(false);
+    });
+
+    it("retains the archive cursor when a subsequent private read-state write coalesces onto its row", async () => {
+        const { owner, session } = await createSharedSession({ seq: 5 });
+        const archivedAt = new Date();
+        const where = { accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id } };
+        await inTx(async tx => {
+            await tx.session.update({ where: { id: session.id }, data: { archivedAt } });
+            await markAccountChanged(tx, { accountId: owner.id, kind: 'session', entityId: session.id,
+                hint: { archivedAt: archivedAt.getTime() }, sessionRowWrittenInTx: true });
+        });
+        const archived = await db.accountChange.findUniqueOrThrow({ where });
+        expect(archived.hint).toMatchObject({ archivedAt: archivedAt.getTime() });
+        expect(archived.hint).not.toHaveProperty('teamSharedResourcesUnchangedSinceCursor');
+
+        for (const kind of ['mark-unread', 'mark-read'] as const) {
+            const result = await applySessionReadCursorOperation({
+                actorUserId: owner.id, sessionId: session.id, operation: { kind }, authentication,
+            });
+            expect(result).toMatchObject({ ok: true, didChange: true });
+        }
+        const rows = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'session', entityId: session.id } });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ cursor: archived.cursor + 2, hint: {
+            lastViewedSessionSeq: 5, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: archived.cursor,
+        } });
     });
 
     it("schedules badge refresh only for Accounts that personally track the Session", async () => {

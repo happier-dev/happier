@@ -74,20 +74,10 @@ export function classifyReviewCommentAccountEncryptionMigrationError(
 export interface ReviewCommentAccountEncryptionMigrationPersistence {
     readInventory(accountId: string): Promise<readonly ReviewCommentAccountEncryptionMigrationStoredComment[]>;
     readPublicationCorrelationCount(accountId: string): Promise<number>;
-    rewriteCommentSensitiveEnvelope(params: Readonly<{
+    /** Rewrites the inventory read by this transaction's persistence instance. */
+    rewriteSensitiveEnvelopes(params: Readonly<{
         accountId: string;
-        commentId: string;
-        expectedServerRevision: number;
-        expectedBodyVersion: number;
-        expectedSensitiveSource: ReviewCommentSensitiveMigrationSourceV1;
-        targetSensitiveEnvelope: StoredJsonContentEnvelope;
-    }>): Promise<void>;
-    rewriteEventSensitiveEnvelope(params: Readonly<{
-        accountId: string;
-        commentId: string;
-        eventId: string;
-        expectedSensitiveEnvelope: BoundReviewCommentEventSensitiveEnvelopeV1;
-        targetSensitiveEnvelope: BoundReviewCommentEventSensitiveEnvelopeV1;
+        items: readonly ReviewCommentAccountEncryptionMigrationItem[];
     }>): Promise<void>;
 }
 
@@ -133,25 +123,7 @@ export async function migrateReviewCommentAccountEncryptionInTx(_params: Readonl
         inventory,
         items: params.directive.items,
     });
-    for (const item of prepared) {
-        await params.persistence.rewriteCommentSensitiveEnvelope({
-            accountId: params.accountId,
-            commentId: item.commentId,
-            expectedServerRevision: item.expectedServerRevision,
-            expectedBodyVersion: item.expectedBodyVersion,
-            expectedSensitiveSource: item.expectedSensitiveSource,
-            targetSensitiveEnvelope: item.targetSensitiveEnvelope,
-        });
-        for (const eventItem of item.events) {
-            await params.persistence.rewriteEventSensitiveEnvelope({
-                accountId: params.accountId,
-                commentId: item.commentId,
-                eventId: eventItem.eventId,
-                expectedSensitiveEnvelope: eventItem.expectedSensitiveEnvelope,
-                targetSensitiveEnvelope: eventItem.targetSensitiveEnvelope,
-            });
-        }
-    }
+    await params.persistence.rewriteSensitiveEnvelopes({ accountId: params.accountId, items: prepared });
     return postStateFromItems(prepared);
 }
 

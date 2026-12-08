@@ -4,10 +4,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import type { ReviewCommentV1, ReviewFindingsV2 } from '@happier-dev/protocol';
+import type { ReviewCommentV1} from '@happier-dev/protocol/reviews/comments/v1';
+import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 
 import { buildReviewCommentFixture, createDeferred, createRootLayoutFeaturesResponse, createSessionFixture, flushHookEffects, renderScreen, standardCleanup, storePlainReviewCommentFixture } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
@@ -99,8 +103,25 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-async function setupHomes(focusReview: boolean, beforeReviewResponse?: (read: number) => void | Promise<void>) {
+async function setupHomes(focusReview: boolean, beforeReviewResponse?: (read: number) => void | Promise<void>, reviewId?: string) {
     let reviewReads = 0;
+    if (reviewId) servedComment = { ...comment, reviewId, runId: 'earlier-review-run', findingId: 'earlier-finding-local',
+        roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
+        appearances: [{ roundOrdinal: 2, reviewerId: 'reviewer-1', sessionId: SESSION_ID, runId: RUN_ID }],
+    };
+    const findingsPayload: ReviewFindingsV2 = reviewId ? { ...payload, findings: payload.findings.map(finding => ({
+        ...finding, comment: { id: comment.id, reviewId, serverRevision: comment.serverRevision, state: comment.state },
+    })) } : payload;
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-1', encryptionMode: 'plain' });
+    if (reviewId) artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: reviewId, title: 'Bound Review', isDecrypted: true, storageMode: 'plain',
+        header: { kind: 'review.v1', v: 1, reviewId, title: 'Bound Review' },
+        body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'account-1'));
+    // Exercise actual recipient Account-pending custody; an owned Session sends through its Machine Action.
+    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [SESSION_ID]: createSessionFixture({ id: SESSION_ID, accessLevel: 'edit', active: true, pendingVersion: 2 }) }));
+    const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() });
     const served = await serveActionHomes({
         homes: focusReview ? [
             { key: 'other', serverUrl: 'https://review-submit-other.test', accountId: 'other-account' },
@@ -111,6 +132,17 @@ async function setupHomes(focusReview: boolean, beforeReviewResponse?: (read: nu
         ],
         route: (request: ServedHomeRequest) => {
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (request.home === 'review') {
+                const init = { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+                if (request.path.startsWith('/v1/artifacts')) return artifacts.handle(request.path + request.url.search, {
+                    ...init, headers: request.headers,
+                }) ?? undefined;
+                const sessionResponse = sessionHttp.handle(request.url, init);
+                if (sessionResponse) return sessionResponse;
+                if (request.path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId: 'account-1', machine })]);
+                const machineResponse = createPlainMachineReadHttpResponseFixture(request.path, init, 'account-1', machine);
+                if (machineResponse) return machineResponse;
+            }
             if (request.path === '/v1/reviews/comments' && request.method === 'GET') {
                 return (async () => {
                     await beforeReviewResponse?.(++reviewReads);
@@ -129,14 +161,14 @@ async function setupHomes(focusReview: boolean, beforeReviewResponse?: (read: nu
     // The exact pane Session is loaded, while both Home lists contain its bare id. The legacy
     // bare-id resolver correctly refuses that ambiguity; the pane's explicit target must survive.
     storage.getState().applySessions([createSessionFixture({
-        id: SESSION_ID, serverId: served.homes.review!.id, active: true, pendingVersion: 2,
+        id: SESSION_ID, serverId: served.homes.review!.id, accessLevel: 'edit', active: true, pendingVersion: 2,
     })]);
     if (!focusReview) storage.setState({ ordinarySessionListMembershipByServerId: {
         [served.homes.review!.id]: [SESSION_ID], [served.homes.other!.id]: [SESSION_ID],
     } });
     const scope = { serverId: served.homes.review!.id, accountId: 'account-1' };
     const screen = await renderScreen(<ReviewFindingsMessageCard
-        serverId={scope.serverId} payload={payload} sessionId={SESSION_ID} canSendMessages presentation="page"
+        serverId={scope.serverId} payload={findingsPayload} sessionId={SESSION_ID} canSendMessages presentation="page"
     />);
     await vi.waitFor(async () => {
         await flushHookEffects();
@@ -146,18 +178,39 @@ async function setupHomes(focusReview: boolean, beforeReviewResponse?: (read: nu
 }
 
 describe('ReviewFindingsMessageCard final submit Account custody', () => {
-    it('persists Implement fixes only in the qualified nonfocused Home outbox', async () => {
-        const { homes, scope, screen, requests } = await setupHomes(false);
+    it.each([
+        { kind: 'legacy unbound Session/run', reviewId: undefined },
+        { kind: 'bound Review/run', reviewId: 'bound-review' },
+    ])('preserves $kind scope and persists Implement fixes only in the qualified nonfocused Home outbox', async ({ reviewId }) => {
+        const { homes, scope, screen, requests } = await setupHomes(false, undefined, reviewId);
         const otherScope = { serverId: homes.other!.id, accountId: 'other-account' };
         await act(async () => { await screen.pressByTestIdAsync('review-findings-publish-accepted'); });
 
         await vi.waitFor(async () => {
             await flushHookEffects();
-            expect(await loadPendingOutboxForSession(SESSION_ID, scope)).toEqual([
+            const visibleText = screen.findAll(node => typeof node.type === 'string')
+                .flatMap(node => node.children.filter(child => typeof child === 'string')).join('\n');
+            expect(await loadPendingOutboxForSession(SESSION_ID, scope), `${visibleText}\n${JSON.stringify(requests.map(request => ({ home: request.home, path: request.path, method: request.method })))}`).toEqual([
                 expect.objectContaining({ text: expect.stringContaining('review-submit-comment'), operation: 'enqueue' }),
             ]);
         });
         expect(await loadPendingOutboxForSession(SESSION_ID, otherScope)).toEqual([]);
+        const commentReads = requests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'GET');
+        expect(commentReads.length).toBeGreaterThan(0);
+        const readScopes = commentReads.map(request => ({
+            reviewId: request.url.searchParams.get('reviewId'),
+            sessionId: request.url.searchParams.get('sessionId'),
+            runId: request.url.searchParams.get('runId'),
+        }));
+        expect(readScopes).toContainEqual({ reviewId: reviewId ?? null, sessionId: reviewId ? null : SESSION_ID, runId: RUN_ID });
+        // Bound Implement uses the Review Action's full finding inventory; legacy Implement
+        // retains its original Session/run adapter. Neither path infers a Review from a local id.
+        if (reviewId) expect(readScopes).toContainEqual({ reviewId, sessionId: null, runId: null });
+        for (const [index, request] of commentReads.entries()) {
+            expect(request).toMatchObject({ home: 'review', accountId: 'account-1' });
+            expect(readScopes[index]).toMatchObject({ reviewId: reviewId ?? null, sessionId: reviewId ? null : SESSION_ID });
+            expect(reviewId ? [RUN_ID, null] : [RUN_ID]).toContain(readScopes[index]!.runId);
+        }
         for (const request of requests.filter((request) => request.path.endsWith('/pending') && request.method === 'POST')) {
             expect(request).toMatchObject({ home: 'review', accountId: 'account-1' });
         }
@@ -200,7 +253,7 @@ describe('ReviewFindingsMessageCard final submit Account custody', () => {
         }
     });
 
-    it('refuses Implement when the pane becomes read-only while its final review read is pending', async () => {
+    it('finishes an admitted Implement after the pane becomes read-only and refuses a new admission', async () => {
         const finalReadStarted = createDeferred<void>();
         const releaseFinalRead = createDeferred<void>();
         const { scope, screen, requests } = await setupHomes(true, (read) => {
@@ -208,7 +261,7 @@ describe('ReviewFindingsMessageCard final submit Account custody', () => {
             finalReadStarted.resolve();
             return releaseFinalRead.promise;
         });
-        const submit = vi.spyOn(sync, 'submitMessage');
+        const pressImplement = screen.findByTestId('review-findings-publish-accepted')!.props.onPress;
         await act(async () => { await screen.pressByTestIdAsync('review-findings-publish-accepted'); });
         await finalReadStarted.promise;
         await act(async () => {
@@ -217,10 +270,20 @@ describe('ReviewFindingsMessageCard final submit Account custody', () => {
             />);
         });
         await act(async () => { releaseFinalRead.resolve(); });
-        await flushHookEffects({ cycles: 12, turns: 4 });
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 12, turns: 4 });
+            expect(await loadPendingOutboxForSession(SESSION_ID, scope)).toEqual([
+                expect.objectContaining({ text: expect.stringContaining('review-submit-comment'), operation: 'enqueue' }),
+            ]);
+        });
         expect(readReviewRunComments({ scope, sessionId: SESSION_ID, runId: RUN_ID }).comments[0]?.reviewTriageStatus).toBe('accept');
-        expect(submit).not.toHaveBeenCalled();
-        expect(await loadPendingOutboxForSession(SESSION_ID, scope)).toEqual([]);
-        expect(requests.filter((request) => request.path.endsWith('/pending') && request.method === 'POST')).toEqual([]);
+        expect(screen.findByTestId('review-findings-publish-accepted')).toBeNull();
+        const admittedReads = requests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'GET');
+        const outbox = await loadPendingOutboxForSession(SESSION_ID, scope);
+        // A retained press handler must consult the pane's current admission state too.
+        await act(async () => { pressImplement(); });
+        await flushHookEffects({ cycles: 12, turns: 4 });
+        expect(requests.filter(request => request.path === '/v1/reviews/comments' && request.method === 'GET')).toEqual(admittedReads);
+        expect(await loadPendingOutboxForSession(SESSION_ID, scope)).toEqual(outbox);
     });
 });

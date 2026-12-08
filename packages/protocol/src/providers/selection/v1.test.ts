@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyProviderDefaultModelSelectionV1,
+  readAgentDefaultModelSelectionV1,
   ProviderBoundModelRefSchema,
   SessionActiveModelSelectionV1Schema,
   SessionAppliedModelV1Schema,
@@ -24,8 +25,22 @@ import {
 } from './v1.js';
 import { readExactSessionActiveModelSelectionV1 } from './activeSelectionValidationV1.js';
 import { createProviderBindingSecurityFingerprintV1 } from '../securityFingerprintsV1.js';
+import { SessionModelSelectionV2Schema } from './v2.js';
 
 describe('provider model selection contracts', () => {
+  it('preserves opaque native model bytes through flat selection and legacy metadata without weakening Provider ids', () => {
+    for (const modelId of [' native/model ', ' default ']) {
+      const expected = { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId };
+      expect(resolveSessionModelSelectionInputRefV1({ agentTargetKey: 'agent:codex', modelId })).toEqual(expected);
+      expect(resolveSessionModelSelectionIntentV1({ canonical: undefined, legacy: { v: 1, updatedAt: 1, modelId },
+        agentTargetKey: 'agent:codex' })?.selection).toEqual(expected);
+      expect(ProviderBoundModelRefSchema.safeParse({ ...expected, providerConnectionId: 'pc_work' }).success).toBe(false);
+      expect(SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+        ref: { source: 'native', agentTargetKey: expected.agentTargetKey, modelId } }).ref.modelId).toBe(modelId);
+      expect(SessionModelSelectionV2Schema.safeParse({ v: 2, updatedAt: 1,
+        ref: { source: 'account_provider_connection', ...expected, providerConnectionId: 'pc_work' } }).success).toBe(false);
+    }
+  });
   it('reads retained canonical model intent without letting retired keys select the legacy fallback', () => {
     const intent = { v: 1, selection: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_one', modelId: 'model/a' }, updatedAt: 1 };
     const annotated = { ...intent, retired: true, selection: { ...intent.selection, retired: true } };
@@ -342,6 +357,15 @@ describe('provider model selection contracts', () => {
       });
 
     expect(read(providerBindingV1)).toEqual(activeSelectionV1);
+    // Private Provider catalogs can be unverified while an admitted runner has
+    // already observed its exact model. Membership is not execution evidence.
+    for (const availableModels of [[], [{ id: 'other-model', name: 'Other model' }]]) {
+      expect(readExactSessionActiveModelSelectionV1({
+        metadata: { ...metadata, sessionModelsV1: { ...metadata.sessionModelsV1, availableModels } },
+        agentId: 'codex', agentTargetKey: 'backend:codex',
+        currentRunnerProcessIdentity: activeSelectionV1.runner,
+      })).toEqual(activeSelectionV1);
+    }
     for (const incoherent of [
       { ...providerBindingV1, contributionKey: null },
       { ...providerBindingV1, protocol: 'anthropic' },
@@ -595,7 +619,7 @@ describe('provider model selection contracts', () => {
     expect(SessionModelSelectionResolutionError).toBeTypeOf('function');
   });
 
-  it('normalizes deployed legacy padding and ignores malformed legacy model ids', () => {
+  it('preserves legacy native model ids and rejects blank native or malformed Provider ids', () => {
     expect(resolveSessionModelSelectionIntentV1({
       canonical: undefined,
       legacy: { v: 1, updatedAt: 9, modelId: ' legacy/model ' },
@@ -603,7 +627,7 @@ describe('provider model selection contracts', () => {
     })).toEqual({
       v: 1,
       updatedAt: 9,
-      selection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'legacy/model' },
+      selection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: ' legacy/model ' },
     });
 
     const canonical = {
@@ -626,15 +650,25 @@ describe('provider model selection contracts', () => {
       v: 1,
       updatedAt: 10,
       selection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'invalid current model' },
+    }).success).toBe(true);
+    expect(SessionModelSelectionIntentV1Schema.safeParse({
+      v: 1, updatedAt: 10,
+      selection: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_1', modelId: 'invalid current model' },
     }).success).toBe(false);
   });
 
   it('owns target-requirement decisions across legacy normalization and canonical precedence', () => {
-    for (const modelId of [' default ', '   ', 'invalid legacy model']) {
+    for (const modelId of ['default', '   ']) {
       expect(sessionModelSelectionIntentRequiresAgentTargetV1({
         canonical: undefined,
         legacy: { v: 1, updatedAt: 10, modelId },
       })).toBe(false);
+    }
+    for (const modelId of [' default ', 'native model with spaces']) {
+      expect(sessionModelSelectionIntentRequiresAgentTargetV1({
+        canonical: undefined,
+        legacy: { v: 1, updatedAt: 10, modelId },
+      })).toBe(true);
     }
 
     expect(sessionModelSelectionIntentRequiresAgentTargetV1({
@@ -806,6 +840,36 @@ describe('provider model selection contracts', () => {
     expect(() => withSessionMessageModelSelectionV1({}, nativeDefaultSelection)).toThrow();
   });
 
+  it.each(['native', 'account_provider_connection', 'team_resource'] as const)(
+    'retains the canonical %s per-message source and projects only native legacy model text', source => {
+      const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 25, ref: {
+        source, agentTargetKey: 'backend:codex', modelId: 'selected-model',
+        ...(source === 'account_provider_connection' ? { providerConnectionId: 'pc_work' } : {}),
+        ...(source === 'team_resource' ? { teamId: 'team', resourceId: 'resource', expectedResourceRevision: 3, deliveryMode: 'direct' } : {}),
+      } });
+      const meta = withSessionMessageModelSelectionV1({ source: 'ui', model: 'stale-native' }, selection);
+      expect(readSessionMessageModelSelectionV1(meta)).toEqual({ status: 'valid', selection });
+      expect(meta.modelSelectionV1).toEqual(selection);
+      expect(meta.model).toBe(source === 'native' ? 'selected-model' : undefined);
+      expect(projectSessionMessageModelSelectionToLegacyModelV1(selection)).toBe(source === 'native' ? 'selected-model' : undefined);
+      expect(readSessionMessageModelSelectionV1({ ...meta, model: 'fallback', modelSelectionV1: {
+        ...selection, ref: { ...selection.ref, source: 'unknown' },
+      } })).toEqual({ status: 'invalid' });
+    },
+  );
+
+  it('rejects native V2 default resets while retaining a Team model literally named default', () => {
+    const native = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 25,
+      ref: { source: 'native', agentTargetKey: 'backend:codex', modelId: 'default' } });
+    expect(() => withSessionMessageModelSelectionV1({}, native)).toThrow();
+    const team = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 25, ref: {
+      source: 'team_resource', agentTargetKey: 'backend:codex', modelId: 'default',
+      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 3, deliveryMode: 'direct',
+    } });
+    expect(readSessionMessageModelSelectionV1(withSessionMessageModelSelectionV1({ model: 'default' }, team)))
+      .toEqual({ status: 'valid', selection: team });
+  });
+
   it('round-trips provider identity and a literal provider model named default through child argv', () => {
     const selection = SessionModelSelectionV1Schema.parse({
       v: 1,
@@ -826,5 +890,31 @@ describe('provider model selection contracts', () => {
   it('rejects malformed and non-canonical child argv payloads', () => {
     expect(() => deserializeSessionModelSelectionV1('not-a-selection')).toThrow(/model selection/i);
     expect(() => deserializeSessionModelSelectionV1('sms1:eyJ2IjoyfQ')).toThrow();
+  });
+});
+
+describe('readAgentDefaultModelSelectionV1', () => {
+  it.each([false, true])('reads an external Agent default by contribution identity when saved=%s', saved => {
+    const target = { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } } as const;
+    const key = 'agent:acme.project-launch/agent';
+    const selection = { v: 1, ref: { agentTargetKey: key, providerConnectionId: null, modelId: 'native-model' }, updatedAt: 1 };
+    const defaults = saved ? { [key]: selection } : undefined;
+    expect(readAgentDefaultModelSelectionV1(defaults, target)).toEqual(saved ? selection : null);
+    expect(readAgentDefaultModelSelectionV1(defaults, key)).toEqual(saved ? selection : null);
+  });
+  it.each(['agent:codex', { kind: 'builtInAgent', agentId: 'codex' }] as const)(
+    'preserves a saved bundled Agent default for historical routing input %j', target => {
+      const key = 'agent:happier.agent.codex/codex';
+      const selection = { v: 1, ref: { agentTargetKey: key, providerConnectionId: null, modelId: 'native-model' }, updatedAt: 1 };
+      expect(readAgentDefaultModelSelectionV1({ [key]: selection }, target)).toEqual(selection);
+    });
+  it('reads the Account default model for an Agent target by its canonical key, and nothing for others', async () => {
+    const { readAgentDefaultModelSelectionV1 } = await import('./v1.js');
+    const key = 'agent:happier.agent.codex/codex';
+    const selection = { v: 1, updatedAt: 3, ref: { agentTargetKey: key, providerConnectionId: null, modelId: 'gpt-5.5' } };
+    const defaults = { [key]: selection };
+    expect(readAgentDefaultModelSelectionV1(defaults, { kind: 'backend', backendId: 'codex' })).toEqual(selection);
+    expect(readAgentDefaultModelSelectionV1(defaults, { kind: 'backend', backendId: 'claude' })).toBeNull();
+    expect(readAgentDefaultModelSelectionV1(undefined, { kind: 'backend', backendId: 'codex' })).toBeNull();
   });
 });

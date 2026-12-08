@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
@@ -252,7 +252,10 @@ export const PluginAccountSettingsMutationResponseV1Schema = lazyZodSchema(() =>
   }),
   z.strictObject({
     status: z.literal('conflict'),
-    revision: PluginAccountSettingsRevisionV1Schema,
+    revision: z.union([
+      PluginAccountSettingsRevisionV1Schema,
+      z.literal('absent'),
+    ]),
   }),
 ]));
 export type PluginAccountSettingsMutationResponseV1 = z.infer<typeof PluginAccountSettingsMutationResponseV1Schema>;

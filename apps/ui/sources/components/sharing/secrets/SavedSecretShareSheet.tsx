@@ -1,19 +1,23 @@
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
-import type { SavedSecretCatalogAudienceV1 } from '@happier-dev/protocol';
+import type { SavedSecretCatalogAudienceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { ShareSheet } from '../ShareSheet';
+import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import type { ShareLevelPresentation, ShareSheetAdapter, ShareUiReason } from '../shareSheetTypes';
 import type { SavedSecretGrantDraft } from './savedSecretGrantDraft';
 import { useSavedSecretShareController } from './useSavedSecretShareController';
 
 /**
- * The Saved Secret meaning of the one share sheet: one level, "Can use". A secret's value never
- * leaves; only runs use it, so there is nothing else to grant. Every row shows that level locked.
+ * A Saved Secret grant gives recipients the value, including the ability to see and copy it.
+ * Future access can be stopped, but a disclosed copy cannot be recalled. Management stays owner-only.
+ * The brokered "Let them use it" choice belongs to Team credentials, not Saved Secrets.
  */
 function createSavedSecretShareAdapter(notice: ShareUiReason | undefined): ShareSheetAdapter {
-    const canUse: ShareLevelPresentation = { label: t('shareSheet.secrets.levels.canUse'), help: t('shareSheet.secrets.help.use') };
+    // What a grant gives is said once, by the Sharing section above the sheet (and the disclosure before
+    // the first share), so the one level carries no second help paragraph under the list.
+    const canUse: ShareLevelPresentation = { label: t('shareSheet.secrets.levels.canUse') };
     // Every row is locked at `view`; the other two levels are never offered, so they carry no help.
     const unused: ShareLevelPresentation = { label: canUse.label };
     return {
@@ -36,7 +40,7 @@ function ScopedSavedSecretShareSheet(props: SavedSecretShareSheetProps): React.R
         ...(props.retainedAudience ? { retainedAudience: props.retainedAudience } : {}),
     });
     const adapter = React.useMemo(() => createSavedSecretShareAdapter(controller.notice), [controller.notice]);
-    return <ShareSheet model={controller.model} actions={controller.actions} adapter={adapter}
+    return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
         presentation="inline" testID="saved-secret-access-editor" />;
 }
 

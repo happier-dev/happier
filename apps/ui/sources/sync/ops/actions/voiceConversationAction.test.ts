@@ -29,19 +29,33 @@ vi.mock('react-native-reanimated', async () =>
     (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({ settleTimingCallbacks: true }));
 
 import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
-import { setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
 import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, resetVoiceSessionRuntimeStateForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { storage } from '@/sync/domains/state/storage';
-import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, FeaturesResponseSchema,
-    projectSessionSharedMetadataV1, VoiceConversationActionOutputSchemas } from '@happier-dev/protocol';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1,
+    projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_CONSUMPTION_REPLACE_EVENT } from '@happier-dev/protocol/sessions';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+// Source-only fixture producer: this internal Protocol leaf is not a published package entry point.
+import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '../../../../../../packages/protocol/src/sessions/metadata/sessionDisplayEnvelopesV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { executeVoiceConversationAction } from './voiceConversationAction';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createDeferred, createSessionFixture, createSessionListRenderableSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createDeferred, createMachineFixture, createSessionFixture, createSessionListRenderableSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
 import { getFocusedSessionAddress, setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
@@ -50,9 +64,8 @@ import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createRecipientContractDigestV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
 import { createBundledVoiceRecipientContract } from '@/voice/credentials/voiceRecipientContract';
 import { applyAccountVoiceCredentialSourceSelection, saveAndUseAccountVoiceCredential } from '@/voice/credentials/accountVoiceCredential';
 import { createAccountVoiceOperationService } from '@/voice/credentials/accountVoiceOperationService';
@@ -78,7 +91,16 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 // Supply only the human confirmation outcome; keep alert presentation real.
-beforeEach(async () => { const { Modal } = await import('@/modal'); vi.spyOn(Modal, 'confirm').mockResolvedValue(true); });
+beforeEach(async () => {
+    const { Modal } = await import('@/modal');
+    vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    // The receiving executor carries its review in a custom modal. Reuse the
+    // testkit's human-choice adapter while retaining real alert presentation.
+    const choice = createModalModuleMock({ spies: { confirm: (...args) => Modal.confirm(...args) } });
+    const show = Modal.show.bind(Modal);
+    vi.spyOn(Modal, 'show').mockImplementation(config => config.chrome?.testID === 'actions.confirmation-review.modal'
+        ? choice.spies.show(config) : show(config));
+});
 
 const runtimeCleanup: Array<() => Promise<void>> = [];
 let homeFixtureOrdinal = 0;
@@ -91,7 +113,10 @@ afterEach(async () => { await standardCleanup(); await resetVoiceSessionRuntimeS
     for (const cleanup of runtimeCleanup.splice(0).reverse()) await cleanup();
     resetServerFeaturesClientForTests(); vi.restoreAllMocks(); });
 
-async function createHarness(start = true, featureEnabled = true) {
+async function createHarness(start = true, featureEnabled = true, deferActivation = false, originDaemon?: Readonly<{
+    machineId: string;
+    receive: (payload: SocketRpcRequestPayload) => Promise<unknown>;
+}>) {
     // Account settings persistence outlives a mounted fixture. Distinct external
     // Home inputs keep each case's versioned bootstrap independent.
     const fixtureOrdinal = ++homeFixtureOrdinal;
@@ -116,12 +141,12 @@ async function createHarness(start = true, featureEnabled = true) {
         voiceSettingsV1: { ...voice, providerId: entry.providerId }, voice: { ...voice, providerId: entry.providerId } },
         contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1,
         currentDeclaration: entry.declaration, value: 'sk_action_boundary', generateId: () => 'voice-action-secret', now: 1,
-        expectedSecretId: null, expectedSecretUpdatedAt: null, approvedRecipientContractDigest: createRecipientContractDigestV1(recipientContract) });
+        expectedSecretId: null, expectedSecretUpdatedAt: null });
     const selected = applyAccountVoiceCredentialSourceSelection({ settings: saved.settings, connectedPurposes: purposes.value,
         currentDeclaration: entry.declaration, mutation: { contribution, credentialSlotId: recipientContract.credentialSlot.id,
             expectedSettingsVersion: 1, selection: { kind: 'savedSecret' } } });
     purposes.replace(selected.connectedPurposes);
-    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled } }, capabilities: {} });
+    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled } } });
     let heldFeatureResponse: Readonly<{ entered: ReturnType<typeof createDeferred<void>>; released: ReturnType<typeof createDeferred<void>> }> | null = null;
     const sessionIdsByHome = { voice: ['session-original', 'bot-talk-session', 'other-session', 'voice-action-history'],
         explicit: ['explicit-session'], focused: ['default-session'], competing: ['competing-session'] };
@@ -131,17 +156,39 @@ async function createHarness(start = true, featureEnabled = true) {
     // The plain Home stores clear Account secrets; the device cache seals them
     // with its own key after the real Account lifetime has initialized custody.
     const servedSettings = { ...selected.settings, secrets: selected.settings.secrets.filter(() => false) };
+    const voiceHomeUrl = `https://voice-action-runtime-${fixtureOrdinal}.example.test`;
+    const originMachine = originDaemon ? createPlainMachineRowFixture({ id: originDaemon.machineId, accountId: 'voice-action-account' }) : null;
+    if (originDaemon) {
+        const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: SocketRpcRequestPayload) => {
+                if (event === SOCKET_RPC_EVENTS.CALL) return { ok: true, result: await originDaemon.receive(payload) };
+                if (event === SESSION_CONSUMPTION_REPLACE_EVENT) return { v: 1, ok: true, liveSessionIds: [], durableSessionIds: [] };
+                return { v: 1, ok: true, admittedSessionIds: [] };
+            });
+        }, { serverUrl: voiceHomeUrl, token: createServedHomeAccountToken('voice-action-account', true) });
+        runtimeCleanup.push(async () => { socketBoundary.dispose(); });
+    }
     const home = await serveActionHomes({ homes: [
         ...['explicit', 'focused', 'competing'].map(key => ({ key,
             serverUrl: `https://voice-action-${key}-${fixtureOrdinal}.example.test`, accountId: 'voice-action-account',
             currentAccount: true, settings: servedSettings })),
-        { key: 'voice', serverUrl: `https://voice-action-runtime-${fixtureOrdinal}.example.test`,
+        { key: 'voice', serverUrl: voiceHomeUrl,
+            ...(originDaemon ? { serverIdentityId: `srv_voice_action_requester_${fixtureOrdinal}` } : {}),
             accountId: 'voice-action-account', currentAccount: true, settings: servedSettings },
     ], route: createSessionReadBatchHttpBoundary(async request => {
             const artifactResponse = artifacts.handle(request.path, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (artifactResponse) return await artifactResponse;
             const sessions = sessionsByHome.get(request.home);
+            if (request.home === 'voice' && originMachine) {
+                if (request.path === '/v1/machines' && request.method === 'GET') return Response.json([originMachine]);
+                if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(request.body, id => id === originMachine.id ? originMachine : null);
+                }
+                if (request.path === `/v1/machines/${originMachine.id}` && request.method === 'GET') return Response.json({ machine: originMachine });
+            }
             if (request.path === '/v1/features') {
                 const hold = request.home === 'voice' ? heldFeatureResponse : null;
                 if (hold) { hold.entered.resolve(undefined); await hold.released.promise; }
@@ -160,6 +207,13 @@ async function createHarness(start = true, featureEnabled = true) {
     runtimeCleanup.push(async () => { await disconnect(); });
     const serverId = home.homes.voice!.id;
     const accountScope = { serverId, accountId: 'voice-action-account' };
+    if (deferActivation) {
+        // Plugin activation consumes the selected Home's Machine readiness before awaiting its runtime.
+        const machine = createMachineFixture({ id: 'voice-action-machine', activeAt: Date.now() });
+        publishMachineActivity(machine, machine, []);
+        storage.setState(state => ({ machines: { ...state.machines, [machine.id]: machine },
+            machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] } }));
+    }
     const deviceKey = await resolveDeviceLocalSettingsSecretsKey(accountScope);
     if (!deviceKey) throw new Error('Voice Action fixture could not initialize device-local secret custody');
     // This is a real post-bootstrap Settings transition, not a repeated v1 echo.
@@ -173,14 +227,24 @@ async function createHarness(start = true, featureEnabled = true) {
     for (const value of Object.values(home.homes)) primeServerFeaturesSnapshot({ serverId: value.id, snapshot: { status: 'ready', features } });
     storage.setState({ sessions: Object.fromEntries(Object.entries(sessionIdsByHome).flatMap(([key, ids]) => ids.map(id => [id, createSessionFixture({ id, serverId: home.homes[key]!.id,
             encryptionMode: 'plain', active: false, metadata: { path: '/voice', host: 'test',
+                ...(id === 'session-original' && originMachine ? { machineId: originMachine.id } : {}),
                 ...(id === 'voice-action-history' ? buildVoiceTranscriptHistorySessionMetadata() : {}) } })] as const))) });
     const metadata = storage.getState().sessions['voice-action-history']!.metadata;
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Voice history fixture needs current owner metadata');
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata, agentState: null });
+    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+    if (!display.owner) throw new Error('Voice History fixture needs owner display');
+    const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: display.shared });
+    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: display.owner });
+    if (!sharedDisplay.ok || !ownerDisplay.ok) throw new Error('Voice History fixture needs plain display envelopes');
     sessionsByHome.get('voice')!.createSessionFromPost('voice-action-history', { method: 'POST', body: JSON.stringify({
         tag: 'system:voice-transcript-history:v1', metadataLayoutVersion: 1,
-        sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+        sharedMetadata: { ciphertext: JSON.stringify(sharedMetadata) },
         ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+        displayProjectionV1: { v: 1, metadataLayoutVersion: 1,
+            sourceMetadataVersion: storage.getState().sessions['voice-action-history']!.metadataVersion,
+            shared: sharedDisplay.envelope, owner: ownerDisplay.envelope },
         agentState: null, dataEncryptionKey: null, encryptionMode: 'plain',
     }) });
     await purposes.hydrate({ serverId, accountId: 'voice-action-account' });
@@ -204,13 +268,30 @@ async function createHarness(start = true, featureEnabled = true) {
             createInvocationAccountOperations: (signal, _sessionId, isCurrent, phase) => createAccountVoiceOperationService({
                 providerId: entry.providerId, contribution, declaration: entry.declaration, phase, recipientContract, signal, isCurrent, fetch: providerFetch }) } } });
     runtimeCleanup.push(async () => { await scope.unwind(); });
-    entry.activate(scope.api);
-    await scope.commit();
-    const adapter = getExternalVoiceProviderRegistration(entry.providerId)?.adapter;
-    if (!adapter) throw new Error('Generated OpenAI adapter did not activate');
-    registerVoiceAdapters([adapter]);
+    const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    const activationRelease = createDeferred<void>();
+    const activationEntered = createDeferred<void>();
+    if (!deferActivation) activationRelease.resolve(undefined);
+    registerVoiceAdapters([]);
+    const activation = (async () => {
+        await activationRelease.promise;
+        (await loadBundledVoiceRuntimeActivate(entry))(scope.api);
+        await scope.commit();
+        const adapter = getExternalVoiceProviderRegistration(entry.providerId)?.adapter;
+        if (!adapter) throw new Error('Generated OpenAI adapter did not activate');
+        registerVoiceAdapters([adapter]);
+    })();
+    if (!deferActivation) await activation;
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined,
+        providerId => {
+            if (providerId !== entry.providerId) return null;
+            activationEntered.resolve(undefined);
+            return activation;
+        });
+    runtimeCleanup.push(async () => { activationRelease.resolve(undefined); await activation; unpublish(); });
     const lifecycle = createVoiceSessionLifecycleController({ captureAdmission: createVoiceCaptureAdmissionController() });
     setVoiceSessionLifecycleController(lifecycle);
+    acknowledgeVoiceSessionRuntimeReady(true);
     lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
     lifecycle.setConfiguredProviderId(entry.providerId);
     if (start) {
@@ -220,7 +301,10 @@ async function createHarness(start = true, featureEnabled = true) {
     const expectedAttempt = getVoiceSessionAttemptId()!;
     const invoke = (action: Parameters<typeof executeVoiceConversationAction>[0], input: unknown) => executeVoiceConversationAction(action, input, { navigate() {} });
     let event = 0;
-    return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.requests,
+    return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.httpRequests,
+        sessionsByHome,
+        releaseActivation: () => activationRelease.resolve(undefined),
+        activationEntered: activationEntered.promise,
         explicitServerId: home.homes.explicit!.id, focusedServerId: home.homes.focused!.id, competingServerId: home.homes.competing!.id,
         micTrack: () => browser.micTrack,
         speaking() { browser.peer.channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: `action-${++event}` })); },
@@ -240,6 +324,218 @@ async function createHarness(start = true, featureEnabled = true) {
 }
 
 describe('generated OpenAI conversation Actions through the lifecycle owner', () => {
+    it('reports setup and refuses Start for Grok without a selected credential', async () => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const providerId = 'happier.voice.xai/realtime-grok';
+        const entry = createDefaultVoiceProviderRegistry().get(providerId);
+        if (!entry?.providerSettings) throw new Error('Grok declaration unavailable');
+        const current = storage.getState().settings;
+        const voice = writeVoiceProviderSettingsConfig({ ...current.voice, providerId }, providerId,
+            entry.providerSettings.defaultConfig);
+        storage.setState({ settings: settingsParse({ ...current, ...normalizeVoiceSettingsLocalDelta({ voice }, current) }) });
+        const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
+        capture.mockClear();
+        try {
+            expect(await invoke('ui.voice_global.get', { target: { kind: 'global' } })).toMatchObject({
+                status: 'completed', voice: { canStart: false, availability: 'recoverable' },
+            });
+            expect(await invoke('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null }))
+                .toMatchObject({ status: 'unavailable', code: 'voice_start_unavailable' });
+            expect(capture).not.toHaveBeenCalled();
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it('exposes the Provider compatibility reason and the shared review route to an agent', async () => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { createVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const providerError = createProviderErrorV1('provider_compatibility_unverified', { connectionId: 'pc_router' });
+        try {
+            setVoiceSessionLifecycleController(null);
+            voiceConversationRuntimeMachine.setError({ controlSessionId: 'session-original',
+                error: createVoiceMachineError({ kind: 'provider_error', reason: 'spawn_failed',
+                    cause: Object.assign(new Error('PRIVATE_PROVIDER_BODY'), { providerError }) }) });
+            setVoiceSessionSnapshot(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot()));
+            const result = await invoke('ui.voice_global.get', {});
+            expect(result).toMatchObject({ status: 'completed', voice: { presentation: { providerError,
+                surfaceState: 'error', failureTitle: expect.any(String), recovery: { action: 'open_settings' } } } });
+            expect(VoiceConversationActionOutputSchemas['ui.voice_global.get'].safeParse(result).success).toBe(true);
+            expect(JSON.stringify(result)).not.toContain('PRIVATE_PROVIDER_BODY');
+            const navigate = vi.fn();
+            expect(await executeVoiceConversationAction('ui.voice_global.recover', {
+                expectedAttempt: result.voice.attemptId,
+            }, { navigate })).toMatchObject({ status: 'completed' });
+            expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_router');
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it('opens the alternate Machine remedy through the public recovery Action', async () => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const { VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET } = await import('@/voice/settings/voiceSettingsRouteFocus');
+        try {
+            setVoiceSessionLifecycleController(null);
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'session-original',
+                status: 'error', mode: 'idle', canStop: false, errorCode: 'execution_machine_unavailable',
+                errorMessage: 'voice_agent_target_machine_offline', errorRecoveryAction: 'select_execution_machine' });
+            const current = await invoke('ui.voice_global.get', {});
+            const navigate = vi.fn();
+            const input = { expectedAttempt: current.voice.attemptId, choice: 'alternate' };
+            expect(await executeVoiceConversationAction('ui.voice_global.recover', input, { navigate }))
+                .toMatchObject({ status: 'completed' });
+            expect(navigate).toHaveBeenCalledWith(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
+            navigate.mockClear();
+            expect(await executeVoiceConversationAction('ui.voice_global.recover', { ...input, expectedAttempt: 'old' }, { navigate }))
+                .toMatchObject({ status: 'unavailable', code: 'stale_voice_attempt' });
+            expect(navigate).not.toHaveBeenCalled();
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it('presents a safe Session launch cause in the public Voice Action', async () => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { createVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { t } = await import('@/text');
+        try {
+            setVoiceSessionLifecycleController(null);
+            voiceConversationRuntimeMachine.setError({ controlSessionId: 'session-original',
+                error: createVoiceMachineError({ kind: 'provider_error', reason: 'SPAWN_FAILED', cause: {
+                    failureCause: { phase: 'client_start', failureReason: 'model_selection_required',
+                        code: 'agent_startup_model_reconciliation_failed', providerErrorMessage: 'PRIVATE_LAUNCH_BODY' },
+                } }) });
+            setVoiceSessionSnapshot(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot()));
+            const result = await invoke('ui.voice_global.get', {});
+            expect(result).toMatchObject({ status: 'completed', voice: { presentation: {
+                surfaceState: 'error', failureMessage: t('session.startFailure.modelSelectionRequired'),
+            } } });
+            expect(VoiceConversationActionOutputSchemas['ui.voice_global.get'].safeParse(result).success).toBe(true);
+            expect(JSON.stringify(result)).not.toContain('PRIVATE_LAUNCH_BODY');
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it.each([
+        { reason: 'usage_limit', message: 'Codex usage limit reached. Try another connected account or try again after your limit resets.', recovery: 'review_credentials' },
+        { reason: 'acp_turn_failed', message: 'Cannot connect to API. token=PRIVATE_TOKEN /home/alice/private/model', recovery: 'retry' },
+    ])('keeps the sanitized $reason cause in public Voice status', async ({ reason, message, recovery }) => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { createVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        try {
+            // Public reads also serve a retained failed attempt with no mounted runtime controller.
+            setVoiceSessionLifecycleController(null);
+            voiceConversationRuntimeMachine.setError({
+                controlSessionId: 'session-original',
+                error: createVoiceMachineError({ kind: 'provider_error', reason, cause: new Error(message) }),
+            });
+            const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+            setVoiceSessionSnapshot(snapshot);
+            const result = await invoke('ui.voice_global.get', {});
+            expect(result).toMatchObject({ status: 'completed', voice: { presentation: {
+                surfaceState: 'error', failureKind: 'provider_error',
+                failureMessage: snapshot.errorProviderMessage, recovery: recovery ? { action: recovery } : null,
+            } } });
+            expect(result.voice.presentation?.failureMessage).toContain(message.split('.')[0]);
+            expect(JSON.stringify(result)).not.toMatch(/PRIVATE_TOKEN|\/home\/alice/);
+            expect(VoiceConversationActionOutputSchemas['ui.voice_global.get'].safeParse(result).success).toBe(true);
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it.each(['idle', 'ended'] as const)('reveals Companion and transcript through public Actions with no mounted Voice panel (%s)', async phase => {
+        const { lifecycle, serverId, expectedAttempt, providerId } = await createHarness(phase === 'ended');
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const { getVoiceActivityFeedExpansionSnapshot } = await import('@/components/voice/surface/voiceActivityFeedExpansionStore');
+        const { resolveSessionRoutePathForSurface } = await import('@/components/workspaceCockpit/session/sessionCockpitState');
+        const previousFocus = getFocusedSessionAddress();
+        setFocusedSessionId('session-original', serverId);
+        storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+            ui: { ...state.settings.voice.ui, activityFeedEnabled: true },
+        } } }));
+        const destinations: string[] = [];
+        const executor = createDefaultActionExecutor({ openRoute: href => { destinations.push(href); } });
+        const context = { surface: 'agent' as const, serverId, expectedAccountId: 'voice-action-account' };
+        try {
+            if (phase === 'ended') setVoiceSessionSnapshot(lifecycle.getSnapshot(), {
+                adapterId: providerId, controlSessionId: 'session-original', conversationSessionId: 'saved-conversation',
+                conversationSessionAddress: { serverId, sessionId: 'saved-conversation' },
+                targetSessionAddress: { serverId, sessionId: 'session-original' }, transcriptMode: 'synthetic', updatedAt: 1,
+            }, { accountScope: { serverId, accountId: 'voice-action-account' }, conversationScope: { kind: 'voice_home' } });
+            if (phase === 'ended') expect(await executor.execute('ui.voice_global.end', { expectedAttempt }, context))
+                .toMatchObject({ ok: true, result: { status: 'completed' } });
+            let transcriptDestination: string = resolveSessionRoutePathForSurface('session-original', 'companion', { serverId });
+            if (phase === 'ended') {
+                expect(await executor.execute('ui.voice_global.open_conversation', { expectedAttempt }, context))
+                    .toMatchObject({ ok: true, result: { status: 'completed' } });
+                transcriptDestination = destinations.at(-1)!;
+            }
+            const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
+            capture.mockClear();
+            for (const [actionId, input] of [
+                ['ui.voice_global.companion.reveal', {}],
+                ['ui.voice_global.transcript.set_visible', { visible: true }],
+            ] as const) {
+                expect(await executor.execute(actionId, input, context))
+                    .toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(destinations.at(-1)).toBe(actionId === 'ui.voice_global.transcript.set_visible' ? transcriptDestination
+                    : resolveSessionRoutePathForSurface('session-original', 'companion', { serverId }));
+            }
+            expect(getVoiceActivityFeedExpansionSnapshot().expanded).toBe(true);
+            expect(await executor.execute('ui.voice_global.transcript.set_visible', { visible: false }, context))
+                .toMatchObject({ ok: true, result: { status: 'completed' } });
+            expect(getVoiceActivityFeedExpansionSnapshot().expanded).toBe(false);
+            expect(capture).not.toHaveBeenCalled();
+            expect(lifecycle.getSnapshot().status).toBe('disconnected');
+        } finally {
+            setFocusedSessionId(previousFocus?.sessionId ?? null, previousFocus?.serverId);
+            await lifecycle.dispose();
+        }
+    });
+    it('cancels first Start during activation without opening the provider after it settles', async () => {
+        const fixture = await createHarness(false, true, true);
+        const starting = fixture.lifecycle.toggle({ serverId: fixture.serverId, sessionId: 'session-original' });
+        expect(await Promise.race([starting.then(() => 'settled'), fixture.activationEntered.then(() => 'preparing')]))
+            .toBe('preparing');
+        expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connecting', canStop: true });
+        await fixture.lifecycle.stop('session-original');
+        fixture.releaseActivation();
+        await starting;
+        expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    });
+
+    it.each(['action', 'lifecycle'] as const)('sequences first Start after real provider activation (%s)', async ingress => {
+        const fixture = await createHarness(false, true, true);
+        let settled = false;
+        const start = (ingress === 'action'
+            ? fixture.invoke('ui.voice_global.start', { target: { kind: 'session', sessionAddress: {
+                serverId: fixture.serverId, sessionId: 'session-original',
+            } }, expectedAttempt: null })
+            : fixture.lifecycle.toggle({ serverId: fixture.serverId, sessionId: 'session-original' }))
+            .then(result => { settled = true; return result; });
+        expect(await Promise.race([start.then(() => 'settled'), fixture.activationEntered.then(() => 'preparing')]))
+            .toBe('preparing');
+        expect(settled).toBe(false);
+        expect(fixture.lifecycle.getSnapshot().status).not.toBe('error');
+        fixture.releaseActivation();
+        const result = await start;
+        if (ingress === 'action') expect(result).toMatchObject({ status: 'completed' });
+        expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+    });
+
+    it('refuses executable New on direct media without replacing its transcript history or opening capture', async () => {
+        const { lifecycle, invoke } = await createHarness(false);
+        const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
+        capture.mockClear();
+        try {
+            const result = await invoke('ui.voice_global.new_conversation', { target: { kind: 'global' }, expectedAttempt: null });
+            expect(result).toMatchObject({ status: 'unavailable', code: 'voice_new_conversation_unavailable' });
+            expect(capture).not.toHaveBeenCalled();
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+        } finally { await lifecycle.dispose(); }
+    });
     it('exposes a sanitized public attempt projection without opening media', async () => {
         const { lifecycle, invoke } = await createHarness(false);
         try {
@@ -402,18 +698,20 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
         capture.mockClear();
         const executor = createDefaultActionExecutor();
-        const cancellation = new AbortController();
-        const pending = executor.execute('ui.voice_global.setup.microphone.permission.request', {}, { surface: 'agent', serverId,
-            defaultSessionId: 'session-original', actionRequestId: 'setup-microphone-request', signal: cancellation.signal,
-            actionCaller: { kind: 'session', sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } });
         try {
-            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+            const asked = await executor.execute('ui.voice_global.setup.microphone.permission.request', {}, { surface: 'agent', serverId,
+                defaultSessionId: 'session-original', actionRequestId: 'setup-microphone-request',
+                actionCaller: { kind: 'session', sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } });
+            const request = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+            expect(artifacts.list()).toHaveLength(1);
+            expect(JSON.parse(artifacts.readPlainBody(request.artifactId)!)).toMatchObject({ status: 'open',
+                actionId: 'ui.voice_global.setup.microphone.permission.request', actionArgs: {} });
             expect(capture).not.toHaveBeenCalled();
-            expect(await executor.execute('approval.request.decide', { artifactId: artifacts.list()[0]!.id, decision: 'cancel' }, { surface: 'ui', serverId }))
+            expect(await executor.execute('approval.request.decide', { artifactId: request.artifactId, decision: 'cancel' }, { surface: 'ui', serverId }))
                 .toMatchObject({ ok: true });
-            expect(await pending).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(JSON.parse(artifacts.readPlainBody(request.artifactId)!)).toMatchObject({ status: 'canceled' });
             expect(capture).not.toHaveBeenCalled();
-        } finally { cancellation.abort(); await pending; await lifecycle.dispose(); }
+        } finally { await lifecycle.dispose(); }
     });
     it('retains setup Done dismissal through a refused close and a later approved close', async () => {
         const { lifecycle, serverId, artifacts } = await createHarness(false);
@@ -424,7 +722,8 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { buildHomeHubArtifactIdV1, HomeHubLayoutV1Schema } = await import('@happier-dev/protocol/home');
         const { listHiddenHomeSetupSteps } = await import('@/components/hub/layout/homeHubLayout');
-        const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+        const { Modal } = await import('@/modal');
+        const confirmation = vi.mocked(Modal.confirm);
         const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl, { serverId });
         if (!credentials) throw new Error('Expected the served Home credential');
         function Setup() {
@@ -450,12 +749,22 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                     'ui.voice_global.setup.close': { approvalRequiredSurfaces: ['ui'] },
                 } }),
             } })));
+            const refused = createDeferred<boolean>();
+            confirmation.mockClear();
+            confirmation.mockImplementationOnce(() => refused.promise);
             await act(async () => { done(); });
-            await vi.waitFor(() => expect(artifacts.list().some(row => JSON.parse(artifacts.readPlainBody(row.id) ?? '{}').status === 'open')).toBe(true));
-            const request = artifacts.list().find(row => JSON.parse(artifacts.readPlainBody(row.id) ?? '{}').status === 'open')!;
+            await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(1));
             expect(screen.findByTestId('hub-setup.voice:setup.close')).not.toBeNull();
             expect(artifacts.readPlainBody(homeId)).toBeNull();
-            expect(await decideApprovalAsInbox(serverId, request.id, 'approve')).toMatchObject({ ok: true });
+            await act(async () => { refused.resolve(false); });
+            const approved = createDeferred<boolean>();
+            confirmation.mockImplementationOnce(() => approved.promise);
+            await act(async () => { done(); });
+            await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(2));
+            expect(screen.findByTestId('hub-setup.voice:setup.close')).not.toBeNull();
+            expect(artifacts.readPlainBody(homeId)).toBeNull();
+            expect(artifacts.list()).toHaveLength(0);
+            await act(async () => { approved.resolve(true); });
             await vi.waitFor(() => {
                 const body = artifacts.readPlainBody(homeId);
                 expect(body).not.toBeNull();
@@ -463,9 +772,6 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 expect(screen.findByTestId('hub-setup.voice:setup')).toBeNull();
             });
         } finally {
-            for (const row of artifacts.list()) {
-                if (JSON.parse(artifacts.readPlainBody(row.id) ?? '{}').status === 'open') await decideApprovalAsInbox(serverId, row.id, 'cancel');
-            }
             await screen.unmount(); await lifecycle.dispose();
         }
     });
@@ -477,36 +783,32 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         const input = { target: { kind: 'global' }, expectedAttempt: null };
         const person = { surface: 'ui' as const, authority: 'present_user' as const,
             actionCaller: { kind: 'host' as const }, serverId };
-        const cancellation = new AbortController();
-        const pending = executor.execute('ui.voice_global.start', input, { surface: 'agent', serverId,
-            defaultSessionId: 'session-original', defaultSessionMachineId: 'unreachable-origin-machine',
-            actionRequestId: 'voice-start-request', signal: cancellation.signal,
-            actionCaller: { kind: 'session', sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } });
-        let settled: Awaited<typeof pending> | undefined;
-        void pending.then(result => { settled = result; });
         try {
-            await vi.waitFor(() => {
-                expect(settled).toBeUndefined();
-                expect(artifacts.list()).toHaveLength(1);
-            });
+            const asked = await executor.execute('ui.voice_global.start', input, { surface: 'agent', serverId,
+                defaultSessionId: 'session-original', defaultSessionMachineId: 'unreachable-origin-machine',
+                actionRequestId: 'voice-start-request',
+                actionCaller: { kind: 'session', sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } });
+            const request = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+            expect(artifacts.list()).toHaveLength(1);
             expect(lifecycle.getSnapshot().status).toBe('disconnected');
-            const artifactId = artifacts.list()[0]!.id;
-            expect(await executor.execute('approval.request.decide', { artifactId, decision: 'cancel' }, person))
+            expect(JSON.parse(artifacts.readPlainBody(request.artifactId)!)).toMatchObject({ status: 'open',
+                actionId: 'ui.voice_global.start', actionArgs: input });
+            expect(await executor.execute('approval.request.decide', { artifactId: request.artifactId, decision: 'cancel' }, person))
                 .toMatchObject({ ok: true });
-            expect(await pending).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(JSON.parse(artifacts.readPlainBody(request.artifactId)!)).toMatchObject({ status: 'canceled' });
             expect(confirmation).not.toHaveBeenCalled();
             storage.setState(state => ({ settings: { ...state.settings,
                 actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
                     'ui.voice_global.start': { approvalRequiredSurfaces: ['ui'] },
                 } }) } }));
-            const asked = await executor.execute('ui.voice_global.start', input, person);
-            const request = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
-            expect(artifacts.list()).toHaveLength(2);
+            expect(await executor.execute('ui.voice_global.start', input, person))
+                .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(confirmation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                actionId: 'ui.voice_global.start', input: expect.objectContaining(input),
+            }));
+            expect(artifacts.list()).toHaveLength(1);
             expect(lifecycle.getSnapshot().status).toBe('disconnected');
-            expect(await executor.execute('approval.request.decide', { artifactId: request.artifactId, decision: 'cancel' }, person))
-                .toMatchObject({ ok: true });
-            expect(confirmation).not.toHaveBeenCalled();
-        } finally { cancellation.abort(); await pending; await lifecycle.dispose(); }
+        } finally { await lifecycle.dispose(); }
     });
     it('admits a composer hold through Action policy and cancels an early gesture without committing', async () => {
         const { lifecycle, sent } = await createHarness();
@@ -537,28 +839,66 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(sent().slice(before).filter(value => value.type === 'input_audio_buffer.commit')).toHaveLength(1);
         } finally { await hook.unmount(); await lifecycle.dispose(); }
     });
-    it('replays one tapped unmute Ask in the approving client while model decisions and End leave custody intact', async () => {
-        const { lifecycle, expectedAttempt, serverId, artifacts, homeRequests, micTrack } = await createHarness();
+    it('publishes a tapped unmute Ask through the admitted origin daemon and replays its recorded receipt', async () => {
+        const machineId = 'voice-unmute-requester-machine';
+        const receive = vi.fn<(payload: SocketRpcRequestPayload) => Promise<unknown>>();
+        const { lifecycle, expectedAttempt, serverId, artifacts, homeRequests, micTrack, sessionsByHome } = await createHarness(true, true, false, { machineId, receive });
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const { captureActionAccountContext } = await import('./actionAccountContext');
+        const { writeApprovalRequestArtifact } = await import('./approvalArtifactWriter');
         const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+        const { sync } = await import('@/sync/sync');
         const executor = createDefaultActionExecutor();
         const agent = { surface: 'agent' as const, serverId, defaultSessionId: 'session-original',
-            defaultSessionMachineId: 'unreachable-origin-machine', actionRequestId: 'voice-unmute-request',
+            actionRequestId: 'voice-unmute-request',
             actionCaller: { kind: 'session' as const, sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } };
         const account = await captureActionAccountContext(serverId);
+        const publications: unknown[] = [];
+        const origin = createActionExecutor({
+            approvalsGet: async ({ artifactId }) => {
+                const artifact = await account.fetchArtifact(artifactId, { fresh: true });
+                if (typeof artifact?.body !== 'string') return null;
+                const approval = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
+                return approval?.family === 'built_in' ? approval.request : null;
+            },
+            approvalsUpdate: async ({ artifactId, request, expectedStatus }) => await writeApprovalRequestArtifact({
+                artifactId, request, expectedStatus,
+                read: id => account.fetchArtifact(id, { fresh: true }),
+                write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis),
+            }),
+            sessionSendMessage: async ({ sessionId, localId, message, requestedAction }) => {
+                publications.push({ sessionId, localId, message: JSON.parse(message), requestedAction });
+                return { status: 'accepted', localId };
+            },
+        });
         let unmountDecision = async () => {};
         try {
+            await sync.refreshMachines({ serverId });
+            const serverIdentityId = account.serverIdentityId;
+            if (!serverIdentityId) throw new Error('Expected the requester Home identity');
             expect(await executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: true }, agent))
                 .toMatchObject({ ok: true, result: { status: 'completed' } });
-            const pending = executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: false }, agent);
-            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
-            const artifactId = artifacts.list()[0]!.id;
+            const created = await executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: false }, agent);
+            const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(created.ok ? created.result : null);
+            expect(artifacts.list()).toHaveLength(1);
             const artifact = await account.fetchArtifact(artifactId);
             if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected durable Ask');
             const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
             if (parsed?.family !== 'built_in') throw new Error('Expected strict built-in Ask');
-            expect(parsed.request).toMatchObject({ status: 'open', actionArgs: { expectedAttempt, muted: false } });
+            expect(parsed.request).toMatchObject({ status: 'open', actionArgs: { expectedAttempt, muted: false },
+                executionOriginV1: { machineId, caller: { kind: 'session', sessionId: 'session-original' } } });
+            const sourceSession = storage.getState().sessions['session-original']!;
+            const sourceMetadata = sourceSession.metadata;
+            if (!sourceMetadata) throw new Error('Expected source Session owner metadata');
+            storage.setState(state => ({ sessions: { ...state.sessions, 'session-original': { ...sourceSession,
+                metadata: { ...sourceMetadata, machineId: 'voice-unmute-current-session-machine' } } } }));
+            sessionsByHome.get('voice')!.replaceSession('session-original');
+            receive.mockImplementation(async ({ method, params }) => {
+                if (method !== `${machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`) throw new Error('Unexpected origin daemon RPC');
+                expect(params).toEqual({ artifactId });
+                return await origin.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user',
+                    currentAccount: { accountId: account.accountId, serverId, serverIdentityId } });
+            });
             expect(micTrack().enabled).toBe(false);
             expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, agent))
                 .toMatchObject({ ok: false, errorCode: 'present_user_required' });
@@ -566,25 +906,35 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             const { renderHook } = await import('@/dev/testkit');
             const hook = await renderHook(() => useApprovalDecisionHandler(artifact, parsed.request, 'session-original', serverId));
             unmountDecision = hook.unmount;
-            expect(await hook.getCurrent()('approve')).toBe(true);
-            expect(await pending).toMatchObject({ ok: true, result: { status: 'completed', voice: { muted: false } } });
+            const delivery = { status: 'accepted', localId: `approval-result:${artifactId}` };
+            const onExecution = vi.fn();
+            expect(await hook.getCurrent()('approve', { onExecution })).toBe(true);
             expect(micTrack().enabled).toBe(true);
+            expect(publications, JSON.stringify({ rpcMethods: receive.mock.calls.map(([payload]) => payload.method),
+                delivery: onExecution.mock.lastCall?.[1] })).toEqual([{ sessionId: 'session-original', localId: delivery.localId,
+                message: expect.objectContaining({ artifactId, status: 'executed' }), requestedAction: { v: 1, kind: 'enqueue' } }]);
+            expect(onExecution).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }), delivery);
             const settled = JSON.parse(artifacts.readPlainBody(artifactId)!);
-            expect(approvalArtifactBodyMatchesHeaderV1((await account.fetchArtifact(artifactId))!.header ?? {}, JSON.stringify(settled)))
-                .toMatchObject({ family: 'built_in', request: { status: 'executed', execution: { ok: true } } });
+            expect(approvalArtifactBodyMatchesHeaderV1((await account.fetchArtifact(artifactId, { fresh: true }))!.header ?? {}, JSON.stringify(settled)))
+                .toMatchObject({ family: 'built_in', request: { status: 'executed', execution: { ok: true }, delivery } });
             // A repeated decision cannot reapply the effect to this live attempt.
             await executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: true }, agent);
-            expect(await hook.getCurrent()('approve')).toBe(true);
+            onExecution.mockClear();
+            expect(await hook.getCurrent()('approve', { onExecution })).toBe(true);
             expect(micTrack().enabled).toBe(false);
-            const next = executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: false },
+            expect(onExecution).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }), delivery);
+            expect(publications).toHaveLength(1);
+            expect(receive).toHaveBeenCalledTimes(1);
+            const next = await executor.execute('ui.voice_global.set_muted', { expectedAttempt, muted: false },
                 { ...agent, actionRequestId: 'voice-unmute-after-end' });
-            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(2));
-            const nextId = artifacts.list()[1]!.id;
+            const { artifactId: nextId } = ActionApprovalRequestCreatedResultSchema.parse(next.ok ? next.result : null);
+            expect(artifacts.list()).toHaveLength(2);
             await executor.execute('ui.voice_global.end', { expectedAttempt }, agent);
             expect(JSON.parse(artifacts.readPlainBody(nextId)!)).toMatchObject({ status: 'open' });
             await executor.execute('approval.request.decide', { artifactId: nextId, decision: 'cancel' }, { surface: 'ui', serverId });
-            expect(await next).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-            expect(homeRequests.filter(request => request.path.includes('/rpc'))).toEqual([]);
+            expect(JSON.parse(artifacts.readPlainBody(nextId)!)).toMatchObject({ status: 'canceled' });
+            expect(homeRequests.filter(request => request.method === 'POST'
+                && (request.path.endsWith('/pending') || request.path.includes('/rpc')))).toEqual([]);
         } finally {
             for (const row of artifacts.list()) {
                 if (JSON.parse(artifacts.readPlainBody(row.id)!).status === 'open') {
@@ -603,16 +953,16 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             speaking();
             await vi.waitFor(() => expect(lifecycle.getSnapshot().mode).toBe('speaking'));
             const sentBeforeInterrupt = sent().length;
-            await createVoiceSurfaceActionHandlers({ sessionId: 'session-original', snapSessionId: null }).onBargeIn();
+            await createVoiceSurfaceActionHandlers({ snapSessionId: null }).onBargeIn();
             expect(lifecycle.getSnapshot().mode).toBe('speaking');
             expect(sent().slice(sentBeforeInterrupt)).toEqual([]);
             setVoiceSessionLifecycleController(null);
-            await createVoiceSurfaceActionHandlers({ sessionId: 'session-original', snapSessionId: 'session-original' }).onBargeIn();
+            await createVoiceSurfaceActionHandlers({ snapSessionId: 'session-original' }).onBargeIn();
             await Promise.resolve();
             expect(lifecycle.getSnapshot().mode).toBe('speaking');
             expect(sent().slice(sentBeforeInterrupt)).toEqual([]);
             setVoiceSessionLifecycleController(lifecycle);
-            await createVoiceSurfaceActionHandlers({ sessionId: 'session-original', snapSessionId: 'session-original' }).onBargeIn();
+            await createVoiceSurfaceActionHandlers({ snapSessionId: 'session-original' }).onBargeIn();
             await vi.waitFor(() => expect(sent().slice(sentBeforeInterrupt)).toEqual([
                 { type: 'response.cancel' }, { type: 'output_audio_buffer.clear' },
             ]));
@@ -621,7 +971,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: quiescentMode }));
         } finally { setVoiceSessionLifecycleController(lifecycle); await lifecycle.dispose(); }
     });
-    it.each(['ended', 'history', 'recovery'] as const)('opens $0 through the real default Action and the mounted workspace', async scenario => {
+    it.each(['ended', 'history', 'recovery', 'companion'] as const)('opens $0 through the real default Action and the mounted workspace', async scenario => {
         const { lifecycle, serverId, providerId, rejectCredentials } = await createHarness();
         const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
         const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
@@ -643,6 +993,11 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         const navigation = createWorkspaceNavigationAdapter({ getState: () => workspace, getCatalog: () => catalog,
             dispatch: action => { workspace = reduceWorkspaceState(workspace, action); }, transport: { commit() {} },
             createId: () => 'voice-opened-tab', onChange() {} });
+        const previousFocus = getFocusedSessionAddress();
+        if (scenario === 'companion') {
+            navigation.openHref(`/session/session-original?serverId=${serverId}`, { mode: 'newTab', reuseExisting: true });
+            setFocusedSessionId('session-original', serverId);
+        }
         const workspaceAction = createWorkspaceActionAdapter({ getState: () => workspace, navigation,
             readCanvas: () => null, createId: () => 'voice-opened-tab' });
         const unregister = registerMountedWorkspaceAction(async ({ actionId, input }) => workspaceAction(actionId, input));
@@ -670,19 +1025,27 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             } else await lifecycle.stop('session-original');
             const expectedAttempt = getVoiceSessionPresentedAttemptId()!;
             useVoiceTargetStore.getState().setLastFocusedSessionAddress({ serverId: 'other-home', sessionId: 'visible-session' });
-            const actionId = scenario === 'recovery' ? 'ui.voice_global.recover' as const : 'ui.voice_global.open_conversation' as const;
+            const actionId = scenario === 'recovery' ? 'ui.voice_global.recover' as const
+                : scenario === 'companion' ? 'ui.voice_global.companion.reveal' as const : 'ui.voice_global.open_conversation' as const;
             const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: accountScope.accountId,
                 presentUserConfirmation: { actionId } };
-            const result = await createDefaultActionExecutor().execute(actionId, { expectedAttempt }, context);
+            const result = await createDefaultActionExecutor().execute(actionId, scenario === 'companion' ? {} : { expectedAttempt }, context);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'completed' } });
             await screen.update(await createRealAppRouteElement(hosted, credentials));
             const destination = scenario === 'ended' ? `/session/saved-conversation?serverId=${serverId}`
-                : scenario === 'history' ? '/settings/voice-history' : '/settings/voice/conversations?focus=provider';
+                : scenario === 'history' ? `/session/saved-conversation?serverId=${serverId}`
+                : scenario === 'companion' ? hrefForDestinationRef(catalog, { kind: 'session', params: { serverId, id: 'session-original', mobileSurface: 'companion' } })
+                : `${SETTINGS_ROUTES.voiceConversations}?setting=${encodeURIComponent(VOICE_CONVERSATIONS_SETTINGS.settings.provider.anchor)}`;
             expect(screen.findByTestId('voice-action-hosted-destination')?.props.children).toBe(destination);
-            const stale = await createDefaultActionExecutor().execute(actionId, { expectedAttempt: 'previous-attempt' }, context);
-            expect(stale).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'stale_voice_attempt' } });
+            if (scenario !== 'companion') {
+                const stale = await createDefaultActionExecutor().execute(actionId, { expectedAttempt: 'previous-attempt' }, context);
+                expect(stale).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'stale_voice_attempt' } });
+            }
             expect(hrefForDestinationRef(catalog, workspace.tabs[workspace.groups[workspace.focusedGroupId].activeTabId].target)).toBe(destination);
-        } finally { await screen.unmount(); unregister(); await lifecycle.dispose(); }
+        } finally {
+            if (scenario === 'companion') setFocusedSessionId(previousFocus?.sessionId ?? null, previousFocus?.serverId);
+            await screen.unmount(); unregister(); await lifecycle.dispose();
+        }
     });
     it('admits safe mute but refuses microphone reopening when the captured Home disables Voice', async () => {
         const { lifecycle, expectedAttempt, serverId } = await createHarness(true, false);
@@ -700,7 +1063,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         } finally { await lifecycle.dispose(); }
     });
     it.each([
-        { lifetime: 'runtime_attempt' as const, target: null, destination: '/settings/voice-history' },
+        { lifetime: 'runtime_attempt' as const, target: null, destination: '/session/saved-conversation?serverId=ended-home' },
         { lifetime: 'runtime_attempt' as const, target: { serverId: 'ended-home', sessionId: 'coding-target' }, destination: '/session/coding-target?serverId=ended-home' },
         { lifetime: undefined, target: null, destination: '/session/saved-conversation?serverId=ended-home' },
     ])('opens the captured ended conversation destination $destination after focus changes', async ({ lifetime, target, destination }) => {
@@ -724,6 +1087,10 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 navigate: href => { destinations.push(href); },
             })).toMatchObject({ status: 'completed' });
             expect(destinations).toEqual([destination]);
+            expect(await executeVoiceConversationAction('ui.voice_global.transcript.set_visible', { visible: true }, {
+                navigate: href => { destinations.push(href); },
+            })).toMatchObject({ status: 'completed' });
+            expect(destinations).toEqual([destination, destination]);
             expect(await executeVoiceConversationAction('ui.voice_global.open_conversation', { expectedAttempt: 'replaced-attempt' }, {
                 navigate: href => { destinations.push(href); },
             })).toMatchObject({ status: 'unavailable', code: 'stale_voice_attempt' });
@@ -731,7 +1098,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(await executeVoiceConversationAction('ui.voice_global.open_conversation', { expectedAttempt }, {
                 navigate: href => { destinations.push(href); },
             })).toMatchObject({ status: 'unavailable', code: 'voice_conversation_navigation_unavailable' });
-            expect(destinations).toHaveLength(1);
+            expect(destinations).toHaveLength(2);
         } finally { await lifecycle.dispose(); storage.setState({ profileScope: previousScope }); }
     });
     it.each(['action', 'native'] as const)('starts Talk from a Bot SessionAction at its captured Home and surfaces a running attempt refusal through %s', async surface => {
@@ -760,7 +1127,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 let menu: ReturnType<typeof useSessionRowActionMenu> | null = null;
                 function MenuCapture() {
                     menu = useSessionRowActionMenu({ target, sessionName: 'Bot', hideInactiveSessions: false,
-                        iconColor: '#000', activeTags: [], knownTags: [], tagsEnabled: false, isNativeMobile: true,
+                        iconColor: '#000', activeTags: [], knownTags: [], tagsEnabled: false, touchPrimaryPointer: true,
                         setContextMenuOpen() {}, openTagsMenuFromContext() {} });
                     return null;
                 }
@@ -819,8 +1186,9 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
             voiceSettingsV1: { ...state.settings.voiceSettingsV1, ui: { ...state.settings.voiceSettingsV1.ui, scopeDefault: 'session' } } } }));
         // This fixture omits unrelated host ports: any accidental non-Voice dispatch fails loudly.
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            isActionApprovalRequired: () => false,
-            voiceConversationAction: ({ actionId, input }) => executeVoiceConversationAction(actionId, input, { navigate() {} }),
+            voiceConversationAction: async ({ actionId, input }) => actionId === 'ui.voice_global.conversations.list'
+                ? (await import('@/voice/history/voiceHistoryActions')).executeVoiceConversationHistoryListAction(input, () => true)
+                : executeVoiceConversationAction(actionId, input, { navigate() {} }),
         }));
         const actionContext = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
         try {

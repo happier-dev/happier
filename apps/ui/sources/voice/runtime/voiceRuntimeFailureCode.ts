@@ -1,11 +1,14 @@
 import { log } from '@/log';
+import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionRuntimeFailureCause, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
   VoiceConversationSessionMetadataCommitReason,
 } from '@/voice/persistence/voiceConversationSession';
 
-const SAFE_VOICE_RUNTIME_FAILURE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/;
 const VOICE_CONVERSATION_METADATA_COMMIT_FAILED =
   'VOICE_CONVERSATION_METADATA_COMMIT_FAILED';
 
@@ -17,7 +20,7 @@ const VOICE_RUNTIME_FAILURE_DIAGNOSTIC_REASONS: Readonly<
 > = Object.freeze({
   session_refresh_failed: true,
   session_metadata_wait_timed_out: true,
-  metadata_write_rejected: true,
+  birth_metadata_missing: true,
   unknown: true,
 });
 
@@ -75,12 +78,16 @@ export function recordVoiceRuntimeFailure(
   kind: string,
   reason: string,
   diagnosticReason?: unknown,
+  providerCode?: string,
+  failureCause?: VoiceRuntimeFailureCause,
 ): void {
   log.log(`[voiceRuntimeFailure] ${JSON.stringify({
     providerId,
     outcome,
     kind,
     reason,
+    ...readSafeVoiceRuntimeFailureFacts({ failureCause }),
+    ...(providerCode === undefined ? {} : { providerCode }),
     ...(diagnosticReason === undefined
       ? {}
       : {
@@ -122,17 +129,52 @@ export function readSafeVoiceRuntimeFailureCode(error: unknown): string | null {
   for (const candidate of [cause, error]) {
     if (!candidate || typeof candidate !== 'object') continue;
     const code = readRpcErrorCode(candidate) ?? (candidate as Readonly<{ code?: unknown }>).code;
-    if (typeof code !== 'string') continue;
-    const normalized = code.trim();
-    if (SAFE_VOICE_RUNTIME_FAILURE_CODE_PATTERN.test(normalized)) return normalized;
+    const normalized = normalizeVoiceFailureCode(code);
+    if (normalized) return normalized;
   }
   return null;
 }
 
 export function normalizeVoiceRuntimeFailureCode(code: unknown): string {
-  if (typeof code !== 'string') return 'voice_connection_failed';
-  const normalized = code.trim();
-  return SAFE_VOICE_RUNTIME_FAILURE_CODE_PATTERN.test(normalized)
-    ? normalized
-    : 'voice_connection_failed';
+  return normalizeVoiceFailureCode(code) ?? 'voice_connection_failed';
+}
+
+export type VoiceRuntimeFailureCause = ActionFailureCauseV1
+  | NonNullable<SessionRuntimeIssueV1['failureCause']>;
+
+/** Native issues carry producer-redacted prose; generic launch errors carry only operation facts. */
+export function readSafeVoiceRuntimeFailureFacts(error: unknown): Readonly<{
+  failureCause?: VoiceRuntimeFailureCause;
+  effectAttempted?: boolean;
+}> {
+  const cause = isVoiceTextTurnRejectedBeforeEffectError(error) ? error.cause : error;
+  if (!cause || typeof cause !== 'object') return {};
+  let failureCause: VoiceRuntimeFailureCause | undefined;
+  // Capture and machine wrappers retain the original error as their immediate cause.
+  const candidates = [cause, 'cause' in cause ? cause.cause : undefined];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object') continue;
+    const runtimeIssue = 'runtimeIssueV1' in candidate ? SessionRuntimeIssueV1Schema.safeParse(candidate.runtimeIssueV1) : null;
+    const actionCause = 'failureCause' in candidate ? ActionFailureCauseV1Schema.safeParse(candidate.failureCause) : null;
+    const sessionCause = readSessionRuntimeFailureCause(candidate);
+    failureCause = runtimeIssue?.success && runtimeIssue.data.failureCause
+      ? runtimeIssue.data.failureCause
+      : actionCause?.success ? actionCause.data : sessionCause
+        ? (({ providerErrorMessage: _privateMessage, ...safeCause }) => safeCause)(sessionCause) : undefined;
+    if (failureCause) break;
+  }
+  if (!failureCause) {
+    const nativeError = candidates.find(candidate => candidate instanceof Error);
+    if (nativeError) {
+      failureCause = projectActionFailureCauseV1(nativeError, 'voice.runtime', { allowUnknownErrorCode: false });
+      if (failureCause.errorCode === null && failureCause.httpStatus === null) {
+        const errorCode = readServerUnreachableFetchCode(nativeError) ?? readServerUnreachableFetchCode(nativeError.cause);
+        if (errorCode) failureCause = { ...failureCause, errorCode };
+      }
+    }
+  }
+  return {
+    ...(failureCause ? { failureCause } : {}),
+    ...('effectAttempted' in cause && typeof cause.effectAttempted === 'boolean' ? { effectAttempted: cause.effectAttempted } : {}),
+  };
 }

@@ -1,12 +1,14 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { NotificationsNotifyMeInputV1Schema, NotificationsNotifyMeResultV1Schema } from '../../account/notifications/notifyMeV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 
-export const NOTIFICATION_DELIVERY_ACTION_SPECS = Object.freeze([
+function createNotificationDeliveryActionSpecs() {
+  return Object.freeze([
   {
     id: 'notifications.notify_me', approval: {result: 'required'},
     title: 'Notify me',
-    description: "Send a notification to your Account's configured channels, following your delivery policy.",
+    description: "Send a notification to your Account's configured channels. Omit channels to use the Account's delivery default.",
     sideEffectClass: 'write',
     safety: 'safe',
     requiredAuthority: 'account_automation',
@@ -20,14 +22,16 @@ export const NOTIFICATION_DELIVERY_ACTION_SPECS = Object.freeze([
     examples: {
       voice: { argsExample: '{"title":"Tests finished","message":"The test run on the API branch passed."}' },
     },
-    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
       title: 'Notify me',
       fields: [
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'title', title: 'Title', widget: 'text' },
+        { path: 'html', title: 'HTML body', widget: 'textarea' },
+        { path: 'attachments', title: 'Attachments', widget: 'json' },
         { path: 'open', title: 'Open', description: 'Optional Session or Workflow run link.', widget: 'json' },
-        { path: 'channels', title: 'Send to', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
+        { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
       ],
     },
     cli: {
@@ -39,4 +43,7 @@ export const NOTIFICATION_DELIVERY_ACTION_SPECS = Object.freeze([
     outputSchema: NotificationsNotifyMeResultV1Schema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const NOTIFICATION_DELIVERY_ACTION_SPECS: ReturnType<typeof createNotificationDeliveryActionSpecs> = lazyActionSpecArray(createNotificationDeliveryActionSpecs);
 

@@ -18,16 +18,17 @@ async function loadFile(rel) {
   return readFile(join(repoRoot, rel), 'utf8');
 }
 
+const evaluate = (value, inputs) => typeof value === 'string' && value.startsWith('${{')
+  ? Function('inputs', 'format', `return ${value.slice(3, -2)}`)(inputs, (pattern, name) => pattern.replace('{0}', name)) : value;
+
 test('selective desktop recovery composes current workflow inputs with canonical channel status admission', async () => {
   const desktop = parse(await readFile(workflowPath, 'utf8'));
-  const reusable = parse(await loadFile('.github/workflows/resolve-release-resume.yml'));
+  const reusable = parse(await loadFile('.github/actions/resolve-release-resume/action.yml'));
   const channelWorkflow = parse(await loadFile('.github/workflows/release-channel.yml'));
   const releaseWorkflow = parse(await loadFile('.github/workflows/release.yml'));
   const nightly = parse(await loadFile('.github/workflows/nightly-dev.yml'));
-  const evaluate = (value, inputs) => typeof value === 'string' && value.startsWith('${{')
-    ? Function('inputs', 'format', `return ${value.slice(3, -2)}`)(inputs, (pattern, name) => pattern.replace('{0}', name)) : value;
   const resolveExpected = (caller, callerInputs) => {
-    const inputs = Object.fromEntries(Object.entries(reusable.on.workflow_call.inputs).map(([name, input]) => [name, input.default]));
+    const inputs = Object.fromEntries(Object.entries(reusable.inputs).map(([name, input]) => [name, input.default]));
     Object.assign(inputs, Object.fromEntries(Object.entries(caller.with)
       .map(([name, value]) => [name, evaluate(value, callerInputs)])));
     return { repository: 'happier-dev/happier', workflowPath: inputs.expected_workflow, channel: inputs.expected_channel,
@@ -76,7 +77,7 @@ test('selective desktop recovery composes current workflow inputs with canonical
     assert.deepEqual(resolved.desktop.finalizedArtifacts['windows-x86_64'], { id: 11, digest });
     if (workflow === 'release.yml') {
       assert.equal(resolved.uiCompleted.nativeIos, true, 'job evidence must use the actual selected status topology');
-      const fullExpected = resolveExpected(channelWorkflow.jobs.resolve_resume, { resume_run_id: String(runId), environment,
+      const fullExpected = resolveExpected(channelWorkflow.jobs.plan.steps.find((step) => step.id === 'resolve_resume'), { resume_run_id: String(runId), environment,
         authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId, combined_preview_production: !combined });
       const full = resolveReleaseResume({ originRun, artifacts, expected: fullExpected, downloadedDigest: digest, status, jobs: [job] });
       assert.deepEqual(full.desktop, resolved.desktop, 'full recovery consumes origin topology even when the new invocation changes channel grouping');
@@ -178,7 +179,13 @@ test('Tauri workflow passes expression data through env instead of interpolating
   assert.equal(parsed.jobs.resolve_source.permissions?.contents, 'read');
   const sourceCheckout = parsed.jobs.resolve_source.steps.find((step) => step.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
   assert.equal(sourceCheckout.with?.['persist-credentials'], false);
-  assert.equal(resolveStep.env.SOURCE_REF, '${{ inputs.source_ref }}');
+  const sourceRef = resolveStep.env.SOURCE_REF;
+  const { source_ref: defaultSourceRef, environment: { options: environments } } = parsed.on.workflow_dispatch.inputs;
+  assert.equal(evaluate(sourceRef, { source_ref: 'candidate', environment: 'alpha' }), 'candidate');
+  assert.equal(evaluate(sourceRef, { source_ref: defaultSourceRef.default, environment: 'alpha' }), 'v0.3');
+  for (const environment of environments.filter((option) => option !== 'alpha')) {
+    assert.equal(evaluate(sourceRef, { source_ref: defaultSourceRef.default, environment }), 'dev', environment);
+  }
   assert.equal(resolveStep.env.RELEASE_ENVIRONMENT, '${{ inputs.environment }}');
   assert.match(resolveStep.run, /printf '%s=%s\\n'/, 'validated workflow outputs should be written with printf');
   assert.doesNotMatch(resolveStep.run, /echo .*GITHUB_OUTPUT/);
@@ -405,13 +412,10 @@ test('Tauri finalization prepares the bundled WebKit without changing the native
   assert.ok(sdkIndex < steps.findIndex((step) => step.name === 'Install trusted finalizer dependencies'));
 
   const action = parse(await loadFile('.github/actions/install-tauri-linux-dependencies/action.yml'));
-  const cache = action.runs.steps.find((step) => step.id === 'webkit-cache');
-  assert.ok(cache?.uses?.startsWith('actions/cache@'));
-  assert.equal(cache.with['restore-keys'], undefined);
-  assert.match(cache.with.key, /jammy.*x64/);
-  assert.match(cache.with.key, /prepare-tauri-webkit/);
+  assert.equal(action.runs.steps.some(step => step.uses?.startsWith('actions/cache@')), false);
   const installation = action.runs.steps.find((step) => step.name === 'Prepare and install bundled WebKit SDK');
-  assert.ok(installation.run.indexOf('prepare-tauri-webkit.sh') < installation.run.indexOf('sudo cp -a'));
+  assert.ok(installation.run.indexOf('download-tauri-webkit.mjs') < installation.run.indexOf('sudo cp -a'));
+  assert.doesNotMatch(installation.run, /prepare-tauri-webkit.sh/);
 
 });
 
@@ -468,21 +472,11 @@ test('build-tauri workflow sets Happier Cloud as explicit default server for des
   const buildJobEnv = parsed?.jobs?.build?.env;
   assert.ok(buildJobEnv && typeof buildJobEnv === 'object', 'build-tauri workflow should define jobs.build.env');
 
-  assert.equal(
-    buildJobEnv.EXPO_PUBLIC_HAPPIER_SERVER_URL,
-    'https://api.happier.dev',
-    'desktop release builds should explicitly set EXPO_PUBLIC_HAPPIER_SERVER_URL to Happier Cloud',
-  );
-  assert.equal(
-    buildJobEnv.EXPO_PUBLIC_HAPPY_SERVER_URL,
-    'https://api.happier.dev',
-    'desktop release builds should keep EXPO_PUBLIC_HAPPY_SERVER_URL aligned with the canonical server URL',
-  );
-  assert.equal(
-    buildJobEnv.EXPO_PUBLIC_SERVER_URL,
-    'https://api.happier.dev',
-    'desktop release builds should keep EXPO_PUBLIC_SERVER_URL aligned with the canonical server URL',
-  );
+  const profile = JSON.parse(buildJobEnv.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON);
+  assert.equal(profile.accountService.url, 'https://api.happier.dev');
+  assert.equal(profile.home.url, 'https://api.happier.dev');
+  assert.equal(profile.home.webappUrl, 'https://cloud.happier.dev');
+  assert.equal(profile.personalHome.value, 'offer');
 });
 
 test('candidate code is isolated from Tauri and Apple private signing authority', async () => {

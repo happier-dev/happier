@@ -1,3 +1,5 @@
+import type { PluginGitInstallSource } from '@happier-dev/protocol/plugins/source-spec';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   type MarketplaceRegistryProfileRequiredResultV1,
   type MarketplaceRegistryProfileRequirementV1,
@@ -21,6 +23,7 @@ import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeR
 import type { PluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import type { PluginAuthorityExpansionCategory } from './updateReviewPolicy';
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 
 export type PluginChangeRequest =
   | Readonly<{
@@ -30,6 +33,14 @@ export type PluginChangeRequest =
       development?: false;
     }>
   | Readonly<{ kind: 'installArchive'; locator: string; expectedIntegrity?: string }>
+  | Readonly<{ kind: 'installGit'; source: PluginGitInstallSource }>
+  | Readonly<{
+      kind: 'installMarketplace';
+      sourceId: string;
+      pluginId: string;
+      packageName?: string;
+      version?: string;
+    }>
   | Readonly<{
       kind: 'installNpm';
       packageName: string;
@@ -114,8 +125,8 @@ export type PluginChangeApplyResult =
   | PluginDataRemovalPartial
   | Readonly<{ kind: 'unavailable'; code: string }>
   | Readonly<{ kind: 'conflict'; pluginId: string }>
-  | Readonly<{ kind: 'failed'; code: string; message?: string }>
-  | Readonly<{ kind: 'outcomeUnknown'; pluginId: string; expectedCandidate?: string }>;
+  | Readonly<{ kind: 'failed'; code: string; message?: string; details?: PluginCompatibilityDiagnostic['details'] }>
+  | Readonly<{ kind: 'outcomeUnknown'; pluginId: string; expectedCandidate?: string; failureCause?: ActionFailureCauseV1 }>;
 
 /**
  * The npm artifact a change needs is served by a registry this Home has no

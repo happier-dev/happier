@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
@@ -46,15 +47,15 @@ describe("Team mutations compose Session access transitions", () => {
         const team = await db.team.create({ data: { name: "Access transitions" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Group", nameKey: "group" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Group") } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
         } });
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain", currentStorageState: "hosted",
             responsibleAccountId: member.id,
-            teamGrants: { create: { teamId: team.id, accessLevel: "edit", effectiveAt: new Date() } },
-            groupGrants: { create: { teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date() } },
+            grants: { create: [{ principalKind: 'team',  teamId: team.id, accessLevel: "edit", effectiveAt: new Date()  }, { principalKind: 'group',  teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date()  }] },
+            
         } });
         expect(await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: member.id, authentication: createPresentUserSessionAccessAuthentication() }))
             .toMatchObject({ level: "edit", capabilities: { readTranscript: true } });
@@ -105,8 +106,8 @@ describe("Team mutations compose Session access transitions", () => {
     it("removes final-access state but preserves state covered by an independent direct grant", async () => {
         for (const direct of [false, true]) {
             const f = await fixture();
-            if (direct) await db.sessionShare.create({ data: {
-                sessionId: f.session.id, sharedByUserId: f.owner.id, sharedWithUserId: f.member.id, accessLevel: "admin",
+            if (direct) await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: f.session.id, createdByAccountId: f.owner.id, accountId: f.member.id, accessLevel: "admin",
             } });
             expect(await inTx(tx => removeTeamMemberForActorInTx(tx, f.memberInput))).toMatchObject({ ok: true });
             await expectPersonalState(f, direct);
@@ -249,8 +250,8 @@ describe("Team mutations compose Session access transitions", () => {
         const f = await directoryFixture();
         await db.team.update({ where: { id: f.team.id }, data: { defaultSessionHistoryAccess: "all_existing" } });
         await db.teamMembership.update({ where: { id: f.membership.id }, data: { role: "guest" } });
-        const replacement = await db.teamGroup.create({ data: { teamId: f.team.id, name: "Replacement", nameKey: "replacement" } });
-        await db.sessionGroupGrant.create({ data: { sessionId: f.session.id, teamGroupId: replacement.id, accessLevel: "view", effectiveAt: new Date() } });
+        const replacement = await db.teamGroup.create({ data: { teamId: f.team.id, name: storedPlainPrivateLabel("Replacement") } });
+        await db.sessionGrant.create({ data: { principalKind: 'group', sessionId: f.session.id, teamGroupId: replacement.id, accessLevel: "view", effectiveAt: new Date() } });
         await db.teamDirectoryGroup.create({ data: { directorySourceId: f.source.id, externalGroupId: "group", externalDisplayName: "Directory Group", state: "active" } });
         await db.teamDirectoryGroupMember.create({ data: { directorySourceId: f.source.id, externalGroupId: "group", externalUserId: "person" } });
         const remapped = await setExternalGroupBindingForActor({

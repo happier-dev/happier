@@ -1,6 +1,7 @@
-import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsProbeInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { selectGrokAuthenticationFromFacts } from '../acp/auth.js';
+import { GROK_CONNECTED_ACCOUNT_MODE_ENV, GROK_OAUTH2_ISSUER_ENV, type GrokConnectedAccountMode } from '../connectedAccount.js';
 
 export const GROK_ACP_COMMAND = Object.freeze({ toolId: 'grok-cli', args: Object.freeze(['--no-auto-update', 'agent', 'stdio']) });
 
@@ -41,13 +42,19 @@ export function parseGrokModelsOutput(outputRaw: string): readonly GrokPreflight
   for (const rawLine of lines.slice(sectionIndex + 1)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = /^(?:\*\s+)?([^\s]+)(?:\s+\(default\))?$/u.exec(line);
+    const match = /^(?:[*-]\s+)?([^\s]+)(?:\s+\(default\))?$/u.exec(line);
     const modelId = match?.[1] ?? '';
     if (!isSafeModelId(modelId) || seen.has(modelId)) return null;
     seen.add(modelId);
     models.push(Object.freeze({ id: modelId, name: formatModelName(modelId) }));
   }
   return models.length > 0 ? Object.freeze(models) : null;
+}
+
+function readSelectedMode(probe: AgentPreflightSessionControlsProbeInputV1): GrokConnectedAccountMode | undefined {
+  return probe.nonblankEnvironment?.[GROK_CONNECTED_ACCOUNT_MODE_ENV] === true
+    ? probe.nonblankEnvironment?.[GROK_OAUTH2_ISSUER_ENV] === true ? 'subscription' : 'api-key'
+    : undefined;
 }
 
 export const GROK_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
@@ -60,7 +67,8 @@ export const GROK_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       return selectGrokAuthenticationFromFacts({
         advertisedMethodIds: methods.flatMap((method) => isRecord(method) && typeof method.id === 'string' ? [method.id] : []),
         initializeMetadata: isRecord(initialized._meta) ? initialized._meta : null,
-      }, { hasApiKey: probe.nonblankEnvironment?.XAI_API_KEY === true });
+      }, { hasApiKey: probe.nonblankEnvironment?.XAI_API_KEY === true,
+        selectedMode: readSelectedMode(probe) });
     },
   }),
   models: Object.freeze({
@@ -72,4 +80,8 @@ export const GROK_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     parseOutput: ({ stdout, stderr }) =>
       parseGrokModelsOutput(stdout) ?? parseGrokModelsOutput(stderr),
   }),
+  async probeModels(context) {
+    const result = await context.runDeclaredSystemToolCommand({ toolId: GROK_ACP_COMMAND.toolId, args: GROK_MODELS_COMMAND_ARGS });
+    return result.ok ? parseGrokModelsOutput(result.stdout) ?? parseGrokModelsOutput(result.stderr) : null;
+  },
 } satisfies AgentPreflightSessionControlsContributionV1);

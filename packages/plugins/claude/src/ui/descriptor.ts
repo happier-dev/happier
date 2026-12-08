@@ -9,6 +9,7 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
     nameKey: 'agentInput.agent.claude',
     subtitleKey: 'profiles.aiBackend.claudeSubtitle',
     permissionModeI18nPrefix: 'agentInput.permissionMode',
+    permissions: { promptProtocol: 'claude' },
     availability: { experimental: false },
     connectedService: {
       serviceId: 'anthropic',
@@ -16,10 +17,6 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
       connectRoute: '/(app)/settings/connect/claude',
     },
     flavorAliases: ['claude'],
-    permissions: {
-      modeGroup: 'claude',
-      promptProtocol: 'claude',
-    },
     sessionModes: {
       staticOptions: [
         {
@@ -56,7 +53,41 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
     icon: { assetId: 'claude' },
   },
   behavior: {
+    accountingSourcePresentation: [
+      {
+        sourceId: 'claude-assistant-usage',
+        title: {
+          key: 'usage.board.page.sourceClaudeResponses',
+          fallback: 'Claude responses'
+        }
+      },
+      {
+        sourceId: 'claude-sdk-result',
+        title: {
+          key: 'usage.board.page.sourceClaudeSessionSummaries',
+          fallback: 'Claude session summaries'
+        }
+      }
+    ],
     descriptorId: 'claude.uiBehavior.v1',
+    connectedServices: {
+      poolSettings: [{
+        id: 'claude-auto-continue',
+        kind: 'boolean',
+        policyKey: 'nativeUsageLimitContinuation',
+        serviceLocalIds: ['claude-subscription', 'anthropic'],
+        titleKey: 'connectedServicesPool.nativeUsageLimitContinuationTitle',
+        subtitleKey: 'connectedServicesPool.nativeUsageLimitContinuationSubtitle',
+      }],
+    },
+    payload: {
+      sessionExtras: {
+        values: ['agentSdk', 'unifiedTerminal'],
+        settingKey: { scope: 'account', localId: 'claudeUnifiedTerminalEnabled' },
+        booleanValues: { true: 'unifiedTerminal', false: 'agentSdk' },
+        defaultValue: 'agentSdk',
+      },
+    },
     // The attached-terminal viewer and the pending-input custody presentation are
     // host-owned decisions over host-owned facts (`terminal.controlServiceabilityV1`
     // and the `pendingInputInterruptAndRunLocalId` runtime capability). Claude only
@@ -284,6 +315,6 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
     ],
   },
   assets: {
-    svgIcon: { assetId: 'claude' },
+    svgIcon: { path: 'assets/agent-mark.svg' },
   },
 });

@@ -1,0 +1,144 @@
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
+import { describe, expect, it } from 'vitest';
+
+import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
+import { deriveEd25519KeyPair } from '../../crypto/ed25519.js';
+import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient } from '../../crypto/xWingDraft11.js';
+import { encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
+import {
+    computeMachineInstallationPairingAccountDigestV1,
+    createMachineInstallationBindingSigningInputV1,
+    readVerifiedMachineInstallationPairingCandidateV1,
+    signMachineInstallationBindingV1,
+    tagMachineInstallationPairingCandidateV1,
+    verifyMachineInstallationBindingV1,
+    type MachineInstallationBindingPayloadV1,
+} from './machineInstallationBindingV1.js';
+
+const fixedRandom = (length: number) => new Uint8Array(length).fill(7);
+
+async function installation(seedByte: number) {
+    const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(seedByte + 1));
+    return {
+        installationId: `installation-${seedByte}`,
+        installationEd25519Pk: encodeCanonicalBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(seedByte)).publicKey),
+        installationXWingPk: encodeCanonicalBase64Url(xwing),
+    };
+}
+
+async function fixture() {
+    const recoverySecret = new Uint8Array(32).fill(1);
+    const accountMlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+    const payload: MachineInstallationBindingPayloadV1 = {
+        v: 1,
+        homeId: 'srv_bindingFixture',
+        accountId: 'account-fixture',
+        machineId: 'machine-fixture',
+        ...await installation(3),
+    };
+    return { recoverySecret, accountMlDsa65Pk, payload };
+}
+
+describe('Machine installation binding', () => {
+    it('authenticates the exact installation binding under the Account signing key', async () => {
+        const { recoverySecret, accountMlDsa65Pk, payload } = await fixture();
+        const binding = await signMachineInstallationBindingV1({ payload, recoverySecret, accountMlDsa65Pk, randomBytes: fixedRandom });
+        expect(binding).not.toBeNull();
+        expect(await verifyMachineInstallationBindingV1({ binding, expected: payload, accountMlDsa65Pk })).toEqual(binding);
+    });
+
+    it('refuses a substituted recipient, another Machine, a stale installation and a foreign signer', async () => {
+        const { recoverySecret, accountMlDsa65Pk, payload } = await fixture();
+        const binding = await signMachineInstallationBindingV1({ payload, recoverySecret, accountMlDsa65Pk, randomBytes: fixedRandom });
+        const replacement = await installation(9);
+        const foreignPk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(5)));
+
+        // A Home that swaps in its own X-Wing key cannot reuse the signature.
+        expect(await verifyMachineInstallationBindingV1({
+            binding: { ...binding, installationXWingPk: replacement.installationXWingPk },
+            expected: { ...payload, installationXWingPk: replacement.installationXWingPk }, accountMlDsa65Pk,
+        })).toBeNull();
+        // Moving a valid binding onto another Machine row fails.
+        expect(await verifyMachineInstallationBindingV1({
+            binding, expected: { ...payload, machineId: 'machine-other' }, accountMlDsa65Pk,
+        })).toBeNull();
+        // After re-pair replaces the installation, the old binding no longer matches the current facts.
+        expect(await verifyMachineInstallationBindingV1({
+            binding, expected: { ...payload, ...replacement }, accountMlDsa65Pk,
+        })).toBeNull();
+        expect(await verifyMachineInstallationBindingV1({ binding, expected: payload, accountMlDsa65Pk: foreignPk })).toBeNull();
+    });
+
+    it('signs only with the recovery key whose signing key is the enrolled Account key', async () => {
+        const { accountMlDsa65Pk, payload } = await fixture();
+        expect(await signMachineInstallationBindingV1({
+            payload, recoverySecret: new Uint8Array(32).fill(2), accountMlDsa65Pk, randomBytes: fixedRandom,
+        })).toBeNull();
+    });
+
+    it('pins the canonical signing input and a fixed-entropy signature vector', async () => {
+        const { recoverySecret, accountMlDsa65Pk, payload } = await fixture();
+        const input = new TextDecoder().decode(createMachineInstallationBindingSigningInputV1(payload));
+        expect(input).toBe(
+            '{"binding":{"accountId":"account-fixture","homeId":"srv_bindingFixture",'
+            + `"installationEd25519Pk":"${payload.installationEd25519Pk}","installationId":"installation-3",`
+            + `"installationXWingPk":"${payload.installationXWingPk}","machineId":"machine-fixture","v":1},`
+            + '"domain":"happier:machine-installation-binding:v1"}',
+        );
+        const binding = await signMachineInstallationBindingV1({ payload, recoverySecret, accountMlDsa65Pk, randomBytes: fixedRandom });
+        expect(bytesToHex(sha256(new TextEncoder().encode(binding!.accountSignature)))).toBe(SIGNATURE_VECTOR_SHA256);
+    });
+});
+
+describe('Machine installation pairing candidate', () => {
+    const pairingSecret = new Uint8Array(32).fill(11);
+    const terminalPublicKey = new Uint8Array(32).fill(12);
+
+    async function candidate() {
+        return tagMachineInstallationPairingCandidateV1({
+            candidate: {
+                v: 1,
+                ...await installation(3),
+                machineId: 'machine-new-account',
+                previousAccount: {
+                    accountDigest: computeMachineInstallationPairingAccountDigestV1('srv_bindingFixture', 'account-previous'),
+                    machineId: 'machine-previous',
+                },
+            },
+            pairingSecret,
+            terminalPublicKey,
+        });
+    }
+
+    it('yields the binding to sign for the approving Account from the authenticated transcript', async () => {
+        const tagged = await candidate();
+        const common = { candidate: tagged, pairingSecret, terminalPublicKey, homeId: 'srv_bindingFixture' };
+        expect(readVerifiedMachineInstallationPairingCandidateV1({ ...common, accountId: 'account-previous' })).toMatchObject({
+            v: 1, homeId: 'srv_bindingFixture', accountId: 'account-previous', machineId: 'machine-previous',
+            installationId: 'installation-3',
+        });
+        expect(readVerifiedMachineInstallationPairingCandidateV1({ ...common, accountId: 'account-other' })?.machineId)
+            .toBe('machine-new-account');
+    });
+
+    it('refuses a candidate the relaying Home altered or replayed into another pairing', async () => {
+        const tagged = await candidate();
+        const replacement = await installation(9);
+        const common = { pairingSecret, terminalPublicKey, homeId: 'srv_bindingFixture', accountId: 'account-other' };
+        expect(readVerifiedMachineInstallationPairingCandidateV1({
+            ...common, candidate: { ...tagged, installationXWingPk: replacement.installationXWingPk },
+        })).toBeNull();
+        expect(readVerifiedMachineInstallationPairingCandidateV1({
+            ...common, candidate: tagged, terminalPublicKey: new Uint8Array(32).fill(13),
+        })).toBeNull();
+        expect(readVerifiedMachineInstallationPairingCandidateV1({
+            ...common, candidate: tagged, pairingSecret: new Uint8Array(32).fill(14),
+        })).toBeNull();
+    });
+});
+
+// FIPS 204 hedged signing with fixed entropy is deterministic; any change to the
+// signed bytes, the seed derivation or the ML-DSA provider changes this digest.
+const SIGNATURE_VECTOR_SHA256 = '082b6318d1f18f700a49113653ff18e315eae1d9680043cdf1b5f99130c2b82a';

@@ -1,27 +1,66 @@
 import * as React from 'react';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
+import { RuntimeIssueDetails } from '@/components/sessions/transcript/events/RuntimeIssueDetails';
 import { t } from '@/text';
 
 import type { SessionStartFailureNotice } from './sessionStartFailureNotice';
 
 /**
- * Says why an inactive Session never started. With a retry it is an actionable warning; without one
- * (machine offline, access removed) it is quiet context beside the banner that carries the next step.
+ * Says why an inactive Session never started, in one tone: a start failure always needs the person,
+ * whether its next step is Retry, an action here, or the step its cause names.
  */
 export const SessionStartFailureBanner = React.memo(function SessionStartFailureBanner(props: Readonly<{
     notice: SessionStartFailureNotice;
     retry: Readonly<{ run: () => void; busy: boolean }> | null;
+    managePlugin?: () => void;
+    chooseModel?: () => void;
+    reviewConnection?: () => void;
+    /** Opens the Agent's own sign-in for a refused connected account (`createSessionAgentSignInRoute`). */
+    signIn?: () => void;
 }>) {
-    const { notice, retry } = props;
+    const { notice } = props;
+    const retry = notice.retryable ? props.retry : null;
     return (
         <ComposerAuxiliaryFrame>
             <WarningActionBanner
                 testID="session-start-failure"
-                tone={retry ? 'warning' : 'neutral'}
-                title={t('session.startFailure.title')}
+                tone="warning"
+                title={notice.title ?? t('session.startFailure.title')}
                 body={notice.message}
-                {...(retry
+                // Its one action stays on the title's line, where it is not moved by Technical details opening below.
+                actionsPlacement="title"
+                // The transcript row for this failure defers to the notice, so its raw cause moves here.
+                content={<RuntimeIssueDetails issue={notice.issue} />}
+                {...(props.signIn
+                    ? {
+                        actionTestID: 'session-start-failure-sign-in',
+                        actionLabel: t('session.agentAuthRequired.action'),
+                        actionAccessibilityLabel: t('session.agentAuthRequired.action'),
+                        onActionPress: props.signIn,
+                    }
+                    : notice.providerRecovery && props.reviewConnection
+                    ? {
+                        actionTestID: 'session-start-failure-review-connection',
+                        actionLabel: t('settingsProviders.errors.actions.reviewConnection'),
+                        actionAccessibilityLabel: t('settingsProviders.errors.actions.reviewConnection'),
+                        onActionPress: props.reviewConnection,
+                    }
+                    : notice.code === 'plugin_disabled' && props.managePlugin
+                    ? {
+                        actionTestID: 'session-start-failure-manage-plugin',
+                        actionLabel: t('settingsPlugins.managePlugin'),
+                        actionAccessibilityLabel: t('settingsPlugins.managePlugin'),
+                        onActionPress: props.managePlugin,
+                    }
+                    : props.chooseModel
+                    ? {
+                        actionTestID: 'session-start-failure-choose-model',
+                        actionLabel: t('session.providerBinding.chooseModelAction'),
+                        actionAccessibilityLabel: t('session.providerBinding.chooseModelAction'),
+                        onActionPress: props.chooseModel,
+                    }
+                    : retry
                     ? {
                         actionTestID: 'session-start-failure-retry',
                         actionLabel: t('common.retry'),

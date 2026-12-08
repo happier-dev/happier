@@ -1,3 +1,4 @@
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import * as React from 'react';
 import type { ExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -13,7 +14,8 @@ export function useExecutionRunSourceLabel(
     serverId: string | null | undefined,
 ): string | null {
     const resolvedServerId = resolveMachineRpcTargetServerId(serverId) ?? null;
-    const connectedServices = !selection?.modelSelection?.providerConnectionId && !selection?.teamCredentialModel
+    const connectionId = selection?.modelSelection ? readSessionModelRefProviderConnectionId(selection.modelSelection) : null;
+    const connectedServices = !connectionId && !selection?.teamCredentialModel
         ? selection?.connectedServices
         : null;
     const targets = React.useMemo(() => {
@@ -40,6 +42,7 @@ export function useExecutionRunSourceLabel(
         return presentConnectedAccountPurposeTeamResource({
             teamResource: { teamId: teamModel.teamId, selection: teamModel },
             teamResources: teamCatalog.resources,
+            teamResourceDisplayNames: teamCatalog.displayNames,
             teamNameById: teamCatalog.teamNameById,
             serviceTitle: null,
         }).accessibilityLabel;
@@ -49,10 +52,15 @@ export function useExecutionRunSourceLabel(
         return presentConnectedAccountPurposeTeamResource({
             teamResource: { teamId: resource?.teamId ?? '', selection: binding },
             teamResources: teamCatalog.resources,
+            teamResourceDisplayNames: teamCatalog.displayNames,
             teamNameById: teamCatalog.teamNameById,
             serviceTitle: null,
         }).accessibilityLabel;
     });
-    const labels = [...new Set([...targets.map(target => presentationsByKey[target.key]?.accessibilityLabel), ...teamLabels].filter(Boolean))];
+    // A recorded account this Home no longer lists says nothing about the Run; the row omits it.
+    const labels = [...new Set([...targets.map(target => {
+        const presentation = presentationsByKey[target.key];
+        return presentation?.targetMissing ? null : presentation?.accessibilityLabel;
+    }), ...teamLabels].filter(Boolean))];
     return labels.join(' · ') || null;
 }

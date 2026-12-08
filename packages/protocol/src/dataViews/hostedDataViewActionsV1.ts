@@ -1,0 +1,48 @@
+import { z } from '../zodRuntimePolicy.js';
+
+const id = z.string().check(z.minLength(1));
+const positiveInt = z.number().check(z.int(), z.positive());
+
+export const HOSTED_DATA_VIEW_PUBLISH_PATH_V1 = '/v3/data-views/hosted' as const;
+export const HOSTED_DATA_VIEW_INVALIDATE_PATH_V1 = '/v3/data-views/hosted/invalidate' as const;
+
+/** The keyholding VIEW Action serializes its admitted source once; Home opens it at the route boundary. */
+export const HostedDataViewPublishInputV1Schema = z.strictObject({
+  id,
+  viewArtifactId: id,
+  viewRevision: positiveInt,
+  expectedRevision: z.optional(positiveInt),
+  visibleTeamId: z.optional(z.nullable(id)),
+  sourceJson: id,
+  consent: z.strictObject({ cloudMayReadSource: z.boolean(), cloudMayReadDatabaseLogin: z.optional(z.boolean()) }),
+});
+export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
+
+export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
+  'data_view_invalid_request', 'data_view_consent_required', 'data_view_access_denied',
+  'data_view_not_found', 'data_view_revision_conflict',
+]) });
+export const HostedDataViewPublishSuccessV1Schema = z.strictObject({
+  ok: z.literal(true), id, revision: positiveInt,
+});
+export const HostedDataViewPublishResultV1Schema = z.union([
+  HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
+]);
+
+export const HostedDataViewInvalidateInputV1Schema = z.strictObject({
+  hostedDataViewId: id, viewRevision: positiveInt,
+});
+export type HostedDataViewInvalidateInputV1 = z.infer<typeof HostedDataViewInvalidateInputV1Schema>;
+export const HostedDataViewInvalidateFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
+  'data_view_not_found', 'data_view_access_denied', 'data_view_revision_conflict',
+]) });
+export const HostedDataViewInvalidateSuccessV1Schema = z.strictObject({
+  ok: z.literal(true), status: z.enum(['invalidated', 'already_invalidated']),
+});
+export const HostedDataViewInvalidateResultV1Schema = z.union([
+  HostedDataViewInvalidateSuccessV1Schema, HostedDataViewInvalidateFailureV1Schema,
+]);
+
+export const HostedDataViewActionFailureV1Schema = z.union([
+  HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema,
+]);

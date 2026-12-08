@@ -4,8 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
-import { hashPasswordMaterial, setPasswordHashAdmissionForTesting, verifyPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { parseAccountPasswordCredentialV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
+import { hashPasswordMaterial, passwordHashAdmission, verifyPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
+import { parseAccountPasswordCredentialV1, signAccountContentKeyBindingV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
@@ -20,8 +20,9 @@ import { createMtlsClaimCode } from "@/app/auth/providers/mtls/mtlsClaimCode";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { setTeamPolicyInTx } from "@/app/teams/policy";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
-import { createPasswordHashAdmission } from "@/app/auth/password/passwordHashAdmission";
 import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1 } from "@happier-dev/protocol";
+import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("Account Security native password lifecycle", () => {
     let harness: LightSqliteHarness;
@@ -38,19 +39,51 @@ describe("Account Security native password lifecycle", () => {
     }, 120_000);
     afterAll(async () => { await harness.close(); });
 
-    it("maps real password-hash admission pressure to a retryable failure after reading the Home settings", async () => {
-        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
-        const admission = createPasswordHashAdmission({ maxConcurrent: 1, maxQueued: 0 });
-        setPasswordHashAdmissionForTesting(admission);
-        let releaseSlot = () => {};
-        const holder = admission.run(() => new Promise<void>((resolve) => { releaseSlot = resolve; }));
-        await new Promise((resolve) => setImmediate(resolve));
+    it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+            encryptionMode: "e2ee",
+            pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(91))),
+        } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
         registerAccountSecurityRoutes(app);
+        try {
+            const request = {
+                method: "POST" as const,
+                url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
+                payload: { v: 1, action: "remove", normalizedNativeEmail: null, expectedCredentialRevision: 1 },
+            };
+            const unauthenticated = await app.inject(request);
+            expect(unauthenticated.statusCode).toBe(401);
+            expect(unauthenticated.json()).not.toHaveProperty("proofSuite");
+            const response = await app.inject({ ...request, headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                proofSuite: "ml-dsa-65",
+                challenge: { expectedAccountId: account.id, operationKind: "password_credential_mutation_v1" },
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("maps real password-hash admission pressure to a retryable failure after reading the Home settings", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const admission = passwordHashAdmission();
+        let releaseSlot = () => {};
+        const held = new Promise<void>((resolve) => { releaseSlot = resolve; });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        const holders = Array.from({ length: admission.maxConcurrent + admission.maxQueued }, () => admission.run(() => held));
         try {
             const response = await app.inject({ method: "POST", url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
                 headers: { authorization: `Bearer ${token}` }, payload: {
@@ -61,8 +94,7 @@ describe("Account Security native password lifecycle", () => {
             expect(response.json()).toEqual({ error: "password_hash_overloaded" });
         } finally {
             releaseSlot();
-            await holder;
-            setPasswordHashAdmissionForTesting(null);
+            await Promise.all(holders);
             await app.close();
         }
     });
@@ -88,13 +120,13 @@ describe("Account Security native password lifecycle", () => {
         }
     });
 
-    it("lets a terminal credential read a re-allowed policy under its stale automation ceiling", async () => {
+    it("lets a terminal credential read the Account security projection under an automation ceiling", async () => {
         const signing = tweetnacl.sign.keyPair();
         const account = await db.account.create({ data: {
+            encryptionMode: "plain",
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
-            terminalPresentUserPolicy: "allowed",
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "terminal", authority: "account_automation" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
@@ -104,7 +136,7 @@ describe("Account Security native password lifecycle", () => {
                 authorization: `Bearer ${token}`, "x-happier-authority-ceiling": "account_automation",
             } });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ terminalPresentUserPolicy: "allowed" });
+            expect(response.json()).toMatchObject({ v: 1, encryptionMode: "plain" });
         } finally { await app.close(); }
     });
 
@@ -114,7 +146,7 @@ describe("Account Security native password lifecycle", () => {
             encryptionMode: "e2ee",
             publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const delivered: string[] = [];
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -157,7 +189,7 @@ describe("Account Security native password lifecycle", () => {
         try {
             const withoutMailbox = await app.inject({ method: "POST", url: "/v1/account/password/enroll", headers,
                 payload: { v: 1, kind: "e2ee", email, targetCredential, proof } });
-            expect(withoutMailbox.statusCode).toBe(401);
+            expect(withoutMailbox.statusCode).toBe(403);
             const requested = await app.inject({ method: "POST", url: "/v1/account/password/enroll/email/request", headers,
                 payload: { v: 1, email } });
             expect(requested.statusCode, requested.body).toBe(200);
@@ -225,7 +257,7 @@ describe("Account Security native password lifecycle", () => {
                 signing.secretKey,
             ))),
         };
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app); emailPasswordAuthMethodModule.registerRoutes(app); await app.ready();
@@ -287,7 +319,7 @@ describe("Account Security native password lifecycle", () => {
                 requestDigest,
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -307,7 +339,7 @@ describe("Account Security native password lifecycle", () => {
                 },
             });
             const substitutedEmailResponse = await enroll(substitutedEmail);
-            expect(substitutedEmailResponse.statusCode, substitutedEmailResponse.body).toBe(401);
+            expect(substitutedEmailResponse.statusCode, substitutedEmailResponse.body).toBe(403);
             expect(await db.repeatKey.findUnique({ where: { key: `mtls_claim_${pending}` } })).not.toBeNull();
             expect(await inTx(tx => readNativeAuthOneTimeOperation(tx, {
                 purpose: "verify_native_email",
@@ -341,7 +373,7 @@ describe("Account Security native password lifecycle", () => {
             ];
             for (const substitutedCredential of substitutedCredentials) {
                 const substitutedCredentialResponse = await enroll(email, substitutedCredential);
-                expect(substitutedCredentialResponse.statusCode, substitutedCredentialResponse.body).toBe(401);
+                expect(substitutedCredentialResponse.statusCode, substitutedCredentialResponse.body).toBe(403);
                 expect(await db.repeatKey.findUnique({ where: { key: `mtls_claim_${pending}` } })).not.toBeNull();
                 expect(await inTx(tx => readNativeAuthOneTimeOperation(tx, {
                     purpose: "verify_native_email",
@@ -371,7 +403,7 @@ describe("Account Security native password lifecycle", () => {
 
     it("returns the canonical typed inconsistency when enrollment targets the wrong Account mode", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
         const field = (length: number) => encodePasswordCredentialFieldV1(new Uint8Array(length));
         const targetCredential = {
@@ -410,7 +442,7 @@ describe("Account Security native password lifecycle", () => {
 
     it("fails closed when the persisted Account mode is outside the supported domain", async () => {
         const account = await db.account.create({ data: { encryptionMode: "unsupported", publicKey: null } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -444,7 +476,7 @@ describe("Account Security native password lifecycle", () => {
         if (!challenge) throw new Error("challenge unavailable");
         const proof = { challengeId: challenge.challengeId, publicKey: encodePasswordCredentialFieldV1(new Uint8Array(signing.publicKey)),
             signature: encodePasswordCredentialFieldV1(new Uint8Array(tweetnacl.sign.detached(createPasswordMutationChallengeSigningInputV1(challenge), signing.secretKey))) };
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const staleEvidence = [{ kind: "home_method" as const, methodId: "email_password" }];
         const team = await db.team.create({ data: {
@@ -525,7 +557,7 @@ describe("Account Security native password lifecycle", () => {
             await expect(auth.createApiToken({
                 accountId: account.id,
                 tokenId: crypto.randomUUID(),
-                label: "Must not inherit removed password",
+                label: await preparePlainAccountApiTokenLabel(account.id, "Must not inherit removed password"),
                 authenticationEvidence: staleEvidence,
             })).rejects.toMatchObject({ code: "credential_authentication_evidence_unavailable" });
             expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(apiTokenCountBefore);
@@ -590,7 +622,7 @@ describe("Account Security native password lifecycle", () => {
                 accountSigning.secretKey,
             ))),
         };
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
@@ -630,7 +662,7 @@ describe("Account Security native password lifecycle", () => {
             v: 1, purpose: "verify_native_email", normalizedEmail: replacementEmail,
             consumer: { kind: "sign_in_email_change", accountId: account.id, nativeIdentityId: identity.id, expectedNativeIdentity: previousEmail },
         }));
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -678,7 +710,7 @@ describe("Account Security native password lifecycle", () => {
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: "security@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -692,7 +724,20 @@ describe("Account Security native password lifecycle", () => {
             expect(read.body).not.toMatch(/plain_password_hash|salt|digest|envelope|authVerifier/);
             const change = (currentPassword: string, revision = 1) => app.inject({ method: "POST", url: "/v1/account/password/change", headers,
                 payload: { v: 1, kind: "plain", expectedCredentialRevision: revision, currentPassword, newPassword: replacement } });
-            expect((await change("incorrect password value")).statusCode).toBe(401);
+            const invalidBearer = await app.inject({ method: "POST", url: "/v1/account/password/change",
+                headers: { authorization: "Bearer invalid-token" },
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: replacement } });
+            expect(invalidBearer.statusCode).toBe(401);
+            expect(invalidBearer.json()).toEqual({ error: "invalid_token" });
+            const wrongPassword = await change("incorrect password value");
+            expect(wrongPassword.statusCode).toBe(403);
+            expect(wrongPassword.json()).toEqual({ error: "authentication_failed" });
+            const wrongRemovalPassword = await app.inject({ method: "POST", url: "/v1/account/password/remove", headers,
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: "incorrect password value" } });
+            expect(wrongRemovalPassword.statusCode).toBe(403);
+            expect(wrongRemovalPassword.json()).toEqual({ error: "authentication_failed" });
+            expect(await auth.verifyToken(token)).toMatchObject({ userId: account.id });
+            expect((await app.inject({ method: "GET", url: "/v1/account/security", headers })).statusCode).toBe(200);
             const rejected = await app.inject({ method: "POST", url: "/v1/account/password/change", headers,
                 payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: "too short" } });
             expect(rejected.statusCode).toBe(400);
@@ -736,7 +781,17 @@ describe("Account Security native password lifecycle", () => {
                 hash: await hashPasswordMaterial(new TextEncoder().encode(password)),
             },
         } });
-        const otherAccount = await db.account.create({ data: { encryptionMode: "e2ee", publicKey: "other-account-key" } });
+        const otherSigning = tweetnacl.sign.keyPair();
+        const otherContent = tweetnacl.box.keyPair();
+        const otherAccount = await db.account.create({ data: {
+            encryptionMode: "e2ee",
+            publicKey: privacyKit.encodeHex(new Uint8Array(otherSigning.publicKey)),
+            contentPublicKey: new Uint8Array(otherContent.publicKey),
+            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: otherSigning.secretKey,
+                contentPublicKey: otherContent.publicKey,
+            })),
+        } });
         await db.accountIdentity.create({ data: {
             accountId: otherAccount.id,
             provider: "email",
@@ -744,14 +799,15 @@ describe("Account Security native password lifecycle", () => {
             profile: {},
         } });
 
-        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "Account Security read" });
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Account Security read") });
         const expiredPat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
-            label: "Expired Account Security read",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Expired Account Security read"),
             expiresAt: new Date("2000-01-02T00:00:00.000Z"),
         }, new Date("2000-01-01T00:00:00.000Z"));
-        const otherPat = await auth.createApiToken({ accountId: otherAccount.id, tokenId: crypto.randomUUID(), label: "Other Account Security read" });
+        const otherTokenId = crypto.randomUUID();
+        const otherPat = await auth.createApiToken({ accountId: otherAccount.id, tokenId: otherTokenId, label: await prepareE2eeAccountApiTokenLabel(otherAccount.id, otherTokenId, "Other Account Security read") });
 
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
@@ -774,7 +830,6 @@ describe("Account Security native password lifecycle", () => {
                 encryptionMode: "plain",
                 nativeEmail: "automation-security@example.test",
                 password: { status: "enrolled", revision: 1 },
-                terminalPresentUserPolicy: "allowed",
             });
             expect(response.body).not.toMatch(/plain_password_hash|hash|salt|digest|envelope|authVerifier|authenticationEvidence|repeatKey|operation/i);
 
@@ -785,7 +840,6 @@ describe("Account Security native password lifecycle", () => {
                 encryptionMode: "e2ee",
                 nativeEmail: "other-security@example.test",
                 password: { status: "not_enrolled", revision: null },
-                terminalPresentUserPolicy: "allowed",
             });
             expect(otherResponse.body).not.toContain("automation-security@example.test");
 
@@ -868,7 +922,7 @@ describe("Account Security native password lifecycle", () => {
             },
             authVerifier: { v: 1, hash: await hashPasswordMaterial(new Uint8Array(32)) },
         } } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -892,7 +946,7 @@ describe("Account Security native password lifecycle", () => {
         } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("delivery current password")) } } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);

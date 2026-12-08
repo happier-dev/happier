@@ -100,6 +100,13 @@ describe('Account ACP catalog rows', () => {
             diagnostics: [{ path: 'definitions[1]', reason: 'invalid_definition' }] });
     });
 
+    it('retains a malformed definition display name without admitting it as an executable sibling', () => {
+        expect(openAcpCatalogContentV1({ mode: 'plain', material: null, content: { t: 'plain', v: {
+            v: 1, definitions: [definition, { id: 'broken', name: 'broken', title: 'Broken agent', launch: { command: 42 } }],
+        } } })).toMatchObject({ status: 'partial', record: { definitions: [definition] },
+            diagnostics: [{ path: 'definitions[1]', reason: 'invalid_definition', displayName: 'Broken agent' }] });
+    });
+
     it('distinguishes genuinely absent sources from invalid or retained configured inventory', () => {
         expect(readFreshAcpCatalogSourceV1({})).toMatchObject({ status: 'ready', record: { v: 1, definitions: [] } });
         expect(readFreshAcpCatalogSourceV1({ acpCatalogSettingsV1: { v: 2, backends: [] } })).toMatchObject({ status: 'ready' });
@@ -222,6 +229,7 @@ describe('Account ACP catalog rows', () => {
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content })).toEqual({ status: 'opened', record });
         expect(openAcpCatalogContentV1({ mode: 'e2ee', material, content, admission: 'migration' })).toMatchObject({ status: 'opened', record });
         const retainedExtension = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, material, payload: { ...record, futureLabel: 'retained' },
             randomBytes: length => new Uint8Array(length).fill(4),
         }) };

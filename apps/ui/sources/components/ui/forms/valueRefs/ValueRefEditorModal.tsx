@@ -2,22 +2,24 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { ValueRefV1 } from '@happier-dev/protocol';
+import type { ValueRefV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 import type { CustomModalInjectedProps } from '@/modal';
 import { Modal } from '@/modal';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { SETTINGS_TEXT_INPUT_METRICS } from '@/components/ui/forms/settingsTextInputMetrics';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { Text } from '@/components/ui/text/Text';
 
-import { SavedSecretPickerModal } from './SavedSecretPickerModal';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { useValueRefEditorDraft } from './useValueRefRowsEditor';
@@ -35,16 +37,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.secondary,
     },
-    textInput: {
-        ...Typography.default('regular'),
-        backgroundColor: theme.colors.input.background,
-        borderRadius: 10,
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s10,
-        ...SETTINGS_TEXT_INPUT_METRICS,
-        color: theme.colors.input.text,
-        borderWidth: 0.5,
-        borderColor: theme.colors.border.default,
+    actions: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s16,
     },
 }));
 
@@ -59,7 +58,7 @@ export type ValueRefEditorModalProps = CustomModalInjectedProps & Readonly<{
     /** The name is declared elsewhere: shown, not edited. */
     lockKey?: boolean;
     initialValueRef: ValueRefV1;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope?: AccountSettingsScope | null;
     onSubmit: (result: Readonly<{ key: string; valueRef: ValueRefV1 }>) => boolean;
     onDelete?: (() => void) | null;
@@ -111,21 +110,15 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
     const canSave = editor.canSubmit;
 
     const pickSecret = React.useCallback(() => {
-        Modal.show({
-            component: SavedSecretPickerModal,
-            props: {
-                ...(props.scope === undefined ? {} : { scope: props.scope }),
-                selectedId: secretId,
-                onSelectId: (id) => setSecretId(id),
-            },
-            chrome: {
-                kind: 'card',
-                title: t('settings.mcpServersPickSecretTitle'),
-                dimensions: { size: 'lg' },
-            },
-            closeOnBackdrop: true,
+        void presentConnectSheet({
+            service: { kind: 'key', suggestedName: normalizedKey || undefined },
+            intent: 'link',
+            ...(props.scope === undefined ? {} : { scope: props.scope }),
+            ...(secretId ? { current: secretId } : {}),
+        }).then(result => {
+            if (result.kind !== 'dismissed') setSecretId(result.secretRef);
         });
-    }, [props.scope, secretId]);
+    }, [normalizedKey, props.scope, secretId, setSecretId]);
 
     const onSave = React.useCallback(() => {
         if (!keyValid) {
@@ -147,15 +140,13 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
             <ItemGroup>
                 <View style={styles.groupContent}>
                     <Text style={styles.fieldLabel}>{props.kind === 'env' ? t('settings.mcpServersEnvKeyLabel') : t('settings.mcpServersHeaderKeyLabel')}</Text>
-                    <TextInput
-                        style={styles.textInput}
+                    <FieldTextInput
                         value={keyText}
-                        autoCapitalize="none"
-                        autoCorrect={false}
+                        accessibilityLabel={props.kind === 'env' ? t('settings.mcpServersEnvKeyLabel') : t('settings.mcpServersHeaderKeyLabel')}
+                        monospace
                         editable={props.lockKey !== true}
                         onChangeText={setKeyText}
                         placeholder={props.kind === 'env' ? t('settings.mcpServersEnvKeyPlaceholder') : t('settings.mcpServersHeaderKeyPlaceholder')}
-                        placeholderTextColor={theme.colors.input.placeholder}
                         testID="mcp.valueRefEditor.key"
                     />
 
@@ -176,7 +167,6 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
                         itemTrigger={{
                             title: t('settings.mcpServersValueSourceTitle'),
                             subtitle: source === 'literal' ? t('settings.mcpServersValueSourceLiteral') : t('settings.mcpServersValueSourceSavedSecret'),
-                            icon: <Icon name="arrows-left-right" size={29} color={theme.colors.accent.purple} />,
                         }}
                         rowKind="item"
                         connectToTrigger
@@ -190,15 +180,12 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
                     {source === 'literal' ? (
                         <>
                             <Text style={styles.fieldLabel}>{t('settings.mcpServersValueLiteralLabel')}</Text>
-                            <TextInput
-                                style={styles.textInput}
+                            <FieldTextInput
                                 value={literalValue}
-                                autoCapitalize="none"
-                                autoCorrect={false}
+                                accessibilityLabel={t('settings.mcpServersValueLiteralLabel')}
                                 multiline
                                 onChangeText={setLiteralValue}
                                 placeholder={t('settings.mcpServersValueLiteralPlaceholder')}
-                                placeholderTextColor={theme.colors.input.placeholder}
                                 testID="mcp.valueRefEditor.literal"
                             />
                         </>
@@ -209,36 +196,47 @@ export function ValueRefEditorModal(props: ValueRefEditorModalProps) {
                                 testID="mcp.valueRefEditor.secret"
                                 title={secretName ?? t('settings.mcpServersValueSecretSelect')}
                                 subtitle={secretId ? secretId : t('settings.mcpServersValueSecretSelectSubtitle')}
-                                icon={<Icon name="key" size={29} color={theme.colors.accent.indigo} />}
+                                icon={<Icon name="key" size={18} color={theme.colors.text.secondary} />}
                                 onPress={pickSecret}
+                                // Dismissing the picker never clears a key; this is the explicit way, on every width.
+                                rightElement={secretId ? (
+                                    <IconButton
+                                        testID="mcp.valueRefEditor.secret.clear"
+                                        iconName="x"
+                                        variant="plain"
+                                        size={18}
+                                        accessibilityLabel={t('connectedServicesSettings.keyClear')}
+                                        onPress={() => setSecretId(null)}
+                                    />
+                                ) : undefined}
+                                rightElementOutsidePressable
                             />
                         </>
                     )}
                 </View>
             </ItemGroup>
 
-            <ItemGroup title={t('common.actions')}>
-                <Item
-                    testID="mcp.valueRefEditor.save"
-                    title={t('common.save')}
-                    icon={<Icon name="floppy-disk" size={29} color={theme.colors.state.success.foreground} />}
-                    onPress={onSave}
-                    disabled={!canSave}
-                />
-
+            <View style={styles.actions}>
                 {deleteAllowed ? (
-                    <Item
+                    <RoundButton
                         testID="mcp.valueRefEditor.delete"
+                        size="small"
+                        display="quietDestructive"
                         title={t('common.delete')}
-                        icon={<Icon name="trash" size={29} color={theme.colors.state.danger.foreground} />}
                         onPress={() => {
                             props.onDelete?.();
                             props.onClose();
                         }}
-                        destructive
                     />
                 ) : null}
-            </ItemGroup>
+                <RoundButton
+                    testID="mcp.valueRefEditor.save"
+                    size="small"
+                    title={t('common.save')}
+                    onPress={onSave}
+                    disabled={!canSave}
+                />
+            </View>
         </ItemList>
     );
 }

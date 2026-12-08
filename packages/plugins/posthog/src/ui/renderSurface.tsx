@@ -22,12 +22,16 @@
 
 import * as React from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
+import { projectTriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { TriageActivityTimeline, TriageDetailInstance, TriageDetailPanel, TriageDetailStory, useTriageEvidenceDisclosure, useTriageSourcePanelIntentV1, triageEvidenceDisclosureActionResultV1, type TriageActivityEventV1, type TriageSourcePanelCommandV1 } from '@happier-dev/triage-sources/ui';
-import { TriageDetailSpread, useTriageDetailPanelOpener, type TriageDetailSpreadTileV1, type TriageDetailTrendV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailSpread, TriageSourceWrites, useTriageDetailPanelOpener, useTriageDetailRequest, type TriageDetailSpreadTileV1, type TriageDetailTrendV1, type TriageSourceWriteV1 } from '@happier-dev/triage-sources/ui';
 import {
     Badge,
     Banner,
     Button,
+    Card,
+    CountedDisclosureItem,
     Divider,
     EmptyState,
     ErrorState,
@@ -68,6 +72,9 @@ import {
 
 import { POSTHOG_ACTION_IDS, POSTHOG_PLUGIN_ID } from '../posthogContracts.js';
 import { PosthogNativeOverviewResultV1Schema } from '../source/detail/nativeOverviewContract.js';
+import type { PosthogAssignmentReadV1 } from '../source/detail/nativeOverviewContract.js';
+import { PosthogAssigneeProperty } from './detail/assigneeProperty.js';
+import { PosthogIssueWriteInputV1Schema } from '../source/writeContracts.js';
 import { createPosthogEvidenceCandidate } from '../composer/candidate.js';
 import {
     projectPosthogDetailSurface,
@@ -136,37 +143,50 @@ const LIVE_RESULT_UNREADABLE: TriageSourceFailureV1 = Object.freeze({
  * Materializes the mounted entry through the native projection of canonical `get`.
  *
  * The applied observation is a bounded list projection that may already be stale, so the
- * detail body always asks the source for the current entry. It runs once per exact
- * instance/entry, pausing unfinished work with the root interval: a late result cannot replace the body
+ * panels that show current entry facts ask the source for them. The read retains its
+ * settled result and pauses unfinished work when those consumers leave: a late result cannot replace the body
  * of a detail the reader has already left. A read that did not answer names itself, in
  * the same typed vocabulary the sampled panels use.
  */
 function useLiveEntry(
     input: TriageDetailSurfaceInputV1,
     signal: AbortSignal,
-): PosthogDetailLiveReadV1 {
+    demanded: boolean,
+): Readonly<{ live: PosthogDetailLiveReadV1; reading: boolean; refresh: () => void }> {
     const action = React.useMemo(
         () => ({ pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_ACTION_IDS.nativeOverview }),
         [],
     );
     const { execute } = useExecutePluginAction(action);
     const [live, setLive] = React.useState<PosthogDetailLiveReadV1>({ kind: 'pending' });
-    const { overview: request } = usePosthogDetailRequest(input);
+    const [reading, setReading] = React.useState(true);
+    const [revision, setRevision] = React.useState(0);
+    const includeAssignees = input.panel === undefined || input.panel === 'actions';
+    const { overview } = usePosthogDetailRequest(input);
+    const request = React.useMemo(() => overview.kind === 'ready'
+        ? { ...overview, input: { ...overview.input, ...(includeAssignees ? { includeAssignees: true } : {}) } }
+        : overview, [overview, includeAssignees]);
     const { active, activeSignal } = useTabPanelActivity();
     const previousRequest = React.useRef(request);
     const settledRequest = React.useRef<typeof request | null>(null);
+    const refresh = React.useCallback(() => {
+        settledRequest.current = null;
+        setRevision(value => value + 1);
+    }, []);
     if (previousRequest.current !== request) {
         previousRequest.current = request;
         setLive({ kind: 'pending' });
     }
 
     React.useEffect(() => {
-        if (!active || activeSignal.aborted || signal.aborted || settledRequest.current === request) return undefined;
+        if (!demanded || !active || activeSignal.aborted || signal.aborted || settledRequest.current === request) return undefined;
         if (request.kind !== 'ready') {
+            setReading(false);
             setLive({ kind: 'failed', failure: LIVE_READ_REFUSED });
             return undefined;
         }
         const controller = new AbortController();
+        setReading(true);
         const abort = (): void => {
             controller.abort();
         };
@@ -175,32 +195,41 @@ function useLiveEntry(
         void (async () => {
             const execution = await execute(request.input, { signal: controller.signal });
             if (controller.signal.aborted) return;
+            setReading(false);
             settledRequest.current = request;
             if (execution.status !== 'success') {
                 setLive({
                     kind: 'failed',
-                    failure: {
-                        class: execution.status === 'error' ? 'transient' : 'unknown',
-                        code: execution.status === 'idle' || execution.status === 'pending'
-                            ? 'posthog/detail-get-not-dispatched'
-                            : execution.code,
-                    },
+                    failure: projectTriageSourceReadFailureV1(execution, LIVE_RESULT_UNREADABLE.code, 'posthog/detail-get-not-dispatched'),
                 });
                 return;
             }
             const parsed = PosthogNativeOverviewResultV1Schema.safeParse(execution.result);
-            setLive(parsed.success
-                ? { kind: 'settled', ...parsed.data }
-                : { kind: 'failed', failure: LIVE_RESULT_UNREADABLE });
+            if (!parsed.success) {
+                setLive({ kind: 'failed', failure: projectTriageSourceReadFailureV1(execution, LIVE_RESULT_UNREADABLE.code, 'posthog/detail-get-not-dispatched', LIVE_RESULT_UNREADABLE) });
+                return;
+            }
+            const result = parsed.data;
+            setLive({ kind: 'settled', ...result,
+                observation: result.observation.kind === 'unresolved'
+                    ? { ...result.observation, failure: projectTriageSourceReadFailureV1(execution, result.observation.failure.code, 'posthog/detail-get-not-dispatched', result.observation.failure) }
+                    : result.observation,
+                ...(result.assignment?.kind !== 'unavailable' ? {} : {
+                    assignment: { ...result.assignment, failure: projectTriageSourceReadFailureV1(execution, result.assignment.failure.code, 'posthog/detail-get-not-dispatched', result.assignment.failure) },
+                }),
+                ...(result.enrichmentFailure === undefined ? {} : {
+                    enrichmentFailure: projectTriageSourceReadFailureV1(execution, result.enrichmentFailure.code, 'posthog/detail-get-not-dispatched', result.enrichmentFailure),
+                }),
+            });
         })();
         return () => {
             signal.removeEventListener('abort', abort);
             activeSignal.removeEventListener('abort', abort);
             controller.abort();
         };
-    }, [active, activeSignal, execute, request, signal]);
+    }, [active, activeSignal, demanded, execute, request, revision, signal]);
 
-    return live;
+    return { live, reading, refresh };
 }
 
 function posthogFactLabel(field: PosthogDetailFieldV1, text: PluginTranslate): string {
@@ -239,6 +268,8 @@ function lastObservationDescription(
 
 /** The facts the spread states as tiles, so no other Overview row repeats them. */
 const SPREAD_FIELD_IDS: ReadonlySet<string> = new Set(['posthog/occurrences', 'posthog/users', 'posthog/first-seen']);
+/** The fact a reader triages an error by stays in the story; the other facts wait behind its one Facts line. */
+const STORY_LEAD_FIELD_IDS: ReadonlySet<string> = new Set(['posthog/severity']);
 
 /**
  * The spread from what PostHog stated: occurrences and users in the configured window, when
@@ -250,6 +281,8 @@ function posthogSpread(
     locale: string,
     nowMs: number,
     text: PluginTranslate,
+    /** The story says when it first appeared on its first chapter's line instead. */
+    firstSeenTile = true,
 ): Readonly<{ tiles: readonly TriageDetailSpreadTileV1[]; trend: TriageDetailTrendV1 | null }> {
     const field = (id: string) => model.body.fields.find((candidate) => candidate.id === id);
     const occurrences = field('posthog/occurrences');
@@ -264,7 +297,7 @@ function posthogSpread(
             id: 'users', label: text('plugins.posthog.ui.spread.users', 'Users affected'),
             value: formatNumber(locale, users.value, 'compact'),
         }]),
-        ...(firstSeen?.kind !== 'timestamp' ? [] : [{
+        ...(firstSeen?.kind !== 'timestamp' || !firstSeenTile ? [] : [{
             id: 'first-seen', label: posthogFactLabel(firstSeen, text),
             value: formatTimestamp(locale, firstSeen.atMs, 'relative', nowMs),
         }]),
@@ -282,6 +315,9 @@ function posthogSpread(
  * first one until they choose another) and its top application frame. It reads nothing:
  * the detail's one sample controller already holds it.
  */
+/** The frame's line gives way before its Open control does. */
+const FRAME_LINE_STYLE = Object.freeze({ flex: 1, minWidth: 0 });
+
 function SampledOccurrenceSummary({
     controller,
     onOpenStackTrace,
@@ -289,37 +325,53 @@ function SampledOccurrenceSummary({
     controller: PosthogOccurrenceControllerV1;
     onOpenStackTrace: (() => void) | undefined;
 }>): React.ReactElement | null {
+    const text = usePluginTranslation();
     const trace = React.useMemo(() => posthogStackTrace(controller.selectedEvent), [controller.selectedEvent]);
+    // A step's own first read is one quiet line in its place (Sentry's "What happened", the Checks step), not a
+    // centred loading page inside the story: the step stays short, so it offers no "Read more" of nothing.
     if (controller.state.kind === 'loading') {
-        return <LoadingState title="Reading sampled occurrences" titleKey="plugins.posthog.ui.readingSamples" />;
+        return <Status tone="muted" pulsing label={text('plugins.posthog.ui.readingSamples', 'Reading sampled occurrences')} />;
     }
     if (controller.state.kind === 'unavailable') {
         return <SampledUnavailable failure={controller.state.failure} />;
     }
     if (controller.selectedEvent === undefined) return null;
     const frame = trace.topFrame;
+    const canOpenStack = trace.frames.length > 0 && onOpenStackTrace !== undefined;
+    // The exception is the thing itself (lab c7 error): its words and top frame in one card, the way to the whole
+    // trace a quiet press on the frame's line, and the sample it came from said once beneath.
     return (
         <Stack gap="small">
+            <Card padding="small">
+                <Stack gap="small">
+                    {trace.exceptionLabel === null ? null : <Text variant="code" value={trace.exceptionLabel} />}
+                    {frame === null && !canOpenStack ? null : (
+                        <Row gap="small" align="center">
+                            {frame === null ? null : (
+                                <Stack style={FRAME_LINE_STYLE}>
+                                    <Text variant="code" tone="secondary" numberOfLines={1}
+                                        value={frame.location === null ? frame.label : `${frame.label} — ${frame.location}`} />
+                                </Stack>
+                            )}
+                            {!canOpenStack ? null : (
+                                <Button
+                                    title="Open the stack trace"
+                                    titleKey="plugins.posthog.ui.openStack"
+                                    variant="plain"
+                                    size="small"
+                                    onPress={onOpenStackTrace}
+                                />
+                            )}
+                        </Row>
+                    )}
+                </Stack>
+            </Card>
             <Text
                 variant="micro"
                 tone="neutral"
                 valueKey="plugins.posthog.ui.showingSample"
                 fallback="Showing one sampled occurrence."
             />
-            {trace.exceptionLabel === null ? null : <Text variant="meta" value={trace.exceptionLabel} />}
-            {frame === null
-                ? null
-                : <Text variant="micro" tone="neutral" value={frame.location === null ? frame.label : `${frame.label} — ${frame.location}`} />}
-            {trace.frames.length === 0 || onOpenStackTrace === undefined
-                ? null
-                : (
-                    <Button
-                        title="Open the stack trace"
-                        titleKey="plugins.posthog.ui.openStack"
-                        variant="secondary"
-                        onPress={onOpenStackTrace}
-                    />
-                )}
         </Stack>
     );
 }
@@ -331,6 +383,7 @@ function OverviewPanel({
     nowMs,
     onOpenStackTrace,
     story = false,
+    writes = null,
 }: Readonly<{
     model: PosthogDetailSurfaceModelV1;
     controller: PosthogOccurrenceControllerV1;
@@ -339,6 +392,8 @@ function OverviewPanel({
     /** Absent when no tab or frame panel offers the stack trace. */
     onOpenStackTrace: (() => void) | undefined;
     story?: boolean;
+    /** The person's native issue writes, beside the status they change. */
+    writes?: React.ReactNode;
 }>): React.ReactElement {
     const text = usePluginTranslation();
     const projected = useActiveDerivation(() => {
@@ -349,22 +404,31 @@ function OverviewPanel({
         );
         // The story answers these in the panels beside it; only the standalone tabs list them.
         const pendingFields = story ? [] : model.body.fields.filter((field) => field.kind === 'pending');
-        const entries: readonly MetadataEntry[] = model.body.fields.flatMap((field) => {
+        const entries: readonly (MetadataEntry & { lead: boolean })[] = model.body.fields.flatMap((field) => {
             if (field.kind === 'pending' || field.kind === 'status' || SPREAD_FIELD_IDS.has(field.id)) return [];
             const value = fieldValueText(field, locale, nowMs);
-            return value === null ? [] : [{ label: posthogFactLabel(field, text), value }];
+            return value === null ? [] : [{ label: posthogFactLabel(field, text), value, lead: STORY_LEAD_FIELD_IDS.has(field.id) }];
         });
         const disclosures = model.body.fields.flatMap(
             (field) => (field.kind === 'number' && field.disclosure !== null
                 ? [{ id: field.id, label: posthogFactLabel(field, text), disclosure: field.disclosure }]
                 : []),
         );
-        return { statusFields, pendingFields, entries, disclosures, spread: posthogSpread(model, locale, nowMs, text) };
-    }, [locale, model, nowMs, story]);
+        const firstSeen = model.body.fields.find((field) => field.id === 'posthog/first-seen');
+        const firstSeenLine = !story || firstSeen?.kind !== 'timestamp' ? null
+            : text('plugins.posthog.ui.story.firstSeen', 'First seen {age}', {
+                age: formatTimestamp(locale, firstSeen.atMs, 'relative', nowMs),
+            });
+        return { statusFields, pendingFields, entries, disclosures, firstSeenLine,
+            spread: posthogSpread(model, locale, nowMs, text, !story) };
+    }, [locale, model, nowMs, story, text]);
     const spread = <TriageDetailSpread tiles={projected.spread.tiles} trend={projected.spread.trend} locale={locale} nowMs={nowMs} />;
 
     return (
-            <TriageDetailStory kind={story ? 'error' : undefined} changes={story ? spread : undefined}>
+            <TriageDetailStory kind={story ? 'error' : undefined} changes={story ? spread : undefined}
+                {...(projected.firstSeenLine === null ? {} : {
+                    trailing: <Text variant="micro" tone="neutral" value={projected.firstSeenLine} />,
+                })}>
                 <SampledOccurrenceSummary controller={controller} onOpenStackTrace={onOpenStackTrace} />
                 {/*
                     Anything but a settled live read leaves these facts unconfirmed, and
@@ -374,21 +438,21 @@ function OverviewPanel({
                 */}
                 {model.read.kind === 'unavailable' || model.read.kind === 'refused'
                     ? (
-                        <Banner
+                        <><Banner
                             tone="warning"
                             title="Showing the last observation"
                             titleKey="plugins.posthog.ui.lastObservation"
                             description={lastObservationDescription(model.read, text)}
-                        />
+                        /><TriageSourceReadFailureDetails failures={[model.read.kind === 'unavailable' ? model.read.failure : null]} /></>
                     )
                     : null}
                 {model.read.kind === 'materialized' && model.read.enrichmentFailure !== undefined
-                    ? <Banner
+                    ? <><Banner
                         tone="warning"
                         title="Query enrichment is unavailable"
                         titleKey="plugins.posthog.ui.enrichmentUnavailable"
                         description={model.read.enrichmentFailure.code}
-                    />
+                    /><TriageSourceReadFailureDetails failures={[model.read.enrichmentFailure]} /></>
                     : null}
                 {model.nativeStateNow === null
                     ? null
@@ -414,10 +478,28 @@ function OverviewPanel({
                             ))}
                         </Row>
                     )}
+                {writes}
                 {story ? null : spread}
-                {projected.entries.length > 0
+                {/* In the story the facts and the counts' caveats are reference, not the account of what happened:
+                    one Facts line holds them, so the chapter's preview never cuts a fact in half. */}
+                {story && projected.entries.some((entry) => entry.lead)
+                    ? <Metadata entries={projected.entries.filter((entry) => entry.lead)} /> : null}
+                {story ? (projected.entries.every((entry) => entry.lead) && projected.disclosures.length === 0 ? null : (
+                    <CountedDisclosureItem testID="posthog-facts" title={text('plugins.posthog.ui.facts', 'Facts')}
+                        count={projected.entries.filter((entry) => !entry.lead).length}>
+                        <Stack gap="small">
+                            {projected.entries.every((entry) => entry.lead) ? null
+                                : <Metadata entries={projected.entries.filter((entry) => !entry.lead)} />}
+                            {projected.disclosures.map((disclosure) => (
+                                <Text key={disclosure.id} variant="micro" tone="neutral">
+                                    {`${disclosure.label}: ${disclosure.disclosure}`}
+                                </Text>
+                            ))}
+                        </Stack>
+                    </CountedDisclosureItem>
+                )) : projected.entries.length > 0
                     ? <Metadata title="Facts" titleKey="plugins.posthog.ui.facts" entries={projected.entries} />
-                    : story ? null : (
+                    : (
                         <EmptyState
                             title="No projected facts"
                             titleKey="plugins.posthog.ui.noFacts"
@@ -425,7 +507,7 @@ function OverviewPanel({
                             descriptionKey="plugins.posthog.ui.noFacts.description"
                         />
                     )}
-                {projected.disclosures.map((disclosure) => (
+                {story ? null : projected.disclosures.map((disclosure) => (
                     <Text key={disclosure.id} variant="micro" tone="neutral">
                         {`${disclosure.label}: ${disclosure.disclosure}`}
                     </Text>
@@ -512,6 +594,7 @@ function SampledUnavailable({
             description={failure === null
                 ? text('plugins.posthog.ui.readFailed', 'PostHog could not complete this read.')
                 : failure.code}
+            action={<TriageSourceReadFailureDetails failures={[failure]} />}
         />
     );
 }
@@ -527,12 +610,12 @@ function SampledFailureNotice({
     failure,
 }: Readonly<{ failure: TriageSourceFailureV1 }>): React.ReactElement {
     return (
-        <Banner
+        <><Banner
             tone="warning"
             title="Showing the sample read so far"
             titleKey="plugins.posthog.ui.partialSample"
             description={failure.code}
-        />
+        /><TriageSourceReadFailureDetails failures={[failure]} /></>
     );
 }
 
@@ -542,9 +625,9 @@ function SampleFooter({
     const text = usePluginTranslation();
     const commands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() =>
         controller.state.canLoadMore && !controller.state.pending ? [{ title: text('plugins.posthog.ui.loadMoreSamples', 'Load more sampled occurrences'),
-            operation: { kind: 'loadMoreSourceOccurrences' } }] : [], [controller.state.canLoadMore, controller.state.pending, text]);
-    const loadMore = useTriageSourcePanelIntentV1('loadMoreSourceOccurrences', async (operation, signal) => {
-        if (operation.kind !== 'loadMoreSourceOccurrences' || signal.aborted || !controller.state.canLoadMore || controller.state.pending) return { status: 'unavailable' };
+            operation: { kind: 'loadMoreSourceItems', list: 'occurrences' } }] : [], [controller.state.canLoadMore, controller.state.pending, text]);
+    const loadMore = useTriageSourcePanelIntentV1({ kind: 'loadMoreSourceItems', list: 'occurrences' }, async (operation, signal) => {
+        if (operation.kind !== 'loadMoreSourceItems' || signal.aborted || !controller.state.canLoadMore || controller.state.pending) return { status: 'unavailable' };
         controller.loadMore();
         return { status: 'applied' };
     }, commands);
@@ -558,7 +641,7 @@ function SampleFooter({
                     : 'plugins.posthog.ui.sampleDisclosureUnreadable'}
                 fallback={controller.state.omittedRowCount === 0
                     ? SAMPLE_DISCLOSURE
-                    : `${SAMPLE_DISCLOSURE} {count} row(s) in this sample could not be read.`}
+                    : `${SAMPLE_DISCLOSURE} Unreadable rows in this sample: {count}.`}
                 values={{ count: controller.state.omittedRowCount }}
             />
             {/*
@@ -584,7 +667,7 @@ function SampleFooter({
                         titleKey="plugins.posthog.ui.loadMoreSamples"
                         variant="secondary"
                         busy={controller.state.pending}
-                        onPress={() => { void loadMore({ kind: 'loadMoreSourceOccurrences' }); }}
+                        onPress={() => { void loadMore({ kind: 'loadMoreSourceItems', list: 'occurrences' }); }}
                     />
                 )
                 : null}
@@ -759,7 +842,7 @@ function StackTracePanel({
                         variant="micro"
                         tone="neutral"
                         valueKey="plugins.posthog.ui.sampleStackCounts"
-                        fallback="This stack belongs to one sampled occurrence, not to the latest one. {application} application frame(s), {other} other frame(s)."
+                        fallback="This stack belongs to one sampled occurrence, not to the latest one. Application frames: {application}; other frames: {other}."
                         values={{ application: trace.appFrameCount, other: trace.otherFrameCount }}
                     />
                     <SelectedEvidenceDisclosure input={input} controller={controller} />
@@ -798,6 +881,7 @@ function StackTracePanel({
                                                 title="Captured variables are unavailable"
                                                 titleKey="plugins.posthog.ui.codeVariables.unavailable"
                                                 description={codeVariables.state.failure.code}
+                                                action={<TriageSourceReadFailureDetails failures={[codeVariables.state.failure]} />}
                                             />
                                         )
                                         : (
@@ -902,13 +986,16 @@ function AffectedSessionsPanel({
                     descriptionKey="plugins.posthog.ui.noSessions.description"
                 />
             )}
+            // The page a session was on is what tells one row from the next, so it leads, cut to one line; its count
+            // sits beneath it rather than in a third column a phone cannot give room to.
             renderItem={({ row, hasSubtitle }) => (
                 <Item
-                    title={text('plugins.posthog.ui.sampledSession', 'Sampled session')}
-                    {...(hasSubtitle ? { subtitle: row?.url ?? '\u00a0' } : {})}
-                    detail={row === null ? '\u00a0' : text(
+                    title={row === null ? '\u00a0' : hasSubtitle && row.url !== null ? row.url
+                        : text('plugins.posthog.ui.sampledSession', 'Sampled session')}
+                    titleNumberOfLines={1}
+                    subtitle={row === null ? '\u00a0' : text(
                         'plugins.posthog.ui.sampledOccurrences',
-                        '{count} sampled occurrence(s)',
+                        'Sampled occurrences: {count}',
                         { count: row.occurrenceCount },
                     )}
                     // Every candidate carries its own outcome, so a reader scanning rows
@@ -961,49 +1048,23 @@ function posthogActivityEvent(row: PosthogProjectedActivityRecord): TriageActivi
 
 function ActivityFooter({
     controller,
-}: Readonly<{ controller: PosthogActivityControllerV1 }>): React.ReactElement {
+}: Readonly<{ controller: PosthogActivityControllerV1 }>): React.ReactElement | null {
+    const text = usePluginTranslation();
     const { state } = controller;
     const covered = state.rows.length;
+    // Healthy is quiet: a history read whole needs no count under it. Otherwise one calm line says what is shown.
+    const partial = state.totalCount !== null && covered < state.totalCount;
+    if (!partial && state.omittedRowCount === 0 && state.incomplete === null) return null;
     return (
-        <Stack gap="small">
-            <Text
-                variant="micro"
-                tone="neutral"
-                valueKey={state.totalCount === null
-                    ? 'plugins.posthog.ui.activityRecordsRead'
-                    : 'plugins.posthog.ui.activityRecordsReadOfTotal'}
-                fallback={state.totalCount === null
-                    ? '{covered} activity record(s) read.'
-                    : '{covered} of {total} activity record(s) read.'}
-                values={{ covered, total: state.totalCount ?? covered }}
-            />
-            {state.omittedRowCount === 0
-                ? null
-                : (
-                    <Text
-                        variant="micro"
-                        tone="neutral"
-                        valueKey="plugins.posthog.ui.recordsUnreadable"
-                        fallback="{count} record(s) on the pages read could not be understood."
-                        values={{ count: state.omittedRowCount }}
-                    />
-                )}
-            {/*
-                A walk that stopped short has exactly the shape of an exhausted one —
-                no continuation, so no Load more — and the opposite meaning. Without
-                this line the count above reads as the whole of what PostHog recorded.
-            */}
-            {state.incomplete === null
-                ? null
-                : (
-                    <Text
-                        variant="micro"
-                        tone="warning"
-                        valueKey="plugins.posthog.ui.activityStoppedShort"
-                        fallback="PostHog recorded more activity than this list could read, so it stops here."
-                    />
-                )}
-        </Stack>
+        <Text variant="micro" tone="neutral" value={[
+            partial ? text('plugins.posthog.ui.activity.showing', 'Showing {covered} of {total} events.',
+                { covered, total: state.totalCount ?? covered }) : null,
+            state.omittedRowCount === 0 ? null
+                : text('plugins.posthog.ui.activity.unshown', '{count} couldn’t be shown.', { count: state.omittedRowCount }),
+            // A walk that stopped short has the shape of an exhausted one (no Load more) and the opposite meaning.
+            state.incomplete === null ? null
+                : text('plugins.posthog.ui.activity.older', 'PostHog keeps older events this list doesn’t reach.'),
+        ].filter((line): line is string => line !== null).join(' ')} />
     );
 }
 
@@ -1044,6 +1105,7 @@ function ActivityPanel({
                 description={state.failure === null
                     ? text('plugins.posthog.ui.readFailed', 'PostHog could not complete this read.')
                     : state.failure.code}
+                action={<TriageSourceReadFailureDetails failures={[state.failure]} />}
             />
         );
     }
@@ -1059,12 +1121,12 @@ function ActivityPanel({
                 ? {}
                 : {
                     header: (
-                        <Banner
+                        <><Banner
                             tone="warning"
                             title="Showing the activity read so far"
                             titleKey="plugins.posthog.ui.partialActivity"
                             description={state.failure.code}
-                        />
+                        /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
                     ),
                 })}
             empty={state.omittedRowCount === 0 && state.incomplete === null
@@ -1121,6 +1183,45 @@ function ActivityTab({
     return <ActivityPanel controller={controller} locale={locale} nowMs={nowMs} />;
 }
 
+/**
+ * The person's native issue writes: the source's own Actions as host controls, offered only where
+ * they would change the issue. Assignment and status writes share the same settlement group.
+ */
+function PosthogIssueWrites({ input, presentation, assignment, reading, refresh }: Readonly<{
+    input: TriageDetailSurfaceInputV1;
+    /** The live state when the live read disagrees with the observation, else the observation's. */
+    presentation: TriageDetailSurfaceInputV1['observation']['snapshot']['state']['presentation'];
+    assignment: PosthogAssignmentReadV1 | undefined;
+    reading: boolean;
+    refresh: () => void;
+}>): React.ReactElement | null {
+    const request = useTriageDetailRequest(input);
+    const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+        const target = PosthogIssueWriteInputV1Schema.safeParse({ v: 1, ...request });
+        const writeInput = target.success ? target.data : null;
+        const write = (id: 'resolve' | 'suppress' | 'unsuppress', copy: Pick<TriageSourceWriteV1,
+            'title' | 'titleKey' | 'appliedTitle' | 'appliedTitleKey'>): TriageSourceWriteV1 => ({
+            id, action: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_ACTION_IDS[id] }, input: writeInput,
+            variant: 'secondary', ...copy,
+        });
+        const resolve = write('resolve', { title: 'Resolve', titleKey: 'plugins.posthog.ui.write.resolve',
+            appliedTitle: 'Resolved in PostHog', appliedTitleKey: 'plugins.posthog.ui.write.resolved' });
+        const suppress = write('suppress', { title: 'Suppress', titleKey: 'plugins.posthog.ui.write.suppress',
+            appliedTitle: 'Suppressed in PostHog', appliedTitleKey: 'plugins.posthog.ui.write.suppressed' });
+        const unsuppress = write('unsuppress', { title: 'Unsuppress', titleKey: 'plugins.posthog.ui.write.unsuppress',
+            appliedTitle: 'Active again in PostHog', appliedTitleKey: 'plugins.posthog.ui.write.unsuppressed' });
+        return presentation === 'active' ? [resolve, suppress]
+            : presentation === 'resolved' ? [suppress]
+                : presentation === 'suppressed' ? [unsuppress] : [];
+    }, [presentation, request]);
+    const webUrl = input.observation.locator.webUrl;
+    return <TriageSourceWrites key={`${input.observation.observedAtMs}:${presentation}`} writes={writes} sourceName="PostHog"
+        {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}>
+        {({ held, settle }) => <PosthogAssigneeProperty input={input} assignment={assignment} reading={reading}
+            held={held} settle={settle} onRefresh={refresh} />}
+    </TriageSourceWrites>;
+}
+
 function PosthogDetailBody({
     input,
     signal,
@@ -1131,14 +1232,23 @@ function PosthogDetailBody({
     // One render-time read, passed down as data, so no child owns a hidden clock.
     const nowMs = Date.now();
 
-    const live = useLiveEntry(input, signal);
-    const controller = usePosthogOccurrenceController(input, signal);
+    const panel = input.panel ?? tab;
+    const readPlanes = POSTHOG_DETAIL_TABS_V1.find(declaration => declaration.id === panel)?.readPlanes;
+    const { live, reading, refresh } = useLiveEntry(
+        input, signal, panel === 'actions' || readPlanes?.includes('entryMaterialization') === true,
+    );
+    const controller = usePosthogOccurrenceController(
+        input, signal, readPlanes?.includes('detailInstanceSample') === true,
+    );
     const openFrameStackTrace = useTriageDetailPanelOpener('stack-trace');
     const model = React.useMemo(
         () => projectPosthogDetailSurface(input, live),
         [input, live],
     );
 
+    const writes = <PosthogIssueWrites input={input} assignment={live.kind === 'settled' ? live.assignment : undefined}
+        reading={reading} refresh={refresh}
+        presentation={model.nativeStateNow?.presentation ?? input.observation.snapshot.state.presentation} />;
     const panels: Readonly<Record<PosthogDetailTabIdV1, React.ReactNode>> = {
         overview: (
             <OverviewPanel
@@ -1147,6 +1257,8 @@ function PosthogDetailBody({
                 locale={locale}
                 nowMs={nowMs}
                 story={input.panel !== undefined}
+                // In a Triage panel the writes are the frame's `actions` panel, beside the header's own actions.
+                writes={input.panel !== undefined ? null : writes}
                 // In a Triage panel Stack trace is the frame's own panel (r0.42), so the frame selects it.
                 onOpenStackTrace={input.panel !== undefined ? openFrameStackTrace : () => { setTab('stack-trace'); }}
             />
@@ -1169,12 +1281,13 @@ function PosthogDetailBody({
         return (
             <Screen safeArea>
                 <TriageDetailPanel
+                    scrollOwner={input.panelScrollOwner}
                     panel={input.panel}
                     retention={Object.fromEntries(POSTHOG_DETAIL_TABS_V1.map(
                         (declaration) => [declaration.id, declaration.retention] as const,
                     ))}
                     ariaLabel={text('plugins.posthog.ui.tabsLabel', 'PostHog issue detail')}
-                    panels={panels}
+                    panels={{ ...panels, actions: writes }}
                 />
             </Screen>
         );
@@ -1232,7 +1345,7 @@ function PosthogDetailSurface(context: RenderContext): React.ReactElement {
         );
     }
 
-    return <TriageDetailInstance><PosthogDetailBody input={admitted.input} signal={context.signal} /></TriageDetailInstance>;
+    return <TriageDetailInstance scrollOwner={admitted.input.panelScrollOwner}><PosthogDetailBody input={admitted.input} signal={context.signal} /></TriageDetailInstance>;
 }
 
 /** The manifest names this exact universal CommonJS export. */

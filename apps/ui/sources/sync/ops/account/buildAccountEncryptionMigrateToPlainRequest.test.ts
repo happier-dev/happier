@@ -132,7 +132,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const candidates = Object.fromEntries(records.map(record => {
       const payload = { ...record, retainedWrapper: { color: 'blue' }, value: { ...record.value, retainedCatalog: { color: 'green' } } };
       const content = { t: 'encrypted' as const, retainedEnvelope,
-        c: sealAccountScopedBlobCiphertext({ kind: connectedAccountCatalogCipherKindV1(record.key), material,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: connectedAccountCatalogCipherKindV1(record.key), material,
           payload, randomBytes: length => new Uint8Array(length).fill(36) }) };
       const input = { key: record.key, mode: 'e2ee' as const, material, content, admission: 'migration' as const };
       const opened = openConnectedAccountCatalogContentV1(input);
@@ -193,7 +193,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const material = resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials());
     const candidates = Object.fromEntries(D10_CATALOGS.map(({ field, kind, record, open }) => [field,
       { revision: 7, opened: state === 'deleted' ? null : open({ mode: 'e2ee', material,
-        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind, material, payload: record,
+        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind, material, payload: record,
           randomBytes: length => new Uint8Array(length).fill(36) }) } }) }]));
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
@@ -209,6 +209,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
   it.each(D10_CATALOGS)('refuses partial encrypted $field census before creating a Plain migration', async ({ field, kind, record, open, collection }) => {
     const material = resolveAccountScopedCryptoMaterialFromCredentials(createLegacyCredentials());
     const opened = open({ mode: 'e2ee', material, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind, material, payload: { ...record, [collection]: [{ malformed: true }] }, randomBytes: length => new Uint8Array(length).fill(36),
     }) } });
     expect(opened.status).toBe('partial');
@@ -288,7 +289,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const envelopeMetadata = { note: 'Retained envelope' };
     const openedAcp = openAcpCatalogContentV1({ mode: 'e2ee', admission: 'migration',
       material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), content: { t: 'encrypted', envelopeMetadata,
-        c: sealAccountScopedBlobCiphertext({ kind: 'account_acp_catalog', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_acp_catalog', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
           payload: acpPayload, randomBytes: length => new Uint8Array(length).fill(7) }) } });
     if (openedAcp.status !== 'opened') throw new Error('expected complete ACP migration source');
     const address = {
@@ -386,7 +387,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     expect(request.sessionDrafts).toBeUndefined();
   });
 
-  it('includes the released legacy Voice adapter projection in plain full-settings migrations', async () => {
+  it('moves a Voice credential to Plain through its Saved Secret, with Voice only on the canonical root', async () => {
     const credentials = createLegacyCredentials();
     const recoverySecret = Buffer.from(credentials.secret, 'base64url');
     const settingsSecretsKey = deriveSettingsSecretsKeyV1(
@@ -453,26 +454,16 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
       throw new Error('expected plain settings content');
     }
     assertObject(request.settingsContent.v, 'plain settings');
-    assertObject(request.settingsContent.v.voice, 'legacy voice projection');
-    assertObject(request.settingsContent.v.voice.adapters, 'legacy voice adapters');
-    assertObject(
-      request.settingsContent.v.voice.adapters.realtime_elevenlabs,
-      'legacy ElevenLabs adapter',
-    );
-    assertObject(
-      request.settingsContent.v.voice.adapters.realtime_elevenlabs.byo,
-      'legacy ElevenLabs BYO settings',
-    );
-
+    expect(request.settingsContent.v).not.toHaveProperty('voice');
     expect(request.settingsContent.v.voiceSettingsV1).toEqual(
       expect.objectContaining({
         providerId: 'happier.voice.elevenlabs/realtime-elevenlabs',
       }),
     );
-    expect(request.settingsContent.v.voice.adapters.realtime_elevenlabs.byo.apiKey).toEqual({
-      _isSecretValue: true,
-      value: 'xi_migration_key',
-    });
+    expect(request.settingsContent.v.secrets).toEqual([expect.objectContaining({
+      id: 'voice-elevenlabs-secret',
+      encryptedValue: { _isSecretValue: true, value: 'xi_migration_key' },
+    })]);
   });
 
   it('migrates connected service credentials and plaintext-safe automation templates to plain envelopes', async () => {

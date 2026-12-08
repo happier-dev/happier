@@ -1,24 +1,34 @@
+import { findLast } from '@/utils/findLast';
+import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
+import { describeWorkflowReplyHandoffProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 import * as React from 'react';
+import { formatWorkflowPreExecutionFailure } from './workflowRunDetailPresentation';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
+import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { DockerResult } from '@/components/machines/storage/StorageDockerCleanup';
+import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machines/administration/useTargetSelection';
+import { pruneMachineStorageDockerViaAction } from '@/sync/domains/machines/storage/machineRpc';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { layout } from '@/components/ui/layout/layout';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useActiveServerAccountScopeLifetime, useAutomationRunById, useServerScopedMachine } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
-import { Modal } from '@/modal';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import {
@@ -27,16 +37,13 @@ import {
 } from '@/components/automations/list/automationListFormatting';
 import type {
     AutomationRunDetailPrivateContentInspection,
-    AutomationRunDetailRouteInspection,
 } from '@/sync/domains/automations/automationRunDetailInspection';
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
-import { formatAutomationErrorMessage } from '@/components/automations/automationErrorFormatting';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
-import { createWorkflowRunRoute, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 
 const stylesheet = StyleSheet.create((theme) => ({
     loading: {
@@ -57,28 +64,26 @@ function formatDate(ms: number, unknownLabel: string): string {
     }
 }
 
+function formatOccurrenceTime(ms: number, unknownLabel: string): string {
+    return Number.isFinite(ms) ? formatAsOfTime(ms) : unknownLabel;
+}
+
+/** When the cause happened, as a fact: its label and the time beside it. */
 function formatRunCauseTime(
     cause: AutomationRunCause,
     unknownLabel: string,
-): string {
+): Readonly<{ label: string; time: string }> {
     switch (cause.kind) {
         case 'trigger':
             if (cause.triggerKind === 'schedule') {
-                return t('automations.detail.runMeta.scheduled', {
-                    time: formatDate(cause.evidence.scheduledFor, unknownLabel),
-                });
+                return { label: t('automations.detail.runMeta.scheduled'),
+                    time: formatOccurrenceTime(cause.evidence.scheduledFor, unknownLabel) };
             }
-            return t('automations.detail.runMeta.occurred', {
-                time: formatDate(cause.occurredAt, unknownLabel),
-            });
+            return { label: t('automations.detail.runMeta.occurred'), time: formatOccurrenceTime(cause.occurredAt, unknownLabel) };
         case 'manual':
-            return t('automations.detail.runMeta.invoked', {
-                time: formatDate(cause.invokedAt, unknownLabel),
-            });
+            return { label: t('automations.detail.runMeta.invoked'), time: formatOccurrenceTime(cause.invokedAt, unknownLabel) };
         case 'conversation':
-            return t('automations.detail.runMeta.occurred', {
-                time: formatDate(cause.occurredAt, unknownLabel),
-            });
+            return { label: t('automations.detail.runMeta.occurred'), time: formatOccurrenceTime(cause.occurredAt, unknownLabel) };
     }
 }
 
@@ -117,6 +122,8 @@ function formatPrivateDetailFailure(
 
 export function formatRunTarget(target: AutomationRunDetailTarget): string {
     switch (target.kind) {
+        case 'contributedAction':
+            return `${target.action.pluginId}/${target.action.localId}`;
         case 'existingSession':
             return t('automations.detail.runDetail.existingSession', { sessionId: target.sessionId });
         case 'newSession':
@@ -141,7 +148,9 @@ export function AutomationRunLifecycleCauseItems(props: Readonly<{
         <>
             <Item
                 title={t('automations.pluralEditor.lifecycleEventsTitle')}
-                subtitle={t(`automations.pluralEditor.lifecycleEvent.${cause.evidence.event}`)}
+                subtitle={cause.evidence.event === 'parentTurnStarted'
+                    ? t('workflows.triggers.kind.turnStarts')
+                    : t(`automations.pluralEditor.lifecycleEvent.${cause.evidence.event}`)}
                 showChevron={false}
                 mode="info"
             />
@@ -167,6 +176,8 @@ export function AutomationRunLifecycleCauseItems(props: Readonly<{
 
 function getRunTargetPrompt(target: AutomationRunDetailTarget): string {
     switch (target.kind) {
+        case 'contributedAction':
+            return formatStructuredPrivateDetail(target.input);
         case 'existingSession':
             return target.prompt;
         case 'newSession':
@@ -184,6 +195,7 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
     if (evidence === null) return null;
     if (evidence.kind === 'pluginEvent') {
         const payload = formatStructuredPrivateDetail(evidence.payload);
+        const remediation = readHomeMonitorRemediationV1(evidence);
         return (
             <>
                 <Item
@@ -213,6 +225,8 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
                     showChevron={false}
                 />
                 <TriggerFromActivityEvent evidence={evidence} accountLifetime={props.accountLifetime} />
+                {remediation && props.accountLifetime && <HomeMonitorRemediationItem
+                    remediation={remediation} lifetime={props.accountLifetime} />}
             </>
         );
     }
@@ -236,6 +250,51 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
             />
         </>
     );
+}
+
+function HomeMonitorRemediationItem({ remediation, lifetime }: Readonly<{
+    remediation: NonNullable<ReturnType<typeof readHomeMonitorRemediationV1>>;
+    lifetime: ServerAccountScopeLifetime;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    const [busy, setBusy] = React.useState(false);
+    const [result, setResult] = React.useState<Awaited<ReturnType<typeof pruneMachineStorageDockerViaAction>>>();
+    const inFlight = React.useRef(false);
+    const { serverId, accountId } = lifetime.scope;
+    const pinnedMachineId = remediation.target.kind === 'machine' ? remediation.target.machineId : null;
+    const pinnedMachine = useServerScopedMachine(serverId, pinnedMachineId ?? '');
+    const candidates = useMachineAdministrationTargetPickerRows({ accountScope: lifetime.scope, enabled: open && pinnedMachineId === null });
+    const items = candidates.map(({ candidate }) => ({ id: candidate.target.machineId, title: candidate.displayName }));
+    const title = t('machineStorage.docker.freeSpace');
+    const review = async (machineId: string, machineName: string) => {
+        if (inFlight.current || !lifetime.isCurrent()) return;
+        inFlight.current = true;
+        setBusy(true);
+        try {
+            const approved = await Modal.confirm(`${title} · ${machineName}`, t('machineStorage.docker.reviewKept'),
+                { confirmText: t('machineStorage.docker.remove'), destructive: true });
+            if (!approved || !lifetime.isCurrent()) return;
+            const outcome = await pruneMachineStorageDockerViaAction({
+                machineId, serverId, expectedAccountId: accountId, reviewedByPerson: true, selection: remediation.selection,
+            });
+            if (lifetime.isCurrent()) setResult(outcome);
+        } finally {
+            inFlight.current = false;
+            if (lifetime.isCurrent()) setBusy(false);
+        }
+    };
+    if (result) return <DockerResult serverId={serverId} result={result} onDone={() => setResult(undefined)} />;
+    if (pinnedMachineId !== null) return <Item testID="automation-run-monitor-remediation" title={title}
+        disabled={busy} onPress={() => void review(pinnedMachineId, pinnedMachine ? getMachineDisplayName(pinnedMachine) : pinnedMachineId)} />;
+    return <Item testID="automation-run-monitor-remediation" title={title} mode="info" showChevron={false}
+        rightElement={<DropdownMenu open={open} onOpenChange={setOpen} items={items}
+            onSelect={(machineId) => {
+                setOpen(false);
+                const item = items.find(row => row.id === machineId);
+                if (item) void review(machineId, item.title);
+            }}
+            trigger={({ toggle }) => <SectionActionButton title={t('machineStorage.docker.freeSpace')}
+                disabled={busy} expanded={open} onPress={toggle} />} />} />;
 }
 
 function AutomationRunDetailRecipeItems(props: Readonly<{
@@ -458,367 +517,51 @@ function AutomationRunDetailPrivateContent(props: Readonly<{
     );
 }
 
-type RouteScopedState<T> = Readonly<{
-    generation: number;
-    value: T;
-}>;
-
-type AccountScopedRouteState<T> = RouteScopedState<T> & Readonly<{
-    accountLifetime: ServerAccountScopeLifetime | null;
-}>;
-
 /**
  * The detail route reads direct detail only to retain the freshest safe Run
  * status alongside the incumbent bounded cache. It opens private envelopes
  * through the canonical Account crypto owner and keeps that projection route-
  * local, never in the bounded Run cache.
  */
-/** The occurrence reader of the canonical Run page; it never probes a managed Run to select a reader. */
+/** Uses the occurrence's declared Workflow identity, including runs that failed before accepting a snapshot. */
 export function WorkflowOccurrenceRunContent(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
-}>): React.ReactElement {
+    active: boolean;
+    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: React.ReactNode }>) => React.ReactElement;
+}>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
     const { automationId, runId } = props.target;
-    const activeLifetime = useActiveServerAccountScopeLifetime();
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
-    const accountLifetime = props.serverId ? binding : activeLifetime;
-    const scopeUnavailable = props.serverId !== null && resolution.kind !== 'resolving' && binding === null;
-    // Resolved from the one Account-scoped Run row owner by exact `runId`. The
-    // Automation is route provenance here, not the key: a Run reached by deep
-    // link or notification resolves the same body with no list loaded.
-    const activeCachedRun = useAutomationRunById(runId);
-    const cachedRun = areServerAccountScopesEqual(activeLifetime?.scope, accountLifetime?.scope) ? activeCachedRun : null;
-    const routeCurrentRef = React.useRef({
-        automationId,
-        runId,
-        accountLifetime,
-        generation: 0,
-        mounted: true,
-    });
-    // A successful cancellation publishes a newer bounded Run through the
-    // incumbent store. Direct reads started before that mutation must not
-    // reclaim this route after the store has accepted the cancellation.
-    const directReadEpochRef = React.useRef(0);
-    if (
-        routeCurrentRef.current.automationId !== automationId
-        || routeCurrentRef.current.runId !== runId
-        || routeCurrentRef.current.accountLifetime !== accountLifetime
-    ) {
-        routeCurrentRef.current = {
-            automationId,
-            runId,
-            accountLifetime,
-            generation: routeCurrentRef.current.generation + 1,
-            mounted: routeCurrentRef.current.mounted,
-        };
-    }
-    const routeGeneration = routeCurrentRef.current.generation;
-    React.useEffect(() => {
-        routeCurrentRef.current.mounted = true;
-        return () => {
-            routeCurrentRef.current.mounted = false;
-        };
-    }, []);
-    const isCurrentRoute = React.useCallback((expectedAutomationId: string | null, expectedRunId: string | null, expectedGeneration: number): boolean => {
-        const current = routeCurrentRef.current;
-        return current.mounted
-            && current.accountLifetime?.isCurrent() === true
-            && current.automationId === expectedAutomationId
-            && current.runId === expectedRunId
-            && current.generation === expectedGeneration;
-    }, []);
-    const [directDetailState, setDirectDetailState] = React.useState<AccountScopedRouteState<AutomationRunDetailRouteInspection | null>>({
-        generation: routeGeneration,
-        accountLifetime,
-        value: null,
-    });
-    const [loadingState, setLoadingState] = React.useState<RouteScopedState<boolean>>({
-        generation: routeGeneration,
-        value: cachedRun === null,
-    });
-    const [loadFailureState, setLoadFailureState] = React.useState<RouteScopedState<boolean>>({
-        generation: routeGeneration,
-        value: false,
-    });
-    const [cancellingState, setCancellingState] = React.useState<RouteScopedState<boolean>>({
-        generation: routeGeneration,
-        value: false,
-    });
-    const [retryingReplyHandoffState, setRetryingReplyHandoffState] = React.useState<RouteScopedState<boolean>>({
-        generation: routeGeneration,
-        value: false,
-    });
-    const [redeliveringResultState, setRedeliveringResultState] = React.useState<RouteScopedState<boolean>>({
-        generation: routeGeneration,
-        value: false,
-    });
-    const directDetail = directDetailState.generation === routeGeneration
-        && directDetailState.accountLifetime === accountLifetime
-        && accountLifetime?.isCurrent() === true
-        ? directDetailState.value
-        : null;
-    const directDetailIsCurrent = directDetail !== null
-        && (!cachedRun || directDetail.detail.revision > cachedRun.revision
-            || (directDetail.detail.revision === cachedRun.revision
-                && directDetail.detail.updatedAt >= cachedRun.updatedAt));
-    const run = directDetailIsCurrent
-        ? directDetail.detail
-        : cachedRun;
-    const privateContent = directDetailIsCurrent
-        ? directDetail.privateContent
-        : null;
-    const workflowRunId = directDetailIsCurrent
-        ? directDetail.detail.workflowRun?.workflowRunId
-        : undefined;
-    const loading = loadingState.generation !== routeGeneration || loadingState.value
-        || (props.serverId !== null && resolution.kind === 'resolving');
-    const loadFailed = loadFailureState.generation === routeGeneration && loadFailureState.value;
-    const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;
-    const retryingReplyHandoff = retryingReplyHandoffState.generation === routeGeneration
-        && retryingReplyHandoffState.value;
-    const redeliveringResult = redeliveringResultState.generation === routeGeneration
-        && redeliveringResultState.value;
-
-    React.useEffect(() => {
-        const retirement = accountLifetime?.onRetire(() => {
-            directReadEpochRef.current += 1;
-            setDirectDetailState((current) => (
-                current.accountLifetime === accountLifetime
-                    ? { ...current, value: null }
-                    : current
-            ));
-        });
-        return () => retirement?.dispose();
-    }, [accountLifetime]);
-
-    const refresh = React.useCallback(() => {
-        const request = {
-            automationId,
-            runId,
-            generation: routeGeneration,
-            directReadEpoch: directReadEpochRef.current,
-            accountLifetime,
-        };
-        const isCurrentRequest = () => (
-            isCurrentRoute(request.automationId, request.runId, request.generation)
-            && request.accountLifetime?.isCurrent() === true
-        );
-        if (!automationId || !runId || !request.accountLifetime?.isCurrent()) {
-            if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
-                setDirectDetailState({
-                    generation: request.generation,
-                    accountLifetime: request.accountLifetime,
-                    value: null,
-                });
-                setLoadingState({ generation: request.generation, value: false });
-                setLoadFailureState({ generation: request.generation, value: false });
-            }
-            return;
-        }
-
-        setLoadFailureState({ generation: request.generation, value: false });
-        if (!cachedRun) {
-            setLoadingState({ generation: request.generation, value: true });
-        }
-        const directRead = sync.getAutomationRunDetailInspection(automationId, runId,
-            props.serverId ? { accountLifetime } : {})
-            .then((detail) => {
-                if (
-                    !isCurrentRequest()
-                    || directReadEpochRef.current !== request.directReadEpoch
-                ) return;
-                setDirectDetailState({
-                    generation: request.generation,
-                    accountLifetime: request.accountLifetime,
-                    value: detail,
-                });
-            })
-            // A direct route read may fail, but Account material/currentness
-            // unavailability is represented by the route projection itself.
-            // Keep the bounded cached Run projection visible on transport
-            // failure and never surface raw envelope bytes.
-            .catch(() => {
-                if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: true });
-                }
-            });
-        const rootPageRefresh = cachedRun || props.serverId
-            ? Promise.resolve()
-            : sync.fetchAutomationRuns(automationId).catch(() => {
-                if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: true });
-                }
-            });
-
-        void Promise.all([directRead, rootPageRefresh])
-            .finally(() => {
-                if (isCurrentRequest()) {
-                    setLoadingState({ generation: request.generation, value: false });
-                }
-            });
-    }, [accountLifetime, automationId, cachedRun, isCurrentRoute, props.serverId, routeGeneration, runId]);
-
-    React.useEffect(() => {
-        refresh();
-    }, [refresh]);
-    React.useEffect(() => !props.serverId ? undefined : subscribeHomeAccountChange(event => {
-        if (areServerProfileIdentifiersEquivalent(event.serverId, props.serverId)) refresh();
-    }), [props.serverId, refresh]);
-
-    const handleCancel = React.useCallback(async () => {
-        if (!runId) return;
-        const request = { automationId, runId, generation: routeGeneration };
-        const confirmed = await Modal.confirm(
-            t('automations.detail.cancelRunConfirmTitle'),
-            t('automations.detail.cancelRunConfirmMessage'),
-            { cancelText: t('common.keepEditing'), confirmText: t('automations.detail.cancelRunConfirmButton'), destructive: true },
-        );
-        if (!confirmed || !isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-        try {
-            setCancellingState({ generation: request.generation, value: true });
-            await sync.cancelAutomationRun(request.runId, props.serverId ? { accountLifetime } : {});
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            directReadEpochRef.current += 1;
-            // The mutation's bounded Run projection is already in the one
-            // cache owner. Clear the direct private response so it cannot
-            // visually regress the freshly cancelled state.
-            if (props.serverId) { refresh(); return; }
-            setDirectDetailState({
-                generation: request.generation,
-                accountLifetime,
-                value: null,
-            });
-        } catch (error) {
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
-        } finally {
-            if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
-                setCancellingState({ generation: request.generation, value: false });
-            }
-        }
-    }, [accountLifetime, automationId, isCurrentRoute, props.serverId, refresh, routeGeneration, runId]);
-
-    const handleRetryReplyHandoff = React.useCallback(async () => {
-        if (!runId) return;
-        const request = { automationId, runId, generation: routeGeneration };
-        try {
-            setRetryingReplyHandoffState({ generation: request.generation, value: true });
-            await sync.retryAutomationReplyHandoff(request.runId, props.serverId ? { accountLifetime } : {});
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            directReadEpochRef.current += 1;
-            if (props.serverId) { refresh(); return; }
-            setDirectDetailState({
-                generation: request.generation,
-                accountLifetime,
-                value: null,
-            });
-        } catch (error) {
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
-        } finally {
-            if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
-                setRetryingReplyHandoffState({ generation: request.generation, value: false });
-            }
-        }
-    }, [accountLifetime, automationId, isCurrentRoute, props.serverId, refresh, routeGeneration, runId]);
-
-    /**
-     * Sends the same result to the same conversation as a new delivery. It is
-     * offered only for custody the channel already accepted, because that is
-     * the one outcome the product cannot confirm for the user: a retry there
-     * would rejoin the delivery they are unsure about and change nothing.
-     * The revision shown on screen is what is authorized, so a second press
-     * after the Run moved is refused instead of sending twice.
-     */
-    const handleDeliverResultAgain = React.useCallback(async (expectedRevision: number) => {
-        if (!runId) return;
-        const request = { automationId, runId, generation: routeGeneration };
-        const confirmed = await Modal.confirm(
-            t('automations.detail.runMeta.replyHandoffDeliverAgainConfirmTitle'),
-            t('automations.detail.runMeta.replyHandoffDeliverAgainConfirmMessage'),
-            {
-                cancelText: t('common.cancel'),
-                confirmText: t('automations.detail.runMeta.replyHandoffDeliverAgainConfirmButton'),
-            },
-        );
-        if (!confirmed || !isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-        try {
-            setRedeliveringResultState({ generation: request.generation, value: true });
-            await sync.deliverAutomationResultAgain({ runId: request.runId, expectedRevision },
-                props.serverId ? { accountLifetime } : {});
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            directReadEpochRef.current += 1;
-            if (props.serverId) { refresh(); return; }
-            setDirectDetailState({
-                generation: request.generation,
-                accountLifetime,
-                value: null,
-            });
-        } catch (error) {
-            if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
-        } finally {
-            if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
-                setRedeliveringResultState({ generation: request.generation, value: false });
-            }
-        }
-    }, [accountLifetime, automationId, isCurrentRoute, props.serverId, refresh, routeGeneration, runId]);
-
+    const detail = useWorkflowOccurrenceRunDetail(props);
+    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, loading, loadFailed, cancelling, refresh, handleCancel } = detail;
+    const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
+        ? formatWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
+    const problemMessage = preExecutionFailure ?? runProblem?.message;
     const unknownDate = t('automations.detail.unknownDate');
     const title = runId ? t('runs.runLabel', { runId }) : t('runs.title');
     const canCancel = run?.state === 'queued' || run?.state === 'claimed' || run?.state === 'running';
-    // Retry exists only for a block an external change can still repair. When
-    // the server has classified this exact Run's frozen handoff facts as
-    // invalid, the recovery route refuses it, so the surface states that plainly
-    // instead of offering an action that cannot work. An older server that
-    // sends no classification keeps the previous behaviour.
-    const replyHandoffUnrecoverable = run?.replyHandoffState === 'blocked'
-        && 'replyHandoffRecoverable' in run
-        && run.replyHandoffRecoverable === false;
-    const occurrenceKey = run?.cause.kind === 'trigger' || run?.cause.kind === 'conversation'
-        ? run.cause.occurrenceKey
-        : null;
-    const sourceSelectorId = run?.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
-        ? run.cause.evidence.sourceSelectorId
-        : null;
-    const eventRef = run?.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
-        ? run.cause.evidence.eventRef
-        : null;
-    const triggerCause = run?.cause.kind === 'trigger' ? run.cause : null;
-    const triggerRetired = run?.triggerRetired === true;
     // A Run that produced a Session is the user's only pointer back to the
     // work it started, so the detail keeps that reachable rather than leaving
     // the identifier in the transport projection.
     const producedSessionId = run?.producedSessionId ?? null;
     // Only the direct detail response carries the native execution identity
     // and committed transition history; the cached list projection does not.
-    const nativeExecutionRunId = directDetailIsCurrent
-        ? directDetail.detail.executionNativeRunId
-        : null;
-    const nativeExecutionCallId = directDetailIsCurrent
-        ? directDetail.detail.executionNativeCallId
-        : null;
-    const nativeExecutionSidechainId = directDetailIsCurrent
-        ? directDetail.detail.executionNativeSidechainId
-        : null;
-    const runHistory = directDetailIsCurrent ? directDetail.detail.events : [];
+    const nativeExecutionRunId = currentDetail?.detail.executionNativeRunId ?? null;
+    const nativeExecutionCallId = currentDetail?.detail.executionNativeCallId ?? null;
+    const nativeExecutionSidechainId = currentDetail?.detail.executionNativeSidechainId ?? null;
+    const runHistory = currentDetail?.detail.events ?? [];
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
 
     if (scopeUnavailable) return <SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} />;
+    const managedRunId = currentDetail?.detail.workflowRun?.workflowRunId
+        ?? (run?.workflowRunState === undefined ? undefined : run.id);
+    if (managedRunId !== undefined) return props.renderManagedRun({
+        runId: managedRunId, occurrenceDetails: <WorkflowOccurrenceRunFacts detail={detail} />,
+    });
 
     return (
         <ItemList>
@@ -831,7 +574,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                 title={title}
                 description={t('automationPages.run.description')}
                 meta={run ? [
-                    { key: 'state', text: formatAutomationRunStateLabel(run.state) },
+                    { key: 'state', text: formatAutomationRunStateLabel(run) },
                     { key: 'cause', text: formatAutomationRunCauseLabel(run.cause) },
                     { key: 'admitted', text: formatDate(run.createdAt, unknownDate) },
                 ] : []}
@@ -887,34 +630,13 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             title={t('automationPages.run.statusTitle')}
                             description={t('automationPages.run.statusDescription')}
                         >
-                            <Item title={formatAutomationRunStateLabel(run.state)} showChevron={false} mode="info" />
-                            {run.errorCode ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.error', { message: run.errorCode })}
-                                    subtitleLines={0}
-                                    showChevron={false}
-                                    mode="info"
-                                />
-                            ) : null}
-                            {run.errorCode === 'invalid_template' ? (
-                                <Item
-                                    title={t('automations.detail.runDetail.invalidTemplate')}
-                                    showChevron={false}
-                                    mode="info"
-                                />
+                            <Item title={formatAutomationRunStateLabel(run)} showChevron={false} mode="info" />
+                            {problemMessage ? (
+                                <Item title={problemMessage} subtitleLines={0} showChevron={false} mode="info" />
                             ) : null}
                             {run.executionDispatchState === 'outcomeUnknown' ? (
                                 <Item
                                     title={t('automations.detail.runDetail.outcomeUnknown')}
-                                    showChevron={false}
-                                    mode="info"
-                                />
-                            ) : null}
-                            {replyHandoffUnrecoverable ? (
-                                <Item
-                                    testID="automation-run-reply-handoff-unrecoverable"
-                                    title={t('automations.detail.runMeta.replyHandoffUnrecoverableTitle')}
-                                    subtitle={t('automations.detail.runMeta.replyHandoffUnrecoverableSubtitle')}
                                     showChevron={false}
                                     mode="info"
                                 />
@@ -992,27 +714,6 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                     mode="info"
                                 />
                             ) : null}
-                            {run.replyHandoffState !== 'none' ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.replyHandoffTitle')}
-                                    detail={automationRunReplyHandoffStateLabels[run.replyHandoffState]()}
-                                    subtitle={joinRunFactLines([
-                                        run.replyHandoffAttempt > 0
-                                            ? t('automations.detail.runMeta.replyHandoffAttempt', {
-                                                attempt: run.replyHandoffAttempt,
-                                            })
-                                            : null,
-                                        run.replyHandoffDueAt === null
-                                            ? null
-                                            : t('automations.detail.runMeta.replyHandoffDue', {
-                                                time: formatDate(run.replyHandoffDueAt, unknownDate),
-                                            }),
-                                    ])}
-                                    subtitleLines={0}
-                                    showChevron={false}
-                                    mode="info"
-                                />
-                            ) : null}
                             {nativeExecutionRunId ? (
                                 <Item
                                     testID="automation-run-detail-native-execution"
@@ -1035,37 +736,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                     showChevron={false}
                                 />
                             ) : null}
-                            {run.replyHandoffState === 'blocked' && !replyHandoffUnrecoverable ? (
-                                <Item
-                                    testID="automation-run-retry-reply-handoff"
-                                    title={t('common.retry')}
-                                    subtitle={t('automations.detail.runMeta.replyHandoffTitle')}
-                                    onPress={() => void handleRetryReplyHandoff()}
-                                    loading={retryingReplyHandoff}
-                                    showChevron={false}
-                                />
-                            ) : null}
-                            {run.replyHandoffState === 'accepted' ? (
-                                <Item
-                                    testID="automation-run-deliver-result-again"
-                                    title={t('automations.detail.runMeta.replyHandoffDeliverAgainTitle')}
-                                    subtitle={t('automations.detail.runMeta.replyHandoffDeliverAgainSubtitle')}
-                                    onPress={() => void handleDeliverResultAgain(run.revision)}
-                                    loading={redeliveringResult}
-                                    showChevron={false}
-                                />
-                            ) : null}
-                            {workflowRunId ? (
-                                <Item
-                                    testID="automation-run-open-workflow"
-                                    title={t('runs.runLabel', { runId: workflowRunId })}
-                                    subtitle={t('automations.detail.runDetail.title')}
-                                    onPress={() => navigateWithBlurOnWeb(() => {
-                                        if (!accountLifetime?.isCurrent()) return;
-                                        router.push(createWorkflowRunRoute(workflowRunId, accountLifetime.scope.serverId) as never);
-                                    })}
-                                />
-                            ) : null}
+                            <WorkflowOccurrenceDeliveryItems detail={detail} />
                             {producedSessionId ? (
                                 <Item
                                     testID="automation-run-detail-produced-session"
@@ -1093,10 +764,137 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                         </ItemGroup>
+                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} />
+                        {privateContent ? (
+                            <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
+                        ) : null}
+                    </>
+                )}
+            </View>
+        </ItemList>
+    );
+}
+
+
+type OccurrenceDetail = ReturnType<typeof useWorkflowOccurrenceRunDetail>;
+
+function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: OccurrenceDetail }>): React.ReactElement | null {
+    const { run, currentDetail, retryingReplyHandoff, redeliveringResult, handleRetryReplyHandoff, handleDeliverResultAgain } = detail;
+    if (run === null) return null;
+    const unknownDate = t('automations.detail.unknownDate');
+    // Retry exists only for a block an external change can still repair. When
+    // the server has classified this exact Run's frozen handoff facts as
+    // invalid, the recovery route refuses it, so the surface states that plainly
+    // instead of offering an action that cannot work. An older server that
+    // sends no classification keeps the previous behaviour.
+    const replyHandoffUnrecoverable = run?.replyHandoffState === 'blocked'
+        && 'replyHandoffRecoverable' in run
+        && run.replyHandoffRecoverable === false;
+    const blockedCode = run.replyHandoffState === 'blocked'
+        ? (currentDetail ? findLast(currentDetail.detail.events, event => event.type === AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE)?.errorCode : undefined) ?? null
+        : null;
+    return <>
+                            {replyHandoffUnrecoverable ? (
+                                <Item
+                                    testID="automation-run-reply-handoff-unrecoverable"
+                                    title={t('automations.detail.runMeta.replyHandoffUnrecoverableTitle')}
+                                    subtitle={t('automations.detail.runMeta.replyHandoffUnrecoverableSubtitle')}
+                                    showChevron={false}
+                                    mode="info"
+                                />
+                            ) : null}
+                            {run.replyHandoffState !== 'none' ? (
+                                <Item
+                                    testID="automation-run-reply-handoff"
+                                    title={t('automations.detail.runMeta.replyHandoffTitle')}
+                                    detail={automationRunReplyHandoffStateLabels[run.replyHandoffState]()}
+                                    subtitle={joinRunFactLines([
+                                        describeWorkflowReplyHandoffProblem(blockedCode),
+                                        blockedCode === null ? null : t('automations.detail.runMeta.error', { message: blockedCode }),
+                                        run.replyHandoffAttempt > 0
+                                            ? t('automations.detail.runMeta.replyHandoffAttempt', {
+                                                attempt: run.replyHandoffAttempt,
+                                            })
+                                            : null,
+                                        run.replyHandoffDueAt === null
+                                            ? null
+                                            : t('automations.detail.runMeta.replyHandoffDue', {
+                                                time: formatDate(run.replyHandoffDueAt, unknownDate),
+                                            }),
+                                    ])}
+                                    subtitleLines={0}
+                                    showChevron={false}
+                                    mode="info"
+                                />
+                            ) : null}
+                            {run.replyHandoffState === 'blocked' && !replyHandoffUnrecoverable ? (
+                                <Item
+                                    testID="automation-run-retry-reply-handoff"
+                                    title={t('common.retry')}
+                                    subtitle={t('automations.detail.runMeta.replyHandoffTitle')}
+                                    onPress={() => void handleRetryReplyHandoff()}
+                                    loading={retryingReplyHandoff}
+                                    showChevron={false}
+                                />
+                            ) : null}
+                            {run.replyHandoffState === 'accepted' ? (
+                                <Item
+                                    testID="automation-run-deliver-result-again"
+                                    title={t('automations.detail.runMeta.replyHandoffDeliverAgainTitle')}
+                                    subtitle={t('automations.detail.runMeta.replyHandoffDeliverAgainSubtitle')}
+                                    onPress={() => void handleDeliverResultAgain(run.revision)}
+                                    loading={redeliveringResult}
+                                    showChevron={false}
+                                />
+                            ) : null}
+    </>;
+}
+
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts }: Readonly<{
+    run: NonNullable<OccurrenceDetail['run']>;
+    events: AutomationV3RunDetail['events'];
+    includeAdmissionFacts?: boolean;
+}>): React.ReactElement {
+    const unknownDate = t('automations.detail.unknownDate');
+    const occurrenceKey = run?.cause.kind === 'trigger' || run?.cause.kind === 'conversation'
+        ? run.cause.occurrenceKey
+        : null;
+    const sourceSelectorId = run?.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
+        ? run.cause.evidence.sourceSelectorId
+        : null;
+    const eventRef = run?.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
+        ? run.cause.evidence.eventRef
+        : null;
+    const triggerCause = run?.cause.kind === 'trigger' ? run.cause : null;
+    const triggerRetired = run?.triggerRetired === true;
+    const causeTime = formatRunCauseTime(run.cause, unknownDate);
+    const technicalLines = [
+        ...(includeAdmissionFacts ? [
+            { key: 'admitted', label: t('workflows.run.occurrenceTechnical.admitted'), value: formatDate(run.createdAt, unknownDate) },
+            { key: 'updated', label: t('workflows.run.occurrenceTechnical.updated'), value: formatDate(run.updatedAt, unknownDate) },
+            ...(run.claimedByMachineId === null ? [] : [{
+                key: 'claimedBy', label: t('automations.detail.runMeta.claimedByTitle'), value: run.claimedByMachineId,
+            }]),
+            ...(run.claimedAt === null ? [] : [{
+                key: 'claimed', label: t('workflows.run.occurrenceTechnical.claimed'), value: formatDate(run.claimedAt, unknownDate),
+            }]),
+            ...(run.leaseExpiresAt === null ? [] : [{
+                key: 'lease', label: t('workflows.run.occurrenceTechnical.lease'), value: formatDate(run.leaseExpiresAt, unknownDate),
+            }]),
+        ] : []),
+        ...(triggerCause ? [{ key: 'trigger', label: t('automations.detail.runMeta.triggerIdentityTitle'),
+            value: t('automations.detail.runMeta.triggerIdentity', { id: triggerCause.triggerId, revision: triggerCause.triggerRevision }) }] : []),
+        ...(occurrenceKey ? [{ key: 'occurrence', label: t('automations.detail.runMeta.occurrenceTitle'), value: occurrenceKey }] : []),
+        ...(sourceSelectorId ? [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'), value: sourceSelectorId }] : []),
+        ...(eventRef ? [{ key: 'event', label: t('automations.detail.runMeta.eventReferenceTitle'),
+            value: `${eventRef.pluginId}/${eventRef.localId}` }] : []),
+    ];
+    return <>
                         <ItemGroup
                             title={t('automationPages.run.causeTitle')}
                             description={t('automationPages.run.causeDescription')}
                         >
+                            {/* Every cause kind reads here; the managed header names only some of them. */}
                             <Item
                                 title={t('automations.detail.runMeta.causeTitle')}
                                 detail={formatAutomationRunCauseLabel(run.cause)}
@@ -1104,22 +902,11 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 mode="info"
                             />
                             <Item
-                                title={formatRunCauseTime(run.cause, unknownDate)}
+                                title={causeTime.label}
+                                detail={causeTime.time}
                                 showChevron={false}
                                 mode="info"
                             />
-                            {triggerCause ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.triggerIdentityTitle')}
-                                    subtitle={t('automations.detail.runMeta.triggerIdentity', {
-                                        id: triggerCause.triggerId,
-                                        revision: triggerCause.triggerRevision,
-                                    })}
-                                    subtitleLines={0}
-                                    copy={`${triggerCause.triggerId}@${triggerCause.triggerRevision}`}
-                                    showChevron={false}
-                                />
-                            ) : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -1130,36 +917,14 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                     mode="info"
                                 />
                             ) : null}
-                            {occurrenceKey ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.occurrenceTitle')}
-                                    subtitle={occurrenceKey}
-                                    subtitleLines={0}
-                                    copy={occurrenceKey}
-                                    showChevron={false}
-                                />
-                            ) : null}
-                            {sourceSelectorId ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.sourceTitle')}
-                                    subtitle={sourceSelectorId}
-                                    subtitleLines={0}
-                                    copy={sourceSelectorId}
-                                    showChevron={false}
-                                />
-                            ) : null}
-                            {eventRef ? (
-                                <Item
-                                    title={t('automations.detail.runMeta.eventReferenceTitle')}
-                                    subtitle={`${eventRef.pluginId}/${eventRef.localId}`}
-                                    subtitleLines={0}
-                                    copy={`${eventRef.pluginId}/${eventRef.localId}`}
-                                    showChevron={false}
-                                />
-                            ) : null}
                             {triggerCause?.triggerKind === 'sessionLifecycle' ? (
                                 <AutomationRunLifecycleCauseItems cause={triggerCause} />
                             ) : null}
+                            {/* The exact trigger, occurrence and source are for someone tracing the Run: one tap away. */}
+                            {technicalLines.length === 0 ? null : (
+                                <TechnicalDetailsDisclosure testID="automation-run-cause-technical"
+                                    title={t('workflows.run.technicalDetails')} lines={technicalLines} />
+                            )}
                         </ItemGroup>
                         {runHistory.length > 0 ? (
                             <ItemGroup title={t('automations.detail.runMeta.historyTitle')}>
@@ -1172,9 +937,10 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                             formatAutomationRunHistoryReasonLabel(event.reason),
                                             event.errorCode === null
                                                 ? null
-                                                : t('automations.detail.runMeta.error', {
-                                                    message: event.errorCode,
-                                                }),
+                                                : resolveWorkflowRunProblemPresentation({
+                                                    state: run.workflowRunState === 'missed' ? 'missed' : 'failed',
+                                                    errorCode: event.errorCode,
+                                                })?.message ?? null,
                                             event.executionAttempt === null
                                                 ? null
                                                 : t('automations.detail.runMeta.dispatchAttempt', {
@@ -1188,12 +954,33 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 ))}
                             </ItemGroup>
                         ) : null}
-                        {privateContent ? (
-                            <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
-                        ) : null}
-                    </>
-                )}
-            </View>
-        </ItemList>
-    );
+    </>;
+}
+
+/** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
+function WorkflowOccurrenceRunFacts({ detail }: Readonly<{ detail: OccurrenceDetail }>): React.ReactElement {
+    const { run, currentDetail, loading, loadFailed, refresh } = detail;
+    return <>
+        {loadFailed ? <AttentionBanner testID="automation-run-detail-stale-refresh-error"
+            title={t('runs.runDetails.failedToLoad')} announce="alert" accessibilityLiveRegion="assertive"
+            action={{ label: t('common.retry'), onPress: refresh, testID: 'automation-run-detail-stale-refresh-retry' }} /> : null}
+        {/* Sections of the Run's page: title and description above their rows, as every page section reads. The Run
+            body hosts them in its page column and decides their insets there (WorkflowRunContent). */}
+        {run === null ? loading ? <ActivitySpinner size="small" /> : null : <>
+            {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
+                <WorkflowOccurrenceDeliveryItems detail={detail} />
+            </ItemGroup>}
+            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts />
+        </>}
+    </>;
+}
+
+/** Direct managed links acquire their occurrence facts through the same reader, with no legacy page mounted. */
+export function WorkflowOccurrenceRunDetails(props: Readonly<{
+    target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
+    serverId: string | null;
+    active: boolean;
+}>): React.ReactElement {
+    const detail = useWorkflowOccurrenceRunDetail(props);
+    return <WorkflowOccurrenceRunFacts detail={detail} />;
 }

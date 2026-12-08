@@ -1,15 +1,17 @@
 import type {
-  DaemonVoiceInferenceModelStatus,
-  ModelPackCatalogEntry,
+  DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import type {
+  ModelPackCatalogEntry} from '@happier-dev/protocol/modelPacks/catalog';
+import type {
   ModelPackKind,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/modelPacks/manifest';
 import {
   getDefaultModelPackId,
   getModelPackCatalogEntry,
   isPublishedModelPackCatalogEntry,
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
-} from '@happier-dev/protocol/voice/modelPacks/catalog';
+} from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 
 /**
@@ -46,14 +48,22 @@ export type ModelCatalogRow = Readonly<{
   progress: number | null;
   /** Declared size of the artifact whose daemon runtime is loaded, or null; not RSS. */
   loadedArtifactBytes: number | null;
+  /** Verified upstream language codes, or null when unknown. */
+  languages: readonly string[] | null;
+  /** Compressed upstream archive bytes, not installed size, transfer bytes or RAM. */
+  archiveBytes: number | null;
+  /** Daemon-owned active/queued inference lease at observation time, or unknown. */
+  inUse: boolean | null;
   /** Daemon-reported install error message, or null. */
   lastError: string | null;
   /** Whether this pack is the selected default for its kind. */
   isDefault: boolean;
-  /** Whether an install/retry action is offered for this row. */
+  /** Whether an install, retry or update action is offered for this row. */
   canInstall: boolean;
   /** Whether a remove action is offered for this row. */
   canRemove: boolean;
+  /** Whether this installed pack can serve its conversation role (STT requires streaming). */
+  canSetDefault: boolean;
   /** Exact daemon-projected consent review for an external plugin pack. */
   licenseReview: DaemonVoiceInferenceModelStatus['licenseReview'] | null;
   sourcePluginId: string | null;
@@ -76,6 +86,7 @@ export type BuildModelCatalogRowsParams = Readonly<{
   actionError?: Readonly<{
     packId: string;
     operation: 'install' | 'remove';
+    message?: string;
   }> | null;
   /** Currently-selected STT default pack id (may be a legacy id), or null. */
   selectedSttPackId: string | null;
@@ -153,9 +164,13 @@ function buildRowsForKind(
       packId: status.packId,
       kind: status.kind,
       model: status.model,
+      displayName: status.model,
       runtimeFamily: status.runtimeFamily ?? null,
       external: true as const,
       publicationAvailable: true,
+      streamingCapable: status.runtimeFamily === 'sherpa_zipformer_streaming',
+      languages: undefined,
+      archiveSizeBytes: undefined,
     }));
   return [...builtIns, ...external].flatMap((entry): readonly ModelCatalogRow[] => {
     const status = statusByPackId.get(entry.packId);
@@ -198,16 +213,21 @@ function buildRowsForKind(
       progress,
       loadedArtifactBytes:
         typeof status?.loadedArtifactBytes === 'number' ? status.loadedArtifactBytes : null,
-      lastError: status?.lastError ?? null,
+      languages: entry.languages ?? null,
+      archiveBytes: entry.archiveSizeBytes ?? null,
+      inUse: !statusUnavailable && typeof status?.inUse === 'boolean' ? status.inUse : null,
+      lastError: actionFailed ? actionError?.message ?? status?.lastError ?? null : status?.lastError ?? null,
       isDefault: defaultPackId === entry.packId,
       canInstall: entry.publicationAvailable
         && (actionFailed
           ? actionError?.operation === 'install'
-          : state === 'not_installed' || state === 'error'),
+          : installed || state === 'not_installed' || state === 'error'),
       canRemove: actionFailed
         ? actionError?.operation === 'install'
           || (actionError?.operation === 'remove' && installedByDaemon)
         : installed || installedByDaemon || state === 'error',
+      canSetDefault: !statusUnavailable && runtimeSupported && installed
+        && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,
       sourcePluginId: status?.pluginIdentity?.pluginId ?? null,
     };

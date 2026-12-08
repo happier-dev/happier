@@ -11,6 +11,8 @@ export class DroidReadError extends Error {
   }
 }
 export type DroidSource = { kind: 'droidFactoryDir'; factoryDir: string; sessionFilePath?: string };
+export type CanonicalDroidRoot = Readonly<{ native: string; physical: string }>;
+
 export async function resolveDroidSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<DroidSource> {
   if (source.kind !== 'droidFactoryDir') throw new DroidReadError('source_invalid', 'Expected a Droid native session source.');
   const home = resolveHomeDirFromEnvironment(env);
@@ -25,11 +27,18 @@ export async function resolveDroidSource(source: AgentExternalSessionSource, env
 export function droidRoots(source: DroidSource): string[] {
   return ['sessions', 'projects'].map(name => join(source.factoryDir, name));
 }
+export async function resolveCanonicalDroidRoots(source: DroidSource): Promise<readonly CanonicalDroidRoot[]> {
+  return Promise.all(droidRoots(source).map(async native => ({ native, physical: await canonicalizePath(native) })));
+}
 export function droidInventory(source: DroidSource, signal: AbortSignal): ReturnType<typeof discoverAgentAccountingJsonlSource> {
   return discoverAgentAccountingJsonlSource(droidRoots(source), signal);
 }
-export async function authorizeDroidFile(source: DroidSource, candidate: string): Promise<string> {
-  const roots = await Promise.all(droidRoots(source).map(async native => ({ native, physical: await canonicalizePath(native) })));
+export async function authorizeDroidFile(
+  source: DroidSource,
+  candidate: string,
+  resolvedRoots?: readonly CanonicalDroidRoot[],
+): Promise<string> {
+  const roots = resolvedRoots ?? await resolveCanonicalDroidRoots(source);
   const containingRoot = roots.find(root => isCanonicalAbsolutePathInsideRoot(root.native, candidate)
     || isCanonicalAbsolutePathInsideRoot(root.physical, candidate));
   if (!containingRoot || !candidate.endsWith('.jsonl')) throw new DroidReadError('source_invalid', 'Droid transcript is outside its native session roots.');

@@ -12,6 +12,8 @@ const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/ser
 const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useLegacyProfileMigrationTarget } = await import('./useLegacyProfileMigrationTarget');
 const { useAllProfileMachineInventorySnapshots } = await import('@/sync/domains/machines/useMachineInventorySnapshots');
+// The inventory owner admits a Machine on its published Activity, as the live socket delivers it (495ca32fab6).
+const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
 const before = storage.getState();
 afterEach(async () => { await standardCleanup(); storage.setState(before, true); clearMachineRequestReachabilityForTest(); network.resetRequests(); });
 afterAll(() => network.dispose());
@@ -39,6 +41,7 @@ it('offers only executable migration targets and withdraws a selected target aft
     ];
     storage.setState({ profileScope: scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    publishMachineActivityForTest(machines);
     const hook = await renderHook(() => useLegacyProfileMigrationTarget());
     await act(async () => { await vi.waitFor(() => {
         expect(hook.getCurrent().targetMachines.map(machine => machine.id)).toEqual(['first', 'second']);
@@ -63,6 +66,7 @@ it('resolves the focused Home inventory through its portable identity, keeps it 
     storage.setState({ profileScope: scope, machines: {},
         machineListByServerId: { [scope.serverId]: [machine], 'foreign-home': [createMachineFixture({ id: 'foreign' })] },
         machineListStatusByServerId: { [scope.serverId]: 'idle', 'foreign-home': 'idle' } });
+    publishMachineActivityForTest([machine]);
     const hook = await renderHook(() => useLegacyProfileMigrationTarget());
     await act(async () => { await vi.waitFor(() => {
         expect(hook.getCurrent().machineId).toBe(machine.id);
@@ -81,10 +85,11 @@ it.each(['migration', 'conflict'] as const)('keeps %s target selection available
     const machines = ['first', 'second'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
     storage.setState({ profileScope: scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    publishMachineActivityForTest(machines);
     const [{ LegacyProfileMigrationFlow }, { LegacyProfileMigrationConflictFlow }, { LegacyProfileMigrationReview },
-        { LegacyProfileMigrationConflictReview }, { ProviderMachineSelector }] = await Promise.all([
+        { LegacyProfileMigrationConflictReview }, { SessionMachineField }] = await Promise.all([
         import('./LegacyProfileMigrationFlow'), import('./LegacyProfileMigrationConflictFlow'), import('./LegacyProfileMigrationReview'),
-        import('./LegacyProfileMigrationConflictReview'), import('@/components/settings/providers/ProviderMachineSelector'),
+        import('./LegacyProfileMigrationConflictReview'), import('@/components/sessions/new/placement/SessionPlacementChips'),
     ]);
     const profile = AIBackendProfileSchema.parse({ id: 'legacy', name: 'Legacy profile' });
     const conflict = ProviderSettingsMigrationPendingConflictV1Schema.parse({ v: 1,
@@ -97,11 +102,11 @@ it.each(['migration', 'conflict'] as const)('keeps %s target selection available
         : <LegacyProfileMigrationConflictFlow profileName={profile.name} conflict={conflict} onClose={onClose} />);
     const review = kind === 'migration' ? LegacyProfileMigrationReview : LegacyProfileMigrationConflictReview;
     await act(async () => { await vi.waitFor(() => {
-        expect(screen.findAllByType(ProviderMachineSelector)).toHaveLength(1);
-        expect(screen.findByType(ProviderMachineSelector).props.selectedId).toBeNull();
+        expect(screen.findAllByType(SessionMachineField)).toHaveLength(1);
+        expect(screen.findByType(SessionMachineField).props.machineId).toBeNull();
         expect(screen.findAllByType(review)).toHaveLength(0);
     }); });
-    await act(async () => screen.findByType(ProviderMachineSelector).props.onSelect('second'));
+    await act(async () => screen.findByType(SessionMachineField).props.onSelectMachine(machines[1]!));
     expect(screen.findByType(review).props.machineId).toBe('second');
     await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'second' }));
     expect(screen.findByType(review).props.machineId).toBe('first');
@@ -113,6 +118,7 @@ it.each(['home', 'account'] as const)('does not carry an explicit preference acr
     const machines = ['first', 'second'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
     storage.setState({ profileScope: first.scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [first.scope.serverId]: machines }, machineListStatusByServerId: { [first.scope.serverId]: 'idle' } });
+    publishMachineActivityForTest(machines);
     const hook = await renderHook(() => ({ target: useLegacyProfileMigrationTarget(), snapshots: useAllProfileMachineInventorySnapshots() }));
     await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().target.targetMachines).toHaveLength(2)); });
     await act(async () => hook.getCurrent().target.setPreferredMachineId('second'));
@@ -122,6 +128,7 @@ it.each(['home', 'account'] as const)('does not carry an explicit preference acr
         next = await activateMigrationHome(kind === 'home' ? 'preference-next-home' : `preference-${kind}`, 'next-account');
         storage.setState({ profileScope: next.scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [next.scope.serverId]: machines }, machineListStatusByServerId: { [next.scope.serverId]: 'idle' } });
+        publishMachineActivityForTest(machines);
     });
     await act(async () => { await vi.waitFor(() => {
         expect(hook.getCurrent().snapshots.find(snapshot => snapshot.kind === 'resolved'

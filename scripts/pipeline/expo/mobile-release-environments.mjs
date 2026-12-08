@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { assertReleaseRingActive } from '../release/lib/public-release-rings.mjs';
 
 const require = createRequire(import.meta.url);
 // Keep this module dependency-free so it can run in GitHub Actions before `pnpm install`.
@@ -13,13 +14,13 @@ const releaseRings = require(path.resolve(here, '..', '..', '..', 'packages', 'r
 const getReleaseRingCatalogEntry = releaseRings.getReleaseRingCatalogEntry;
 /** @type {(raw: any) => any} */
 const normalizeReleaseRingId = releaseRings.normalizeReleaseRingId;
-const { getAppEnvironmentConfig, normalizeAppEnvironmentId } = require('../../../apps/ui/appVariantConfig.cjs');
+const { getAppEnvironmentConfig, normalizeAppEnvironmentId, resolveAlphaExpoRuntimeVersion } = require('../../../apps/ui/appVariantConfig.cjs');
 
-/** @typedef {'internaldev' | 'internalpreview' | 'publicdev' | 'preview' | 'production'} MobileReleaseEnvironment */
-/** @typedef {'internaldev' | 'internaldev-store' | 'internalpreview' | 'internalpreview-apk' | 'publicdev' | 'publicdev-apk' | 'preview' | 'preview-apk' | 'production' | 'production-apk'} MobileReleaseProfile */
+/** @typedef {'internaldev' | 'internalpreview' | 'publicdev' | 'preview' | 'alpha' | 'production'} MobileReleaseEnvironment */
+/** @typedef {'internaldev' | 'internaldev-store' | 'internalpreview' | 'internalpreview-apk' | 'publicdev' | 'publicdev-apk' | 'preview' | 'preview-apk' | 'alpha' | 'alpha-apk' | 'production' | 'production-apk'} MobileReleaseProfile */
 
 /** @type {readonly Exclude<MobileReleaseEnvironment, 'production'>[]} */
-const MOBILE_RELEASE_RING_ENVIRONMENTS = ['internaldev', 'internalpreview', 'publicdev', 'preview'];
+const MOBILE_RELEASE_RING_ENVIRONMENTS = ['internaldev', 'internalpreview', 'publicdev', 'preview', 'alpha'];
 
 /** @type {Readonly<Record<MobileReleaseEnvironment, readonly string[]>>} */
 const MOBILE_RELEASE_PROFILE_SUFFIXES = {
@@ -27,6 +28,7 @@ const MOBILE_RELEASE_PROFILE_SUFFIXES = {
   internalpreview: ['', '-apk'],
   publicdev: ['', '-apk'],
   preview: ['', '-apk'],
+  alpha: ['', '-apk'],
   production: ['', '-apk'],
 };
 
@@ -39,23 +41,22 @@ function titleCase(value) {
  */
 function createReleaseRingBackedMobileReleaseConfig(environment) {
   const ring = getReleaseRingCatalogEntry(environment);
-  const rollingSuffix = ring.rollingReleaseSuffix;
-  const supportsRollingRelease = Boolean(ring.supportsMobileStoreSubmit && rollingSuffix);
-  const publicLabel = ring.publicLabel;
+  const { rollingReleaseSuffix: rollingSuffix, supportsMobileStoreSubmit, publicLabel } = ring;
+  const supportsRollingRelease = Boolean(supportsMobileStoreSubmit && rollingSuffix);
 
   return {
     id: environment,
     pipelineDeployEnvironment: ring.embeddedPolicyEnv === 'production' ? 'production' : 'preview',
     profilePrefix: environment,
-    supportsNativeSubmit: ring.supportsMobileStoreSubmit,
-    supportsApkReleasePublishing: ring.supportsMobileStoreSubmit,
+    supportsNativeSubmit: supportsMobileStoreSubmit,
+    supportsApkReleasePublishing: supportsMobileStoreSubmit,
     releaseTag: supportsRollingRelease ? `ui-mobile-${rollingSuffix}` : '',
     releaseTitle: supportsRollingRelease ? `Happier UI Mobile ${titleCase(publicLabel)}` : '',
     releaseNotes: supportsRollingRelease ? `Rolling ${publicLabel} build.` : '',
     prerelease: ring.id !== 'stable',
     rollingTag: supportsRollingRelease,
     generateNotes: false,
-    submitAllowFailure: ring.visibility === 'public' && ring.id !== 'stable' && ring.supportsMobileStoreSubmit,
+    submitAllowFailure: ring.visibility === 'public' && ring.id !== 'stable' && supportsMobileStoreSubmit,
   };
 }
 
@@ -310,4 +311,51 @@ export function resolveMobileImmutableReleaseMetadata({ environment, appVersion 
     generateNotes: true,
     notes: '',
   };
+}
+
+/** @param {string} environment */
+export function usesMobileFingerprintRuntime(environment) {
+  return environment === 'publicdev' || environment === 'internaldev';
+}
+
+/** @param {string} environment @param {string} [fingerprintRuntimeVersion] */
+export function resolveMobileRuntimeVersion(environment, fingerprintRuntimeVersion = '') {
+  if (environment === 'alpha') return resolveAlphaExpoRuntimeVersion();
+  if (usesMobileFingerprintRuntime(environment)) return fingerprintRuntimeVersion;
+  const runtime = String(require('../../../apps/ui/package.json').happierExpoRuntimeVersion ?? '').trim();
+  if (!runtime) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion');
+  return runtime;
+}
+/**
+ * Store binaries shipped in 0.2.25 used per-artifact fingerprint runtimes.
+ * Remove a legacy runtime only after EAS shows no launches on it following a new store build.
+ */
+const LEGACY_STABLE_STORE_RUNTIMES = Object.freeze({
+  // ui-mobile-v0.2.25:apps/ui/package.json identifies this native compatibility family.
+  '0.2.14-native': Object.freeze({
+    android: Object.freeze(['035d9fae05889441524323f0631e70e9665b823c', '282cb2462b67e2d98209616ac9554c7312028e91']),
+    ios: Object.freeze(['cc977ef9c28521658facc255d7ffd68b6af5b6fa']),
+  }),
+});
+
+/**
+ * @param {MobileReleaseEnvironment} environment
+ * @param {'android' | 'ios' | 'all'} platform
+ * @param {string} [runtimeVersion]
+ * @returns {string[]}
+ */
+export function resolveMobileOtaRuntimeVersions(environment, platform, runtimeVersion = '') {
+  const runtime = runtimeVersion || resolveMobileRuntimeVersion(environment);
+  if (environment !== 'production' || runtimeVersion) return [runtime];
+  const family = LEGACY_STABLE_STORE_RUNTIMES[runtime];
+  if (!family) return [runtime];
+  const legacy = platform === 'all'
+    ? [...family.android, ...family.ios]
+    : family[platform];
+  return [...new Set([runtime, ...legacy])];
+}
+
+/** @param {MobileReleaseEnvironment} environment */
+export function assertMobileReleaseEnvironmentActive(environment) {
+  assertReleaseRingActive(environment === 'production' ? 'stable' : environment);
 }

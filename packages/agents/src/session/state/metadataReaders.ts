@@ -1,8 +1,9 @@
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { PermissionIntent } from '../../types.js';
-import { SessionModelSelectionIntentV1Schema, readSessionModelSelectionIntentSourceV1, resolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionIntentV1Schema, SessionModelSelectionResolutionError, readSessionModelSelectionIntentSourceV1, resolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
-import type { SessionModelSelectionV2 } from '@happier-dev/protocol';
+import { SessionModelSelectionV2Schema, projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionModelSelection, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import {
   readPermissionModeIntentFromMetadata,
@@ -23,6 +24,43 @@ export function readSessionModelSelectionV2FromMetadata(metadata: unknown): Sess
   if (!obj) return null;
   const parsed = SessionModelSelectionV2Schema.safeParse(obj.modelSelectionIntentV2);
   return parsed.success ? parsed.data : null;
+}
+
+/** The current source-preserving selection, with V1 retained only for deployed metadata. */
+export function resolveSessionModelSelectionFromMetadata(metadata: unknown, agentTargetKey: string): SessionModelSelection | null {
+  const record = asRecord(metadata);
+  if (!record) return null;
+  if (record.modelSelectionIntentV2 !== undefined) {
+    const selection = readSessionModelSelectionV2FromMetadata(record);
+    if (!selection) throw new SessionModelSelectionResolutionError('model_selection_session_provider_state_unreadable');
+    if (selection.ref.agentTargetKey !== agentTargetKey) {
+      throw new SessionModelSelectionResolutionError('model_selection_agent_target_mismatch');
+    }
+    const projected = projectSessionModelSelectionV2ToV1(selection);
+    if (projected) {
+      const effective = resolveModelSelectionIntentFromSessionMetadata({
+        ...record,
+        modelSelectionIntentV1: { v: 1, updatedAt: projected.updatedAt, selection: projected.ref },
+      }, agentTargetKey);
+      if (effective?.selection && effective.updatedAt > selection.updatedAt) {
+        return { v: 1, updatedAt: effective.updatedAt, ref: effective.selection };
+      }
+    }
+    return selection;
+  }
+  const intent = resolveModelSelectionIntentFromSessionMetadata(record, agentTargetKey);
+  return intent?.selection ? { v: 1, updatedAt: intent.updatedAt, ref: intent.selection } : null;
+}
+
+/** A model-only edit retains the Session's selected Team resource and delivery. */
+export function resolveAmbientTeamCredentialModelForModelIntent(
+  metadata: unknown,
+  modelId: string,
+): TeamCredentialProviderModelSelectionV1 | null {
+  const selection = readSessionModelSelectionV2FromMetadata(metadata);
+  if (selection?.ref.source !== 'team_resource') return null;
+  const { source: _source, ...ref } = selection.ref;
+  return { kind: 'team_credential_provider_model', ...ref, modelId };
 }
 
 /** Resolve canonical and deployed model intent once the session's canonical target is known. */
@@ -96,6 +134,14 @@ export function resolveAmbientProviderConnectionForModelIntent(input: Readonly<{
       binding.kind === 'valid' ? binding.binding.connectionId : null,
     );
   }
+  if (record.modelSelectionIntentV2 !== undefined) {
+    const selection = readSessionModelSelectionV2FromMetadata(record);
+    if (!selection || selection.ref.agentTargetKey !== input.agentTargetKey) {
+      return AMBIENT_PROVIDER_CONNECTION_UNREADABLE;
+    }
+    return resolvedAmbientProviderConnection(selection.ref.source === 'account_provider_connection'
+      ? selection.ref.providerConnectionId : null);
+  }
   const source = readSessionModelSelectionIntentSourceV1({
     canonical: record[MODEL_SELECTION_INTENT_KEY],
     legacy: record[MODEL_OVERRIDE_KEY],
@@ -108,8 +154,8 @@ export function resolveAmbientProviderConnectionForModelIntent(input: Readonly<{
 }
 
 /**
- * Whether the Session's persisted model intent binds it to a model Provider
- * connection.
+ * Whether the Session's persisted model intent binds it to an Account Provider
+ * connection or a Team model resource.
  *
  * Agent-native fork is impossible for such a Session: the fork lifecycle owner
  * refuses every non-replay strategy so Provider authorization completes before
@@ -126,6 +172,10 @@ export function resolveAmbientProviderConnectionForModelIntent(input: Readonly<{
 export function isProviderBoundSessionMetadata(metadata: unknown): boolean {
   const record = asRecord(metadata);
   if (!record) return false;
+  if (record.modelSelectionIntentV2 !== undefined) {
+    const ref = asRecord(asRecord(record.modelSelectionIntentV2)?.ref);
+    return ref?.source === 'account_provider_connection' || ref?.source === 'team_resource';
+  }
   const parsed = SessionModelSelectionIntentV1Schema.safeParse(record[MODEL_SELECTION_INTENT_KEY]);
   if (!parsed.success) {
     // An intent that declares a connection but does not parse is still evidence

@@ -20,11 +20,12 @@ const IDLE: TranscriptNavigationSessionPresent = Object.freeze({ newestTurn: nul
 export function useTranscriptNavigationSessionPresent(): TranscriptNavigationSessionPresent {
     const source = useSessionTranscriptSource();
     const awareness = source.useAwareness();
-    const lastObservedAt = source.useRuntimeLastObservedAt();
     const state = awareness ? readSessionAwarenessPresentationV1(awareness) : null;
     const newestTurn = state === 'thinking' ? 'working'
         : state === 'permission_required' || state === 'action_required' ? 'waiting' : null;
     const offline = state === 'disconnected';
+    // Only subscribe to activeAt heartbeats while disconnected; online sessions never render offlineSinceMs.
+    const lastObservedAt = source.useRuntimeLastObservedAt(offline);
     const offlineSinceMs = offline ? lastObservedAt : null;
     return React.useMemo(
         () => (newestTurn === null && !offline ? IDLE : { newestTurn, offline, offlineSinceMs }),

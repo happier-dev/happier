@@ -10,7 +10,14 @@ internal class HappierCryptoWorkerNative private constructor() {
     external fun derivePasswordEnvelopeKey(password: ByteArray, salt: ByteArray, opsLimit: Long, memLimitBytes: Long, outputBytes: Int): ByteArray?
 
     @JvmStatic
-    external fun openDataKeyEnvelopeV1(envelope: ByteArray, recipientSecretKeyOrSeed: ByteArray): ByteArray?
+    external fun openDataKeyEnvelopeV1Batch(
+    envelopes: Array<ByteArray?>, recipientSecretKeyOrSeed: ByteArray?, selfWrappingKey: ByteArray?,
+  ): Array<ByteArray?>
+
+    @JvmStatic
+    external fun openOtherDataKeyEnvelopeV1Batch(
+      bodies: Array<ByteArray?>, recipientSeed: ByteArray, label: ByteArray,
+    ): Array<ByteArray?>
 
     @JvmStatic
     external fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray?

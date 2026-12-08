@@ -16,6 +16,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useIsInsideItemSection } from '@/components/ui/lists/sectionLeadingColumn';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 /**
  * Core's binding of the shared pending-approval notice (`HappierApprovalPendingNotice`, plugin-ui):
@@ -40,6 +41,9 @@ export const ActionApprovalPendingNotice = React.memo(function ActionApprovalPen
     presentation?: 'row' | 'inline' | 'banner' | 'line';
     testID?: string;
 }>) {
+    useCurrentUiContextLocalCommands([{
+        key: 'approval.review.open', title: props.openLabel ?? t('approvals.review'), invoke: props.onOpenApproval,
+    }], { contextKey: props.testID });
     if (props.presentation === 'banner' || props.presentation === 'line') {
         return <SharedApprovalPendingNotice {...props} presentation={props.presentation} />;
     }
@@ -75,7 +79,6 @@ const ApprovalPendingRowOrInline = React.memo(function ApprovalPendingRowOrInlin
                 accessibilityRole="button"
                 accessibilityLabel={`${label}. ${props.openLabel ?? t('approvals.review')}`}
                 onPress={props.onOpenApproval}
-                hitSlop={6}
                 style={(state) => [
                     styles.inline,
                     focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
@@ -104,7 +107,7 @@ const ApprovalPendingRowOrInline = React.memo(function ApprovalPendingRowOrInlin
             subtitle={summary ? t('approvals.waitingForYou') : undefined}
             subtitleLines={0}
             showChevron={false}
-            rightElement={<RoundButton size="small" display="secondary" title={props.openLabel ?? t('approvals.review')} onPress={props.onOpenApproval} />}
+            rightElement={<RoundButton testID={props.testID ? `${props.testID}.open` : undefined} size="small" display="secondary" title={props.openLabel ?? t('approvals.review')} onPress={props.onOpenApproval} />}
         />
     );
     // Placed straight on a configuration page, the row brings its own sheet so it keeps the column.
@@ -173,6 +176,7 @@ const styles = StyleSheet.create((theme) => ({
         justifyContent: 'flex-end',
     },
     // The pill never grows past its room: its words truncate inside it and Review stays inside the press target.
+    // It never clips: its hit area reaches past the pill.
     inline: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -180,7 +184,6 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
         maxWidth: '100%',
-        overflow: 'hidden',
         paddingHorizontal: theme.space.s8,
         paddingVertical: theme.space.s4,
         borderRadius: theme.borderRadius.md,

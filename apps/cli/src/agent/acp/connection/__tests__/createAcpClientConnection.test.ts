@@ -6,6 +6,8 @@ import { AcpAgentPeer } from '../AcpAgentPeer';
 import { defineAcpExtensionNotification, defineAcpExtensionRequest } from '../types';
 import { createAcpClientHandlers } from '../../createAcpClientHandlers';
 import { createLegacyHandlerContextFixture } from '../../__tests__/legacyToolRuntimeFixture';
+import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createPublicAcpPermissionHandler } from '../../runtime/publicSession/createPublicAcpPermissionHandler';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
@@ -25,6 +27,230 @@ const stringValueParams = {
 };
 
 describe('createAcpClientConnection', () => {
+  it.each(['allow_once', 'reject_always'] as const)('cancels native permission options when no approval owner is available (%s)', async (kind) => {
+    const handlerContext = createLegacyHandlerContextFixture();
+    const handlers = createAcpClientHandlers({
+      onSessionUpdate() {}, transport: handlerContext.transport, emit() {},
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => 'missing-owner',
+      capturePermissionRequest: () => ({ scope: 'turn', isCurrent: () => true, cancel: async () => undefined }),
+      emitPermissionResponse: async () => undefined, clearTrackedToolCall() {},
+      incrementToolCallCountSincePrompt() {}, toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    const testAgent = agent({ name: 'missing-permission-owner-agent' })
+      .onRequest('test/native-no-owner', (params) => params, async (context) => {
+        return await context.client.request(methods.client.session.requestPermission, {
+          sessionId: 'missing-owner',
+          toolCall: { toolCallId: 'native-tool', title: 'Native operation', kind: 'other' },
+          options: [{ optionId: 'opaque:option', name: 'Native operation', kind }],
+        });
+      });
+    const connection = createAcpClientConnection({ name: 'missing-permission-owner-client', transport: testAgent, handlers });
+    try {
+      await expect(connection.peer.requestExtension('test/native-no-owner', {}))
+        .resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    } finally {
+      connection.close();
+      await connection.closed;
+    }
+  });
+
+  it.each([
+    { kind: 'allow_once', relationship: 'owner', catalog: false },
+    { kind: 'allow_always', relationship: 'owner', catalog: false },
+    { kind: 'allow_always', relationship: 'sharedApprover', catalog: false },
+    { kind: 'allow_always', relationship: null, catalog: false },
+    { kind: 'empty', relationship: 'owner', catalog: false },
+    { kind: 'allow_always', relationship: 'owner', catalog: true },
+    { kind: 'allow_always', relationship: 'sharedApprover', catalog: true },
+    { kind: 'allow_always', relationship: null, catalog: true },
+    { kind: 'allow_always', relationship: 'owner', catalog: true, answer: 'native' },
+    { kind: 'allow_always', relationship: 'sharedApprover', catalog: true, answer: 'native' },
+    { kind: 'allow_always', relationship: 'owner', catalog: true, answer: 'no-once' },
+    { kind: 'allow_always', relationship: 'owner', catalog: true, answer: 'no-safe-options' },
+    { kind: 'allow_always', relationship: 'owner', catalog: true, answer: 'catalog-collision' },
+    { kind: 'allow_always', relationship: 'owner', catalog: true, answer: 'native-collision' },
+  ] as const)('handles native permission offers through the approval owner ($kind, $relationship, catalog=$catalog, answer=$answer)', async (row) => {
+    const { kind, relationship, catalog } = row;
+    const nativeSession = 'answer' in row && (row.answer === 'native' || row.answer === 'native-collision');
+    const collision = 'answer' in row && (row.answer === 'catalog-collision' || row.answer === 'native-collision');
+    const nativePersistentOptionId = collision ? 'mcp_always_allow' : 'opaque:second';
+    const noSafeOptions = 'answer' in row && row.answer === 'no-safe-options';
+    const noOnce = noSafeOptions || 'answer' in row && row.answer === 'no-once';
+    const mcpCatalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{
+      id: 'catalog-tools', name: 'tools', title: 'Tools', transport: 'http', env: {},
+      remote: { url: 'https://example.invalid/mcp', headers: {} }, createdAt: 1, updatedAt: 1,
+    }] });
+    // Session persistence and authenticated RPC are external boundaries; approval owners stay real.
+    const session = {
+      sessionId: 'native-acp-choice',
+      rpcHandlerManager: new ServerBoundPermissionRpcHandlerManager('native-acp-choice'),
+      state: { requests: {}, completedRequests: {} } as AgentState,
+      getAgentStateSnapshot() { return this.state; },
+      getMetadataSnapshot() { return null; },
+      updateAgentState(update: (state: AgentState) => AgentState) {
+        this.state = update(this.state);
+        return this.state;
+      },
+    };
+    const hostPermissionHandler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ApiSessionClient,
+      {
+        logPrefix: '[ACP native choice test]', getWorkspaceWrites: () => 'allow',
+        getMcpToolContext: () => catalog ? {
+          catalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: mcpCatalog },
+          mcpServerIdentities: { tools: { serverId: 'catalog-tools', serverTitle: 'Tools' } },
+        } : null,
+      },
+    );
+    const lifetime = new AbortController();
+    const currentSession = createNativeAgentCurrentSessionUiServices({
+      permissionHandler: hostPermissionHandler,
+      pluginId: 'happier.agent.test', contributionId: 'test', runtimeId: 'test',
+      sessionId: session.sessionId, occurrenceId: 'native-occurrence',
+      isCurrent: () => true, signal: lifetime.signal,
+    });
+    const permissionHandler = createPublicAcpPermissionHandler({
+      interactions: currentSession.interactions, signal: lifetime.signal,
+      resolveRequestId: (toolCallId) => `turn-1:${toolCallId}`,
+      resolveTurnId: () => 'turn-1',
+      resolveCausalPermissionAuthority: () => ({
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      }),
+    });
+    const handlerContext = createLegacyHandlerContextFixture(catalog ? {
+      transport: createAcpTransportHandlerFromDefinition({
+        backendId: 'test', mcpServerKeys: new Set(['tools']), mcpToolPolicyServerKeys: new Set(['tools']),
+      }),
+    } : undefined);
+    const handlers = createAcpClientHandlers({
+      onSessionUpdate() {}, transport: handlerContext.transport, emit() {}, permissionHandler,
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => session.sessionId,
+      capturePermissionRequest: () => ({ scope: 'turn', isCurrent: () => true, cancel: async () => undefined }),
+      emitPermissionResponse: async () => undefined, clearTrackedToolCall() {},
+      incrementToolCallCountSincePrompt() {}, toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    const testAgent = agent({ name: 'native-permission-agent' })
+      .onRequest('test/native-permission', (params) => params, async (context) => {
+        const response = context.client.request(methods.client.session.requestPermission, {
+          sessionId: session.sessionId,
+          toolCall: { toolCallId: 'native-tool', title: catalog ? 'mcp__tools__mutate' : 'Native operation', kind: 'other' },
+          options: kind === 'empty' ? [] : [
+            ...(noOnce ? [] : [{ optionId: 'opaque:first', name: 'First operation', kind: 'allow_once' as const }]),
+            { optionId: nativePersistentOptionId, name: 'Second operation', kind },
+            ...(noSafeOptions ? [] : [{ optionId: 'opaque:deny', name: 'Decline operation', kind: 'reject_once' as const }]),
+          ],
+        });
+        try {
+          if (kind === 'empty' || noSafeOptions) {
+            let returned = false;
+            void response.then(() => { returned = true; }, () => { returned = true; });
+            await expect.poll(() => returned || Object.keys(session.state.requests ?? {}).length > 0).toBe(true);
+            expect(session.state.requests ?? {}).toEqual({});
+            expect(session.state.completedRequests ?? {}).toEqual({});
+            await expect(response).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+            return {};
+          }
+          await expect.poll(() => Object.keys(session.state.requests ?? {}).length).toBe(1);
+          const [id] = Object.keys(session.state.requests ?? {});
+          const pending = session.state.requests?.[id];
+          if (nativeSession) expect(pending?.nativeChoices?.choices.find(choice => choice.id === nativePersistentOptionId))
+            .toMatchObject({ decision: 'approved_for_session', scope: 'session',
+              response: { approved: true, decision: 'approved_for_session' } });
+          const catalogChoice = pending?.nativeChoices?.choices.find(choice => choice.followUp?.actionId === 'mcp.servers.tools.set');
+          const choiceIds = pending?.nativeChoices?.choices.map(choice => choice.id) ?? [];
+          expect(new Set(choiceIds).size).toBe(choiceIds.length);
+          expect(pending?.nativeChoices?.choices.map((choice) => choice.id)).toEqual(noOnce ? ['opaque:deny'] : [
+            'opaque:first', nativePersistentOptionId, 'opaque:deny', ...(catalog ? [catalogChoice?.id] : []),
+          ]);
+          if (catalog && !noOnce) {
+            expect(pending?.tool).toBe('mcp__tools__mutate');
+            expect(catalogChoice).toMatchObject({
+              id: expect.any(String), scope: 'localPersistent', decision: 'approved',
+              response: { approved: true, decision: 'approved' },
+              followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-tools', tools: { mutate: 'allow' } } },
+            });
+          }
+          const nativeChoice = { requirementId: pending!.nativeChoices!.requirementId,
+            choiceId: noOnce ? 'opaque:deny' : catalog && !nativeSession ? catalogChoice!.id : nativePersistentOptionId };
+          const answer = { id, turnId: pending?.turnId, nativeChoice };
+          const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+          if (kind === 'allow_always' && relationship !== 'owner' && !nativeSession) {
+            const result = await respond(answer, relationship ? {
+              signal: lifetime.signal,
+              authorization: {
+                kind: 'session.permission.respond', sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'shared-account', relationship },
+              },
+            } : { signal: lifetime.signal });
+            expect(result).toMatchObject({
+              ok: false,
+              errorCode: relationship ? 'permission_response_invalid' : 'permission_actor_unattributable',
+            });
+            expect(session.state.requests?.[id]?.nativeChoices).toEqual(pending?.nativeChoices);
+            expect(session.state.completedRequests?.[id]).toBeUndefined();
+          }
+          await expect(respond(answer, nativeSession && relationship === 'sharedApprover' ? {
+            signal: lifetime.signal,
+            authorization: {
+              kind: 'session.permission.respond', sessionId: session.sessionId,
+              actor: { kind: 'accountUser', accountId: 'shared-account', relationship },
+            },
+          } : undefined)).resolves.toBeUndefined();
+          await expect(response).resolves.toEqual({ outcome: { outcome: 'selected',
+            optionId: noOnce ? 'opaque:deny' : catalog ? 'opaque:first' : 'opaque:second' } });
+          expect(session.state.completedRequests?.[id]?.nativeChoice).toEqual(nativeChoice);
+          expect(Object.keys(session.state.requests ?? {})).toHaveLength(0);
+          return {};
+        } finally {
+          await permissionHandler.abortPendingRequestsAndFlush?.('test cleanup');
+          await response.catch(() => undefined);
+        }
+      });
+    const connection = createAcpClientConnection({ name: 'native-permission-client', transport: testAgent, handlers });
+    try {
+      await expect(connection.peer.requestExtension('test/native-permission', {})).resolves.toEqual({});
+    } finally {
+      lifetime.abort();
+      connection.close();
+      await connection.closed;
+    }
+  });
+
+  it('preserves the standard tool name through SDK notification decoding', async () => {
+    // fx 0.0.14 raw frame, 2026-10-27: E-fx-live-probe.md §3.
+    const update = { sessionUpdate: 'tool_call', toolCallId: '<T1>', name: 'write_file',
+      title: 'file_mutation', kind: 'edit', status: 'pending',
+      rawInput: { path: 'probe-ok.txt', content: 'ok' } };
+    const received: unknown[] = [];
+    const testAgent = agent({ name: 'standard-tool-name-agent' })
+      .onRequest(methods.agent.session.new, async context => {
+        await context.client.notify('session/update', {
+          sessionId: 'session-1', update: { ...update, toolCallId: undefined },
+        });
+        await context.client.notify('session/update', { sessionId: 'session-1', update });
+        return { sessionId: 'session-1' };
+      });
+    const connection = createAcpClientConnection({
+      name: 'standard-tool-name-client', transport: testAgent,
+      handlers: {
+        requestPermission: () => ({ outcome: { outcome: 'cancelled' } }),
+        sessionUpdate: notification => { received.push(notification.update); },
+      },
+    });
+    try {
+      await connection.peer.newSession({ cwd: '/workspace', mcpServers: [] });
+      expect(received).toMatchObject([update]);
+    } finally {
+      connection.close();
+      await connection.closed;
+    }
+  });
   it('withdraws cancellation and returns explicit decline without cancelling the active turn', async () => {
     let resolvePresented!: () => void;
     const presented = new Promise<void>((resolve) => { resolvePresented = resolve; });
@@ -39,6 +265,9 @@ describe('createAcpClientConnection', () => {
         this.state = update(this.state);
         if (Object.keys(this.state.requests ?? {}).length > 0) resolvePresented();
         return this.state;
+      },
+      async updateAgentStateRequestSettlement(update: (state: AgentState) => AgentState) {
+        this.state = update(this.state);
       },
     };
     const hostPermissionHandler = new ProviderEnforcedPermissionHandler(
@@ -77,14 +306,17 @@ describe('createAcpClientConnection', () => {
     });
     const testAgent = agent({ name: 'elicitation-cancellation-agent' })
       .onRequest('test/elicit', (params) => params, async (context) => {
+        const cancellation = new AbortController();
         const response = context.client.request(methods.client.elicitation.create, {
           mode: 'form', sessionId: session.sessionId, message: 'Continue?',
           requestedSchema: { type: 'object', properties: {} },
-        });
+        }, { cancellationSignal: cancellation.signal });
         try {
           await presented;
-          await context.client.notify(methods.protocol.cancelRequest, { requestId: 0 });
-          await expect.poll(() => Object.keys(session.state.requests ?? {})).toEqual([]);
+          cancellation.abort();
+          await expect.poll(() => Object.keys(session.state.requests ?? {}), {
+            message: 'Cancelled ACP elicitation must leave the pending set',
+          }).toEqual([]);
           await expect(response).resolves.toEqual({ action: 'cancel' });
           expect(lifetime.signal.aborted).toBe(false);
 
@@ -93,11 +325,22 @@ describe('createAcpClientConnection', () => {
               mode: 'form', sessionId: session.sessionId, message: 'Try again?',
               requestedSchema: { type: 'object', properties: {} },
             });
-            await expect.poll(() => Object.keys(session.state.requests ?? {}).length).toBe(1);
+            await expect.poll(() => Object.keys(session.state.requests ?? {}).length, {
+              message: `ACP elicitation ${choice} must become pending`,
+            }).toBe(1);
             const [id] = Object.keys(session.state.requests ?? {});
             const respond = session.rpcHandlerManager.handlers.get('session.user_action.answer');
             expect(respond).toBeDefined();
-            expect(await respond?.({ id, approved: true, answers: { confirmation: [choice] } })).toBeUndefined();
+            expect(await respond?.({
+              id, turnId: session.state.requests?.[id]?.turnId,
+              approved: true, answers: { confirmation: [choice] },
+            }, {
+              signal: lifetime.signal,
+              authorization: {
+                kind: 'session.permission.respond', sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'account-owner', relationship: 'owner' },
+              },
+            })).toBeUndefined();
             await expect(nextResponse).resolves.toEqual(choice === 'confirm'
               ? { action: 'accept', content: {} }
               : { action: 'decline' });
@@ -433,6 +676,8 @@ describe('createAcpClientConnection', () => {
       transport: agent({ name: 'redaction-agent' }).onRequest('session/load', async () => {
         throw RequestError.internalError({
           details: 'Upstream rejected the request: token=provider-secret-value',
+          service: 'session token=service-secret-value',
+          errorName: 'APIError Authorization: Bearer metadata-secret-value',
           token: 'provider-secret-value',
           nested: { authorization: 'Bearer nested-secret-value', repeated: 'x'.repeat(100_000) },
         });
@@ -454,6 +699,10 @@ describe('createAcpClientConnection', () => {
       expect(failure.message).toContain('Upstream rejected the request');
       expect(failure.message).toContain('[REDACTED]');
       expect(failure.message).not.toContain('provider-secret-value');
+      expect(failure.message).toContain('service=session');
+      expect(failure.message).toContain('errorName=APIError');
+      expect(JSON.stringify({ message: failure.message, data: failure.data }))
+        .not.toMatch(/service-secret-value|metadata-secret-value/);
       expect(serialized).not.toContain('provider-secret-value');
       expect(serialized).not.toContain('nested-secret-value');
       expect(failure.data).toMatchObject({ details: expect.stringContaining('[REDACTED]') });

@@ -1,9 +1,11 @@
 import * as React from 'react';
-import type { SessionListFilterV1 } from '@happier-dev/protocol';
+import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import type { CollectionConditionValueCountRequest, CollectionConditionValueCounts } from '@happier-dev/plugin-ui/components';
 
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useVisibleSessionListSummaryState } from './useVisibleSessionListSummaryState';
-import { useVisibleSessionListViewState, type VisibleSessionListViewState } from './useVisibleSessionListViewState';
+import { useVisibleSessionListViewState, type VisibleSessionListViewState, type VisibleSessionListViewStateOptions } from './useVisibleSessionListViewState';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { VisibleSessionListSourceStateOptions } from './useVisibleSessionListSourceState';
@@ -18,8 +20,12 @@ export type VisibleSessionListPaneState = Readonly<{
         sessionCount: number;
     }>;
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
+    filterResult?: EntityListFilterResultV1;
+    conditionValueCounts?: CollectionConditionValueCounts;
+    onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
+    filterMatchedEntityIds?: ReadonlySet<string>;
+    filterAttentionSupplementEntityIds?: ReadonlySet<string>;
     hasHiddenInactiveSessions: boolean;
-    folderFocus: VisibleSessionListViewState['folderFocus'];
     folderFeatureEnabledServerIds: VisibleSessionListViewState['folderFeatureEnabledServerIds'];
     showLoading: boolean;
     showEmptyState: boolean;
@@ -29,14 +35,24 @@ export type VisibleSessionListPaneState = Readonly<{
 }>;
 
 export type VisibleSessionListPaneStateOptions = Readonly<{
+    collapseContextKey?: string;
     pathname?: string;
     retainedPathname?: string | null;
     retainedVisibleSessionListIndex?: ReadonlyArray<SessionListIndexItem> | null;
+    /** The empty-library decision this pane last settled on, retained while it was covered. */
+    retainedEmptyState?: boolean;
     sessionListSurfaceDataActive?: boolean;
+    attentionInteractionHeld?: boolean;
+    supplementalNeedsYouSessionKeys?: ReadonlySet<string>;
+    includeNeedsYouEverywhere?: boolean;
+    fixedTeam?: VisibleSessionListViewStateOptions['fixedTeam'];
     queryHomes?: VisibleSessionListSourceStateOptions['queryHomes'];
     emptyQuerySelectionComplete?: boolean;
     corpusStorage?: 'active' | 'archived';
     workFilter?: SessionListFilterV1;
+    spaceMembership?: VisibleSessionListViewStateOptions['spaceMembership'];
+    /** The filter controller keeps search and narrowing recovery on the mounted list. */
+    filterControlsRequired?: boolean;
     /** The opened Bots leaf uses ordinary rows/query paging with Bot-only, inactive-inclusive presentation. */
     botsRoster?: true;
 }>;
@@ -56,16 +72,28 @@ export function useVisibleSessionListPaneState(
     storageFilter: SessionListStorageFilter = 'all',
     options: VisibleSessionListPaneStateOptions = {},
 ): VisibleSessionListPaneState {
-    const { summary: ordinarySummary } = useVisibleSessionListSummaryState(storageFilter);
-    const { visibleSessionListIndex, hasHiddenInactiveSessions, folderFocus, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+    // This pane already owns the retained projection/subscription. The editor supplies
+    // demand, never rows; a closed/hidden value list adds no fact work or reads.
+    const [conditionValueCountRequest, setConditionValueCountRequest] = React.useState<CollectionConditionValueCountRequest | null>(null);
+    const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
+        storageFilter, options.sessionListSurfaceDataActive !== false,
+    );
+    const { visibleSessionListIndex, filterResult: localFilterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+        conditionValueCountRequest: options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined,
+        collapseContextKey: options.collapseContextKey,
         pathname: options.pathname,
         retainedPathname: options.retainedPathname,
         retainedVisibleSessionListIndex: options.retainedVisibleSessionListIndex,
         sessionListSurfaceDataActive: options.sessionListSurfaceDataActive,
+        attentionInteractionHeld: options.attentionInteractionHeld,
+        supplementalNeedsYouSessionKeys: options.supplementalNeedsYouSessionKeys,
+        includeNeedsYouEverywhere: options.includeNeedsYouEverywhere,
+        fixedTeam: options.fixedTeam,
         queryHomes: options.queryHomes,
         emptyQuerySelectionComplete: options.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage,
         workFilter: options.workFilter,
+        spaceMembership: options.spaceMembership,
         botsRoster: options.botsRoster,
     });
     const visibleSessionCount = React.useMemo(
@@ -92,22 +120,45 @@ export function useVisibleSessionListPaneState(
         }
         : ordinarySummary, [ordinarySummary, queryPresentation, visibleSessionCount]);
     const queryActive = queryPresentation !== undefined;
+    const filterResult = React.useMemo<EntityListFilterResultV1>(() => {
+        if (!queryPresentation || queryPresentation.kind === 'ready' && queryPresentation.complete) return localFilterResult;
+        if (localFilterResult.coverage === 'unavailable') return localFilterResult;
+        const coverage = queryPresentation.kind === 'initial_loading'
+            || queryPresentation.kind === 'error' && !queryPresentation.retainedRows ? 'unavailable' : 'partial';
+        return localFilterResult.coverage === coverage ? localFilterResult : { ...localFilterResult, coverage };
+    }, [localFilterResult, queryPresentation]);
+
+    // An empty library is decided when the result settles: no query, or a ready, complete one. While the same
+    // unnarrowed query re-resolves or retries and still has no rows, the pane keeps that settled decision instead
+    // of trading Home for an empty list on every revalidation (QA-NATIVE F9: on an empty Account the phone tab
+    // flipped Home → list → Home, and Back from Settings crashed Android mid-flip). Rows or narrowing decide at once.
+    const emptyDecided = summary.sessionsReady && visibleSessionCount === 0 && (!queryActive
+        || options.filterControlsRequired === false && queryPresentation?.kind === 'ready' && queryPresentation.complete);
+    const emptySettles = !queryActive || queryPresentation?.kind === 'ready' && queryPresentation.complete
+        || visibleSessionCount > 0 || options.filterControlsRequired !== false;
+    const [settledEmpty, setSettledEmpty] = React.useState(() => emptySettles ? emptyDecided : options.retainedEmptyState ?? emptyDecided);
+    if (emptySettles && settledEmpty !== emptyDecided) setSettledEmpty(emptyDecided);
+    const showEmptyState = emptySettles ? emptyDecided : settledEmpty;
 
     return React.useMemo(() => ({
         summary,
         visibleSessionListIndex,
+        filterResult,
+        conditionValueCounts,
+        onConditionValueCountRequest: setConditionValueCountRequest,
+        filterMatchedEntityIds,
+        filterAttentionSupplementEntityIds,
         hasHiddenInactiveSessions,
-        folderFocus,
         folderFeatureEnabledServerIds,
         // Query loading stays inside the mounted canonical list so search focus,
         // filters, and virtualizer identity survive query changes.
         showLoading: !queryActive && !summary.sessionsReady,
-        // A query zero belongs to the canonical list surface so its filter
-        // control, completeness/error treatment and recovery actions remain
-        // available. Onboarding is only an ordinary-library empty state.
-        showEmptyState: !queryActive && summary.sessionsReady && visibleSessionCount === 0,
+        // A complete, unnarrowed query zero is also an empty library. Pending,
+        // incomplete and narrowed results keep the list and its recovery controls,
+        // unless this pane already settled as an empty library (above).
+        showEmptyState,
         query,
         queryPresentation,
         workflowRunWindow,
-    }), [folderFeatureEnabledServerIds, folderFocus, hasHiddenInactiveSessions, query, queryActive, queryPresentation, summary, visibleSessionCount, visibleSessionListIndex, workflowRunWindow]);
+    }), [conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, query, queryActive, queryPresentation, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow]);
 }

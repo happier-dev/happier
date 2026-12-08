@@ -25,7 +25,6 @@ function buildBaseParams(overrides: Partial<Omit<Parameters<typeof handleUpdateC
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(),
-        invalidateFriendRequests: vi.fn(),
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
         invalidateAutomationsCoalesced: vi.fn(),
@@ -57,6 +56,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith();
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
         expect(params.invalidateTodos).not.toHaveBeenCalled();
@@ -87,6 +87,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith({ runsOnly: true, automationId: 'a1' });
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
     });
 
@@ -107,6 +108,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith({ summariesOnly: true });
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
         expect(params.invalidateTodos).not.toHaveBeenCalled();

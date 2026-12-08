@@ -1,3 +1,4 @@
+import type { SparedHeldAgentTransaction } from '@/daemon/processSupervision/sparedHeldAgents';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { logger } from '@/ui/logger';
@@ -12,7 +13,7 @@ import {
   type SessionMarkerOwnership,
   updateSessionMarkerActiveTurn,
 } from '../sessionRegistry';
-import { cleanupPidSessionResources } from './cleanupPidSessionResources';
+import { cleanupSessionResources, type SessionAttachCleanupByKey, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { promoteTrackedSessionPidCustody } from './promoteTrackedSessionPidCustody';
 import { classifyTrackedSessionProcessPresence } from './isSessionRunnerActive';
 import { readProcessRunState } from '../processRunState';
@@ -21,13 +22,31 @@ import { resolveTrackedSessionExitSettlementEvidence } from './resolveTrackedSes
 import { stageObservedExit } from './stageObservedExit';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import { readRetainedPlainRunnerExitMarker } from './retireTerminalControlServiceability';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import { settleFinalExitPublisher } from './sessionTerminalSettlement';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnostic';
+import {
+  isCurrentTrackedSession,
+  trackedSessionsForProcess,
+  untrackSession,
+  type SessionTrackingKey,
+  type TrackedSessionMap,
+} from '@/daemon/sessions/sessionTrackingKey';
 
 export type ChildExit = {
   reason: string;
   code: number | null;
   signal: string | null;
   stderrTail?: string | null;
+  /** Producer-redacted startup diagnostic; custody forwards it without recapturing stderr. */
+  childExit?: NonNullable<SessionSpawnLaunchErrorV1['childExit']>;
+  failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+  /**
+   * The end of one Session of a session host (the host process lives on): observed for that
+   * Session only. Absent = the process exited, observed for every Session it hosted.
+   */
+  trackingKey?: SessionTrackingKey;
 };
 
 function normalizeSessionId(value: unknown): string {
@@ -56,15 +75,15 @@ function isTrackedSessionAlive(tracked: TrackedSession): boolean {
 }
 
 function findLiveReplacementForSameSession(
-  pidToTrackedSession: Map<number, TrackedSession>,
+  trackedSessionsByKey: TrackedSessionMap,
   pid: number,
   tracked: TrackedSession,
 ): TrackedSession | null {
   const sessionId = normalizeSessionId(tracked.happySessionId);
   if (!sessionId) return null;
 
-  for (const [candidatePid, candidate] of pidToTrackedSession.entries()) {
-    if (candidatePid === pid) continue;
+  for (const candidate of trackedSessionsByKey.values()) {
+    if (candidate.pid === pid) continue;
     if (normalizeSessionId(candidate.happySessionId) !== sessionId) continue;
     if (isTrackedSessionAlive(candidate)) return candidate;
   }
@@ -76,67 +95,49 @@ function isServerBackedSessionId(sessionId: string): boolean {
   return !/^PID-\d+$/.test(sessionId);
 }
 
-async function settleFinalExitPublisher(params: Readonly<{
-  apiMachine: Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>;
-  sessionId: string;
-}>): Promise<boolean> {
-  try {
-    const captureStartedAtMs = Date.now();
-    const captured = await params.apiMachine.captureMachineSessionTerminal(params.sessionId);
-    logger.infoFile('[DAEMON STOP] Final-exit terminal capture completed', {
-      sessionId: params.sessionId, status: captured.status, elapsedMs: Date.now() - captureStartedAtMs,
-    });
-    if (captured.status === 'rejected') {
-      logger.warn('[DAEMON RUN] Failed to capture final-exit Session terminal authority; retaining marker evidence', {
-        sessionId: params.sessionId,
-        reason: captured.reason,
-      });
-      return false;
-    }
-    if (captured.status === 'already_inactive') return true;
+export type SessionNativeCredentialLifetimeAccount = Readonly<{
+  credentials: import('@/persistence').StoredCredentials;
+  serverHttpBaseUrl: string;
+  homeServerIdentityId: string | null;
+  accountId: string;
+}>;
 
-    const finalizeStartedAtMs = Date.now();
-    const finalized = await params.apiMachine.finalizeMachineSessionTerminal({
-      sessionId: captured.sessionId,
-      authority: captured.authority,
-    });
-    logger.infoFile('[DAEMON STOP] Final-exit terminal finalization completed', {
-      sessionId: params.sessionId, status: finalized.status, elapsedMs: Date.now() - finalizeStartedAtMs,
-    });
-    if (finalized.status !== 'rejected') return true;
-
-    logger.warn('[DAEMON RUN] Failed to finalize final-exit Session terminal authority; retaining marker evidence', {
-      sessionId: params.sessionId,
-      reason: finalized.reason,
-    });
-    return false;
-  } catch (error) {
-    logger.warn('[DAEMON RUN] Failed to settle final-exit Session terminal authority; retaining marker evidence', {
-      sessionId: params.sessionId,
-      error,
-    });
-    return false;
-  }
-}
+export type ChildExitHandler = ((pid: number, exit: ChildExit) => Promise<void>) & Readonly<{
+  awaitPendingExits(): Promise<void>;
+}>;
 
 export function createOnChildExited(params: Readonly<{
   skillStore?: SkillStore;
-  pidToTrackedSession: Map<number, TrackedSession>;
+  trackedSessionsByKey: TrackedSessionMap;
   ownerRemainder?: OwnerRemainderPort;
+  /**
+   * A crashed runner's live held primary Agent that its respawned runner may adopt
+   * (null otherwise). Its tree is spared by this exit's remainder end; the respawn
+   * owner ends it on every give-up.
+   */
+  spareHeldAgent?: (tracked: TrackedSession) => Promise<SparedHeldAgentTransaction | null>;
+  /** A final exit with no spare: a target-held Agent its runner could not stop is ended in its target. */
+  endStrandedHeldAgent?: (tracked: TrackedSession) => Promise<void>;
   observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
   processPresenceDependencies?: Readonly<{
     readProcessRunState?: typeof readProcessRunState;
     readProcessIdentityByPid?: typeof readProcessIdentityByPid;
   }>;
-  spawnResourceCleanupByPid: Map<number, () => void | Promise<void>>;
-  sessionAttachCleanupByPid: Map<number, () => Promise<void>>;
+  spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
+  sessionAttachCleanupByKey: SessionAttachCleanupByKey;
   getApiMachineForSessions: () => Pick<ApiMachineClient,
     'enqueueDaemonTerminalExactTurnEnd' | 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'> | null;
   beforeUnexpectedExitSettlement?: (
     trackedSession: TrackedSession,
     exit: ChildExit,
+    lifetimeAccount?: SessionNativeCredentialLifetimeAccount,
   ) => void | Promise<void>;
   onUnexpectedExit?: (trackedSession: TrackedSession, exit: ChildExit) => void | Promise<void>;
+  /** Owning Session retirement only; PID cleanup and respawn retain installed
+   * use. True confirms removal; prepared/no-effect success must be re-read if
+   * terminal publication later needs another real exit trigger. */
+  releaseSessionOwnedNativeBindings?: (sessionId: string, trackedSession: TrackedSession,
+    lifetimeAccount?: SessionNativeCredentialLifetimeAccount) => Promise<boolean | void>;
   /**
    * Retire the managed children this Session runner owned, before anything respawns it.
    *
@@ -167,11 +168,11 @@ export function createOnChildExited(params: Readonly<{
   promoteSessionMarkerFn?: typeof promoteSessionMarkerPid;
   updateSessionMarkerActiveTurnFn?: typeof updateSessionMarkerActiveTurn;
   stageObservedExitFn?: typeof stageObservedExit;
-}>): (pid: number, exit: ChildExit) => Promise<void> {
+}>): ChildExitHandler {
   const {
-    pidToTrackedSession,
-    spawnResourceCleanupByPid,
-    sessionAttachCleanupByPid,
+    trackedSessionsByKey,
+    spawnResourceCleanupByKey,
+    sessionAttachCleanupByKey,
     getApiMachineForSessions,
     beforeUnexpectedExitSettlement,
     onUnexpectedExit,
@@ -188,31 +189,45 @@ export function createOnChildExited(params: Readonly<{
   } = params;
 
   const removeObservedSessionMarker = async (
-    pid: number,
     tracked: TrackedSession,
     isStillOwned: () => boolean,
     markerOwnership: SessionMarkerOwnership = resolveTrackedMarkerOwnership(tracked),
   ): Promise<void> => {
     if (removeSessionMarkerFn) {
-      await removeSessionMarkerFn(pid);
+      await removeSessionMarkerFn(tracked.trackingKey);
       return;
     }
     await removeSessionMarkerIfOwnedFn({
-      pid,
+      trackingKey: tracked.trackingKey,
       ...markerOwnership,
       isStillOwned,
     });
   };
 
-  const observeChildExit = async (pid: number, exit: ChildExit) => {
-    const tracked = pidToTrackedSession.get(pid);
+  type ExitLifetime = { account?: SessionNativeCredentialLifetimeAccount; nativeBindingsReleased: boolean; scopeExitObserved: boolean };
+  // The spare decision is settled by this observation: handed to the respawn
+  // owner, or ended on every other way out (early return or failure).
+  const observeChildExit = async (pid: number, exit: ChildExit, tracked?: TrackedSession, lifetime?: ExitLifetime) => {
+    const spare: { transaction: SparedHeldAgentTransaction | null } = { transaction: null };
+    try {
+      await observeChildExitWithSpare(pid, exit, spare, tracked, lifetime);
+    } finally {
+      await spare.transaction?.abandon();
+    }
+  };
+  const observeChildExitWithSpare = async (pid: number, exit: ChildExit,
+    spare: { transaction: SparedHeldAgentTransaction | null }, tracked: TrackedSession | undefined, lifetime?: ExitLifetime) => {
+    const lifetimeAccount = lifetime?.account;
+    // This Session is still tracked on the exited process (a wrapper→runner
+    // promotion moves it to another pid).
+    const isCurrentPidOwner = (): boolean => tracked !== undefined && isCurrentTrackedSession(trackedSessionsByKey, tracked) && tracked.pid === pid;
     if (exit.reason === 'process-missing' && tracked?.windowsTerminalLaunchCustody) {
       const presence = await classifyTrackedSessionProcessPresence({
         tracked,
         readProcessRunState: params.processPresenceDependencies?.readProcessRunState ?? readProcessRunState,
         readProcessIdentityByPid: params.processPresenceDependencies?.readProcessIdentityByPid ?? readProcessIdentityByPid,
       });
-      if (pidToTrackedSession.get(pid) !== tracked) return;
+      if (!isCurrentPidOwner()) return;
       if (tracked.stopRequestedAtMs === undefined && presence !== 'absent'
         && (presence !== 'present' || !tracked.sessionRunnerPid || tracked.sessionRunnerPid === pid)) {
         logger.infoFile('[DAEMON RUN] Missing Windows dispatcher does not prove runner exit; retaining startup custody', { pid });
@@ -224,7 +239,7 @@ export function createOnChildExited(params: Readonly<{
     const override = tracked && isExitUnexpectedOverride ? isExitUnexpectedOverride(tracked, exit) : null;
     if (tracked && typeof runnerPid === 'number' && runnerPid !== pid && isPidPresent(runnerPid)) {
       if (tracked.acceptedSpawnMarkerGate && !await tracked.acceptedSpawnMarkerGate) return;
-      if (pidToTrackedSession.get(pid) !== tracked) return;
+      if (!isCurrentPidOwner()) return;
       const currentRunnerPid = tracked.sessionRunnerPid;
       let canPromoteRunner = typeof currentRunnerPid === 'number' && currentRunnerPid !== pid && isPidPresent(currentRunnerPid);
       if (canPromoteRunner && (tracked.runnerProcessIdentity || tracked.startupCustody)) {
@@ -233,7 +248,7 @@ export function createOnChildExited(params: Readonly<{
           readProcessRunState: params.processPresenceDependencies?.readProcessRunState ?? readProcessRunState,
           readProcessIdentityByPid: params.processPresenceDependencies?.readProcessIdentityByPid ?? readProcessIdentityByPid,
         });
-        if (pidToTrackedSession.get(pid) !== tracked || tracked.sessionRunnerPid !== currentRunnerPid || tracked.reportMarkerCustody?.retiring) return;
+        if (!isCurrentPidOwner() || tracked.sessionRunnerPid !== currentRunnerPid || tracked.reportMarkerCustody?.retiring) return;
         if (presence === 'unknown' || presence === 'recoverable_stopped') {
           logger.infoFile('[DAEMON RUN] Runner generation unresolved; retaining wrapper custody', { pid, runnerPid: currentRunnerPid, presence });
           return;
@@ -246,19 +261,8 @@ export function createOnChildExited(params: Readonly<{
           fromPid: pid,
           toPid: currentRunnerPid,
           trackedSession: tracked,
-          pidToTrackedSession,
-          spawnResourceCleanupByPid,
-          sessionAttachCleanupByPid,
+          trackedSessionsByKey,
           promoteSessionMarkerFn,
-          removeSessionMarkerIfOwnedFn,
-          removeSourceMarker: async (ownership, isStillOwned) => {
-            await removeObservedSessionMarker(
-              pid,
-              tracked,
-              isStillOwned,
-              ownership,
-            );
-          },
           onPidPromoted,
         });
         return;
@@ -266,6 +270,12 @@ export function createOnChildExited(params: Readonly<{
     }
 
     if (tracked) {
+      // Native open may still be pending after webhook custody has settled.
+      // Retain the producer-validated cause before Home publication or cleanup,
+      // so startup settlement does not depend on a later diagnostic HTTP read.
+      if (exit.failureCause) {
+        tracked.spawnStartupReadinessFailure ??= buildChildExitBeforeWebhookFailure({ pid, ...exit });
+      }
       const startupCustody = tracked.startupCustody;
       startupCustody?.observeExit(exit);
       const markerCustody = tracked.reportMarkerCustody;
@@ -273,10 +283,12 @@ export function createOnChildExited(params: Readonly<{
       tracked.reportMarkerCustody.retiring = true;
       if (markerCustody) await markerCustody.pending;
       if (startupCustody) await startupCustody.finalization;
-      const isCurrentPidOwner = (): boolean => pidToTrackedSession.get(pid) === tracked;
       if (!isCurrentPidOwner()) return;
       try {
-        await params.observeSessionScopeExit?.(tracked);
+        if (!lifetime?.scopeExitObserved) {
+          await params.observeSessionScopeExit?.(tracked);
+          if (lifetime) lifetime.scopeExitObserved = true;
+        }
         await tracked.guardStopReceipt?.settle('stopped');
       } catch (error) {
         logger.warn('[DAEMON RUN] Session exit evidence settlement unavailable; retaining exit custody', { pid, error });
@@ -284,11 +296,23 @@ export function createOnChildExited(params: Readonly<{
       }
       if (!isCurrentPidOwner()) return;
       const resourceCleanupStartedAtMs = Date.now();
-      const cleanupComplete = await cleanupPidSessionResources({
-        pid,
-        spawnResourceCleanupByPid,
-        sessionAttachCleanupByPid,
-      });
+      const observeStopExitPhase = async <T>(phase: 'pid_resources' | 'requester_release', operation: () => Promise<T>): Promise<T> => {
+        if (typeof tracked.stopRequestedAtMs !== 'number') return await operation();
+        const startedAtMs = Date.now();
+        logger.infoFile('[DAEMON STOP] Runner exit phase started', { sessionId: tracked.happySessionId, pid, phase });
+        try {
+          return await operation();
+        } finally {
+          logger.infoFile('[DAEMON STOP] Runner exit phase settled', {
+            sessionId: tracked.happySessionId, pid, phase, elapsedMs: Date.now() - startedAtMs,
+          });
+        }
+      };
+      const cleanupComplete = await observeStopExitPhase('pid_resources', () => cleanupSessionResources({
+        trackingKey: tracked.trackingKey,
+        spawnResourceCleanupByKey,
+        sessionAttachCleanupByKey,
+      }));
       if (!cleanupComplete || !isCurrentPidOwner()) return;
       const requester = tracked.requesterSessionRuntimeContext;
       // Consume only this PID's custody once its dependents have finished.
@@ -297,8 +321,10 @@ export function createOnChildExited(params: Readonly<{
       try {
         // Recovery may replace the launch-time requester. The observed runner
         // exit retires the current pointer after its dependent PID resources.
-        if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester,
-          [...pidToTrackedSession.values()].map(candidate => candidate.requesterSessionRuntimeContext));
+        await observeStopExitPhase('requester_release', async () => {
+          if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester,
+            [...trackedSessionsByKey.values()].map(candidate => candidate.requesterSessionRuntimeContext));
+        });
       } catch (error) {
         if (requester && !tracked.requesterSessionRuntimeContext) tracked.requesterSessionRuntimeContext = requester;
         logger.warn('[DAEMON RUN] Requester retirement incomplete; retaining exit custody', { pid, error });
@@ -310,7 +336,7 @@ export function createOnChildExited(params: Readonly<{
           sessionId: tracked.happySessionId, pid, elapsedMs: Date.now() - resourceCleanupStartedAtMs,
         });
       }
-      const liveReplacement = findLiveReplacementForSameSession(pidToTrackedSession, pid, tracked);
+      const liveReplacement = findLiveReplacementForSameSession(trackedSessionsByKey, pid, tracked);
       const shouldReportSessionEnd = liveReplacement === null;
       const isUnexpectedBase =
         exit.reason === 'process-exited-before-webhook' ||
@@ -333,6 +359,8 @@ export function createOnChildExited(params: Readonly<{
       }
 
       const finalSessionId = normalizeSessionId(tracked.happySessionId);
+      // A physical exit (including Stop) leaves the Session resumable. Keep its
+      // private birth so cold Resume selects the original requester Account.
       if (shouldReportSessionEnd && finalSessionId && params.skillStore) {
         try {
           const skillsStartedAtMs = Date.now();
@@ -354,7 +382,16 @@ export function createOnChildExited(params: Readonly<{
       }
       if ((shouldReportSessionEnd || tracked.ownerRemainderCapture?.scope === 'subtree') && finalSessionId && params.ownerRemainder) {
         const remainderStartedAtMs = Date.now();
-        const remainder = await params.ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture);
+        // Only an unexpected exit of a daemon runner may be respawned and adopt its Agent.
+        spare.transaction = shouldReportSessionEnd && isUnexpected && tracked.startedBy === 'daemon'
+          && isServerBackedSessionId(finalSessionId) ? await params.spareHeldAgent?.(tracked) ?? null : null;
+        const spared = spare.transaction?.held;
+        if (spared) tracked.sparedHeldAgentV1 = { ...spared, ...(spare.transaction?.turnId ? { turnId: spare.transaction.turnId } : {}) };
+        else if (shouldReportSessionEnd) await params.endStrandedHeldAgent?.(tracked);
+        // A target-held Agent's pids are the target's: nothing on this Machine to spare.
+        const sparedLocalHolder = spared && !tracked.spawnOptions?.managedTargetPlacement ? spared.holderPid : null;
+        const remainder = await params.ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture,
+          sparedLocalHolder !== null ? { spare: [sparedLocalHolder] } : undefined);
         tracked.ownerRemainderResult = remainder;
         if (typeof tracked.stopRequestedAtMs === 'number') {
           logger.infoFile('[DAEMON STOP] Runner remainder cleanup completed', {
@@ -370,13 +407,14 @@ export function createOnChildExited(params: Readonly<{
       }
       const hasServerBackedSession = Boolean(finalSessionId) && isServerBackedSessionId(finalSessionId);
       const actionableUnexpectedExit = shouldReportSessionEnd && isUnexpected && hasServerBackedSession;
-      let finalPublisherPending = false;
-      let shouldPreserveMarker = !personRequestedKill && hasServerBackedSession && await shouldPreserveSessionMarkerOnExit?.({
+      let finalPublisherUnavailable = false;
+      const preserveTerminalHostMarker = !personRequestedKill && hasServerBackedSession && await shouldPreserveSessionMarkerOnExit?.({
         pid,
         trackedSession: tracked,
         exit,
         unexpected: actionableUnexpectedExit,
       }) === true;
+      let shouldPreserveMarker = preserveTerminalHostMarker;
       // Explicit Stop still owes control-serviceability publication after this
       // exit callback. Keep its existing durable evidence until that owner settles.
       if (hasServerBackedSession && typeof tracked.stopRequestedAtMs === 'number'
@@ -390,7 +428,7 @@ export function createOnChildExited(params: Readonly<{
         && tracked.happySessionId.trim().length > 0
       ) {
         try {
-          await beforeUnexpectedExitSettlement?.(tracked, exit);
+          await beforeUnexpectedExitSettlement?.(tracked, exit, ...(lifetimeAccount ? [lifetimeAccount] as const : [] as const));
         } catch (error) {
           logger.warn('[DAEMON RUN] Failed to capture unexpected runner exit authority; retaining marker evidence', {
             sessionId: tracked.happySessionId,
@@ -406,21 +444,47 @@ export function createOnChildExited(params: Readonly<{
         && finalSessionId
         && isServerBackedSessionId(finalSessionId)
       ) {
+        try {
+          if (!lifetime?.nativeBindingsReleased) {
+            const confirmedRemoval = await params.releaseSessionOwnedNativeBindings?.(finalSessionId, tracked, ...(lifetimeAccount ? [lifetimeAccount] as const : [] as const));
+            if (lifetime) lifetime.nativeBindingsReleased = confirmedRemoval === true;
+          }
+        } catch (error) {
+          logger.warn('[DAEMON RUN] Native binding retirement unconfirmed; retaining exit custody', {
+            sessionId: finalSessionId, pid, error,
+          });
+          throw error;
+        }
+        if (!isCurrentPidOwner()) return;
         // Exact turn settlement updates turn state only. Runner presence has its
         // own captured publisher authority even when that turn is already terminal.
-        if (!apiMachineForSessions || !await settleFinalExitPublisher({
+        const publisherSettlement = apiMachineForSessions ? await settleFinalExitPublisher({
           apiMachine: apiMachineForSessions,
           sessionId: finalSessionId,
-        })) {
+        }) : 'pending';
+        finalPublisherUnavailable = publisherSettlement === 'unavailable';
+        // Permanent Home refusal ends its publication obligation; independent
+        // physical terminal-host evidence still keeps its original custody.
+        if (finalPublisherUnavailable) shouldPreserveMarker = preserveTerminalHostMarker;
+        if (publisherSettlement === 'pending') {
           if (!await readRetainedPlainRunnerExitMarker(tracked)) return;
           shouldPreserveMarker = true;
-          finalPublisherPending = true;
         }
       }
       const stagingStartedAtMs = Date.now();
       try {
-        await stageObservedExitFn({
-          trackedSession: trackedExitSettlementEvidence,
+        if (finalPublisherUnavailable) {
+          // A permanently unavailable peer/Session cannot accept exact-turn or
+          // control retirement. Release only this already-dead runner's evidence.
+          if (!shouldPreserveMarker) {
+            await removeObservedSessionMarker(tracked, isCurrentPidOwner);
+          }
+        } else await stageObservedExitFn({
+          // A spared Agent's running turn is not ended here: the respawned runner
+          // completes it, and the spare's give-up ends it (one turn owner at a time).
+          trackedSession: spare.transaction
+            ? { ...trackedExitSettlementEvidence, activeTurnId: undefined } : trackedExitSettlementEvidence,
+          hostLost: isUnexpected,
           observedAt,
           enqueueExactTurnEnd: async (mutation) => {
             if (!apiMachineForSessions?.enqueueDaemonTerminalExactTurnEnd) {
@@ -428,23 +492,20 @@ export function createOnChildExited(params: Readonly<{
             }
             await apiMachineForSessions.enqueueDaemonTerminalExactTurnEnd(mutation);
           },
-          releaseMarkerEvidence: async ({ markerPid, sessionId, turnId }) => {
+          releaseMarkerEvidence: async ({ sessionId, turnId }) => {
             if (!isCurrentPidOwner()) return;
-            const markerPids = Array.from(new Set([pid, markerPid]));
             if (shouldPreserveMarker) {
-              if (turnId === null) return;
-              await Promise.all(markerPids.map(async (candidatePid) => {
-                await updateSessionMarkerActiveTurnFn({
-                  pid: candidatePid,
-                  sessionId,
-                  activeTurnId: null,
-                });
-              }));
+              // A spared Agent's turn moved to its respawn (one turn owner at a time): the dead
+              // runner's retained marker must not name it, or an orphan settlement ends it.
+              if (turnId === null && !spare.transaction) return;
+              await updateSessionMarkerActiveTurnFn({
+                trackingKey: tracked.trackingKey,
+                sessionId,
+                activeTurnId: null,
+              });
               return;
             }
-            await Promise.all(markerPids.map(async (candidatePid) => {
-              await removeObservedSessionMarker(candidatePid, tracked, isCurrentPidOwner);
-            }));
+            await removeObservedSessionMarker(tracked, isCurrentPidOwner);
           },
         });
         if (typeof tracked.stopRequestedAtMs === 'number') {
@@ -512,9 +573,12 @@ export function createOnChildExited(params: Readonly<{
           });
         }
         try {
+          // The respawn owner now holds the spared Agent: respawn adopts it, every give-up ends it.
+          if (onUnexpectedExit) spare.transaction?.handOff();
           await onUnexpectedExit?.(tracked, exit);
         } catch (error) {
           logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', error);
+          throw error;
         }
       }
       void writeSessionExitReport({
@@ -534,47 +598,67 @@ export function createOnChildExited(params: Readonly<{
         },
       }).catch((error) => logger.debug('[DAEMON RUN] Failed to write session exit report', error));
       if (!isCurrentPidOwner()) return;
-      // Physical exit is not Home retirement. Keep the existing Stop witness
-      // incomplete until terminal publication settles, while the durable marker
-      // lets connected-edge recovery finish the same obligation.
-      if (finalPublisherPending) return;
+      // Durable staging and the retained marker own pending Home publication.
+      // A disconnected Machine must not retain a fully cleaned, dead runner in
+      // the local inventory or prevent Stop from completing.
       if (isCurrentPidOwner()) {
-        pidToTrackedSession.delete(pid);
+        untrackSession(trackedSessionsByKey, tracked);
       }
       return;
     }
-    await cleanupPidSessionResources({
-      pid,
-      spawnResourceCleanupByPid,
-      sessionAttachCleanupByPid,
-    });
+    // A process with no tracked Session holds no per-Session resources.
   };
 
-  const inFlightByTrackedSession = new WeakMap<TrackedSession, Promise<void>>();
-  return async function handleChildExit(pid: number, exit: ChildExit) {
-    const trackedSession = pidToTrackedSession.get(pid);
-    if (!trackedSession) {
+  type ExitSettlement = { completion: Promise<void>; pending: boolean; lifetime: ExitLifetime };
+  const inFlightByTrackedSession = new WeakMap<TrackedSession, ExitSettlement>();
+  const isTrackedOnProcess = (trackedSession: TrackedSession, pid: number): boolean =>
+    isCurrentTrackedSession(trackedSessionsByKey, trackedSession) && trackedSession.pid === pid;
+  // A process exit is observed for every Session it hosts.
+  const handleChildExit = async (pid: number, exit: ChildExit): Promise<void> => {
+    const hosted = trackedSessionsForProcess(trackedSessionsByKey, pid)
+      .filter(trackedSession => exit.trackingKey === undefined || trackedSession.trackingKey === exit.trackingKey);
+    if (hosted.length === 0) {
       await observeChildExit(pid, exit);
       return;
     }
-
+    await Promise.all(hosted.map(trackedSession => handleTrackedSessionExit(pid, exit, trackedSession)));
+  };
+  const handleTrackedSessionExit = async (pid: number, exit: ChildExit, trackedSession: TrackedSession): Promise<void> => {
     const existing = inFlightByTrackedSession.get(trackedSession);
-    if (existing) {
-      await existing;
-      if (exit.reason !== 'process-missing' && pidToTrackedSession.get(pid) === trackedSession) {
-        await handleChildExit(pid, exit);
+    if (existing?.pending) {
+      await existing.completion;
+      if (exit.reason !== 'process-missing' && isTrackedOnProcess(trackedSession, pid)) {
+        await handleTrackedSessionExit(pid, exit, trackedSession);
       }
       return;
     }
 
-    const observation = observeChildExit(pid, exit);
-    inFlightByTrackedSession.set(trackedSession, observation);
+    const requesterBirth = trackedSession.requesterSessionRuntimeContext?.bootstrap;
+    const lifetimeAccount = existing?.lifetime.account ?? (requesterBirth ? {
+      credentials: requesterBirth.credentials, serverHttpBaseUrl: requesterBirth.serverHttpBaseUrl,
+      homeServerIdentityId: requesterBirth.homeServerIdentityId ?? null, accountId: requesterBirth.attribution.accountId,
+    } : undefined);
+    const lifetime: ExitLifetime = existing?.lifetime ?? { nativeBindingsReleased: false, scopeExitObserved: false,
+      ...(lifetimeAccount ? { account: lifetimeAccount } : {}) };
+    const observation = observeChildExit(pid, exit, trackedSession, lifetime);
+    const settlement: ExitSettlement = { completion: observation, pending: true, lifetime };
+    inFlightByTrackedSession.set(trackedSession, settlement);
     try {
       await observation;
     } finally {
-      if (inFlightByTrackedSession.get(trackedSession) === observation) {
+      settlement.pending = false;
+      if (!isTrackedOnProcess(trackedSession, pid) && inFlightByTrackedSession.get(trackedSession) === settlement) {
         inFlightByTrackedSession.delete(trackedSession);
       }
     }
   };
+  return Object.assign(handleChildExit, { async awaitPendingExits(): Promise<void> {
+    const completions = [...new Set(trackedSessionsByKey.values())].flatMap(tracked => {
+      const pending = inFlightByTrackedSession.get(tracked);
+      return pending ? [pending.completion] : [];
+    });
+    const results = await Promise.allSettled(completions);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+  } });
 }

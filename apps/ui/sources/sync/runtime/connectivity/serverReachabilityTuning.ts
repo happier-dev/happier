@@ -3,8 +3,17 @@
  */
 export const SERVER_PEER_LIVENESS_WINDOW_MS = 15_000 + 45_000;
 
-/** Web bodies reset this window on progress. Native XHR fetch exposes no body
- * progress, so only server-bounded reads may use it before fetch resolves.
+/**
+ * Avoid an extra dial when the incumbent answers promptly. Loopback Socket.IO
+ * with 10 and 30 ms of latency per direction gave median ACKs of 21 and 61 ms
+ * (12 samples each, maxima 22 and 62 ms). Allow more than twice the slower
+ * measured ACK for network and foreground scheduling before starting the candidate.
+ * The incumbent can still win after the candidate starts.
+ */
+export const FOREGROUND_SOCKET_VERIFICATION_GRACE_MS = 150;
+
+/** Streaming bodies reset this window on progress. Waiting for a response is
+ * not timed: a server may still be computing, and native XHR exposes no progress.
  */
 export function readServerReadInactivityTimeoutMs(): number {
     const raw = String(process.env.EXPO_PUBLIC_HAPPIER_SERVER_READ_INACTIVITY_TIMEOUT_MS ?? '').trim();

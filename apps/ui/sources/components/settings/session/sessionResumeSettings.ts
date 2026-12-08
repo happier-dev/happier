@@ -15,6 +15,15 @@ export const SESSION_RESUME_SETTINGS = defineSettingsPage({
                 summaryModel: {},
             },
         },
+        sideQuestions: {
+            titleKey: 'sideQuestion.settings.title',
+            settings: {
+                sideQuestionRunner: {},
+                sideQuestionStartFrom: {},
+                sideQuestionReplaySize: {},
+                sideQuestionTranscript: {},
+            },
+        },
         handoff: {
             titleKey: 'settingsSessionPages.resume.handoffSection',
             settings: {

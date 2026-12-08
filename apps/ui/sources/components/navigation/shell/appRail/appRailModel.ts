@@ -4,18 +4,19 @@ import { treeRowId } from '@/components/sessions/shell/drop-resolution/treeRowId
 
 import {
     isRailControlDestination,
+    resolveAppRailBand,
     resolveCurrentAppDestination,
     selectAppDestinationsInPlacement,
     type BuiltinAppShellColumnId,
     type CompactAppDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
-import type { NavigationPlacement } from '@/sync/domains/settings/mobileSurfacePinning';
+import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { getSessionAvatarId } from '@/utils/sessions/sessionUtils';
+import { readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 
 /**
  * The desktop app shell (lab `xrail-R1`, user ruling 2026-09-27): a rail of destinations, a column that
@@ -44,6 +45,8 @@ const BUILTIN_COLUMNS: Readonly<Record<BuiltinAppShellColumnId, Extract<AppShell
     plugins: Object.freeze({ kind: 'builtin', id: 'plugins' }),
     settings: Object.freeze({ kind: 'builtin', id: 'settings' }),
     machines: Object.freeze({ kind: 'builtin', id: 'machines' }),
+    services: Object.freeze({ kind: 'builtin', id: 'services' }),
+    reviews: Object.freeze({ kind: 'builtin', id: 'reviews' }),
 };
 
 const PLUGIN_COLUMNS = new Map<string, Extract<AppShellColumn, { kind: 'plugin' }>>();
@@ -66,16 +69,26 @@ export function builtinAppShellColumn(id: BuiltinAppShellColumnId): Extract<AppS
 /** A rail entry is a catalog destination placed on the rail. */
 export type AppRailEntry = CompactAppDestination;
 
-export type AppRailBotEntry = Readonly<{
+type AppRailBotAddress = Readonly<{
     id: string;
     serverId: string;
     sessionId: string;
-    avatarId: string;
+}>;
+
+export type AppRailBotEntry = AppRailBotAddress & Readonly<{
+    /** The Bot's face, read once by the Session face owner. */
+    face: SessionBotFaceFacts;
     session: SessionListRenderableSession;
 }>;
 
+export type AppRailBotSlot = AppRailBotEntry | (AppRailBotAddress & Readonly<{
+    face: null;
+    session: null;
+}>);
+
 export type AppRailBotHome = Readonly<{
     serverId: string;
+    /** Visible pins own a key even while their Session row is pending. */
     rowsBySessionId: Readonly<Record<string, SessionListRenderableSession | undefined>>;
     organization: SessionOrganizationProjection;
 }>;
@@ -87,8 +100,9 @@ export type AppRailEntries = Readonly<{
     plugins: readonly AppRailEntry[];
     /** The bottom of the rail: Settings. */
     account: readonly AppRailEntry[];
-    /** Explicit rail membership, projected only while the current authorized row is a Bot. */
-    bots: readonly AppRailBotEntry[];
+    footerDestinations: Readonly<Partial<Record<AppRailFooterItemId, AppRailEntry>>>;
+    /** In pin order, including slots whose visible Session row is still pending. */
+    bots: readonly AppRailBotSlot[];
 }>;
 
 export type AppRailFooterItemId = 'app-rail-usage' | 'app-rail-machines' | 'app-rail-updates' | 'app-rail-account';
@@ -97,23 +111,48 @@ export type AppRailPlacementItem = Readonly<{
     title: string;
     icon: AppRailEntry['icon'];
     group: 'app' | 'plugins' | 'account';
-    defaultPlacement: NavigationPlacement;
-}> & (Readonly<{ kind: 'destination'; entry: AppRailEntry }> | Readonly<{ kind: 'footer'; id: AppRailFooterItemId }>);
+    defaultPlacement: NavigationDefaultPlacement;
+    /** For an `auto` default (an arrival): whether the person has something there yet. */
+    hasContent?: boolean;
+}> & (Readonly<{ kind: 'destination'; entry: AppRailEntry }> | Readonly<{ kind: 'footer'; id: AppRailFooterItemId; destination?: AppRailEntry }>);
 
-/** All customizable controls, including the anchored footer's canonical actions. */
-export function buildAppRailPlacementItems(entries: AppRailEntries, updatesVisible: boolean): readonly AppRailPlacementItem[] {
+/**
+ * The rail entries that join a fresh rail the first time the person has something there (owner 11-28, servers IA
+ * rail C): a first deployed Environment (Deployments), a first saved Check (Monitoring), a Machine besides this
+ * computer (the Machines control). Until then they wait in More like the rest.
+ */
+export const APP_RAIL_ARRIVAL_IDS = ['deployments', 'monitoring', 'app-rail-machines'] as const;
+export type AppRailArrivalId = typeof APP_RAIL_ARRIVAL_IDS[number];
+const ARRIVAL_IDS: ReadonlySet<string> = new Set(APP_RAIL_ARRIVAL_IDS);
+const NONE_ARRIVED: ReadonlySet<string> = new Set();
+
+/**
+ * All customizable controls, including the anchored footer's canonical actions. A fresh rail pins only
+ * the work band (owner Q8: Sessions, Search, Inbox, Projects, Workflows), Settings and Account; every
+ * other destination and footer control starts in More (owner 2026-11-10), except an arrival the person
+ * already has something in (`arrived`, owner 11-28). These are defaults only: the person's own placements
+ * always win (`resolveNavigationPlacements`).
+ */
+export function buildAppRailPlacementItems(entries: AppRailEntries, updatesVisible: boolean,
+    arrived: ReadonlySet<string> = NONE_ARRIVED): readonly AppRailPlacementItem[] {
+    // An arrival is the placement owner's automatic default: pinned once it has content, More until then.
+    const arrival = (id: string) => ARRIVAL_IDS.has(id) ? { defaultPlacement: 'auto' as const, hasContent: arrived.has(id) } : null;
     const destinations = (items: readonly AppRailEntry[], group: AppRailPlacementItem['group']): AppRailPlacementItem[] =>
         items.map(entry => ({ kind: 'destination', id: entry.id, title: entry.title, icon: entry.icon, group,
-            defaultPlacement: entry.visibility === 'hidden' ? 'hidden' : 'pinned', entry }));
-    const footer = (id: AppRailFooterItemId, title: string, icon: AppRailEntry['icon']): AppRailPlacementItem =>
-        ({ kind: 'footer', id, title, icon, group: 'account', defaultPlacement: 'pinned' });
+            // A contextual page (owner Q3) waits in the customizer until the person pins it.
+            defaultPlacement: entry.visibility === 'hidden' || entry.contextual ? 'hidden'
+                : resolveAppRailBand(entry) === 'work' || group === 'account' ? 'pinned' : 'overflow',
+            ...(entry.visibility === 'hidden' || entry.contextual ? null : arrival(entry.id)), entry }));
+    const footer = (id: AppRailFooterItemId, title: string, icon: AppRailEntry['icon'], defaultPlacement: NavigationPlacement): AppRailPlacementItem =>
+        ({ kind: 'footer', id, title, icon, group: 'account', defaultPlacement, destination: entries.footerDestinations[id], ...arrival(id) });
     return [
         ...destinations(entries.app, 'app'), ...destinations(entries.plugins, 'plugins'),
-        footer('app-rail-usage', t('settings.usage'), 'speedometer'),
-        footer('app-rail-machines', t('settings.machines'), 'desktop'),
-        ...(updatesVisible ? [footer('app-rail-updates', t('updates.title'), 'hard-drive-download')] : []),
+        footer('app-rail-usage', t('settings.usage'), 'speedometer', 'overflow'),
+        footer('app-rail-machines', t('settings.machines'), 'desktop', 'overflow'),
+        // Shown only while an update waits; burying it in More would hide the one thing it says.
+        ...(updatesVisible ? [footer('app-rail-updates', t('updates.title'), 'hard-drive-download', 'pinned')] : []),
         ...destinations(entries.account, 'account'),
-        footer('app-rail-account', t('settings.account'), 'user-circle'),
+        footer('app-rail-account', t('settings.account'), 'user-circle', 'pinned'),
     ];
 }
 
@@ -128,15 +167,28 @@ export function buildAppRailEntries(catalog: readonly CompactAppDestination[], o
 }>): AppRailEntries {
     const region = (name: 'app' | 'plugins' | 'account') => selectAppDestinationsInPlacement(catalog, { kind: 'rail', region: name }, options)
         .filter(destination => !isRailControlDestination(destination));
+    const account = region('account');
+    const settings = account.find(entry => entry.id === 'settings');
     return {
         app: region('app'),
         plugins: region('plugins'),
-        account: region('account'),
-        bots: (options?.botHomes ?? []).flatMap(home => home.organization.railPinnedSessionIds.flatMap(sessionId => {
+        account,
+        footerDestinations: {
+            // Usage is a shortcut into Settings and shares its selection identity.
+            'app-rail-usage': settings && { ...settings, routePath: SETTINGS_ROUTES.usage, shortcut: undefined },
+            'app-rail-machines': catalog.find(entry => entry.id === 'machines' && isRailControlDestination(entry)),
+        },
+        bots: (options?.botHomes ?? []).flatMap(home => home.organization.railPinnedSessionIds.flatMap<AppRailBotSlot>(sessionId => {
+            if (!Object.hasOwn(home.rowsBySessionId, sessionId)) return [];
+            const address = {
+                id: `bot:${sessionAddressKey({ serverId: home.serverId, sessionId })}`,
+                serverId: home.serverId,
+                sessionId,
+            };
             const session = home.rowsBySessionId[sessionId];
-            if (!session || readSessionBotV1(session.metadata?.bot)?.kind !== 'bot') return [];
-            return [{ id: `bot:${sessionAddressKey({ serverId: home.serverId, sessionId })}`,
-                serverId: home.serverId, sessionId, avatarId: getSessionAvatarId(session, home.serverId), session }];
+            if (!session) return [{ ...address, face: null, session: null }];
+            const face = readSessionBotFaceFacts(session, home.serverId);
+            return face ? [{ ...address, face, session }] : [];
         })),
     };
 }

@@ -1,4 +1,5 @@
-import type { WorkspaceActionId } from '@happier-dev/protocol';
+import type { WorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import type { AdmittedClientActionContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -7,8 +8,10 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
-type MountedWorkspaceAction = (request: Readonly<{ actionId: WorkspaceActionId; input: unknown; signal?: AbortSignal }>) => Promise<WorkspaceActionOutcome>;
+type MountedWorkspaceAction = (request: Readonly<{ actionId: WorkspaceActionId; input: unknown; signal?: AbortSignal;
+    context?: AdmittedClientActionContext }>) => Promise<WorkspaceActionOutcome>;
 let mounted: MountedWorkspaceAction | null = null;
 
 /** One client/window has one WorkspaceProvider. Cleanup cannot retire a newer mount. */
@@ -42,7 +45,7 @@ export function resolveWorkspaceUiActionOutcome(result: Readonly<{ ok: true } | 
 }
 
 /** Human menus and shortcuts enter Action policy before reaching the admitted mounted transport. */
-export async function executeWorkspaceUiAction(request: Parameters<MountedWorkspaceAction>[0], openApproval: (href: Href) => void): Promise<ActionExecuteResult> {
+export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void): Promise<ActionExecuteResult> {
     const lifetime = captureActiveServerAccountScopeCurrentness();
     const scope = getActiveServerAccountScope();
     try {
@@ -56,11 +59,13 @@ export async function executeWorkspaceUiAction(request: Parameters<MountedWorksp
             const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
             if (pending.success && scope && lifetime.isCurrent()) openApproval(buildApprovalHref(pending.data.artifactId, scope.serverId));
         } else if (lifetime.isCurrent() && resolveWorkspaceUiActionOutcome(result) === false) {
-            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) await Modal.alertAsync(t('common.error'),
+                resolveActionExecutionFailureMessage(result, t('common.unavailable')) ?? t('common.unavailable'));
         }
         return result;
-    } catch {
-        if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+    } catch (error) {
+        if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'),
+            resolveActionExecutionErrorMessage(error, t('common.unavailable')));
         return { ok: false as const, errorCode: 'workspace_action_failed', error: 'workspace_action_failed' };
     }
 }

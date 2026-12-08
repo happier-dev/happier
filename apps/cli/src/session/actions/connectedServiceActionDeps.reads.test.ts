@@ -52,7 +52,7 @@ it.each(['current', 'retired', 'mode-denied', 'first-row'] as const)('writes ent
     return lifetime === 'mode-denied' ? { status: 409, data: { status: 'account-mode-mismatch' } }
       : { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
   });
-  const action = createCliConnectedServiceAction({ credentials, serverHttpBaseUrl: 'https://subscription.test',
+  const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: 'https://subscription.test',
     operationContext,
     isCredentialCurrent: async () => current, resolveHeaders: () => ({ 'X-Captured-Requester': 'price-authority' }),
     callMachineAction: async () => { throw new Error('A subscription price is not machine control'); },
@@ -60,7 +60,7 @@ it.each(['current', 'retired', 'mode-denied', 'first-row'] as const)('writes ent
   const result = action({ actionId: 'connectedServices.subscription.price.set', input: { account, price: { amount: 17, currency: 'EUR' } }, context });
   if (lifetime === 'retired') { await expect(result).rejects.toMatchObject({ code: 'scope-retired' }); expect(written).toBeUndefined(); }
   else if (lifetime === 'mode-denied') await expect(result).rejects.toMatchObject({ code: 'account-mode-mismatch' });
-  else { await expect(result).resolves.toEqual({ applied: true }); expect(written).toMatchObject({ expectedRevision: 1,
+  else { await expect(result).resolves.toEqual({ applied: true }); expect(written).toMatchObject({ expectedRevision: lifetime === 'first-row' ? 'absent' : 1,
     content: { t: 'plain', v: { entries: [{ subject: { kind: 'account', account }, subscriptionMonthlyPrice: { amount: 17, currency: 'EUR' } }] } } }); }
 });
 
@@ -83,7 +83,7 @@ it.each(['current', 'retired', 'old-server'] as const)('lists saved Account summ
         revisionSemantics: 'legacy_unfenced', credentialRevision: null }], connectedAccountGroupsV4: [] }),
     } };
   });
-  const action = createCliConnectedServiceAction({ credentials: { token: 'summary-requester', encryption: null }, serverHttpBaseUrl: 'https://summary.test',
+  const action = createCliConnectedServiceAction({ serverId: 'home', credentials: { token: 'summary-requester', encryption: null }, serverHttpBaseUrl: 'https://summary.test',
     isCredentialCurrent: async () => current, resolveHeaders: () => ({ 'X-Captured-Requester': 'summary-reader' }),
     async callMachineAction() { throw new Error('Saved summaries do not need a Machine'); },
   });
@@ -94,7 +94,7 @@ it.each(['current', 'retired', 'old-server'] as const)('lists saved Account summ
   expect(requests).toEqual(['/v1/account/profile']);
 });
 
-it('reads a cold quota subscription with its exact-account catalog price without borrowing daemon settings', async () => {
+it.each(['ready', 'partial'] as const)('reads a cold quota subscription with its exact-account %s catalog price without borrowing daemon settings', async catalogStatus => {
   const credentials = { token: 'cold-price-reader', encryption: null };
   const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' } };
   const recordKey = { providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account' as const, quotaScope: 'account' as const };
@@ -110,6 +110,7 @@ it('reads a cold quota subscription with its exact-account catalog price without
     if (path.endsWith('/record')) return { status: 200, data: { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 100, staleAfterMs: 1000, status: 'ok' }, sources: [source] } };
     if (path.endsWith('/presentation')) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [
       { v: 1, subject: { kind: 'account', account: source.ref }, label: '', subscriptionMonthlyPrice: price },
+      ...(catalogStatus === 'partial' ? [{ v: 1, label: 123 }] : []),
     ] } } } };
     if (path.endsWith('/acknowledgements')) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } } };
     if (path === '/v2/pending/reset-starts/read') return { status: 200, data: { entries: [] } };
@@ -118,7 +119,7 @@ it('reads a cold quota subscription with its exact-account catalog price without
   vi.spyOn(axios, 'get').mockImplementation(async url => boundary(url));
   vi.spyOn(axios, 'post').mockImplementation(async url => boundary(url));
   vi.spyOn(axios, 'request').mockImplementation(async request => boundary(request.url));
-  const action = createCliConnectedServiceAction({ credentials, serverHttpBaseUrl: 'https://cold-price.test',
+  const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: 'https://cold-price.test',
     isCredentialCurrent: async () => true, resolveHeaders: () => ({ 'X-Captured-Requester': 'price-reader' }),
     callMachineAction: async () => { throw new Error('No machine read'); } });
   expect(await action({ actionId: 'connectedServices.quota.get', input: { source }, context })).toMatchObject({

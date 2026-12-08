@@ -1,9 +1,9 @@
 import React from 'react';
 import * as Clipboard from 'expo-clipboard';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { formatRecoveryKeyForDisplay, formatSecretKeyForBackup } from '@/auth/recovery/secretKeyBackup';
+import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { formatRecoveryKeyForDisplay, formatSecretKeyForBackup, parseBackupSecretKey } from '@/auth/recovery/secretKeyBackup';
 import { installAccountCommonModuleMocks } from './accountTestHelpers';
 import { SecretKeyBackupModal } from './SecretKeyBackupModal';
 
@@ -12,6 +12,8 @@ installAccountCommonModuleMocks();
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 
 const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const rotatedBackup = 'HAP-RK1:BUKBW-IRJGA-3T4RK-MKNNG-C2DPO-Z6YJC-4STGQ-KPLVV-XTB4V-UOY37-TA:AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ';
+beforeEach(() => installBrowserClipboardBoundary(async text => { await Clipboard.setStringAsync(text); }));
 
 describe('Recovery key disclosure', () => {
     afterEach(() => {
@@ -20,20 +22,25 @@ describe('Recovery key disclosure', () => {
         standardCleanup();
     });
 
-    it('exports the same recovery key locally without closing the disclosure', async () => {
+    it.each([
+        { key: secret, exported: formatSecretKeyForBackup(secret), imported: secret },
+        { key: rotatedBackup.toLowerCase(), exported: rotatedBackup, imported: rotatedBackup },
+    ])('exports the recovery backup locally without closing the disclosure', async ({ key, exported, imported }) => {
         const click = vi.fn();
         const anchor = { href: '', download: '', click, remove: vi.fn(), rel: '' };
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:recovery-key');
         vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
         vi.stubGlobal('document', { createElement: () => anchor, body: { appendChild: vi.fn() } });
         const onClose = vi.fn();
-        const screen = await renderScreen(<SecretKeyBackupModal secret={secret} onClose={onClose} />);
+        const screen = await renderScreen(<SecretKeyBackupModal secret={key} onClose={onClose} />);
         await screen.pressByTestIdAsync('recovery-key-download');
         expect(click).toHaveBeenCalled();
         expect(anchor.download).toBe('happier-recovery-key.txt');
         const blob = createObjectURL.mock.calls[0]?.[0];
         expect(blob).toBeInstanceOf(Blob);
-        expect(await (blob as Blob).text()).toBe(`${formatSecretKeyForBackup(secret)}\n`);
+        const text = await (blob as Blob).text();
+        expect(text).toBe(`${exported}\n`);
+        expect(parseBackupSecretKey(text)).toBe(imported);
         expect(onClose).not.toHaveBeenCalled();
     });
 
@@ -87,7 +94,7 @@ describe('Recovery key disclosure', () => {
         expect(Modal.alert).not.toHaveBeenCalled();
         await copied.unmount();
 
-        vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(false);
+        vi.mocked(Clipboard.setStringAsync).mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
         const refused = await renderScreen(<SecretKeyBackupModal secret={secret} onClose={vi.fn()} />);
         await refused.pressByTestIdAsync('recovery-key-copy');
         expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyCopyFailed');

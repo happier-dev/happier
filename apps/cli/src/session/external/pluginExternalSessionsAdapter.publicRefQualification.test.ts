@@ -14,10 +14,7 @@ import {
 } from '@happier-dev/plugins-pi';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  executeExternalSessionCandidateQuery,
-  hydrateExternalSessionCandidateThroughAgentSource,
-} from '@/session/actions/externalSessions/candidateQuery';
+import { executeExternalSessionCandidateQuery } from '@/session/actions/externalSessions/candidateQuery';
 import {
   createBoundedAgentExternalSessionsContribution,
 } from '@/session/external/agentExternalSessionsInvocation';
@@ -131,15 +128,6 @@ function createRealLeafAdapter(params: Readonly<{
           maxBytes,
           signal,
         }),
-        hydrateCandidate: async (candidate) => (
-          await hydrateExternalSessionCandidateThroughAgentSource({
-            source,
-            candidate,
-            providerOps: candidateOps,
-            maxBytes,
-            signal,
-          })
-        ),
       })
     ),
     }),

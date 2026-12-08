@@ -4,13 +4,21 @@ import { Stack, useLocalSearchParams } from '@/components/appShell/workspace/des
 import { StyleSheet } from 'react-native-unistyles';
 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { PluginActionPlacementV2Schema, type PluginActionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { findActionSpec, getActionSpec, isActionEffectHookableV1, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { AutomationTriggerActionIdV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
+import { SubjectTriggersSectionContent } from '@/components/workflows/triggers/SubjectTriggersSection';
+import { useActionAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { parseQualifiedPluginResourcePolicyId, formatQualifiedPluginResourcePolicyId, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
-import { SearchHeader } from '@/components/ui/forms/SearchHeader';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -24,6 +32,9 @@ import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
+import { ActionMachineApprovalSection } from './ActionMachineApprovalSection';
+import { ActionShortcutSection } from './ActionShortcut';
 import { ActionSettingsTargetModeControl } from './ActionSettingsTargetModeControl';
 import { ActionSettingsToolExposureControl } from './ActionSettingsToolExposureControl';
 import {
@@ -37,16 +48,19 @@ import {
     type ActionSettingsTargetCategory,
 } from './actionSettingsTargets';
 import {
-    buildActionSettingsEntries,
+    buildActionSettingsEntry,
+    ACTION_SETTINGS_PROJECTION_SECTIONS,
     buildActionSettingsContributedActions,
     type ActionSettingsEntry,
     type ActionSettingsTargetEntry,
 } from './buildActionSettingsEntries';
-import { normalizeActionsSettings } from './normalizeActionsSettings';
 import { listActionSettingsFacts, listActionSettingsTargetDefinitions } from './actionSettingsTargetDefinitions';
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
-import { SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
+import { AgentStartRulesLink, SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
+import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
+    useActionSettingsForTarget, type ActionSettingsTarget } from './actionSettingsTarget';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 const categoryOrder: readonly ActionSettingsTargetCategory[] = ['app', 'voice', 'integrations'];
 
@@ -78,17 +92,36 @@ function decodeActionIdParam(value: string | string[] | undefined): ActionSettin
         return spec.id;
     }
     const contributedAction = parseQualifiedPluginActionId(decoded);
+    const resource = parseQualifiedPluginResourcePolicyId(decoded);
     return contributedAction
         ? formatQualifiedPluginActionId(contributedAction)
-        : null;
+        : resource ? formatQualifiedPluginResourcePolicyId(resource) : null;
 }
+
+/** One name per contribution placement binding, keyed by the Protocol vocabulary so a new binding must be named. */
+const PLACEMENT_BINDING_TITLE_KEYS = {
+    primary: 'settingsActions.targets.contextual_ui.bindings.primary',
+    secondary: 'settingsActions.targets.contextual_ui.bindings.secondary',
+    rowAction: 'settingsActions.targets.contextual_ui.bindings.rowAction',
+    contextMenu: 'settingsActions.targets.contextual_ui.bindings.contextMenu',
+    commandPalette: 'settingsActions.targets.contextual_ui.bindings.commandPalette',
+    toolbar: 'settingsActions.targets.contextual_ui.bindings.toolbar',
+    detailsPanel: 'settingsActions.targets.contextual_ui.bindings.detailsPanel',
+    'composer.primary': 'settingsActions.targets.contextual_ui.bindings.composerPrimary',
+    'composer.more': 'settingsActions.targets.contextual_ui.bindings.composerMore',
+    'composer.slash': 'settingsActions.targets.contextual_ui.bindings.composerSlash',
+    'message.menu': 'settingsActions.targets.contextual_ui.bindings.messageMenu',
+} as const satisfies Record<PluginActionPlacementV2, string>;
 
 function getTargetSubtitle(
     target: ActionSettingsTargetEntry,
     controlState: ActionSettingsTargetControlState,
     actionId: ActionSettingsActionId,
+    placementTitles: readonly string[],
 ): string {
-    const subtitle = t(target.subtitleKey);
+    // "Where it appears" names the surfaces the contribution declares, by their own titles, never their ids.
+    const subtitle = target.id === 'contextual_ui' && placementTitles.length > 0
+        ? placementTitles.join(' · ') : t(target.subtitleKey);
     const withReason = target.reasonKey ? `${subtitle} ${t(target.reasonKey)}` : subtitle;
     // Default reads as "inherit", so name the Source Control preference that makes the inherited default ask.
     if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.approvalAskedBySourceControl) {
@@ -120,29 +153,20 @@ function targetMatchesSearch(target: ActionSettingsTargetEntry, query: string): 
         .every((token) => searchable.includes(token));
 }
 
-function groupTargetsByCategory(targets: readonly ActionSettingsTargetEntry[]) {
-    return categoryOrder
-        .map((category) => ({
-            category,
-            targets: targets.filter((target) => target.category === category),
-        }))
-        .filter((section) => section.targets.length > 0);
-}
-
-function getCategoryTitleKey(category: ActionSettingsTargetCategory) {
-    switch (category) {
-        case 'app':
-            return 'settingsActions.sections.app';
-        case 'voice':
-            return 'settingsActions.sections.voice';
-        case 'integrations':
-            return 'settingsActions.sections.integrations';
-    }
+/** Every surface in one "Who may use it" section: in-app first, then voice, then integrations. */
+function orderTargetsByCategory(targets: readonly ActionSettingsTargetEntry[]) {
+    return categoryOrder.flatMap((category) => targets.filter((target) => target.category === category));
 }
 
 type ActionSettingsDetailContentProps = Readonly<{
     actionId: ActionSettingsActionId;
+    target?: ActionSettingsTarget;
 }>;
+
+/** In a profile the page edits only what a profile carries: per-surface use and approval, not placements or HTML callers. */
+function isProfileTargetRow(target: ActionSettingsTargetEntry): boolean {
+    return target.definition.kind === 'surface' && target.definition.surface !== 'foreign_session_html';
+}
 
 const ActionSettingsMachineChip = React.memo(function ActionSettingsMachineChip() {
     const selection = useMachineAdministrationTargetSelection(
@@ -159,21 +183,43 @@ const ActionSettingsMachineChip = React.memo(function ActionSettingsMachineChip(
 
 export const ActionSettingsDetailContent = React.memo(function ActionSettingsDetailContent(props: ActionSettingsDetailContentProps) {
     const styles = stylesheet;
+    const target = props.target ?? ACCOUNT_ACTION_SETTINGS_TARGET;
+    const inProfile = target.kind === 'profile';
     const compactLayout = useActionSettingsNarrowLayout();
     const [searchQuery, setSearchQuery] = React.useState('');
-    const rawSettings = useSetting('actionsSettingsV1');
-    const writePolicy = useActionPolicyWriter();
+    const targetSettings = useActionSettingsForTarget(target);
+    const profile = targetSettings.profile;
+    const profileRow = targetSettings.profileRow;
+    const profileSetsAction = approvalProfileSetsAction(profile, props.actionId);
+    // A profile shared with this person to use shows its values; only its editors get controls (05 S7 recipient).
+    const readOnly = inProfile && targetSettings.profileCapabilities?.canEdit === false;
+    // Workflows run before and after an Action only when its effect can be held (the catalog's hookable rule).
+    const automationsActionId = React.useMemo(() => {
+        const spec = inProfile ? undefined : findActionSpec(props.actionId);
+        const parsed = spec && isActionEffectHookableV1(spec.sideEffectClass) ? AutomationTriggerActionIdV1Schema.safeParse(props.actionId) : null;
+        return parsed?.success ? parsed.data : null;
+    }, [inProfile, props.actionId]);
+    // Until the profile's own row is read, its values are unknown: the rows wait rather than show the Account's as the
+    // profile's and offer edits on them (QA-B E9).
+    const profileLoad: ItemLoadState | null = !inProfile || targetSettings.profileStatus === 'ready' ? null
+        : targetSettings.profileStatus === 'loading' ? { kind: 'loading' }
+            : targetSettings.profileStatus === 'missing'
+                ? { kind: 'failed', reason: t('workflows.triggers.guided.profile.notFoundDescription') }
+                : { kind: 'failed', reason: t('common.requestFailed'), onRetry: targetSettings.retryProfile };
+    const writePolicy = useActionPolicyWriter(target);
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
+    // Every Action that starts agent work follows the one agent-start policy; its rules live on Create session.
+    const agentStart = inProfile ? undefined : readAgentStartActionV1(props.actionId);
     const rawSpawnPolicy = useSetting('sessionAgentSpawnPolicyV1');
     const rawAllowLists = useSetting('sessionAgentStartAllowListsV1');
-    const settings = React.useMemo(() => normalizeActionsSettings(rawSettings), [rawSettings]);
+    const settings = targetSettings.settings;
     const voiceSettings = useSetting('voice') as Readonly<{ privacy?: { shareDeviceInventory?: boolean } }> | null;
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const memorySearchEnabled = useFeatureEnabled('memory.search');
     const voiceEnabled = useFeatureEnabled('voice');
     const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
     const needsMachineProjection = props.actionId === 'capture.view'
-        || parseQualifiedPluginActionId(props.actionId) !== null;
+        || parseQualifiedPluginActionId(props.actionId) !== null || parseQualifiedPluginResourcePolicyId(props.actionId) !== null;
     const administrationTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.actions,
         { enabled: needsMachineProjection },
@@ -191,6 +237,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         machineId: executionTarget?.machine.id ?? null,
         serverId: executionTarget?.serverId ?? null,
         enabled: executionTarget !== null,
+        sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
     });
     const contributedActions = React.useMemo(() => (
         executionTarget && daemonMergedProjection.inputs
@@ -198,12 +245,12 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
             : []
     ), [daemonMergedProjection.inputs, executionTarget]);
     const captureViewingPlugins = React.useMemo(() => (
-        props.actionId === 'capture.view' && executionTarget && daemonMergedProjection.inputs
+        !inProfile && props.actionId === 'capture.view' && executionTarget && daemonMergedProjection.inputs
             ? Object.values(daemonMergedProjection.inputs.pluginProjectionById)
                 .filter((plugin) => plugin.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
                 .sort((left, right) => left.title.localeCompare(right.title))
             : []
-    ), [daemonMergedProjection.inputs, executionTarget, props.actionId, searchQuery]);
+    ), [daemonMergedProjection.inputs, executionTarget, inProfile, props.actionId, searchQuery]);
     const voiceShareDeviceInventory = voiceSettings?.privacy?.shareDeviceInventory !== false;
     const availability = React.useMemo(() => ({
         executionRunsEnabled,
@@ -218,22 +265,36 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         voiceEnabled,
         voiceShareDeviceInventory,
     ]);
-    const entry = React.useMemo<ActionSettingsEntry | null>(() => {
-        const entries = buildActionSettingsEntries({
-            query: '',
-            settings,
-            availability,
-            contributedActions,
-            translate: t,
-        });
-        return entries.find((candidate) => candidate.actionId === props.actionId) ?? null;
-    }, [availability, contributedActions, props.actionId, settings]);
+    const entry = React.useMemo<ActionSettingsEntry | null>(() => buildActionSettingsEntry({
+        actionId: props.actionId,
+        settings,
+        availability,
+        contributedActions,
+        translate: t,
+    }), [availability, contributedActions, props.actionId, settings]);
     const filteredTargets = React.useMemo(() => (
-        entry?.targets.filter((target) => targetMatchesSearch(target, searchQuery)) ?? []
-    ), [entry?.targets, searchQuery]);
-    const targetSections = React.useMemo(() => groupTargetsByCategory(filteredTargets), [filteredTargets]);
-    const toolExposureTargets = React.useMemo(() => (
-        filteredTargets
+        entry?.targets.filter((row) => targetMatchesSearch(row, searchQuery) && (!inProfile || isProfileTargetRow(row))) ?? []
+    ), [entry?.targets, inProfile, searchQuery]);
+    const orderedTargets = React.useMemo(() => orderTargetsByCategory(filteredTargets), [filteredTargets]);
+    // The contribution's own placement bindings say where "Where it appears" points; host placements have rows of their own.
+    const placementTitles = React.useMemo(() => {
+        const contributed = contributedActions.find((action) => entry?.actionId === formatQualifiedPluginActionId({
+            pluginId: action.pluginId, localId: action.localId,
+        }));
+        return (contributed?.placementBindings ?? []).flatMap((binding) => {
+            const placement = PluginActionPlacementV2Schema.safeParse(binding);
+            return placement.success ? [t(PLACEMENT_BINDING_TITLE_KEYS[placement.data])] : [];
+        });
+    }, [contributedActions, entry?.actionId]);
+    // Only Actions whose spec declares Machine approval scope offer per-Machine preferences.
+    const machineScoped = React.useMemo(() => {
+        if (inProfile) return null;
+        const hostId = ActionIdSchema.safeParse(props.actionId);
+        if (!hostId.success) return null;
+        const scope = getActionSpec(hostId.data).approvalScope;
+        return scope === 'machine' || typeof scope === 'object' && scope.subjectKinds.includes('machine') ? hostId.data : null;
+    }, [inProfile, props.actionId]);
+    const toolExposureTargets = React.useMemo(() => (inProfile ? [] : filteredTargets
             .map((target) => {
                 const available = target.state !== 'unavailable';
                 const exposureState = entry?.kind === 'host'
@@ -248,8 +309,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                     ? { target, available, exposureState }
                     : null;
             })
-            .filter((target): target is NonNullable<typeof target> => target !== null)
-    ), [entry, filteredTargets, settings]);
+            .filter((row): row is NonNullable<typeof row> => row !== null)
+    ), [entry, filteredTargets, inProfile, settings]);
     const facts = React.useMemo(() => listActionSettingsFacts(props.actionId), [props.actionId]);
 
     const handleActionEnabledChange = React.useCallback((enabled: boolean) => {
@@ -280,9 +341,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
         void writePolicy({ actionId: entry.actionId, change: { kind: 'tool_exposure', surface, mode: value } });
     }, [writePolicy, entry]);
 
-    // The machine chip stays live in the header, while ordinary built-in action content does not
-    // subscribe to the high-frequency inventory projection it does not consume.
-    const machineChip = <ActionSettingsMachineChip />;
+    // The machine chip stays live only for actions backed by a machine daemon projection.
+    const machineChip = needsMachineProjection ? <ActionSettingsMachineChip /> : null;
 
     if (!entry) {
         return (
@@ -305,7 +365,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 actions={(
                     <View style={styles.headerActions}>
                         {machineChip}
-                        <View testID={`settings-actions:action:${entry.actionId}:summary`}>
+                        {inProfile ? null : <View testID={`settings-actions:action:${entry.actionId}:summary`}>
                             <PageHeaderStateSwitch
                                 testID={`settings-actions:action:${entry.actionId}:enabled`}
                                 label={t('common.enabled')}
@@ -313,7 +373,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                                 value={entry.enabled}
                                 onValueChange={handleActionEnabledChange}
                             />
-                        </View>
+                        </View>}
                     </View>
                 )}
             />
@@ -327,13 +387,14 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 />
             ) : null}
 
-            <SearchHeader
+            <CompactSearchField
+                placement="page"
                 value={searchQuery}
                 onChangeText={setSearchQuery}
                 placeholder={t('settingsActions.detailSearchPlaceholder')}
             />
 
-            {targetSections.length === 0 ? (
+            {orderedTargets.length === 0 ? (
                 <ItemGroup>
                     <Item
                         testID={`settings-actions:action:${entry.actionId}:no-targets`}
@@ -344,54 +405,118 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 </ItemGroup>
             ) : null}
 
-            {targetSections.map((section, index) => (
-                <ItemGroup
-                    key={section.category}
-                    title={t(getCategoryTitleKey(section.category))}
-                    // How "Ask first" and "Allowed" differ, said once above the first surfaces.
-                    description={index === 0 ? t('settingsActions.approvalHelpBody') : undefined}
-                >
-                    {section.targets.map((target) => {
-                        const targetTestIDPrefix = `settings-actions:action:${entry.actionId}:target:${target.id}`;
-                        const available = target.state !== 'unavailable';
-                        const controlState = resolveActionSettingsTargetControlState({
+            {orderedTargets.length > 0 ? (() => {
+                const rows = orderedTargets.map((target) => {
+                    const available = target.state !== 'unavailable';
+                    return {
+                        target,
+                        available,
+                        testIDPrefix: `settings-actions:action:${entry.actionId}:target:${target.id}`,
+                        controlState: resolveActionSettingsTargetControlState({
                             settings,
                             actionId: entry.actionId,
                             targetId: target.id,
                             target: target.definition,
                             available,
                             scmRemoteConfirmPolicy,
-                        });
-                        const shouldStackModeControl = compactLayout && controlState.kind === 'approval';
-                        const targetModeControl = (
-                            <ActionSettingsTargetModeControl
-                                testIDPrefix={targetTestIDPrefix}
-                                accessibilityLabel={t(target.titleKey)}
-                                controlState={controlState}
-                                disabled={!entry.enabled || !available}
-                                layout={shouldStackModeControl ? 'stacked' : 'inline'}
-                                onChange={(value) => handleTargetControlChange(target, value)}
+                        }),
+                    };
+                });
+                return (
+                    <ItemGroup
+                        title={t('settingsActions.sections.whoMayUseIt')}
+                        // How "Ask first" and "Allowed" differ, said once above the surfaces. In a profile the
+                        // section first says whose answer the rows show, and offers the way back to the Account's.
+                        description={profileLoad !== null ? undefined : inProfile
+                            ? t(profileSetsAction ? 'workflows.triggers.guided.profile.actionSetByProfile'
+                                : 'workflows.triggers.guided.profile.actionFollowsAccount')
+                            : parseQualifiedPluginResourcePolicyId(entry.actionId) ? undefined : t('settingsActions.approvalHelpBody')}
+                        action={inProfile && profileRow && profileSetsAction && !readOnly ? (
+                            <RoundButton
+                                testID={`settings-actions:action:${entry.actionId}:use-account-setting`}
+                                size="small"
+                                display="inverted"
+                                title={t('workflows.triggers.guided.profile.useAccountSetting')}
+                                onPress={() => { void writePolicy(buildApprovalProfileActionResetChange(profileRow, entry.actionId as ActionSettingsActionId)); }}
                             />
-                        );
+                        ) : undefined}
+                    >
+                        {profileLoad !== null ? (
+                            <ItemLoadStateRows testID={`settings-actions:action:${entry.actionId}:profile-read`}
+                                state={profileLoad} rows={rows.length} lines={2}
+                                accessibilityLabel={t('settingsActions.sections.whoMayUseIt')} />
+                        ) : null}
+                        {/* The loosening warning leads the section holding the Allowed choice, one per exact
+                            key, so Keep Ask first restores only that surface. */}
+                        {profileLoad !== null ? null : rows.map(({ target, testIDPrefix, controlState }) => (
+                            controlState.kind === 'approval' && controlState.approvalLooseningNotice && !readOnly ? (
+                                <ActionApprovalLooseningNotice
+                                    key={`${target.id}:loosening`}
+                                    target={props.target}
+                                    testID={`${testIDPrefix}:loosening`}
+                                    notice={controlState.approvalLooseningNotice}
+                                    disabled={!entry.enabled}
+                                />
+                            ) : null
+                        ))}
+                        {profileLoad !== null ? null : rows.map(({ target, available, testIDPrefix, controlState }) => {
+                            const shouldStackModeControl = compactLayout && controlState.kind === 'approval';
+                            const targetModeControl = (
+                                <ActionSettingsTargetModeControl
+                                    testIDPrefix={testIDPrefix}
+                                    accessibilityLabel={t(target.titleKey)}
+                                    controlState={controlState}
+                                    disabled={!entry.enabled || !available}
+                                    readOnly={readOnly}
+                                    layout={shouldStackModeControl ? 'stacked' : 'inline'}
+                                    onChange={(value) => handleTargetControlChange(target, value)}
+                                />
+                            );
 
-                        return (
-                            <Item
-                                key={target.id}
-                                testID={targetTestIDPrefix}
-                                title={t(target.titleKey)}
-                                subtitle={getTargetSubtitle(target, controlState, entry.actionId)}
-                                mode={available ? 'interactive' : 'info'}
-                                disabled={!entry.enabled || !available}
-                                showChevron={false}
-                                subtitleAccessory={shouldStackModeControl ? targetModeControl : null}
-                                rightElement={shouldStackModeControl ? null : targetModeControl}
-                            />
-                        );
-                    })}
-                </ItemGroup>
-            ))}
+                            return (
+                                <Item
+                                    key={target.id}
+                                    testID={testIDPrefix}
+                                    title={t(target.titleKey)}
+                                    subtitle={getTargetSubtitle(target, controlState, entry.actionId, placementTitles)}
+                                    mode={available && !readOnly ? 'interactive' : 'info'}
+                                    disabled={!entry.enabled || !available}
+                                    showChevron={false}
+                                    subtitleAccessory={shouldStackModeControl ? targetModeControl : null}
+                                    rightElement={shouldStackModeControl ? null : targetModeControl}
+                                />
+                            );
+                        })}
+                    </ItemGroup>
+                );
+            })() : null}
+
+            {inProfile || parseQualifiedPluginResourcePolicyId(entry.actionId) ? null
+                : <ActionShortcutSection actionId={entry.actionId} title={entry.title} />}
+
+            {machineScoped && entry.kind === 'host' ? (
+                <ActionMachineApprovalSection actionId={machineScoped} settings={settings} disabled={!entry.enabled} />
+            ) : null}
+
+            {/* A hookable Action's Automations are the shared section (05 S5 Action detail), in place of its Workflows facts. */}
+            {automationsActionId !== null ? (
+                <ActionAutomationsSection actionId={automationsActionId} title={entry.title}
+                    hasFacts={facts.some((fact) => fact.section === 'automations')}>
+                    {facts.filter((fact) => fact.section === 'automations').map((fact) => (
+                        <Item
+                            key={fact.id}
+                            testID={`settings-actions:action:${entry.actionId}:fact:${fact.id}`}
+                            title={t(fact.titleKey)}
+                            subtitle={t(fact.subtitleKey)}
+                            mode="info"
+                            showChevron={false}
+                        />
+                    ))}
+                </ActionAutomationsSection>
+            ) : null}
 
             {(['automations', 'alwaysTrue'] as const).map((section) => {
+                if (section === 'automations' && automationsActionId !== null) return null;
                 const sectionFacts = facts.filter((fact) => fact.section === section);
                 return sectionFacts.length > 0 ? (
                     <ItemGroup
@@ -463,7 +588,7 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                                 testIDPrefix={exposureTestIDPrefix}
                                 surfaceTitle={t(target.titleKey)}
                                 state={exposureState}
-                                disabled={!entry.enabled || !available}
+                                disabled={!entry.enabled || !available || readOnly}
                                 onChange={(value) => handleToolExposureChange(target, value)}
                             />
                         );
@@ -471,18 +596,18 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                 </ItemGroup>
             ) : null}
 
-            {entry.kind === 'host' && entry.actionId === 'session.spawn_new' ? (
+            {agentStart?.kind === 'spawn_new' ? (
                 <SessionAgentSpawnPolicyControls
                     rawPolicy={rawSpawnPolicy}
                     rawAllowLists={rawAllowLists}
                     disabled={!entry.enabled}
                 />
-            ) : null}
+            ) : agentStart ? <AgentStartRulesLink rawPolicy={rawSpawnPolicy} /> : null}
         </ItemList>
     );
 });
 
-export const ActionSettingsDetailView = React.memo(function ActionSettingsDetailView() {
+export const ActionSettingsDetailView = React.memo(function ActionSettingsDetailView(props: Readonly<{ target?: ActionSettingsTarget }>) {
     const params = useLocalSearchParams<{ actionId?: string | string[] }>();
     const actionId = decodeActionIdParam(params.actionId);
     const actionTitle = actionId
@@ -516,7 +641,22 @@ export const ActionSettingsDetailView = React.memo(function ActionSettingsDetail
     return (
         <>
             <Stack.Screen options={actionScreenOptions} />
-            <ActionSettingsDetailContent actionId={actionId} />
+            <ActionSettingsDetailContent actionId={actionId} target={props.target} />
         </>
     );
+});
+
+/** The Action's before/after attachments, through the shared selected read and section on the active Account. */
+const ActionAutomationsSection = React.memo(function ActionAutomationsSection(props: Readonly<{
+    actionId: Parameters<typeof useActionAutomationsSection>[0]['actionId'];
+    title: string;
+    /** The Action's own facts about what runs around it ("Scheduled reviews use the Agents setting above"). */
+    hasFacts: boolean;
+    children?: React.ReactNode;
+}>) {
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    const automations = useActionAutomationsSection({ actionId: props.actionId, accountLifetime });
+    const subject = React.useMemo(() => ({ kind: 'action' as const, actionId: props.actionId }), [props.actionId]);
+    return <SubjectTriggersSectionContent subject={subject} subjectName={props.title} automations={automations}
+        hasRetainedContent={props.hasFacts}>{props.children}</SubjectTriggersSectionContent>;
 });

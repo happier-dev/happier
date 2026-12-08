@@ -1,0 +1,15 @@
+{
+  "basis": "Deployment settings (/settings/deployments) on a warm authenticated document; account creation defaults come from the live settings projection without re-reading.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "machine-picker-rows",
+      "consumer": "DeploymentDefaultsEditorSections (SessionMachineField)",
+      "reason": "feature",
+      "why": "Read Machine rows once when absent to label builder, controller, and preview Machine default fields.",
+      "http": [
+        { "endpoint": "POST /v1/machines/read-batch", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

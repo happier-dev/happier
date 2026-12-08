@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
 
-import { AutomationEventSourcesListInputV1Schema, type AutomationEventCheckpointRetirementCandidateV1, type AutomationEventSourcesListInputV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventSourcesListInputV1Schema, type AutomationEventAdmitDefinitionSelectorV1, type AutomationEventCheckpointRetirementCandidateV1, type AutomationEventSourcesListInputV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationEventStoredDefinitionProjectionV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, type AutomationEventStoredDefinitionsReadResultV1, type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
 import { PluginWebhookInvocationReferenceV1Schema, type PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { listCurrentPluginWebhookEndpointTargetsTxV1 } from "@/app/plugins/webhooks/endpointStore";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
-import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, type Tx } from "@/storage/inTx";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
@@ -25,7 +27,7 @@ import {
     readAutomationTriggerDefinitionBinding,
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
-import { ensureAutomationEventCatalogStateTx } from "./automationCrudService";
+import { readAutomationEventCatalogAccountTx } from "./automationEnabledTransition";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -37,7 +39,6 @@ export class AutomationEventStoredDefinitionsReadError extends Error {
         | "caller_materialization_not_current"
         | "event_contribution_not_current"
         | "account_content_unavailable"
-        | "catalog_state_unavailable"
         | "definition_content_unavailable"
         | "durable_push_endpoint_context_unavailable";
 
@@ -123,6 +124,28 @@ function decodeCursor(cursor: string): StoredDefinitionCursor | null {
     }
 }
 
+function activeEventDefinitionWhere(params: Readonly<{
+    accountId: string;
+    caller: AutomationEventStoredDefinitionsReadCallerV1;
+}>) {
+    return {
+        automation: { accountId: params.accountId, enabled: true, deletedAt: null },
+        enabled: true,
+        deletedAt: null,
+        kind: "pluginEvent" as const,
+        eventPluginId: params.caller.pluginId,
+    };
+}
+
+function assignedEventWatcherWhere(caller: AutomationEventStoredDefinitionsReadCallerV1) {
+    return {
+        watcherMachineId: caller.machineId,
+        watcherMachineInstallationId: caller.machineInstallationId,
+        watcherPluginId: caller.pluginId,
+        watcherMaterializationId: caller.materializationId,
+    };
+}
+
 function eventDefinitionWhere(params: Readonly<{
     accountId: string;
     caller: AutomationEventStoredDefinitionsReadCallerV1;
@@ -131,11 +154,7 @@ function eventDefinitionWhere(params: Readonly<{
     lastTriggerId?: string;
 }>) {
     const base = {
-        automation: { accountId: params.accountId, enabled: true, deletedAt: null },
-        enabled: true,
-        deletedAt: null,
-        kind: "pluginEvent" as const,
-        eventPluginId: params.caller.pluginId,
+        ...activeEventDefinitionWhere(params),
         ...(params.lastTriggerId === undefined ? {} : { id: { gt: params.lastTriggerId } }),
     };
     if (params.input.transport.kind === "checkpointedPull"
@@ -143,10 +162,7 @@ function eventDefinitionWhere(params: Readonly<{
         return {
             ...base,
             observationTransport: params.input.transport.kind,
-            watcherMachineId: params.caller.machineId,
-            watcherMachineInstallationId: params.caller.machineInstallationId,
-            watcherPluginId: params.caller.pluginId,
-            watcherMaterializationId: params.caller.materializationId,
+            ...assignedEventWatcherWhere(params.caller),
         };
     }
     return {
@@ -154,6 +170,39 @@ function eventDefinitionWhere(params: Readonly<{
         observationTransport: "durablePush" as const,
         webhookEndpointId: { in: params.durablePushEndpointIds ?? [] },
     };
+}
+
+/** Checks the same enabled trigger and assigned observer as the Event catalog.
+ * The definition contents and daemon-local occurrence never cross this read.
+ */
+export async function isActiveAutomationEventWatcherDefinitionTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    caller: AutomationEventStoredDefinitionsReadCallerV1;
+    callerVersion: string;
+    selector: AutomationEventAdmitDefinitionSelectorV1;
+}>): Promise<boolean> {
+    const trigger = await params.tx.automationTrigger.findFirst({
+        where: {
+            ...activeEventDefinitionWhere(params),
+            id: params.selector.triggerId,
+            automationId: params.selector.automationId,
+            revision: params.selector.triggerRevision,
+            sourceSelectorId: params.selector.sourceSelectorId,
+            OR: [
+                { observationTransport: "checkpointedPull", ...assignedEventWatcherWhere(params.caller) },
+                { observationTransport: "durablePush", webhookEndpointId: { not: null }, observationStartsAt: { not: null } },
+            ],
+        },
+        select: { observationTransport: true, webhookEndpointId: true },
+    });
+    if (trigger?.observationTransport === "checkpointedPull") return true;
+    if (!trigger?.webhookEndpointId) return false;
+    return await readCurrentAutomationEventDurablePushEndpointTargetTxV1({
+        ...params,
+        webhookEndpointId: trigger.webhookEndpointId,
+        purpose: "observation",
+    }) !== null;
 }
 
 /**
@@ -176,7 +225,6 @@ function shouldRetireCheckpoint(params: Readonly<{
         eventLocalId: string | null;
         sourceSelectorId: string | null;
         sourceContractVersion: number | null;
-        observationTransport: string | null;
         automation: Readonly<{ enabled: boolean; deletedAt: Date | null }>;
     }> | undefined;
 }>): boolean {
@@ -191,8 +239,7 @@ function shouldRetireCheckpoint(params: Readonly<{
         && trigger.eventPluginId === params.caller.pluginId
         && trigger.eventLocalId === candidate.eventRef.localId
         && trigger.sourceSelectorId === candidate.sourceSelectorId
-        && trigger.sourceContractVersion === candidate.sourceContractVersion
-        && trigger.observationTransport === "checkpointedPull";
+        && trigger.sourceContractVersion === candidate.sourceContractVersion;
     if (!identityMatches) return true;
     if (!trigger.automation.enabled || !trigger.enabled) return false;
     return false;
@@ -223,7 +270,6 @@ async function classifyCheckpointRetirementsTx(params: Readonly<{
             eventLocalId: true,
             sourceSelectorId: true,
             sourceContractVersion: true,
-            observationTransport: true,
             automation: { select: { enabled: true, deletedAt: true } },
         },
     });
@@ -280,11 +326,13 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
     if (webhookInvocationReference !== undefined && input.transport.kind !== "durablePush") {
         fail("durable_push_endpoint_context_unavailable");
     }
-    const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+    const serverIdentityId = await readCurrentServerIdentityId();
+    if (serverIdentityId === null) fail("caller_materialization_not_current");
 
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         let callerVersion: string;
         let eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const current = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -294,6 +342,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             });
             callerVersion = current.version;
             eventDeclarationRelease = current.eventDeclarationRelease;
+            callerDeclarationIntent = current.declarationIntent;
         } catch (error) {
             if (error instanceof AutomationEventCurrentnessError) fail(error.code);
             throw error;
@@ -327,6 +376,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 durablePushEndpoints = await listCurrentPluginWebhookEndpointTargetsTxV1({
                     tx,
                     accountId: params.accountId,
+                    purpose: "observation",
                     target: {
                         pluginId: params.caller.pluginId,
                         machineId: params.caller.machineId,
@@ -341,23 +391,13 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             durablePushEndpoints.map((endpoint) => [endpoint.webhookEndpointId, endpoint]),
         );
 
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
-        if (accountFence.status !== "ready") fail("account_content_unavailable");
+        // Read the Account mode, catalog revision and envelopes from the same committed snapshot.
+        const account = await readAutomationEventCatalogAccountTx(tx, params.accountId);
+        if (account === null) fail("account_content_unavailable");
+        const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+        if (currentness.status !== "ready") fail("account_content_unavailable");
 
-        const readCatalog = () => tx.automationEventCatalogState.findUnique({
-            where: { accountId: params.accountId },
-            select: { eventSourceDefinitionsRevision: true },
-        });
-        let catalog = await readCatalog();
-        if (!catalog) {
-            // An Account with no Automation writes still has a valid initial
-            // Event catalog. Use its existing revision owner, after admission,
-            // so observers can adopt the empty set and await invalidation.
-            await ensureAutomationEventCatalogStateTx({ tx, accountId: params.accountId, projectionChanged: false });
-            catalog = await readCatalog();
-        }
-        if (!catalog) fail("catalog_state_unavailable");
-        const revision = catalog.eventSourceDefinitionsRevision.toString();
+        const revision = (account.eventSourceDefinitionsRevision ?? 0n).toString();
         const scope = scopeFingerprint({
             accountId: params.accountId,
             caller: params.caller,
@@ -447,14 +487,21 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 watcherPluginId: true,
                 watcherMaterializationId: true,
                 definitionEnvelope: true,
+                automation: { select: { templateCiphertext: true, templateVersion: true,
+                    deploymentEnvironmentId: true, deploymentPreviewRole: true } },
             },
         });
         const pageRows = rows.slice(0, input.pageSize);
         const contributions = await resolveCurrentAutomationEventContributionsTx({
             tx,
-            accountId: params.accountId,
+            accountId: params.caller.materializationAccountId ?? params.accountId,
             pluginId: params.caller.pluginId,
             version: callerVersion,
+            machineId: params.caller.machineId,
+            machineInstallationId: params.caller.machineInstallationId,
+            ...(callerDeclarationIntent
+                ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                : {}),
             definitions: pageRows.map((row) => {
                 if (row.eventLocalId === null || row.sourceContractVersion === null) {
                     fail("event_contribution_not_current");
@@ -551,11 +598,16 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             if (binding === null) fail("definition_content_unavailable");
             const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
                 raw: row.definitionEnvelope,
-                mode: accountFence.account.currentness.encryptionMode,
+                mode: currentness.currentness.encryptionMode,
                 binding,
             });
             if (envelope.kind !== "available") fail("definition_content_unavailable");
+            const observationOnly = parseAutomationObservationOnlyDefinitionV1(row.automation.templateCiphertext);
+            if (observationOnly && observationOnly.templateVersion !== row.automation.templateVersion) fail("definition_content_unavailable");
             return AutomationEventStoredDefinitionProjectionV1Schema.parse({
+                ...(observationOnly ? { observationOnly: { kind: "observationOnly" } } : {}),
+                ...(row.automation.deploymentPreviewRole === 'preview_admission' && row.automation.deploymentEnvironmentId
+                    ? { deploymentPreview: { serverId: serverIdentityId, environmentId: row.automation.deploymentEnvironmentId } } : {}),
                 automationId: row.automationId,
                 triggerId: row.id,
                 triggerRevision: row.revision,
@@ -563,8 +615,14 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 sourceSelectorId: row.sourceSelectorId,
                 sourceContractVersion: row.sourceContractVersion,
                 observationTransport,
+                ...(observationTransport.kind === "durablePush"
+                    && durablePushEndpointsById.get(observationTransport.webhookEndpointId)?.managedRepositoryHook
+                    ? { managedRepositoryHook: true } : {}),
                 storedDefinitionEnvelope: envelope.envelope,
                 payloadSchema: contribution.payloadSchema,
+                subjectServerId: serverIdentityId,
+                subjectProjections: contribution.automation.subjects,
+                subjectKinds: contribution.subjectKinds,
             });
         });
         const finalRow = pageRows.at(-1);

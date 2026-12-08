@@ -26,7 +26,10 @@ const transportMocks = vi.hoisted(() => ({
   createPublisherHeader: vi.fn(),
 }));
 
-vi.mock('axios', () => ({ default: { post: transportMocks.post } }));
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, post: transportMocks.post } };
+});
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
@@ -38,6 +41,7 @@ import type {
   AutomationEventAdoptedDefinitionSetV1,
 } from './automationEventAdoptedDefinitionSet';
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from './automationEventAdoptedDefinitionSetHost';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
   readCurrentPluginWebhookAutomationAdmissionUnresolvedV1,
   runWithPluginWebhookInvocationReferenceV1,
@@ -139,6 +143,44 @@ async function* oneShotAdmissionRequests(
 }
 
 describe('createAutomationEventActionExecutor', () => {
+  it('publishes source transitions and counter deltas without repeating an acknowledged idle report', async () => {
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    transportMocks.post.mockResolvedValue({ data: {} });
+    const before = transportMocks.post.mock.calls.length;
+    const executor = createAutomationEventActionExecutor({
+      credentials,
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+    });
+    const report = (observedDelta = 0, lastObservedAt?: number) => executor({
+      actionId: 'automation.event.source.status.report',
+      caller: actionCaller,
+      input: {
+        kind: 'source', automationId: 'automation-1', triggerId: triggerIdFor('automation-1'), triggerRevision,
+        eventRef: { pluginId: callerMaterialization.pluginId, localId: 'repository-event' },
+        sourceSelectorId,
+        state: 'observing', code: 'none', nextRetryAt: null, observedDelta,
+        admittedDelta: 0, skippedDelta: 0,
+        ...(lastObservedAt === undefined ? {} : { lastObservedAt }),
+      },
+    });
+    try {
+      await expect(report()).resolves.toEqual({});
+      for (let wake = 0; wake < 19; wake += 1) await report();
+      expect(transportMocks.post.mock.calls.length - before - 1).toBe(0);
+
+      transportMocks.post.mockRejectedValueOnce(new Error('offline'));
+      await expect(report(0, 1000)).rejects.toThrow('offline');
+      await expect(report(0, 1000)).resolves.toEqual({});
+      await expect(report(1, 1000)).resolves.toEqual({});
+      await expect(report(1, 1000)).resolves.toEqual({});
+      expect(transportMocks.post).toHaveBeenCalledTimes(before + 5);
+    } finally {
+      transportMocks.post.mockReset();
+      transportMocks.createPublisherHeader.mockReset();
+    }
+  });
+
   it('signs and sends status reports only to the installed source-status endpoint', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({ data: {} });
@@ -462,6 +504,43 @@ describe('createAutomationEventActionExecutor', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('propagates non-retryable conflict unavailability from automation.event.sources.list', async () => {
+    const listPublicProjection = vi.fn(async () => ({
+      kind: 'unavailable' as const,
+      retryable: false as const,
+      conflictCode: 'caller_materialization_not_current',
+    }));
+    const executor = createAutomationEventActionExecutor({
+      credentials,
+      resolveAccountId: async () => 'account-1',
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+      resolveAdoptedDefinitionSet: () => ({
+        refresh: async () => ({ kind: 'discarded', reason: 'conflict', conflictCode: 'caller_materialization_not_current' }),
+        readPublicProjection: () => ({ kind: 'initializing' }),
+        listPublicProjection,
+        prepareAdmission: async () => null,
+      }),
+    });
+
+    await expect(executor({
+      actionId: 'automation.event.sources.list',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
+      caller: {
+        kind: 'plugin',
+        pluginId: 'com.acme.github',
+        materialization: callerMaterialization,
+        occurrenceId,
+        sourceCustody,
+      },
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'automation_event_adopted_definitions_unavailable',
+      error: 'caller_materialization_not_current',
+      details: { retryable: false },
+    });
+  });
+
   it('serves source pages only from the current adopted public projection instead of the server transport', async () => {
     const execute = vi.fn();
     const revalidateCallerMaterialization = vi.fn(async () => true);
@@ -613,7 +692,7 @@ describe('createAutomationEventActionExecutor', () => {
     expect(prepareAdmission).toHaveBeenCalled();
   });
 
-  it('requires the host-held current webhook invocation before an Event producer can list durable sources', async () => {
+  it('lists durable monitoring sources in background and retains the host-held webhook claim when delivered', async () => {
     const listPublicProjection = vi.fn(async () => ({
       kind: 'page' as const,
       revision: '7',
@@ -658,11 +737,11 @@ describe('createAutomationEventActionExecutor', () => {
       input,
       caller: actionCaller,
     })).resolves.toEqual({
-      ok: false,
-      errorCode: 'automation_event_adopted_definitions_unavailable',
-      error: 'automation_event_adopted_definitions_unavailable',
+      kind: 'page', revision: '7', definitions: [], nextCursor: null,
     });
-    expect(listPublicProjection).not.toHaveBeenCalled();
+    expect(listPublicProjection).toHaveBeenCalledWith({
+      accountId: 'account-1', input, signal: expect.any(AbortSignal),
+    });
 
     const { lease, ...referenceWithoutLease } = webhookInvocationReference;
     await runWithPluginWebhookInvocationReferenceV1({
@@ -688,6 +767,19 @@ describe('createAutomationEventActionExecutor', () => {
       webhookInvocationReference,
       signal: expect.any(AbortSignal),
     });
+
+    listPublicProjection.mockClear();
+    const expired = new AbortController();
+    expired.abort();
+    await runWithPluginWebhookInvocationReferenceV1({
+      referenceWithoutLease,
+      readLease: () => lease,
+      signal: expired.signal,
+    }, async () => {
+      await expect(executor({ actionId: 'automation.event.sources.list', input, caller: actionCaller }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'automation_event_adopted_definitions_unavailable' });
+    });
+    expect(listPublicProjection).not.toHaveBeenCalled();
   });
 
   it('passes plain admission to a custom E2 transport as one strict mode-correct request', async () => {
@@ -853,16 +945,17 @@ describe('createAutomationEventActionExecutor', () => {
         continuation: readyAdmissionContinuation,
       },
     });
-    const executor = createAutomationEventActionExecutor({
-      credentials,
-      revalidateCallerMaterialization: async () => true,
-      revalidateCallerOccurrence: async () => true,
-      resolveAccountId: async () => 'account-1',
-      resolveAdoptedDefinitionSet: (_caller, _occurrenceId, transport) => (
+    const requesterOperation = { authorizationToken: 'existing-admitted-root', requestId: 'original-native-operation' };
+    const executor = createCliActionDeps({
+      credentials, token: credentials.token, sessionId: '',
+      automationEventPublisher: { credentials: { ...credentials, token: 'custodian-publisher' }, requesterOperation },
+      revalidatePluginActionCallerMaterialization: async () => true,
+      revalidatePluginActionCallerOccurrence: async () => true,
+      resolveAuthenticatedAccountId: async () => 'account-1',
+      resolveAutomationEventAdoptedDefinitionSet: (_caller, _occurrenceId, transport) => (
         transport.kind === 'checkpointedPull' ? adoptedSet : null
       ),
-      randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
-    });
+    }).automationEventAction!;
     const input = AutomationEventAdmitInputV1Schema.parse({
       eventRef: { pluginId: 'com.acme.github', localId: 'repository-event' },
       occurrenceId: 'delivery-1',
@@ -886,6 +979,8 @@ describe('createAutomationEventActionExecutor', () => {
     });
 
     const postedBody = transportMocks.post.mock.calls.at(-1)?.[1];
+    expect(transportMocks.post.mock.calls.at(-1)?.[2]?.headers.Authorization).toBe('Bearer custodian-publisher');
+    expect(postedBody.caller.requesterOperation).toEqual(requesterOperation);
     expect(postedBody).not.toHaveProperty('input');
     const request = AutomationEventActionHttpRequestSchemasV1['automation.event.admit'].parse(
       postedBody,
@@ -973,6 +1068,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: { action: 'opened' },
     });
     const encryptedTriggerEvidence = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },
@@ -1100,6 +1196,7 @@ describe('createAutomationEventActionExecutor', () => {
       payload: input.payload,
     });
     const triggerEvidence = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'automation_trigger_evidence',
       material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       payload: { v: 1 },
@@ -1780,4 +1877,200 @@ describe('createAutomationEventActionExecutor', () => {
     });
     expect(execute).not.toHaveBeenCalled();
   });
+});
+
+
+it('uses saved actor consent for a native After event and applies Only when to the terminal outcome', async () => {
+  const { createActionAutomationHttpPortV1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+  const { createWorkflowActorConsentPortV1, createWorkflowTriggerActions } = await import('@happier-dev/protocol/actions/executor/workflowTriggerActions');
+  const { AutomationActionAdmitRequestV1Schema } = await import('@happier-dev/protocol/automations/automationActionOccurrenceV1');
+  const { AutomationActionTriggerSchema } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+  const { automationSubjectKeyV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const subject = { kind: 'environment' as const, serverId: 'home', environmentId: 'environment' };
+  const matching = { phase: 'after' as const, actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], subject };
+  const workflowId = '22222222-2222-4222-8222-222222222222';
+  const source = { automationId: 'shared', triggerId: triggerIdFor('shared'), triggerRevision: 1,
+    workflowId,
+    workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true, phase: matching.phase, actionIds: matching.actionIds,
+    subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, workflowId) };
+  const consentFor = { automationId: source.automationId, triggerId: source.triggerId };
+  const consent = { automationId: 'saved-consent', triggerId: triggerIdFor('saved-consent'), triggerRevision: 1,
+    workflowId: source.workflowId, workflowRevision: 1, ownerAccountId: 'actor', consentFor, consentedWorkflowRevision: 1 };
+  const retainedContext = { executionTarget: { kind: 'detached_run' }, actorConsent: { ...matching, agentSteps: [], childRevisions: [] },
+    actionApprovals: [{ triggerId: consent.triggerId, operation: { approvedBy: { accountId: 'actor' }, steps: [],
+      parent: { actionId: 'approval.request.decide', input: {} } } }] };
+  const saved = AutomationDefinitionDetailSchema.parse({ id: consent.automationId, name: 'After consent', description: null,
+    enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, workflowDefinitionId: source.workflowId,
+    executionRecipe: { v: 2, templateVersion: 1, placement: 'action_invocation', triggerEvidence: null,
+      managedTarget: null, visibleTeamId: null, workflow: { t: 'plain', v: retainedContext } },
+    scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [{ kind: 'action',
+      id: consent.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+      consentFor, consentedWorkflowRevision: 1 }] });
+  const unexpected = async (): Promise<never> => { throw new Error('Equal-revision terminal matching needs only retained content'); };
+  const actions = createWorkflowTriggerActions({ newId: () => 'unused', resolveWorkflow: unexpected, sealContext: unexpected,
+    openContext: async () => retainedContext,
+    openSharedActionTrigger: async () => AutomationActionTriggerSchema.parse({ kind: 'action', ...matching,
+      filter: { v: 1, all: [{ op: 'eq', field: '/outcome', value: 'failed' }] } }),
+    automations: { get: async id => id === consent.automationId ? saved : null,
+      list: unexpected, listDetails: unexpected, create: unexpected, reconcile: unexpected, delete: unexpected } });
+  const posted: unknown[] = [];
+  const http = createActionAutomationHttpPortV1({ accountId: 'actor', request: async (_path, request) => {
+    if (request.method === 'GET') return { v: 1, rows: [source, consent] };
+    const body = AutomationActionAdmitRequestV1Schema.parse(request.body);
+    posted.push(body);
+    return { results: body.triggers.map(({ automationId, triggerId }) => ({ automationId, triggerId, kind: 'admitted', runId: 'run' })) };
+  } });
+  const checks = createWorkflowActorConsentPortV1({ actions, accountId: 'actor', resolveProject: unexpected });
+  const port = { ...http, prepareMatching: checks.prepareMatching,
+    select: (args: Parameters<typeof http.select>[0]) => http.select({ ...args, resolveConsent: checks.resolveConsent }) };
+  const executor = createAutomationEventActionExecutor({ credentials, revalidateCallerMaterialization: async () => true,
+    revalidateCallerOccurrence: async () => true, nativeCompletion: { port, resolveDeclaration: async ref => ({
+      completesActionIds: matching.actionIds, completionOutcome: ref.localId === 'failed' ? 'failed' : 'succeeded',
+    }) } });
+  const complete = async (outcome: 'failed' | 'succeeded') => executor({ actionId: 'automation.event.admit', caller: actionCaller, input: {
+    eventRef: { pluginId: actionCaller.pluginId, localId: outcome }, sourceInstanceId: 'native-receipts', occurrenceId: outcome,
+    occurredAt: 100, observationReceivedAt: 101, subjectContexts: [{ role: 'operand', subject }], payload: {}, definitions: [],
+  } });
+  expect(await complete('succeeded')).toEqual({ results: [] });
+  expect(posted).toEqual([]);
+  expect(await complete('failed')).toEqual({ results: [] });
+  expect(posted).toEqual([expect.objectContaining({ evidence: expect.objectContaining({ outcome: 'failed' }), triggers: [{
+    automationId: consent.automationId, triggerId: consent.triggerId, triggerRevision: 1,
+  }] })]);
+});
+
+it.each([
+  { privateAvailable: true, admissionKind: 'admitted' as const },
+  { privateAvailable: true, admissionKind: 'rejoined' as const },
+  { privateAvailable: true, admissionKind: 'skipped' as const },
+  { privateAvailable: false, admissionKind: 'admitted' as const },
+])('admits a terminal native Event only with its private after Action definition (available: $privateAvailable, admission: $admissionKind)', async ({ privateAvailable, admissionKind }) => {
+  const { createActionAutomationHttpPortV1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+  const { createAccountWorkflowTriggerActions } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
+  const { createWorkflowActorConsentPortV1 } = await import('@happier-dev/protocol/actions/executor/workflowTriggerActions');
+  const { AutomationActionAdmitRequestV1Schema } = await import('@happier-dev/protocol/automations/automationActionOccurrenceV1');
+  const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const { PROJECT_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/projectActionIdsV1');
+  const row = { automationId: 'completion', triggerId: triggerIdFor('completion'), triggerRevision: 1,
+    workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'account',
+    actionIds: privateAvailable ? [DEPLOYMENT_DEPLOY_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1] : [DEPLOYMENT_DEPLOY_ACTION_ID_V1], phase: 'after' as const };
+  const secondRow = { ...row, triggerId: triggerIdFor('second-completion'), actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1] };
+  const rows = privateAvailable ? [row, secondRow] : [row];
+  const triggerRef = ({ automationId, triggerId, triggerRevision }: typeof row) => ({ automationId, triggerId, triggerRevision });
+  const storedTriggers = rows.map(indexRow => {
+    const definition = { kind: 'action' as const, phase: 'after' as const, actionIds: indexRow.actionIds,
+      filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/outcome', value: 'failed' }] } };
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, ...triggerRef(indexRow), triggerKind: 'action' }, definition });
+    return { id: indexRow.triggerId, revision: 1, kind: 'action', phase: 'after', actionIds: indexRow.actionIds,
+      enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: JSON.stringify(envelope) };
+  });
+  const skipReason = (triggerId: string) => triggerId === secondRow.triggerId ? 'triggerDisabled' : 'triggerRevisionMismatch';
+  const admitted: unknown[] = [];
+  // These boundaries model Home index/occurrence transport and private stored content reads.
+  const http = createActionAutomationHttpPortV1({ accountId: 'account', request: async (_path, request) => {
+    if (request.method === 'GET') return { v: 1, rows };
+    const body = AutomationActionAdmitRequestV1Schema.parse(request.body);
+    admitted.push(body);
+    return { results: body.triggers.map(({ automationId, triggerId }) => ({ automationId, triggerId,
+      ...(admissionKind === 'skipped' ? { kind: admissionKind, reason: skipReason(triggerId) }
+        : { kind: admissionKind, runId: 'run' }) })) };
+  } });
+  const unexpectedWrite = async (): Promise<never> => { throw new Error('Matching performs no write'); };
+  let privateReads = 0;
+  const triggerActions = createAccountWorkflowTriggerActions({ resolveEncryption: async () => ({ kind: 'available',
+    witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }), randomBytes: length => new Uint8Array(length),
+    newId: () => 'unused', resolveWorkflow: async () => { throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }); },
+    automations: { get: async () => { privateReads++; return privateAvailable ? ({ id: row.automationId, name: 'Completion', description: null,
+      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, workflowDefinitionId: row.workflowId,
+      scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: storedTriggers }) : null; },
+      list: async () => ({ automations: [], nextCursor: null }), listDetails: async () => ({ automations: [], nextCursor: null }),
+      create: unexpectedWrite, reconcile: unexpectedWrite, delete: unexpectedWrite } });
+  const checks = createWorkflowActorConsentPortV1({ actions: triggerActions, accountId: 'account',
+    resolveProject: async () => ({ machineId: 'machine', directory: '/repo' }) });
+  const port = { ...http, prepareMatching: checks.prepareMatching,
+    select: (args: Parameters<typeof http.select>[0]) => http.select({ ...args, prepareMatching: checks.prepareMatching }) };
+  const executor = createAutomationEventActionExecutor({ credentials,
+    revalidateCallerMaterialization: async () => true,
+    revalidateCallerOccurrence: async () => true,
+    nativeCompletion: {
+      port, resolveDeclaration: async ref => ({ completesActionIds: row.actionIds,
+        completionOutcome: ref.localId === 'deployment-succeeded' ? 'succeeded' : 'failed' }),
+    },
+  });
+  const result = await executor({ actionId: 'automation.event.admit', caller: actionCaller, input: {
+    eventRef: { pluginId: actionCaller.pluginId, localId: 'deployment-failed' }, sourceInstanceId: 'native-receipts',
+    occurrenceId: 'receipt-terminal', occurredAt: 100, observationReceivedAt: 101, originRunId: 'origin-run', payload: { private: 'never disclose' }, definitions: [],
+  } });
+  if (!privateAvailable) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'automation_event_host_evidence_unavailable',
+      automationNotices: [expect.objectContaining({ code: 'action_automation_skipped',
+        automationId: row.automationId, triggerId: row.triggerId, reason: 'content_unavailable' })] });
+    expect(admitted).toEqual([]);
+    return;
+  }
+  expect(admitted).toHaveLength(1);
+  const expectedTriggers = [triggerRef(row), triggerRef(secondRow), { ...triggerRef(row), actionId: PROJECT_PREPARE_ACTION_ID_V1 }];
+  expect(admitted).toEqual([{
+    evidence: expect.objectContaining({ actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, status: 'failed', outcome: 'failed',
+      phase: 'after', originRunId: 'origin-run' }),
+    triggers: expectedTriggers,
+  }]);
+  if (admissionKind === 'skipped') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'automation_event_host_evidence_unavailable',
+      automationNotices: expectedTriggers.map(({ automationId, triggerId }) => ({
+        code: 'action_automation_skipped', reason: skipReason(triggerId), automationId, triggerId, workflowId: row.workflowId,
+      })) });
+    expect(privateReads).toBe(1);
+    return;
+  }
+  expect(result).toEqual({ results: [] });
+  expect(privateReads).toBe(1);
+  expect(JSON.stringify(admitted)).not.toContain('never disclose');
+  await executor({ actionId: 'automation.event.admit', caller: actionCaller, input: {
+    eventRef: { pluginId: actionCaller.pluginId, localId: 'deployment-succeeded' }, sourceInstanceId: 'native-receipts',
+    occurrenceId: 'another-receipt-terminal', occurredAt: 100, observationReceivedAt: 101, payload: {}, definitions: [],
+  } });
+  expect(admitted).toHaveLength(1);
+});
+
+it.each([
+  { phase: 'before', shared: true },
+  { phase: 'after', shared: true },
+  { phase: 'before', shared: false },
+  { phase: 'after', shared: false },
+] as const)('keeps private After Skip evidence and excludes shared triggers without consent (shared=$shared, $phase)', async ({ phase, shared }) => {
+  const { createActionAutomationHttpPortV1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+  const { automationSubjectKeyV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
+  const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'subject-machine' };
+  const row = { automationId: shared ? 'shared-completion' : 'completion',
+    triggerId: triggerIdFor('completion'), triggerRevision: 1,
+    workflowId: 'workflow', workflowRevision: 1,
+    ...(shared ? { ownerAccountId: 'author', reachesOthers: true } : { ownerAccountId: 'account' }),
+    actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], phase, ...(phase === 'before' ? { mode: 'notify' as const } : {}),
+    subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, shared ? 'workflow' : undefined) };
+  const port = createActionAutomationHttpPortV1({ accountId: 'account', request: async (_path, request) => {
+    if (request.method === 'GET') return { v: 1, rows: [row] };
+    throw new Error('A selector Skip cannot admit an occurrence');
+  } });
+  const executor = createAutomationEventActionExecutor({ credentials,
+    revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+    nativeCompletion: { port, resolveDeclaration: async () => ({ completesActionIds: row.actionIds, completionOutcome: 'failed' }) },
+  });
+  const result = await executor({ actionId: 'automation.event.admit', caller: actionCaller, input: {
+    eventRef: { pluginId: actionCaller.pluginId, localId: 'deployment-failed' }, sourceInstanceId: 'native-receipts',
+    occurrenceId: shared ? 'shared-receipt-terminal' : 'receipt-terminal',
+    occurredAt: 100, observationReceivedAt: 101, payload: {}, definitions: [],
+    subjectContexts: [{ role: 'operand', subject }],
+  } });
+  if (phase === 'before' || shared) {
+    expect(result).toEqual({ results: [] });
+    return;
+  }
+  expect(result).toMatchObject({ ok: false, errorCode: 'automation_event_host_evidence_unavailable',
+    automationNotices: [{ code: 'action_automation_skipped', reason: 'content_unavailable',
+      automationId: row.automationId, triggerId: row.triggerId, workflowId: row.workflowId }] });
 });

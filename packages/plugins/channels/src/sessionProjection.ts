@@ -6,7 +6,15 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
-import { createProtocolStoredReadSchema, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import {
+  readConversationSessionProjectionHistoryGap,
+  type ConversationSessionProjectionHistoryGapReason,
+} from './sessionProjectionNotice.js';
+export {
+  readConversationSessionProjectionHistoryGap,
+  type ConversationSessionProjectionHistoryGap,
+  type ConversationSessionProjectionHistoryGapReason,
+} from './sessionProjectionNotice.js';
 
 import {
   CHANNEL_STATE_COLLECTION,
@@ -15,6 +23,7 @@ import {
 } from './collections.js';
 import {
   asChannelStateRow as asStoredCollectionRow,
+  isChannelStateJsonRecord,
   readConversationBindingUpdateRow,
   readConversationBindingParentEligibility,
   type ChannelStateRow as StoredCollectionRow,
@@ -39,6 +48,7 @@ export type ConversationSessionProjectionBinding = Readonly<{
   bindingId: string;
   revision: number;
   connectionId: string;
+  authorityEpoch?: number;
   parentBindingId?: string;
   target: Readonly<{
     sessionId: string;
@@ -57,28 +67,6 @@ export type ConversationSessionProjectionFrontier = Readonly<{
   revision: number;
 }>;
 
-export type ConversationSessionProjectionHistoryGapReason =
-  | 'cursorRejected'
-  | 'frontierCursorInvalid'
-  | 'projectionRegression'
-  | 'cursorUnavailable';
-
-export type ConversationSessionProjectionHistoryGap = Readonly<{
-  kind: 'historyGap';
-  reason: ConversationSessionProjectionHistoryGapReason;
-  reportedAt: number;
-}>;
-const storedSessionProjectionHistoryGapSchema = createProtocolStoredReadSchema(defineProtocolObject({
-  kind: defineProtocolLiteral('historyGap'),
-  reason: defineProtocolUnion([
-    defineProtocolLiteral('cursorRejected'),
-    defineProtocolLiteral('frontierCursorInvalid'),
-    defineProtocolLiteral('projectionRegression'),
-    defineProtocolLiteral('cursorUnavailable'),
-  ]),
-  reportedAt: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-}, { policy: 'closed' }));
-
 /**
  * The Channel-state owner supplies one current binding/frontier view and
  * guards the frontier write with that binding revision. Target rotation owns
@@ -88,6 +76,8 @@ export interface ConversationSessionProjectionStore {
   read(input: Readonly<{
     bindingId: string;
     signal: AbortSignal;
+    /** Binding row already opened when choosing the initial projection kind. */
+    bindingRow?: StoredCollectionRow;
   }>): Promise<
     | Readonly<{
       kind: 'ready';
@@ -113,6 +103,7 @@ export interface ConversationSessionProjectionStore {
     frontier: ConversationSessionProjectionFrontier;
     reason: ConversationSessionProjectionHistoryGapReason;
     reportedAt: number;
+    baseline?: Readonly<{ transcriptCursor: string | null; lastScannedSeq: number }>;
   }>): Promise<Readonly<{ kind: 'recorded' | 'rejoined' | 'conflict' }>>;
 }
 
@@ -149,10 +140,11 @@ export type ConversationSessionProjectionResult =
     reason: ConversationSessionProjectionHistoryGapReason;
     disposition?: 'recorded' | 'rejoined' | 'conflict';
   }>
-  | Readonly<{ kind: 'paused'; reason: 'historyGap' }>
   | Readonly<{
     kind: 'unavailable';
     reason: 'bindingUnavailable' | 'frontierUnavailable' | 'targetChanged' | 'transcriptUnavailable' | 'cancelled';
+    actionErrorCode?: string;
+    retryable?: boolean;
   }>;
 
 /**
@@ -169,14 +161,10 @@ export type ConversationSessionProjectionNoHistoryBaseline =
   }>
   | Readonly<{ kind: 'retry'; reason: 'publicationBarrier' }>
   | Readonly<{ kind: 'historyGap'; reason: 'cursorRejected' | 'projectionMismatch' }>
-  | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'transcriptUnavailable' }>;
+  | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'transcriptUnavailable'; actionErrorCode?: string; retryable?: boolean }>;
 
 function isTranscriptCursorRejected(error: unknown): boolean {
   return isPluginError(error) && error.code === 'invalid_cursor';
-}
-
-function isJsonRecord(value: JsonValue): value is JsonRecord {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isNonNegativeSafeInteger(value: unknown): value is number {
@@ -185,13 +173,6 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return isNonNegativeSafeInteger(value) && value >= 1;
-}
-
-export function readConversationSessionProjectionHistoryGap(
-  value: JsonValue,
-): ConversationSessionProjectionHistoryGap | null {
-  const parsed = storedSessionProjectionHistoryGapSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
 }
 
 /** One deterministic state-row identity per binding; no opaque delivery identity is reused here. */
@@ -246,6 +227,7 @@ function readProjectionBinding(input: Readonly<{
     bindingId: input.bindingId,
     revision: input.row.revision,
     connectionId: binding.connectionId,
+    authorityEpoch: binding.authorityEpoch,
     ...(binding.parentBindingId === undefined ? {} : { parentBindingId: binding.parentBindingId }),
     target: {
       sessionId: binding.target.sessionId,
@@ -263,17 +245,17 @@ function readProjectionFrontier(input: Readonly<{
 }> | null {
   const rowId = createConversationSessionProjectionFrontierRowId(input.bindingId);
   const { row } = input;
-  const createdAt = isJsonRecord(row.value)
+  const createdAt = isChannelStateJsonRecord(row.value)
     ? row.value[CHANNEL_STATE_FIELD.createdAt]
     : undefined;
-  if (!isJsonRecord(row.value)
+  if (!isChannelStateJsonRecord(row.value)
     || row.rowId !== rowId
     || row.value[CHANNEL_STATE_FIELD.id] !== rowId
     || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.projectionFrontier
     || row.value[CHANNEL_STATE_FIELD.bindingId] !== input.bindingId
     || !isPositiveSafeInteger(row.revision)
     || !isNonNegativeSafeInteger(createdAt)
-    || !isJsonRecord(row.value.payload)) return null;
+    || !isChannelStateJsonRecord(row.value.payload)) return null;
   const { payload } = row.value;
   if (typeof payload.targetSessionId !== 'string' || payload.targetSessionId.length === 0
     || !isNonNegativeSafeInteger(payload.lastScannedSeq)
@@ -302,7 +284,7 @@ export function createConversationSessionProjectionCollectionStore(
       if (readInput.signal.aborted || input.signal.aborted) return { kind: 'bindingUnavailable' };
       let bindingRow: StoredCollectionRow | undefined;
       try {
-        bindingRow = asStoredCollectionRow(
+        bindingRow = readInput.bindingRow ?? asStoredCollectionRow(
           await input.stateCollection.get(readInput.bindingId, { signal: readInput.signal }),
         );
       } catch {
@@ -394,7 +376,8 @@ export function createConversationSessionProjectionCollectionStore(
       if (current === undefined) return { kind: 'conflict' };
       const persisted = readProjectionFrontier({ row: current, bindingId: gap.bindingId });
       if (persisted === null) return { kind: 'conflict' };
-      if (readConversationSessionProjectionHistoryGap(persisted.frontier.transcriptCursor) !== null) {
+      const retainedNotice = readConversationSessionProjectionHistoryGap(persisted.frontier.transcriptCursor);
+      if (retainedNotice !== null && gap.baseline === undefined) {
         return { kind: 'rejoined' };
       }
       if (current.revision !== gap.expectedFrontierRowRevision
@@ -412,10 +395,11 @@ export function createConversationSessionProjectionCollectionStore(
               targetSessionId: persisted.frontier.targetSessionId,
               transcriptCursor: {
                 kind: 'historyGap',
-                reason: gap.reason,
-                reportedAt: gap.reportedAt,
+                reason: retainedNotice?.reason ?? gap.reason,
+                reportedAt: retainedNotice?.reportedAt ?? gap.reportedAt,
+                ...(gap.baseline === undefined ? {} : { cursor: gap.baseline.transcriptCursor }),
               },
-              lastScannedSeq: persisted.frontier.lastScannedSeq,
+              lastScannedSeq: gap.baseline?.lastScannedSeq ?? persisted.frontier.lastScannedSeq,
               revision: persisted.frontier.revision + 1,
               createdAt: persisted.createdAt,
               now: gap.reportedAt,
@@ -432,13 +416,10 @@ export function createConversationSessionProjectionCollectionStore(
 }
 
 /**
- * Replaces one durably paused transcript frontier with the current no-history
- * tail. The exact binding and frontier revisions are asserted in the same
- * Collection batch, so this never clears a gap after the owner changed the
- * target or another recovery already settled it.
+ * Dismisses one recovered notice without reading or moving the transcript
+ * cursor. The binding and frontier revisions guard the same Collection batch.
  */
-export async function acceptConversationSessionProjectionBaseline(input: Readonly<{
-  actions: ActionsService;
+export async function dismissConversationSessionProjectionNotice(input: Readonly<{
   stateCollection: ChannelStateCollection;
   bindingId: string;
   expectedBindingRevision: number;
@@ -459,33 +440,29 @@ export async function acceptConversationSessionProjectionBaseline(input: Readonl
     ]);
   } catch (cause) {
     throw new PluginError({
-      code: 'channels_session_projection_baseline_unavailable',
+      code: 'channels_session_projection_notice_unavailable',
       message: 'The saved Session projection frontier is unavailable.',
       retryable: true,
     }, { cause });
   }
   const binding = bindingRow === undefined ? null : readProjectionBinding({ row: bindingRow, bindingId: input.bindingId });
   const persisted = frontierRow === undefined ? null : readProjectionFrontier({ row: frontierRow, bindingId: input.bindingId });
+  const notice = persisted === null ? null : readConversationSessionProjectionHistoryGap(persisted.frontier.transcriptCursor);
   if (binding === null || persisted === null
     || bindingRow?.revision !== input.expectedBindingRevision
     || frontierRow?.revision !== input.expectedFrontierRevision
     || persisted.frontier.targetSessionId !== binding.target.sessionId
-    || readConversationSessionProjectionHistoryGap(persisted.frontier.transcriptCursor) === null) {
+    || notice === null) {
     throw new PluginError({
-      code: 'channels_session_projection_baseline_stale',
-      message: 'The saved Session projection frontier changed before its baseline could be accepted.',
+      code: 'channels_session_projection_notice_stale',
+      message: 'The saved Session projection frontier changed before its notice could be dismissed.',
     });
   }
-  const baseline = await readConversationSessionProjectionNoHistoryBaseline({
-    actions: input.actions,
-    sessionId: binding.target.sessionId,
-    signal: input.signal,
-  });
-  if (baseline.kind !== 'ready') {
+  if (notice.cursor === undefined) {
     throw new PluginError({
-      code: 'channels_session_projection_baseline_unavailable',
-      message: 'The current Session transcript tail is unavailable.',
-      retryable: baseline.kind === 'retry' || baseline.kind === 'unavailable',
+      code: 'channels_session_projection_notice_recovery_pending',
+      message: 'Automatic Session transcript recovery has not established its current cursor yet.',
+      retryable: true,
     });
   }
   const nextFrontierRevision = persisted.frontier.revision + 1;
@@ -496,8 +473,8 @@ export async function acceptConversationSessionProjectionBaseline(input: Readonl
       value: createConversationSessionProjectionFrontierRow({
         bindingId: input.bindingId,
         targetSessionId: binding.target.sessionId,
-        transcriptCursor: baseline.transcriptCursor,
-        lastScannedSeq: baseline.lastScannedSeq,
+        transcriptCursor: notice.cursor,
+        lastScannedSeq: persisted.frontier.lastScannedSeq,
         revision: nextFrontierRevision,
         createdAt: persisted.createdAt,
         now: input.now,
@@ -507,8 +484,8 @@ export async function acceptConversationSessionProjectionBaseline(input: Readonl
   ], { signal: input.signal });
   if (result.status !== 'updated') {
     throw new PluginError({
-      code: 'channels_session_projection_baseline_stale',
-      message: 'The saved Session projection frontier changed before its baseline could be accepted.',
+      code: 'channels_session_projection_notice_stale',
+      message: 'The saved Session projection frontier changed before its notice could be dismissed.',
     });
   }
   const persistedFrontierRevision = result.results.find((entry) => (
@@ -516,8 +493,8 @@ export async function acceptConversationSessionProjectionBaseline(input: Readonl
   ))?.revision;
   if (persistedFrontierRevision === undefined) {
     throw new PluginError({
-      code: 'channels_session_projection_baseline_unavailable',
-      message: 'The accepted Session projection frontier was not returned by storage.',
+      code: 'channels_session_projection_notice_unavailable',
+      message: 'The dismissed Session projection notice was not returned by storage.',
       retryable: true,
     });
   }
@@ -559,20 +536,16 @@ function isProjectionDeliveryTerminal(result: ConversationOutwardDeliveryResult)
 }
 
 /**
- * Walks the public, closed external-shareable projection to its stable tail.
- * It deliberately does not persist interim progress: until the final page is
- * observed, the binding has not changed target and the old frontier remains
- * authoritative. This is the no-history boundary used by binding creation,
- * rotation, and the C3 `/new` owner.
+ * Acquires the public projection's no-history boundary at its host owner.
+ * Old unpublished or unsettled turns cannot block a new binding or cause
+ * history replay. Binding creation, rotation, `/new` and gap recovery share it.
  */
 export async function readConversationSessionProjectionNoHistoryBaseline(input: Readonly<{
   actions: ActionsService;
   sessionId: string;
   signal: AbortSignal;
 }>): Promise<ConversationSessionProjectionNoHistoryBaseline> {
-  let cursor: string | null = null;
-  let lastScannedSeq = 0;
-  while (!input.signal.aborted) {
+  if (!input.signal.aborted) {
     let transcript: ExternalShareableTranscriptResult;
     try {
       const read = await input.actions.execute(
@@ -580,7 +553,7 @@ export async function readConversationSessionProjectionNoHistoryBaseline(input: 
         {
           sessionId: input.sessionId,
           projection: 'externalShareableV1',
-          cursor,
+          cursor: 'tail',
           limit: EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT,
         },
         { signal: input.signal },
@@ -588,7 +561,7 @@ export async function readConversationSessionProjectionNoHistoryBaseline(input: 
       // A policy deferral means the transcript page was never read, so no
       // baseline can be established from it.
       if (isPluginActionApprovalRequestCreated(read)) {
-        return { kind: 'unavailable', reason: 'transcriptUnavailable' };
+        return { kind: 'unavailable', reason: 'transcriptUnavailable', actionErrorCode: 'approval_request_created' };
       }
       transcript = read;
     } catch (error) {
@@ -598,6 +571,11 @@ export async function readConversationSessionProjectionNoHistoryBaseline(input: 
       return {
         kind: 'unavailable',
         reason: input.signal.aborted ? 'cancelled' : 'transcriptUnavailable',
+        // Preserve the host's classified cause, never its potentially private
+        // message/details. Callers must distinguish a policy/transport refusal
+        // from a valid page held behind publication before choosing recovery.
+        ...(!input.signal.aborted && isPluginError(error) ? { actionErrorCode: error.code } : {}),
+        ...(!input.signal.aborted && (!isPluginError(error) || error.retryable === true) ? { retryable: true } : {}),
       };
     }
     if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
@@ -607,23 +585,14 @@ export async function readConversationSessionProjectionNoHistoryBaseline(input: 
     if (!Number.isSafeInteger(transcript.scannedThroughSeq) || transcript.scannedThroughSeq < 0) {
       return { kind: 'historyGap', reason: 'projectionMismatch' };
     }
-    if (transcript.scannedThroughSeq < lastScannedSeq) {
-      return { kind: 'historyGap', reason: 'projectionMismatch' };
-    }
     if (!transcript.hasMore) {
       return {
         kind: 'ready',
-        transcriptCursor: transcript.nextCursor ?? cursor,
+        transcriptCursor: transcript.nextCursor ?? null,
         lastScannedSeq: transcript.scannedThroughSeq,
       };
     }
-    if (transcript.nextCursor === undefined
-      || transcript.nextCursor === cursor
-      || transcript.scannedThroughSeq <= lastScannedSeq) {
-      return { kind: 'retry', reason: 'publicationBarrier' };
-    }
-    cursor = transcript.nextCursor;
-    lastScannedSeq = transcript.scannedThroughSeq;
+    return { kind: 'retry', reason: 'publicationBarrier' };
   }
   return { kind: 'unavailable', reason: 'cancelled' };
 }
@@ -637,11 +606,21 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
   actions: ActionsService;
   store: ConversationSessionProjectionStore;
   onSkippedAssistantItem?: (item: ConversationSessionProjectionSkippedAssistantItem) => void;
+  onAcceptedInput?: (input: Readonly<{ localId: string }>) => Promise<void> | void;
+  onEmptyReply?: (input: Readonly<{
+    binding: ConversationSessionProjectionBinding;
+    frontierRowRevision: number;
+    turnId: string;
+    originalLocalId: string;
+    sourceRevisionOrEpoch: string;
+  }>) => Promise<void>;
   bindingId: string;
+  bindingRow?: StoredCollectionRow;
   signal: AbortSignal;
   now?: () => number;
   deliver: (input: Readonly<{
     binding: ConversationSessionProjectionBinding;
+    frontierRowRevision: number;
     item: ExternalShareableTranscriptItem;
     source: ConversationSessionProjectionSource;
   }>) => Promise<ConversationOutwardDeliveryResult>;
@@ -650,7 +629,11 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
 
   let current: Awaited<ReturnType<ConversationSessionProjectionStore['read']>>;
   try {
-    current = await input.store.read({ bindingId: input.bindingId, signal: input.signal });
+    current = await input.store.read({
+      bindingId: input.bindingId,
+      signal: input.signal,
+      ...(input.bindingRow === undefined ? {} : { bindingRow: input.bindingRow }),
+    });
   } catch {
     return {
       kind: 'unavailable',
@@ -669,12 +652,15 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
   if (binding.bindingId !== input.bindingId || frontier.targetSessionId !== binding.target.sessionId) {
     return { kind: 'unavailable', reason: 'targetChanged' };
   }
-  if (readConversationSessionProjectionHistoryGap(frontier.transcriptCursor) !== null) {
-    return { kind: 'paused', reason: 'historyGap' };
-  }
-  const pauseForHistoryGap = async (
+  const notice = readConversationSessionProjectionHistoryGap(frontier.transcriptCursor);
+  const cursor = notice === null ? frontier.transcriptCursor : notice.cursor;
+  const recoverHistoryGap = async (
     reason: ConversationSessionProjectionHistoryGapReason,
-  ): Promise<Extract<ConversationSessionProjectionResult, Readonly<{ kind: 'historyGap' }>>> => {
+  ): Promise<ConversationSessionProjectionResult> => {
+    const baseline = await readConversationSessionProjectionNoHistoryBaseline({
+      actions: input.actions, sessionId: binding.target.sessionId, signal: input.signal,
+    });
+    if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     const disposition = await input.store.recordHistoryGap({
       bindingId: binding.bindingId,
       expectedBindingRevision: binding.revision,
@@ -683,16 +669,22 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
       frontier,
       reason,
       reportedAt: input.now?.() ?? Date.now(),
+      ...(baseline.kind === 'ready' ? { baseline } : {}),
     });
+    if (disposition.kind === 'conflict') return { kind: 'blocked', reason: 'frontierChanged' };
+    if (baseline.kind === 'ready') return { kind: 'advanced', hasMore: false, deliveredItemCount: 0 };
+    if (baseline.kind === 'unavailable') return baseline;
+    if (baseline.kind === 'retry') return { kind: 'blocked', reason: baseline.reason };
     return { kind: 'historyGap', reason, disposition: disposition.kind };
   };
-  if (frontier.transcriptCursor !== null && typeof frontier.transcriptCursor !== 'string') {
-    return await pauseForHistoryGap('frontierCursorInvalid');
+  if (notice !== null && cursor === undefined) return await recoverHistoryGap(notice.reason);
+  if (cursor !== null && typeof cursor !== 'string') {
+    return await recoverHistoryGap('frontierCursorInvalid');
   }
   if (!Number.isSafeInteger(frontier.lastScannedSeq) || frontier.lastScannedSeq < 0
     || !Number.isSafeInteger(frontier.revision) || frontier.revision < 1
     || !Number.isSafeInteger(frontierRowRevision) || frontierRowRevision < 1) {
-    return await pauseForHistoryGap('projectionRegression');
+    return await recoverHistoryGap('projectionRegression');
   }
 
   let transcript: ExternalShareableTranscriptResult;
@@ -702,7 +694,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
       {
         sessionId: binding.target.sessionId,
         projection: 'externalShareableV1',
-        cursor: frontier.transcriptCursor,
+        cursor,
         limit: EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT,
       },
       { signal: input.signal },
@@ -717,7 +709,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
   } catch (error) {
     if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     if (isTranscriptCursorRejected(error)) {
-      return await pauseForHistoryGap('cursorRejected');
+      return await recoverHistoryGap('cursorRejected');
     }
     // The supervisor owns availability recovery and redacted failure logging.
     // Hiding this exception in an ignored result can park the preserved
@@ -727,7 +719,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   if (transcript.sessionId !== binding.target.sessionId
     || transcript.scannedThroughSeq < frontier.lastScannedSeq) {
-    return await pauseForHistoryGap('projectionRegression');
+    return await recoverHistoryGap('projectionRegression');
   }
 
   let previousItemSeq = frontier.lastScannedSeq;
@@ -736,9 +728,17 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
     if (item.sessionId !== binding.target.sessionId
       || item.seq <= previousItemSeq
       || item.seq > transcript.scannedThroughSeq) {
-      return await pauseForHistoryGap('projectionRegression');
+      return await recoverHistoryGap('projectionRegression');
     }
     previousItemSeq = item.seq;
+    if (item.kind === 'userText' && hasConversationInputOriginFromBinding(item.origin, binding.bindingId)) {
+      await input.onAcceptedInput?.({ localId: item.localId });
+      const sourceRevisionOrEpoch = item.origin.sourceAuthority?.sourceRevisionOrEpoch;
+      if (item.completedWithoutReply?.toolsRan === false && sourceRevisionOrEpoch !== undefined) {
+        await input.onEmptyReply?.({ binding, frontierRowRevision, turnId: item.completedWithoutReply.turnId,
+          originalLocalId: item.localId, sourceRevisionOrEpoch });
+      }
+    }
     if (!shouldProjectItem({ binding, item })) {
       if (binding.target.deliveryMode === 'repliesOnly' && item.kind === 'assistantText') {
         input.onSkippedAssistantItem?.({ semanticItemId: item.itemId, turnId: item.turnId,
@@ -749,6 +749,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
 
     const delivery = await input.deliver({
       binding,
+      frontierRowRevision,
       item,
       source: {
         kind: 'sessionProjection',
@@ -768,7 +769,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
       : { kind: 'idle', deliveredItemCount };
   }
   if (transcript.nextCursor === undefined || frontier.revision >= Number.MAX_SAFE_INTEGER) {
-    return await pauseForHistoryGap('cursorUnavailable');
+    return await recoverHistoryGap('cursorUnavailable');
   }
 
   const updated = await input.store.compareAndSwap({
@@ -778,7 +779,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
     expectedFrontierRowRevision: frontierRowRevision,
     frontier: {
       targetSessionId: binding.target.sessionId,
-      transcriptCursor: transcript.nextCursor,
+      transcriptCursor: notice === null ? transcript.nextCursor : { ...notice, cursor: transcript.nextCursor },
       lastScannedSeq: transcript.scannedThroughSeq,
       revision: frontier.revision + 1,
     },

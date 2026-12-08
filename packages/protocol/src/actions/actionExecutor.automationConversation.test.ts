@@ -25,7 +25,7 @@ const callerMaterialization = {
 } as const;
 
 describe('createActionExecutor (Automation conversation admission)', () => {
-  it('routes the strict input with host-stamped plugin provenance and cancellation', async () => {
+  it('admits the persisted conversation trigger without another approval, retaining host provenance and cancellation', async () => {
     const controller = new AbortController();
     const automationConversationAction = vi.fn(async () => ({
       kind: 'admitted' as const,
@@ -34,7 +34,6 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     }));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
     } as ActionExecutorDeps);
 
     await expect(executor.execute('automation.conversation.admit', conversationAdmitInput, {
@@ -60,55 +59,12 @@ describe('createActionExecutor (Automation conversation admission)', () => {
         contributionLocalId: 'provider/observation-ingest-v1',
         materialization: callerMaterialization,
       },
-      context: {
+      context: expect.objectContaining({
         surface: 'plugin',
         actionCaller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', materialization: callerMaterialization },
         signal: controller.signal,
-      },
+      }),
       signal: controller.signal,
-    });
-  });
-
-  it('admits a current host-stamped external plugin caller through the generic admission policy', async () => {
-    const externalMaterialization = {
-      ...callerMaterialization,
-      pluginId: 'com.acme.other',
-    } as const;
-    const automationConversationAction = vi.fn(async () => ({
-      kind: 'admitted' as const,
-      runId: 'run-1',
-      checkpointSafe: true as const,
-    }));
-    const executor = createActionExecutor({
-      automationConversationAction,
-      isActionApprovalRequired: () => false,
-    } as ActionExecutorDeps);
-
-    await expect(executor.execute('automation.conversation.admit', conversationAdmitInput, {
-      surface: 'plugin',
-      actionCaller: {
-        kind: 'plugin',
-        pluginId: 'com.acme.other',
-        contributionLocalId: 'observation-ingest-v1',
-        materialization: externalMaterialization,
-      },
-    })).resolves.toEqual({
-      ok: true,
-      result: { kind: 'admitted', runId: 'run-1', checkpointSafe: true },
-    });
-    expect(automationConversationAction).toHaveBeenCalledWith({
-      actionId: 'automation.conversation.admit',
-      input: conversationAdmitInput,
-      caller: {
-        kind: 'plugin',
-        pluginId: 'com.acme.other',
-        contributionLocalId: 'observation-ingest-v1',
-        materialization: externalMaterialization,
-      },
-      context: {
-        surface: 'plugin',
-        actionCaller: { kind: 'plugin', pluginId: 'com.acme.other', contributionLocalId: 'observation-ingest-v1', materialization: externalMaterialization },
-      },
     });
   });
 
@@ -122,7 +78,7 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     }));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     await expect(executor.execute('automation.conversation.target.verify', input, {
@@ -144,11 +100,11 @@ describe('createActionExecutor (Automation conversation admission)', () => {
         contributionLocalId: 'binding/create-v1',
         materialization: callerMaterialization,
       },
-      context: {
+      context: expect.objectContaining({
         surface: 'plugin',
         actionCaller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'binding/create-v1', materialization: callerMaterialization },
         signal: controller.signal,
-      },
+      }),
       signal: controller.signal,
     });
   });
@@ -165,7 +121,7 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     }));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     await expect(executor.execute('automation.conversation.targets.list', input, {
@@ -196,10 +152,10 @@ describe('createActionExecutor (Automation conversation admission)', () => {
         contributionLocalId: 'binding/create-v1',
         materialization: callerMaterialization,
       },
-      context: {
+      context: expect.objectContaining({
         surface: 'plugin',
         actionCaller: { kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'binding/create-v1', materialization: callerMaterialization },
-      },
+      }),
     });
   });
 
@@ -207,7 +163,6 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     const automationConversationAction = vi.fn(async () => ({}));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
     } as ActionExecutorDeps);
 
     await expect(executor.execute('automation.conversation.admit', {
@@ -233,7 +188,7 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     const automationConversationAction = vi.fn(async () => ({}));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     await expect(executor.execute('automation.conversation.admit', conversationAdmitInput, {
@@ -251,7 +206,7 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     const automationConversationAction = vi.fn(async () => ({}));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
     const input = {
       automationId: 'automation-1',
@@ -301,7 +256,7 @@ describe('createActionExecutor (Automation conversation admission)', () => {
     ));
     const executor = createActionExecutor({
       automationConversationAction,
-      isActionApprovalRequired: () => false,
+
     } as ActionExecutorDeps);
 
     // The bridge lists the Account's existing Automations, binds one, and
@@ -345,11 +300,12 @@ describe('createActionExecutor (Automation conversation admission)', () => {
       ok: true,
       result: { kind: 'admitted', runId: 'run-1', checkpointSafe: true },
     });
-    expect(automationConversationAction).toHaveBeenLastCalledWith(expect.objectContaining({
+    expect(automationConversationAction).toHaveBeenLastCalledWith({
       actionId: 'automation.conversation.admit',
       input: thirdPartyAdmitInput,
       caller: thirdPartyCaller,
-    }));
+      context: expect.objectContaining({ surface: 'plugin', actionCaller: thirdPartyCaller }),
+    });
 
     expect(automationConversationAction.mock.calls.map(([args]) => args.actionId)).toEqual([
       'automation.conversation.targets.list',

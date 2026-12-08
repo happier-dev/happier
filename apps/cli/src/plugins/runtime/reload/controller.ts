@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type {
     PluginRunningSessionDisposition,
     PluginRunningSessionRevocationScope,
@@ -24,6 +25,8 @@ import type {
 } from '../runtimeSlots';
 import { pluginSourceCustodyEqual, type PluginSourceCustody } from '../sourceAuthority';
 import type { PluginRuntimeActivationRegistryLease } from '../composition/activationAssembly';
+import { settlePluginRuntimeReadiness } from './readiness';
+export { hasBlockingPluginReloadDiagnostic } from './diagnostics';
 
 export type PluginRuntimeRegistryLease = Readonly<{
     registry: ResolvedExecutablePluginRuntimeRegistry;
@@ -137,6 +140,8 @@ export type PluginReloadController = Readonly<{
         registry: ResolvedExecutablePluginRuntimeRegistry;
         changedPluginIds: readonly string[];
         durableRevision?: number;
+        /** Re-admits current persisted state after an Account intent change. */
+        admissionRefresh?: true;
         /** Process-local development candidates use source revision currentness, never a fake durable revision. */
         isDevelopmentCandidateCurrent?: () => boolean;
         runningSessionDisposition: PluginRunningSessionDisposition;
@@ -147,6 +152,17 @@ export type PluginReloadController = Readonly<{
         beforePublish?: PluginRuntimeRegistryBeforePublish;
     }>) => Promise<PluginRuntimeRegistryLease>;
     tryAcquireRuntimeRegistry: () => PluginRuntimeRegistryLease | null;
+    /** The daemon owns startup; executable demand joins its existing restoration. */
+    setRuntimeInitialization: (
+        initialization: Promise<void>,
+        recoverAccountCensus?: () => Promise<void> | undefined,
+    ) => void;
+    /** Explicit demand joins the daemon owner's retry if the serving census failed. */
+    recoverFailedAccountCensus: (signal?: AbortSignal) => Promise<void> | undefined;
+    acquireExecutableRuntimeRegistry: (
+        signal?: AbortSignal,
+        demand?: Readonly<{ recoverAccountCensus: true }>,
+    ) => Promise<PluginRuntimeRegistryLease | null>;
     /** Latest durable revision observed, even while its serving publication is pending or failed. */
     readCurrentDurableRevision: () => number;
     isRuntimeRegistryCurrent: (registry: ResolvedExecutablePluginRuntimeRegistry) => boolean;
@@ -174,6 +190,8 @@ export type PluginReloadController = Readonly<{
     invalidateRuntimeProjection: () => void;
     /** Applies the Account change carrier's current Session-access proof to every live Resource owner. */
     applyResourceSessionAccessWitness: (params: ResourceSessionAccessWitness) => void;
+    /** Releases one requester's host watches across every still-held registry. */
+    retireHostResourceWatches: (accountId: string) => Promise<void>;
     shutdown: (params?: Readonly<{ timeoutMs?: number }>) => Promise<void>;
     getState: () => PluginReloadState;
     /** Notified after daemon-owned initialization or prepared-registry adoption settles. */
@@ -230,26 +248,6 @@ function resolveActiveGenerationId(generation: number): string {
     return String(generation);
 }
 
-const BLOCKING_PLUGIN_RELOAD_DIAGNOSTIC_CODES = new Set([
-    'plugin_activation_failed',
-    'plugin_daemon_module_load_failed',
-    'plugin_source_missing',
-    'plugin_source_kind_unsupported',
-    'plugin_trust_approval_required',
-    'plugin_untrusted',
-]);
-
-export function hasBlockingPluginReloadDiagnostic(
-    registry: ResolvedExecutablePluginRuntimeRegistry,
-    scopedPluginIds: readonly string[],
-): boolean {
-    return scopedPluginIds.some((pluginId) => (
-        (registry.pluginDiagnosticsByPluginId[pluginId] ?? []).some((diagnostic) => (
-            BLOCKING_PLUGIN_RELOAD_DIAGNOSTIC_CODES.has(diagnostic.code)
-        ))
-    ));
-}
-
 function normalizeShutdownTimeoutMs(value: number | undefined): number | null {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
         return null;
@@ -299,6 +297,8 @@ export function createPluginReloadController(params?: Readonly<{
     );
     let generation = 0;
     let activeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
+    let runtimeInitialization: Promise<boolean> | null = null;
+    let recoverAccountCensus: (() => Promise<void> | undefined) | undefined;
     /**
      * The one per-plugin currentness owner: which occurrence serves new
      * admissions. Written only at publication (changed occurrences swap, the
@@ -372,7 +372,7 @@ export function createPluginReloadController(params?: Readonly<{
             ...Object.keys(registry.contributes.occurrenceIdsByPluginId ?? {}),
             ...slots.keys(),
         ])) {
-            const occurrenceId = registry.readPluginOccurrenceId?.(pluginId) ?? null;
+            const occurrenceId = registry.readPluginOccurrenceId(pluginId);
             const slot = slots.get(pluginId);
             if (!occurrenceId) {
                 slots.delete(pluginId);
@@ -537,7 +537,7 @@ export function createPluginReloadController(params?: Readonly<{
     ): Promise<void> {
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         pendingDisposal.add(registry);
-        const disposePromise = Promise.all([registry.dispose({
+        const disposePromise = registry.dispose({
             ...(timeoutMs === null ? {} : { timeoutMs }),
             onError: (event) => {
                 logger.warn('[PLUGIN RUNTIME] Plugin cleanup failed during daemon shutdown', {
@@ -546,7 +546,7 @@ export function createPluginReloadController(params?: Readonly<{
                     error: projectPluginFailureText(event.error),
                 });
             },
-        }), ...(projectRetirement ? [projectRetirement] : [])]).then(
+        }).finally(async () => await projectRetirement).then(
             () => {
                 pendingDisposal.delete(registry);
                 return 'disposed' as const;
@@ -643,15 +643,8 @@ export function createPluginReloadController(params?: Readonly<{
             throw createShutdownError();
         }
 
+        await settlePluginRuntimeReadiness(registry);
         const changedPluginIds = collectRegistryPluginIds(registry);
-        const isolatedFailurePluginIds = changedPluginIds.filter((pluginId) => (
-            hasBlockingPluginReloadDiagnostic(registry, [pluginId])
-        ));
-        if (isolatedFailurePluginIds.length > 0) {
-            logger.warn('[PLUGIN RUNTIME] Cold startup isolated unavailable plugin activations', {
-                pluginIds: isolatedFailurePluginIds,
-            });
-        }
 
         let published = false;
         const publish = () => {
@@ -736,21 +729,26 @@ export function createPluginReloadController(params?: Readonly<{
                 throw createShutdownError();
             }
 
-            const changedPluginIds = normalizePluginIds(adoption.changedPluginIds);
+            let changedPluginIds = normalizePluginIds(adoption.changedPluginIds);
+            const observedDurableRevision = controller.readCurrentDurableRevision();
             if (
                 adoption.durableRevision !== undefined
-                && highestObservedDurableRevision !== null
-                && adoption.durableRevision <= highestObservedDurableRevision
+                && (adoption.durableRevision < observedDurableRevision
+                    || (adoption.durableRevision === highestObservedDurableRevision && adoption.admissionRefresh !== true))
             ) {
                 await adoption.registry.dispose();
                 throw new Error(
                     `Prepared plugin runtime registry durable revision ${adoption.durableRevision} `
-                    + `is not newer than observed revision ${highestObservedDurableRevision}`,
+                    + `is not newer than observed revision ${observedDurableRevision}`,
                 );
             }
-            // Durable currentness does not roll back while cold initialization or
-            // later publication work is pending or fails.
-            if (adoption.durableRevision !== undefined) {
+            // A refresh of an already-known commit must not claim its Machine
+            // adoption: the commit's prepared registry may still be publishing.
+            // A previously unseen revision still advances durable currentness.
+            if (adoption.durableRevision !== undefined && (
+                adoption.admissionRefresh !== true
+                || adoption.durableRevision > observedDurableRevision
+            )) {
                 highestObservedDurableRevision = adoption.durableRevision;
             }
 
@@ -779,7 +777,7 @@ export function createPluginReloadController(params?: Readonly<{
                     adoption.isDevelopmentCandidateCurrent() === false
                     || highestObservedDurableRevision !== developmentBaseDurableRevision
                 )) {
-                    throw new Error('Prepared plugin development candidate was superseded before publication');
+                    throw Object.assign(new Error('Prepared plugin development candidate was superseded before publication'), { code: 'plugin_change_superseded' });
                 }
                 if (
                     adoption.durableRevision !== undefined
@@ -789,6 +787,11 @@ export function createPluginReloadController(params?: Readonly<{
                         `Prepared plugin runtime registry durable revision ${adoption.durableRevision} `
                         + `was superseded by newer durable revision ${controller.readCurrentDurableRevision()}`,
                     );
+                }
+                const serving = activeRegistry;
+                if (serving && serving !== adoption.registry) {
+                    adoption.registry.retainLatePluginActivations?.(serving, changedPluginIds,
+                        () => createRuntimeRegistryLease(serving).release);
                 }
                 retainProjectCustody(adoption.registry);
                 previousRegistry?.fencePluginConsumers?.(changedPluginIds);
@@ -815,6 +818,10 @@ export function createPluginReloadController(params?: Readonly<{
                 }
             };
             try {
+                changedPluginIds = normalizePluginIds([
+                    ...changedPluginIds,
+                    ...await settlePluginRuntimeReadiness(adoption.registry),
+                ]);
                 if (
                     previousRegistry
                     && changedPluginIds.length > 0
@@ -824,13 +831,8 @@ export function createPluginReloadController(params?: Readonly<{
                         'Active plugin runtime registry cannot retire changed-plugin consumers',
                     );
                 }
-                if (hasBlockingPluginReloadDiagnostic(adoption.registry, changedPluginIds)) {
-                    throw new Error(
-                        'Prepared plugin runtime registry contains a blocking activation diagnostic',
-                    );
-                }
                 if (adoption.isDevelopmentCandidateCurrent?.() === false) {
-                    throw new Error('Prepared plugin development candidate was superseded before adoption');
+                    throw Object.assign(new Error('Prepared plugin development candidate was superseded before adoption'), { code: 'plugin_change_superseded' });
                 }
                 // A durable candidate reaches this controller only after its
                 // committed authority can no longer roll back. Fence that
@@ -931,7 +933,6 @@ export function createPluginReloadController(params?: Readonly<{
         },
         async acquireRuntimeRegistry(leaseParams) {
             if (shutdownStarted) throw createShutdownError();
-
             if (activeRegistry) return createRuntimeRegistryLease(activeRegistry);
 
             const result = await getOrStartColdInitialization(
@@ -943,6 +944,24 @@ export function createPluginReloadController(params?: Readonly<{
                 throw new Error(result.diagnostics[0]?.message ?? 'Plugin runtime registry unavailable');
             }
             return createRuntimeRegistryLease(activeRegistry);
+        },
+        setRuntimeInitialization(initialization, recover) {
+            runtimeInitialization = initialization.then(() => true, () => false);
+            recoverAccountCensus = recover;
+        },
+        recoverFailedAccountCensus(signal) {
+            signal?.throwIfAborted();
+            if (shutdownStarted) return;
+            const recovery = recoverAccountCensus?.();
+            return recovery && signal ? raceWithAbort(recovery, signal) : recovery;
+        },
+        async acquireExecutableRuntimeRegistry(signal, demand) {
+            // Declaration publication may precede development-root restoration.
+            // Internal adoption/catalog reads must remain available during it.
+            if (runtimeInitialization && !await raceWithAbort(runtimeInitialization, signal)) return null;
+            signal?.throwIfAborted();
+            if (demand?.recoverAccountCensus) await controller.recoverFailedAccountCensus(signal);
+            return controller.tryAcquireRuntimeRegistry();
         },
         tryAcquireRuntimeRegistry() {
             if (
@@ -997,6 +1016,10 @@ export function createPluginReloadController(params?: Readonly<{
                 params?.invalidateCaches?.(generation);
             }
         },
+        async retireHostResourceWatches(accountId) {
+            await Promise.all([...resourceSessionRegistries()].map(registry =>
+                registry.uiResourceWatches?.retireHostAccount(accountId)));
+        },
         applyResourceSessionAccessWitness(input) {
             const nextWitness: ResourceSessionAccessWitness = input.witness === undefined
                 ? Object.freeze({ accountId: input.accountId })
@@ -1024,15 +1047,19 @@ export function createPluginReloadController(params?: Readonly<{
             if (shutdownPromise) return await shutdownPromise;
             shutdownPromise = (async () => {
                 if (!shutdownStarted && projectManagedServicesOwner) {
-                    shutdownProjectRetirement = Promise.all([
+                    shutdownProjectRetirement = Promise.allSettled([
                         projectManagedServicesOwner.retireProjectServices(),
                         projectManagedServicesOwner.retireSharedProviderServices(),
-                    ]).then(() => undefined, (error: unknown) => {
-                        // Preserve this separate owner's existing best-effort
-                        // shutdown semantics; it is not registry child custody.
-                        logger.warn('[PLUGIN RUNTIME] Project service retirement failed during daemon shutdown', {
-                            error: projectPluginFailureText(error),
-                        });
+                    ]).then(results => {
+                        // Independent cleanup failures must still leave the
+                        // other service owner time to settle within shutdown.
+                        for (const result of results) {
+                            if (result.status === 'rejected') {
+                                logger.warn('[PLUGIN RUNTIME] Retained service retirement failed during daemon shutdown', {
+                                    error: projectPluginFailureText(result.reason),
+                                });
+                            }
+                        }
                     });
                 }
                 shutdownStarted = true;

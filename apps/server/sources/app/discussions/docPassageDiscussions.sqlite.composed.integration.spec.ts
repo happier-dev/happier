@@ -4,12 +4,15 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DiscussionCreateRequestV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import tweetnacl from 'tweetnacl';
@@ -17,7 +20,10 @@ import { encrypt } from '../../../../cli/src/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposalService';
 import { db } from '@/storage/db';
@@ -27,6 +33,7 @@ import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerD
 import { getDiscussion, listDiscussions, readDiscussionMessageInTx, readDiscussionMessages } from './queries';
 import { readDiscussionAttention } from './attentionFacts';
 import { setDiscussionReadCursor } from './readState';
+import { inviteDiscussionParticipant } from './accessService';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
@@ -40,6 +47,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
     async function fixture() {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, reader.id);
         const created = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Source', kind: 'markdown' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'again / again!' })),
@@ -56,9 +64,86 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         return { owner, reader, doc, passage, request };
     }
 
+    it('applies selected-Team scope before the Doc preparation window', async () => {
+        const { owner, doc, request } = await fixture();
+        const team = await db.team.create({ data: { name: 'Doc Team scope' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const ids: string[] = [];
+        for (let index = 0; index < 3; index++) {
+            const result = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+                ...request, creationLocalId: randomUUID(), anchor: { kind: 'doc', doc },
+                firstMessage: { ...request.firstMessage, localId: randomUUID() },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            ids.push(result.value.discussion.id);
+            await db.discussion.update({ where: { id: result.value.discussion.id }, data: { lastMessageAt: new Date(index + 1) } });
+        }
+        await db.discussionGrant.create({ data: { principalKind: 'team', discussionId: ids[0]!,
+            teamId: team.id, createdByAccountId: owner.id, accessLevel: 'view' } });
+        const page = await listDiscussions({ actorAccountId: owner.id, authentication,
+            sharedWithTeamId: team.id, anchorDocArtifactId: doc.ref.artifactId, limit: 1 });
+        expect(page).toMatchObject({ ok: true, value: { discussions: [{ id: ids[0] }], nextCursor: null } });
+        const shared = await listDiscussions({ actorAccountId: owner.id, authentication, sharedWithTeamId: team.id, limit: 1 });
+        expect(shared).toMatchObject({ ok: true, value: { discussions: [{ id: ids[0] }], nextCursor: null } });
+    });
+
+    it('pages ordinary Discussions across newer item comments and selects item comments through the Action transport', async () => {
+        const { owner, reader, doc, request } = await fixture();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const create = async (at: number, anchor?: DiscussionAnchorV1) => {
+            const result = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+                ...request, creationLocalId: randomUUID(), anchor: anchor?.kind === 'task' ? undefined : anchor,
+                firstMessage: anchor?.kind === 'doc' ? request.firstMessage
+                    : { localId: randomUUID(), content: { t: 'plain', v: text('Reply') }, mentionedAccountIds: [] },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            const row = result.value.discussion;
+            // Preserve the historic source-qualified Discussion shape independently of new Task creation.
+            await db.discussion.update({ where: { id: row.id }, data: { lastMessageAt: new Date(at),
+                ...(anchor?.kind === 'task' ? { anchorV1: anchor } : {}) } });
+            return row;
+        };
+        const standalone = await create(1_000);
+        const sessionThread = await create(2_000, { kind: 'session', sessionId: session.id });
+        const docThread = await create(3_000, { kind: 'doc', doc });
+        const taskThread = await create(4_000, { kind: 'task', entry: { source: { pluginId: 'unavailable.tasks', localId: 'issues' },
+            kindId: 'task', collisionScope: 'project', entryId: 'PAY-212' } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        let actorAccountId = owner.id;
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            incoming.userId = actorAccountId; incoming.authAuthority = 'present_user'; incoming.authTokenKind = 'account';
+        });
+        registerDiscussionRoutes(app);
+        const list = async (input: unknown) => {
+            const { path } = bindDiscussionActionHttpRequestV1('discussion.list', input);
+            const response = await app.inject({ method: 'GET', url: path });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = DiscussionListResponseV1Schema.parse(response.json());
+            return { ids: page.discussions.map(row => row.id), cursor: page.nextCursor };
+        };
+        try {
+            const ordinary = await list({ limit: 1 });
+            expect(ordinary).toEqual({ ids: [sessionThread.id], cursor: expect.any(String) });
+            expect(await list({ limit: 1, cursor: ordinary.cursor })).toEqual({ ids: [standalone.id], cursor: null });
+            const comments = await list({ limit: 1, anchorKinds: ['doc', 'task'] });
+            expect(comments).toEqual({ ids: [taskThread.id], cursor: expect.any(String) });
+            expect(await list({ limit: 1, anchorKinds: ['doc', 'task'], cursor: comments.cursor }))
+                .toEqual({ ids: [docThread.id], cursor: null });
+            expect(await list({ anchorKinds: ['task'] })).toEqual({ ids: [taskThread.id], cursor: null });
+            expect(await list({ anchorSessionId: session.id })).toEqual({ ids: [sessionThread.id], cursor: null });
+            expect(await list({ anchorDocArtifactId: doc.ref.artifactId })).toEqual({ ids: [docThread.id], cursor: null });
+            expect(await list({ creationLocalId: taskThread.creationLocalId })).toEqual({ ids: [taskThread.id], cursor: null });
+            expect((await app.inject({ method: 'GET', url: '/v1/discussions?anchorKinds=unknown' })).statusCode).toBe(400);
+            actorAccountId = reader.id;
+            expect(await list({ anchorKinds: ['doc', 'task'] })).toEqual({ ids: [], cursor: null });
+        } finally { await app.close(); }
+    });
+
     it('projects only active matching Doc roots through the scoped list and preserves explicit source unavailability', async () => {
         const { owner, reader, doc, request } = await fixture();
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId, accountId: reader.id,
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: reader.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         const create = async (anchorDoc = doc) => {
             const result = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
@@ -83,7 +168,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         if (!other.ok) throw new Error(other.error);
         const otherDoc = { ref: { ...doc.ref, artifactId: other.artifact.id },
             revision: { headerVersion: other.artifact.headerVersion, bodyVersion: other.artifact.bodyVersion } };
-        await db.artifactAccountGrant.create({ data: { artifactId: other.artifact.id, accountId: reader.id,
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: other.artifact.id, accountId: reader.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         const later = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId: first.discussion.id,
             request: DiscussionPostRequestV1Schema.parse({ localId: randomUUID(), content: { t: 'plain', v: {
@@ -91,7 +176,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
                 content: text('PRIVATE_LATER_CONTENT'),
             } }, replyTarget: { kind: 'doc_passage', doc: otherDoc }, mentionedAccountIds: [] }) });
         if (!later.ok) throw new Error(later.error);
-        await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: other.artifact.id, accountId: reader.id } } });
+        await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: other.artifact.id, accountId: reader.id } } });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -133,7 +218,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             expect((await app.inject({ method: 'GET', url: `${exactUrl}&limit=1` })).statusCode).toBe(400);
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             const destination = await db.session.create({ data: { accountId: reader.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-            await db.sessionShare.create({ data: { sessionId: destination.id, sharedByUserId: reader.id, sharedWithUserId: outsider.id, accessLevel: 'edit' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: destination.id, createdByAccountId: reader.id, accountId: outsider.id, accessLevel: 'edit' } });
             const forbiddenContext = await listDiscussions({ actorAccountId: reader.id,
                 authentication: { ...authentication, contentDisclosureSessionId: destination.id }, ...{ anchorDocArtifactId: doc.ref.artifactId } });
             expect(forbiddenContext).toMatchObject({ ok: true, value: { discussions: [{ id: first.discussion.id, firstMessage: null }] } });
@@ -146,7 +231,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             const next = await app.inject({ method: 'GET', url: `/v1/discussions?${scope}&limit=1&cursor=${encodeURIComponent(page.json().nextCursor)}` });
             expect(new Set([...page.json().discussions, ...next.json().discussions].map((row: { id: string }) => row.id)))
                 .toEqual(new Set([first.discussion.id, second.discussion.id]));
-            await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
+            await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
             const unavailable = await app.inject({ method: 'GET', url: `/v1/discussions?${scope}` });
             expect(unavailable.statusCode).toBe(200);
             expect(unavailable.json().discussions).toHaveLength(2);
@@ -163,6 +248,48 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             expect(corrupt.statusCode).toBe(400);
             expect(corrupt.json()).toEqual({ error: 'discussion_invalid_content' });
         } finally { await app.close(); }
+    });
+
+    it.each(['account', 'team'] as const)('a %s Doc reader starts a passage thread for the owner and all current readers', async kind => {
+        const { owner, reader, doc, passage } = await fixture();
+        const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
+        if (kind === 'account') {
+            await db.artifactGrant.createMany({ data: [reader.id, colleague.id].map(accountId => ({ principalKind: 'account' as const,
+                artifactId: doc.ref.artifactId, accountId, accessLevel: 'view', createdByAccountId: owner.id,
+            })) });
+        } else {
+            const team = await db.team.create({ data: { name: 'Doc audience' } });
+            await db.teamMembership.createMany({ data: [owner.id, reader.id, colleague.id].map(accountId => ({
+                teamId: team.id, accountId, role: accountId === owner.id ? 'owner' : 'member',
+            })) });
+            await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: doc.ref.artifactId, teamId: team.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+        }
+        // Use the same public Doc action's child intent as the inline composer, with no chosen invitees.
+        const prepared = prepareDocDiscussionMutationV1('doc.comment.reply', {
+            target: passage, localId: randomUUID(), content: text('Can we clarify this?'),
+        }, doc.ref.serverId);
+        if (prepared.actionId !== 'discussion.create') throw new Error('Expected a new passage thread');
+        const child = prepared.input;
+        const request = DiscussionCreateRequestV1Schema.parse({ creationLocalId: child.creationLocalId,
+            anchor: child.anchor, titleContent: { t: 'plain', v: { v: 1, title: child.title } },
+            firstMessage: { ...child.firstMessage, mentionedAccountIds: [], content: { t: 'plain', v: child.firstMessage.content } } });
+        const created = await createDiscussion({ authentication, actorAccountId: reader.id, request });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        for (const accountId of [owner.id, colleague.id]) {
+            expect(await readDiscussionMessages({ authentication, actorAccountId: accountId, discussionId }))
+                .toMatchObject({ ok: true, value: { messages: [{ id: created.value.firstMessage.id }] } });
+            expect(await listDiscussions({ authentication, actorAccountId: accountId,
+                anchorDocArtifactId: doc.ref.artifactId }))
+                .toMatchObject({ ok: true, value: { discussions: [{ id: discussionId }] } });
+            expect(await readDiscussionAttention({ authentication, actorAccountId: accountId, discussionId }))
+                .toMatchObject({ ok: true, value: { discussions: [{ discussion: { id: discussionId },
+                    occurrences: [{ type: 'update', message: { id: created.value.firstMessage.id } }] }] } });
+        }
+        expect(await db.discussionReadState.count({ where: { discussionId } })).toBe(3);
+        expect(await createDiscussion({ authentication, actorAccountId: reader.id, request }))
+            .toMatchObject({ ok: true, value: { discussion: { id: discussionId } } });
     });
 
     it('commits the exact passage once and reopens the same root after a lost create/post response', async () => {
@@ -214,8 +341,8 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const anchor = { kind: 'doc', doc };
         expect(DiscussionSummaryV1Schema.parse(created.value.discussion)).toMatchObject({ anchor });
         expect(await getDiscussion({ authentication, actorAccountId: reader.id, discussionId })).toMatchObject({ ok: false });
-        expect(await db.artifactAccountGrant.count({ where: { artifactId: doc.ref.artifactId } })).toBe(0);
-        expect(await db.discussionAccountGrant.count({ where: { discussionId } })).toBe(0);
+        expect(await db.artifactGrant.count({ where: { principalKind: 'account', artifactId: doc.ref.artifactId } })).toBe(0);
+        expect(await db.discussionGrant.count({ where: { principalKind: 'account', discussionId } })).toBe(0);
         await db.artifact.delete({ where: { id: doc.ref.artifactId } });
         const opened = await getDiscussion({ authentication, actorAccountId: owner.id, discussionId });
         expect(opened).toMatchObject({ ok: true, value: { discussion: { id: discussionId, anchor } } });
@@ -272,6 +399,71 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
 
+    it.each(['first comment', 'reply'] as const)('settles the addressed Doc %s with one invited Session proposal before final completion', async entry => {
+        const { owner, reader, doc, passage, request } = await fixture();
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const session = await db.session.create({ data: { accountId: reader.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const content = { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: session.id } },
+            { t: 'text', text: ' Propose a clearer version' }] };
+        const addressed = { ...request.firstMessage, mentionedSessionIds: [session.id], content: { t: 'plain' as const,
+            v: { kind: 'doc_passage_comment', passage, content } } };
+        const created = await createDiscussion({ authentication, actorAccountId: reader.id,
+            request: DiscussionCreateRequestV1Schema.parse({ ...request,
+                participants: entry === 'first comment' ? [{ kind: 'session', sessionId: session.id }] : [],
+                firstMessage: entry === 'first comment' ? addressed : request.firstMessage }) });
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        let parent = created.value.firstMessage;
+        if (entry === 'reply') {
+            expect(await inviteDiscussionParticipant({ authentication, actorAccountId: reader.id, discussionId,
+                request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
+            const reply = await postDiscussionMessage({ authentication, actorAccountId: reader.id, discussionId,
+                request: DiscussionPostRequestV1Schema.parse({ ...addressed, localId: randomUUID(),
+                    content: { t: 'plain', v: content }, replyTarget: { kind: 'message', messageId: parent.id } }) });
+            if (!reply.ok) throw new Error(reply.error);
+            parent = reply.value.message;
+        }
+        expect(await db.discussionParticipant.findUnique({ where: { discussionId_sessionId: { discussionId, sessionId: session.id } } }))
+            .toMatchObject({ removedAt: null, answerPolicy: 'when_addressed' });
+        const discussion = { serverId: 'test-home', discussionId };
+        const inputId = randomUUID(), turnId = randomUUID();
+        const progress = await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: reader.id, requestSessionId: session.id,
+            reply: { mode: 'return', discussion: { discussionId, messageId: parent.id, throughSeq: parent.seq,
+                participantSessionId: session.id } } }));
+        if (!progress) throw new Error('Original addressed Doc reply unavailable');
+        await db.sessionMessage.create({ data: { sessionId: session.id, localId: inputId, seq: 1, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Propose a clearer version' } } },
+            replyDisposition: progress.disposition, replyProgress: { ...progress, acceptedTurnId: turnId } } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'in_progress', startedAt: 1n, updatedAt: 2n,
+            transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 1, userMessageSeqs: [1] }) } });
+        const prepared = prepareDocDiscussionMutationV1('doc.edit.propose', { target: passage,
+            localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: inputId, acceptedTurnId: turnId }),
+            baseRevision: doc.revision, before: passage.quote, after: 'once more', reason: 'Clarify',
+            discussionRef: discussion, replyTo: createDiscussionMessageRefV1(discussion, parent) }, discussion.serverId);
+        if (prepared.actionId !== 'discussion.reply') throw new Error('Expected a proposal reply to the addressed message');
+        const result = await postDiscussionMessage({ authentication: { ...authentication, contentDisclosureSessionId: session.id },
+            actorAccountId: reader.id, discussionId, producer: { v: 1, kind: 'agent', sessionId: session.id },
+            replyReturn: { serverId: discussion.serverId, requestLocalId: inputId, acceptedTurnId: turnId },
+            request: DiscussionPostRequestV1Schema.parse({ localId: prepared.input.localId, replyTarget: prepared.input.replyTarget, mentionedAccountIds: [],
+                content: { t: 'plain', v: prepared.input.content } }) });
+        if (!result.ok) throw new Error(result.error);
+        const proposalMessageId = result.value.message.id;
+        expect(result.value.message).toMatchObject({ replyTarget: { kind: 'message', messageId: parent.id },
+            producerV1: { kind: 'agent', sessionId: session.id, replyReturn: { outcome: 'answer' } },
+            docEditProposalDispositionV1: { state: 'open' } });
+        await db.sessionMessage.create({ data: { sessionId: session.id, localId: randomUUID(), seq: 2, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: 'Proposal submitted' } } } } });
+        expect(await applySessionTurnMutation({ actorUserId: reader.id, authentication,
+            mutation: { v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'complete', turnId, observedAt: 3,
+                transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], startSeqInclusive: 1,
+                    endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } })).toMatchObject({ ok: true });
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
+            .toMatchObject({ replyDisposition: 'returned', replyProgress: { outcome: { kind: 'answer', publicationRef: { messageId: proposalMessageId } } } });
+        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(parent.seq + 1);
+    });
+
     it('admits a same-Doc redo from another client Home label without admitting a different Doc', async () => {
         const { owner, doc, passage, request } = await fixture();
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
@@ -314,7 +506,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
 
     it.each(['root', 'proposal', 'reply'] as const)('withholds latest %s content from list/get summaries after Doc revocation', async latest => {
         const { owner, reader, doc, passage, request } = await fixture();
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId,
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId,
             accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id,
             request: { ...request, participants: [{ kind: 'account', accountId: reader.id }] } });
@@ -334,7 +526,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(admitted).toMatchObject({ ok: true });
         expect(JSON.stringify(admitted)).toContain('again');
         expect(await listDiscussions({ authentication, actorAccountId: reader.id })).toMatchObject({ ok: true });
-        await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
+        await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
         const deniedGet = await getDiscussion(read);
         const deniedList = await listDiscussions({ authentication, actorAccountId: reader.id });
         expect(deniedGet).toMatchObject({ ok: true });
@@ -348,7 +540,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
 
     it('withholds quoted roots, inherited replies and retry acknowledgements after source revocation', async () => {
         const { owner, reader, doc, request } = await fixture();
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId,
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId,
             accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id,
             request: { ...request, participants: [{ kind: 'account', accountId: reader.id }] } });
@@ -359,7 +551,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             request: { localId: randomUUID(), content: { t: 'plain', v: text('Context inherited from the root') }, mentionedAccountIds: [],
                 replyTarget: { kind: 'message', messageId: created.value.firstMessage.id } } });
         expect(committedReply).toMatchObject({ ok: true });
-        await db.artifactAccountGrant.delete({ where: { artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
+        await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id } } });
         const deniedRead = await readDiscussionMessages({ authentication, actorAccountId: reader.id, discussionId });
         expect(deniedRead).toMatchObject({ ok: true, value: { messages: [], hasMoreOlder: false } });
         expect(JSON.stringify(deniedRead)).not.toContain('again');
@@ -382,7 +574,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
 
     it.each(['revoke', 'delete'] as const)('pages independent chat past unavailable Doc roots and inherited replies after source %s', async change => {
         const { owner, reader, doc, request } = await fixture();
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId,
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId,
             accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             ...request, participants: [{ kind: 'account', accountId: reader.id }],
@@ -405,7 +597,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await readDiscussionMessages(read)).toMatchObject({ ok: true, value: { messages: [
             { seq: 1 }, { seq: 2 }, { seq: 3 }, { seq: 4 },
         ] } });
-        if (change === 'revoke') await db.artifactAccountGrant.delete({ where: {
+        if (change === 'revoke') await db.artifactGrant.delete({ where: { principalKind: 'account',
             artifactId_accountId: { artifactId: doc.ref.artifactId, accountId: reader.id },
         } });
         else await db.artifact.delete({ where: { id: doc.ref.artifactId } });
@@ -437,7 +629,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const keys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
             recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: encrypt(docKey, 'dataKey', { title: 'Source', kind: 'markdown' }),
@@ -445,6 +637,15 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         if (!createdDoc.ok) throw new Error(createdDoc.error);
         const doc = { ref: { kind: 'doc' as const, artifactId: createdDoc.artifact.id, serverId: 'test-home' },
             revision: { headerVersion: createdDoc.artifact.headerVersion, bodyVersion: createdDoc.artifact.bodyVersion } };
+        const recipientKeys = tweetnacl.box.keyPair();
+        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
+        const envelope = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
+            recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const recipientFingerprint = computeContentPublicKeyFingerprint(recipientKeys.publicKey);
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: recipient.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactKeyEnvelope.create({ data: { artifactId: doc.ref.artifactId, recipientAccountId: recipient.id,
+            encryptedDataKey: envelope(docKey), recipientContentPublicKeyFingerprint: recipientFingerprint } });
         const passage = { ...doc, range: { start: 8, end: 13 }, quote: 'again', prefix: 'again / ', suffix: '!' };
         const content = DiscussionMessageContentV1StoredSchema.parse({ kind: 'doc_passage_comment', passage, content: text('Review') });
         const title = { v: 1 as const, title: 'Document comments' };
@@ -465,21 +666,13 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
+        expect(await getDiscussion({ authentication, actorAccountId: owner.id, discussionId }))
+            .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: true } } });
         const scopedOwner = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId });
         expect(scopedOwner).toMatchObject({ ok: true, value: { discussions: [{ firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
         if (!scopedOwner.ok || !scopedOwner.value.discussions[0]?.firstMessage) throw new Error('Expected the admitted sealed root');
         expect(DiscussionMessageContentV1StoredSchema.parse(openSessionStoredContent({ ...crypto,
             content: scopedOwner.value.discussions[0].firstMessage.content }))).toEqual(content);
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
-        const envelope = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
-            recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const recipientFingerprint = computeContentPublicKeyFingerprint(recipientKeys.publicKey);
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId, accountId: recipient.id,
-            accessLevel: 'view', createdByAccountId: owner.id } });
-        await db.artifactKeyEnvelope.create({ data: { artifactId: doc.ref.artifactId, recipientAccountId: recipient.id,
-            encryptedDataKey: envelope(docKey), recipientContentPublicKeyFingerprint: recipientFingerprint } });
-        await db.discussionAccountGrant.create({ data: { discussionId, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const scopedRecipient = { authentication, actorAccountId: recipient.id, anchorDocArtifactId: doc.ref.artifactId };
         const locked = await listDiscussions(scopedRecipient);
         expect(locked).toMatchObject({ ok: true, value: { discussions: [{ keyReadiness: false, firstMessage: null }] } });

@@ -1,13 +1,20 @@
+import { Dimensions } from 'react-native';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
     type WorkflowRunPrivateMetadataV1,
     WorkflowRunListRequestV1Schema,
+    type WorkflowRunListRequestV1,
     WorkflowRunListResultV1Schema,
+    WorkflowRunCancelRequestV1Schema,
+    WorkflowRunCancelResultV1Schema,
     WorkflowRunSummariesRequestV1Schema,
     WorkflowRunSourceSummariesResultV1Schema,
     type WorkflowRunSourceSummariesResultV1,
     WorkflowRunAutomationSummariesRequestV1Schema,
     WorkflowRunAutomationSummariesResultV1Schema,
     type WorkflowRunAutomationSummariesResultV1,
+    WorkflowRunCombinedSummariesResultV1Schema,
+    type WorkflowRunCombinedSummariesResultV1,
     type WorkflowRunAcceptedContextV1,
     type WorkflowRunGetResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -15,6 +22,7 @@ import type {
     WorkflowRunStateV1,
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
@@ -28,7 +36,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
  * The Workflows collection's Run **list** reader.
  *
  * Exact Run detail, invocation pages and run controls remain owned by the
- * Run-detail reader. Role prefill composes that reader with the paged list;
+ * Run-detail reader. Role prefill composes that reader with the starter-scoped list;
  * it does not implement another detail client. Row bodies are stored by the
  * existing Account-scoped `workflowRunsById` owner; this module never keeps
  * a second cache.
@@ -46,16 +54,21 @@ export type WorkflowRunListFilter = Readonly<{
     runIds?: readonly string[];
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     sourceArtifactId?: string;
+    sourceArtifactIds?: readonly string[];
+    starter?: WorkflowRunListRequestV1['starter'];
     /** `attention: 'required'` asks the server's indexed predicate, not a cached page. */
     attention?: 'required';
     states?: readonly WorkflowRunStateV1[];
     origin?: 'automation' | 'direct';
     automationId?: string;
+    triggerId?: string;
     originSessionId?: string;
+    includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     originDiscussionId?: string;
     targetSessionId?: string;
     underSessionId?: string;
     machineId?: string;
+    subject?: WorkflowRunListRequestV1['subject'];
 }>;
 
 export type WorkflowRunListPage = Readonly<{
@@ -73,7 +86,16 @@ export type WorkflowRunListPage = Readonly<{
     callerAccessByRunId?: Readonly<Record<string, WorkflowRunGetResultV1['callerAccess']>>;
     nextCursor: string | undefined;
     invocationProvenance?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance'];
+    activeWaits?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits'];
 }>;
+
+/**
+ * One window-height of compact collection rows: a presentation preference shared
+ * by Workflow Run and Events lists, never a corpus or byte cap.
+ */
+export function readWorkflowRunListViewportPageLimit(): number {
+    return Math.max(1, Math.ceil(Dimensions.get('window').height / HAPPIER_COLLECTION_ROW_METRICS.height.compact));
+}
 
 /**
  * One page of Account-scoped Runs. The opaque cursor binds every supplied
@@ -119,7 +141,8 @@ export async function listWorkflowRuns(params: Readonly<{
         ...(result.projection === undefined ? {} : { projection: result.projection }),
         ...(result.supportsAnotherRoundByRunId ? { supportsAnotherRoundByRunId: result.supportsAnotherRoundByRunId } : {}),
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
-        ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}) };
+        ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),
+        ...(result.activeWaits === undefined ? {} : { activeWaits: result.activeWaits }) };
 }
 
 /** Complete membership for a demanded relation, following the server's response-byte continuations. */
@@ -146,64 +169,127 @@ export async function listAllWorkflowRuns(params: Readonly<{
     return { runs, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId };
 }
 
+export type WorkflowMachineControlRun = NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['machineRuns']>[number];
+
+/**
+ * Other people's active Runs placed on a Machine this Account owns: one page of
+ * four content-free facts. The server decides ownership; anyone else reads an empty page.
+ */
+export async function listMachineControlWorkflowRuns(params: Readonly<{
+    machineId: string;
+    cursor?: string;
+    signal?: AbortSignal;
+    accountLifetime: ServerAccountScopeLifetime | null;
+}>): Promise<Readonly<{ runs: readonly WorkflowMachineControlRun[]; nextCursor: string | undefined }>> {
+    const result = await callWorkflowAction({
+        actionId: 'workflow.run.list',
+        input: WorkflowRunListRequestV1Schema.parse({ projection: 'machine_control', machineId: params.machineId,
+            ...(params.cursor === undefined ? {} : { cursor: params.cursor }) }),
+        parseResult: (value) => WorkflowRunListResultV1Schema.parse(value),
+        fallbackMessage: 'Workflow run list request failed',
+        accountLifetime: params.accountLifetime,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+    });
+    return { runs: result.machineRuns ?? [], nextCursor: result.nextCursor };
+}
+
+/** Stop as the owner of the exact Machine the Run is placed on. The receipt carries only its intent. */
+export async function stopWorkflowRunAsMachineOwner(params: Readonly<{
+    runId: string;
+    machineId: string;
+    accountLifetime: ServerAccountScopeLifetime | null;
+}>) {
+    return await callWorkflowAction({
+        actionId: 'workflow.run.cancel',
+        input: WorkflowRunCancelRequestV1Schema.parse({ runId: params.runId, expectedRevision: 0, machineId: params.machineId }),
+        parseResult: (value) => WorkflowRunCancelResultV1Schema.parse(value),
+        fallbackMessage: 'Workflow run stop request failed',
+        accountLifetime: params.accountLifetime,
+    });
+}
+
 /** FIN §4.8: memory is the starter's newest accepted Run, not another preference store. */
 export async function readWorkflowRunRolePrefill(params: Readonly<{
     sourceArtifactId: string;
-    accountId: string;
     signal: AbortSignal;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowRunAcceptedContextV1['roleOverrides']> {
     const detail = params.accountLifetime === undefined ? workflowRunDetailActions
         : createWorkflowRunDetailActions({ accountLifetime: params.accountLifetime });
-    let cursor: string | undefined;
-    do {
-        const page = await listWorkflowRuns({ filter: { sourceArtifactId: params.sourceArtifactId },
-            ...(cursor === undefined ? {} : { cursor }), signal: params.signal,
-            ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) });
-        const own = page.runs.find((run) => run.ownerAccountId === params.accountId
-            && run.sourceArtifactId === params.sourceArtifactId);
-        if (own) {
-            const accepted = await detail.getRun(own.id, params.signal);
-            if (accepted.run.ownerAccountId !== params.accountId
-                || accepted.run.sourceArtifactId !== params.sourceArtifactId) {
-                throw new WorkflowActionError({ message: 'Workflow role prefill unavailable', rawCode: 'run_access_denied' });
-            }
-            return accepted.acceptedContext.roleOverrides;
-        }
-        cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    return undefined;
+    const page = await listWorkflowRuns({ filter: { sourceArtifactId: params.sourceArtifactId, starter: 'current_account' },
+        limit: 1, signal: params.signal,
+        ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) });
+    const latest = page.runs[0];
+    if (!latest) return undefined;
+    const accepted = await detail.getRun(latest.id, params.signal);
+    return accepted.acceptedContext.roleOverrides;
+}
+
+async function executeWorkflowSummariesAction<T>(
+    input: unknown,
+    parseResult: (value: unknown) => T,
+    options: Readonly<{ signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null }>,
+): Promise<T> {
+    return await callWorkflowAction({
+        actionId: 'workflow.run.summaries',
+        input,
+        parseResult,
+        fallbackMessage: 'Workflow run summaries request failed',
+        ...(options.accountLifetime === undefined ? {} : { accountLifetime: options.accountLifetime }),
+        ...(options.signal ? { signal: options.signal } : {}),
+    });
 }
 
 /** Lean batch for the rendered saved-workflow page; no Run-detail cache or reads. */
 export async function summarizeWorkflowRuns(params: Readonly<{
-    sourceArtifactIds: readonly string[]; recent: number; signal?: AbortSignal;
+    sourceArtifactIds: readonly string[]; recent: number; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowRunSourceSummariesResultV1> {
-    return await callWorkflowAction({
-        actionId: 'workflow.run.summaries',
-        input: WorkflowRunSummariesRequestV1Schema.parse({ sourceArtifactIds: params.sourceArtifactIds, recent: params.recent }),
-        parseResult: (value) => WorkflowRunSourceSummariesResultV1Schema.parse(value),
-        fallbackMessage: 'Workflow run summaries request failed',
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+    return await executeWorkflowSummariesAction(
+        WorkflowRunSummariesRequestV1Schema.parse({ sourceArtifactIds: params.sourceArtifactIds, recent: params.recent }),
+        value => WorkflowRunSourceSummariesResultV1Schema.parse(value),
+        params,
+    );
 }
 
 /** Public latest-status facts for demanded Automations; never acquires private Run content. */
 export async function summarizeWorkflowAutomationRuns(params: Readonly<{
-    automationIds: readonly string[]; signal?: AbortSignal;
+    automationIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowRunAutomationSummariesResultV1> {
-    return await callWorkflowAction({
-        actionId: 'workflow.run.summaries',
-        input: WorkflowRunAutomationSummariesRequestV1Schema.parse({ automationIds: params.automationIds }),
-        parseResult: (value) => WorkflowRunAutomationSummariesResultV1Schema.parse(value),
-        fallbackMessage: 'Workflow run summaries request failed',
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+    return await executeWorkflowSummariesAction(
+        WorkflowRunAutomationSummariesRequestV1Schema.parse({ automationIds: params.automationIds }),
+        value => WorkflowRunAutomationSummariesResultV1Schema.parse(value),
+        params,
+    );
+}
+
+/** Combined library + Automation summaries in one request when both are pending. */
+export async function summarizeWorkflowCombinedRuns(params: Readonly<{
+    sourceArtifactIds: readonly string[]; recent: number; automationIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<WorkflowRunCombinedSummariesResultV1> {
+    return await executeWorkflowSummariesAction(
+        WorkflowRunSummariesRequestV1Schema.parse({
+            sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, automationIds: params.automationIds,
+        }),
+        value => WorkflowRunCombinedSummariesResultV1Schema.parse(value),
+        params,
+    );
 }
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `destination:${string}` | `under:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+
+export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
+    return `subject:${JSON.stringify(subject)}`;
+}
+
+export function filterValidWorkflowRunIds(runIds: readonly string[]): string[] {
+    return [...new Set(runIds.filter(id => WorkflowRunIdV1Schema.safeParse(id).success))].sort();
+}
+
+export function exactWorkflowRunWindowId(runIds: readonly string[]): `exact:${string}` {
+    return `exact:${JSON.stringify(filterValidWorkflowRunIds(runIds))}`;
+}
 
 /**
  * Projects a filter chip onto the canonical request.
@@ -213,7 +299,15 @@ export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number]
  * Boundary-paused alone is deliberately not attention.
  */
 export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): WorkflowRunListFilter {
+    if (id.startsWith('subject:')) return {
+        subject: WorkflowRunListRequestV1Schema.shape.subject.parse(JSON.parse(id.slice('subject:'.length))), includeActiveWaits: true,
+    };
+    if (id.startsWith('discussion-origin:')) return { originDiscussionId: id.slice('discussion-origin:'.length) };
+    if (id.startsWith('session-origin:')) return { originSessionId: id.slice('session-origin:'.length), includeActiveWaits: true };
+    if (id.startsWith('session-destination:')) return { targetSessionId: id.slice('session-destination:'.length) };
+    if (id.startsWith('exact:')) return { runIds: WorkflowRunListRequestV1Schema.shape.runIds.parse(JSON.parse(id.slice('exact:'.length))) };
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
+    if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('under:')) return { underSessionId: id.slice('under:'.length) };
     switch (id) {

@@ -16,7 +16,7 @@ import {
     projectUiSessionRuntimeAwareness,
     readSessionRuntimePresentationFreshnessExpirations,
 } from '../attention/runtimePresentation';
-import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession, listPendingSessionRequests } from '../pending/listPendingSessionRequests';
+import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession, listPendingSessionRequests, type TranscriptRequestStatesCache } from '../pending/listPendingSessionRequests';
 import { resolveLastViewedSessionSeq } from '../readCursor/resolveLastViewedSessionSeq';
 import { resolveSessionListReadableSeq } from '../listing/sessionListRenderable';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
@@ -24,10 +24,14 @@ import { readExternalSessionLink } from '../external/readExternalSessionLink';
 import { deriveExternalSessionAttentionHasUnread } from '../external/readExternalSessionAttention';
 import { isSessionPersonallyTrackedForViewer } from './sessionViewer';
 import type { SessionListRenderableSession } from '../listing/sessionListRenderable';
-import { readSessionListRenderableOwnerMetadataView, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField,
+import { createSessionListPresentationSource, readSessionListRenderableOwnerMetadataView, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField,
     readSessionListPresentationPendingFlags, readSessionListPresentationPendingObservedAt,
     listSessionListPresentationPendingRequests, type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
+import type { SessionFollowRuleWitnessV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import type { ViewerReadStateV1 } from '@happier-dev/protocol/sessions/personal/readState';
 
+/** A private match selects the exact Home-projected inception boundary and its own delivery policy. */
+export type SessionPersonalRuleMatch = Readonly<{ policy: FollowPolicyV1; rule?: SessionFollowRuleWitnessV1 }>;
 
 type ViewerAttentionSession = Session | SessionListRenderableSession;
 
@@ -46,7 +50,9 @@ export function readSessionViewerAttentionSignature(session: Session | SessionLi
         viewer?.attention.presentation ?? '',
         viewer?.attention.reasons.join(',') ?? '',
         viewer?.latestFailureSeq ?? '',
+        JSON.stringify(viewer?.ruleReadStates ?? []),
         viewer?.follow.onceDelivery?.event ?? '',
+        viewer?.follow.onceDelivery?.wakeExit ?? '',
         viewer?.follow.onceDelivery?.requestId ?? '',
         viewer?.follow.onceDelivery?.turnId ?? '',
         viewer?.follow.onceDelivery?.agentStateVersion ?? '',
@@ -60,6 +66,7 @@ export function readCurrentPersonalFollowOnceOccurrenceForViewer(
     session: ViewerAttentionSession,
     messages?: readonly Message[],
     source?: SessionListPresentationSource,
+    statesCache?: TranscriptRequestStatesCache,
 ): PersonalFollowOnceOccurrenceV1 | null {
     const delivery = session.viewer?.follow.onceDelivery;
     if (!delivery || session.archivedAt != null) return null;
@@ -72,7 +79,7 @@ export function readCurrentPersonalFollowOnceOccurrenceForViewer(
             canApprovePermissions: session.access?.capabilities.approveRuntimePermissions === true || responsible,
         };
         const ids = (source ? listSessionListPresentationPendingRequests(source, messages)
-            : 'agentState' in session ? listPendingSessionRequests(session, messages) : [])
+            : 'agentState' in session ? listPendingSessionRequests(session, messages, statesCache) : [])
             .filter(request => isPendingRequestAnswerableV1(request, capabilities)
                 && resolvePendingRequestAttentionReasonV1(request) === delivery.event)
             .map(request => request.id);
@@ -95,17 +102,19 @@ function buildPreViewerRuntimeInput(
     nowMs: number,
     messages?: readonly Message[],
     source?: SessionListPresentationSource,
+    statesCache?: TranscriptRequestStatesCache,
 ) {
+    if (!source && !('agentState' in session)) source = createSessionListPresentationSource(session);
     if (source) return { ...readSessionListPresentationRuntime(source),
         ...readSessionListPresentationPendingFlags(source, messages),
         pendingRequestObservedAt: readSessionListPresentationPendingObservedAt(source, messages), nowMs };
-    const pending = 'agentState' in session ? derivePendingRequestFlagsFromSession(session, messages) : session;
+    const pending = 'agentState' in session ? derivePendingRequestFlagsFromSession(session, messages, statesCache) : session;
     return {
         ...session,
         hasPendingPermissionRequests: pending.hasPendingPermissionRequests,
         hasPendingUserActionRequests: pending.hasPendingUserActionRequests,
         pendingRequestObservedAt: 'agentState' in session
-            ? deriveLatestPendingRequestObservedAtFromSession(session, messages) : session.pendingRequestObservedAt,
+            ? deriveLatestPendingRequestObservedAtFromSession(session, messages, statesCache) : session.pendingRequestObservedAt,
         nowMs,
     };
 }
@@ -135,17 +144,19 @@ export function readSessionPersonalAttentionExpirationsForViewer(
 }
 
 function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: SessionPersonalAttentionProjectionV1,
-    nowMs: number, messages: readonly Message[] | undefined, policies: readonly FollowPolicyV1[], source?: SessionListPresentationSource): SessionPersonalAttentionProjectionV1 {
+    nowMs: number, messages: readonly Message[] | undefined, policies: readonly FollowPolicyV1[],
+    matches: readonly SessionPersonalRuleMatch[], source?: SessionListPresentationSource,
+    statesCache?: TranscriptRequestStatesCache): SessionPersonalAttentionProjectionV1 {
     const viewer = session.viewer;
     if (!viewer || policies.length === 0) return existing;
     const metadata = ownerMetadataForAttention(session, source);
     const lifecycle = source?.lifecycle ?? session;
-    const runtime = projectUiSessionRuntimeAwareness(buildPreViewerRuntimeInput(session, nowMs, messages, source));
-    const pending = source ? readSessionListPresentationPendingFlags(source, messages) : 'agentState' in session ? derivePendingRequestFlagsFromSession(session, messages) : session;
-    const projected = resolveSessionPersonalAttentionV1({
+    const runtime = projectUiSessionRuntimeAwareness(buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache));
+    const pending = source ? readSessionListPresentationPendingFlags(source, messages) : 'agentState' in session ? derivePendingRequestFlagsFromSession(session, messages, statesCache) : session;
+    const project = (readState: ViewerReadStateV1) => resolveSessionPersonalAttentionV1({
         tracked: true, accessible: session.access?.capabilities.readTranscript === true, accountSuspended: false,
         contentAvailable: (source?.metadataLayoutVersion ?? session.metadataLayoutVersion) !== 1 || metadata != null,
-        visibleSessionSeq: resolveSessionListReadableSeq(lifecycle, undefined), readState: viewer.readState,
+        visibleSessionSeq: resolveSessionListReadableSeq(lifecycle, undefined), readState,
         latestReadyEventSeq: lifecycle.latestReadyEventSeq ?? null,
         latestFailureSeq: viewer.latestFailureSeq ?? null,
         hasPrimarySessionFailure: runtime.operational.reasons.includes('failed'),
@@ -157,21 +168,39 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         responsible: viewer.relevance.reasons.includes('responsible_for_me'),
         discussion: { hasUnread: false, hasMention: false }, attentionStanding: 'none', reminderDue: false,
     });
-    const selected = new Set(projected.reasons.filter(reason => {
+    const selected = new Set<SessionPersonalAttentionProjectionV1['reasons'][number]>();
+    const select = (projected: SessionPersonalAttentionProjectionV1, readState: ViewerReadStateV1, routePolicies: readonly FollowPolicyV1[]) => projected.reasons.forEach(reason => {
         let event: FollowEventV1 | null = null;
         if (reason === 'failed' || reason === 'permission_required' || reason === 'user_action_required') event = resolveSessionPersonalFollowEventV1(reason);
         else if (reason === 'pending_blocked') event = { kind: 'needs_you', type: 'blocked' };
         else if (reason === 'ready_after_read') event = resolveSessionPersonalFollowEventV1('ready');
         else if (reason === 'unread') {
-            const readyAfterRead = viewer.readState.state === 'tracking' && (lifecycle.latestReadyEventSeq ?? 0) > viewer.readState.lastViewedSessionSeq;
+            const readyAfterRead = readState.state === 'tracking' && (lifecycle.latestReadyEventSeq ?? 0) > readState.lastViewedSessionSeq;
             event = resolveSessionPersonalFollowEventV1(readyAfterRead ? 'ready' : 'message');
         }
-        return event !== null && resolveFollowDeliveryV1({ policies, event }).person.inbox;
-    }));
+        if (event !== null && resolveFollowDeliveryV1({ policies: routePolicies, event }).person.inbox) selected.add(reason);
+    });
+    // Authored rules consume only their exact Home projection. Built-in defaults
+    // retain incumbent read-state behavior and have no stored rule identity.
+    const baseline = project(viewer.readState);
+    const baselinePolicies = matches.length ? matches.filter(match => !match.rule).map(match => match.policy) : policies;
+    if (baselinePolicies.length) select(baseline, viewer.readState, baselinePolicies);
+    if (matches.length) {
+        // Live requests retain their incumbent capability checks even when a
+        // Home cannot yet provide an original-history boundary for this rule.
+        const noCursor = { state: 'not_started' } as const;
+        select(project(noCursor), noCursor, policies);
+    }
+    const projections = new Map(viewer.ruleReadStates?.map(rule => [rule.ruleId, rule]));
+    for (const match of matches) {
+        if (!match.rule) continue;
+        const projection = projections.get(match.rule.ruleId);
+        if (projection?.ruleVersion === match.rule.ruleVersion) select(project(projection.readState), projection.readState, [match.policy]);
+    }
     const reasons = SessionPersonalAttentionReasonV1Schema.options.filter(reason => selected.has(reason)
         || existing.needsAttention && existing.reasons.includes(reason));
     return { needsAttention: reasons.length > 0, reasons, primary: reasons[0] ?? null,
-        presentation: existing.needsAttention ? existing.presentation : projected.presentation };
+        presentation: existing.needsAttention ? existing.presentation : baseline.presentation };
 }
 
 /** Modern viewer facts plus transient private rule interest; no persisted viewer mutation. */
@@ -180,21 +209,33 @@ export function resolveSessionPersonalAttentionForViewer(
     nowMs: number,
     messages?: readonly Message[],
     rulePolicies: readonly FollowPolicyV1[] = [],
+    ruleMatches: readonly SessionPersonalRuleMatch[] = [],
     source?: SessionListPresentationSource,
+    /** Transcript request states the caller already read (e.g. the Store aggregate); shared by every pending read here. */
+    statesCache?: TranscriptRequestStatesCache,
 ): SessionPersonalAttentionProjectionV1 {
     if (session.archivedAt != null) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;
     }
+    if (!source && !('agentState' in session)) source = createSessionListPresentationSource(session);
     // A modern server projection already applied owner-or-Follow tracking and
     // owns the sole due-reminder exception. Do not suppress that exception by
     // re-running the older tracking guard in a consumer.
     if (session.viewer !== undefined) {
         const delivery = session.viewer.follow.onceDelivery;
         const current = delivery?.event === 'permission_required' || delivery?.event === 'user_action_required'
-            ? readCurrentPersonalFollowOnceOccurrenceForViewer(session, messages, source) : null;
-        const existing = current ? addSessionPersonalAttentionReasonV1(session.viewer.attention, current.event === 'permission_required'
-            ? 'permission_required' : 'user_action_required') : session.viewer.attention;
-        return addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, source);
+            ? readCurrentPersonalFollowOnceOccurrenceForViewer(session, messages, source, statesCache) : null;
+        const attention = session.viewer.attention;
+        const pending = attention.reasons.includes('user_action_required') ? source ? readSessionListPresentationPendingFlags(source, messages)
+            : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache) : null;
+        const reasons = pending && !pending.hasPendingUserActionRequests
+            ? attention.reasons.filter(reason => reason !== 'user_action_required') : attention.reasons;
+        const openedAttention = reasons.length === attention.reasons.length ? attention : {
+            ...attention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null,
+        };
+        const existing = current ? addSessionPersonalAttentionReasonV1(openedAttention, current.event === 'permission_required'
+            ? 'permission_required' : 'user_action_required') : openedAttention;
+        return addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, ruleMatches, source, statesCache);
     }
     if (!isSessionPersonallyTrackedForViewer(session)) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;
@@ -205,7 +246,7 @@ export function resolveSessionPersonalAttentionForViewer(
     const metadata = ownerMetadataForAttention(session, source);
     const lifecycle = source?.lifecycle ?? session;
     const runtime = projectUiSessionRuntimeAwareness(
-        buildPreViewerRuntimeInput(session, nowMs, messages, source),
+        buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache),
     );
     const externalUnread = readExternalSessionLink(metadata)
         ? deriveExternalSessionAttentionHasUnread(source ? {

@@ -16,6 +16,7 @@ import {
   ConversationProviderConnectionInputV1Schema,
   ConversationProviderSetupResultV1Schema,
   compareCanonicalConversationResolutionCandidatesV1,
+  parseGithubConversationUrlV1,
   type ConversationConnectionTestResultV1,
   type ConversationDeliveryResultV1,
   type ConversationEndpointResolveResultV1,
@@ -26,12 +27,15 @@ import {
   type ConversationProviderSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
   createGithubApiClient,
+  createGithubNativeApiClient,
   decodeGithubJsonResponse,
   type GithubApiClientV1,
+  type GithubApiMediaClientV1,
   type GithubApiResponseV1,
 } from './observations/githubApiClient.js';
 import {
@@ -58,9 +62,12 @@ import {
   type GithubChannelProviderConfigV1,
   type GithubRepositorySourceConfigV1,
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+  GITHUB_CONNECTED_ACCOUNT_SERVICE,
+  GITHUB_WEBHOOK_CONTRIBUTION_ID,
 } from './observations/githubProviderContracts.js';
 import { parseGithubRepositorySetupInput } from './observations/githubRepositorySetupInput.js';
 import { parseGithubChannelEndpoint as parseEndpointId } from './observations/githubChannelEndpoint.js';
+import { GithubPullRequestUpdateHistoryGapError } from './observations/githubPullRequestUpdates.js';
 
 const githubTextEncoder = new TextEncoder();
 
@@ -68,7 +75,7 @@ type JsonRecord = Readonly<Record<string, unknown>>;
 
 type GithubChannelConnectionV1 = Readonly<{
   config: GithubChannelProviderConfigV1;
-  credentialRef: ConnectedAccountRef;
+  credentialRef: ConnectedAccountRef | null;
 }>;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -85,7 +92,7 @@ function readString(value: unknown, label: string): string {
 function assertChannelsCoreCaller(context: PluginInvocationContext): void {
   assertConversationChannelsCoreCallerV1(context, {
     code: 'github_channels_core_caller_required',
-    message: 'GitHub Channel setup must be invoked by the Channels core plugin.',
+    message: 'GitHub Channel setup requires a host-stamped plugin caller.',
   });
 }
 
@@ -143,9 +150,15 @@ function parseGithubUser(value: unknown): Readonly<{ id: string; label: string }
 async function readConfiguredIdentityWithClient(
   client: GithubApiClientV1,
 ): Promise<Readonly<{ id: string; label: string }>> {
-  const response = await client.request({ url: userUrl() });
+  const login = client.installation?.botLogin;
+  const response = await client.request({ url: login ? `https://api.github.com/users/${encodeURIComponent(login)}` : userUrl() });
   if (response.status !== 200) throw new GithubApiResponseError(response);
-  return parseGithubUser(decodeGithubJsonResponse(response));
+  const profile = decodeGithubJsonResponse(response);
+  const principal = parseGithubUser(profile);
+  if (login && (!isRecord(profile) || profile.type !== 'Bot' || principal.label !== login)) {
+    throw new PluginError({ code: 'github_identity_invalid', message: 'GitHub could not confirm the registered App bot identity.' });
+  }
+  return principal;
 }
 
 /**
@@ -214,8 +227,8 @@ function providerFailure(error: unknown): ConversationProviderFailureV1 {
   return { kind: 'notReady', reason: 'network' };
 }
 
-function readCredentialRef(value: ConnectedAccountRef | null, pluginId: string): ConnectedAccountRef {
-  if (!isGithubConnectedAccountRef(value, pluginId)) {
+function readCredentialRef(value: ConnectedAccountRef | null, pluginId: string): ConnectedAccountRef | null {
+  if (value !== null && !isGithubConnectedAccountRef(value, pluginId)) {
     throw new PluginError({
       code: 'github_channel_credential_unavailable',
       message: 'Select the configured GitHub Connected Account before invoking this Channel operation.',
@@ -224,12 +237,24 @@ function readCredentialRef(value: ConnectedAccountRef | null, pluginId: string):
   return value;
 }
 
+export function assertGithubChannelClientMatchesConfig(client: GithubApiClientV1, config: GithubChannelProviderConfigV1): void {
+  if (client.installation?.id !== config.githubAppInstallationId
+    || (client.installation && (client.installation.repositoryId !== config.repository.repositoryId
+      || client.installation.botLogin !== config.integrationPrincipal.label))) {
+    throw new PluginError({ code: 'github_channel_credential_unavailable', message: 'The credential no longer matches this GitHub Channel.' });
+  }
+}
+
 async function createGithubChannelApiClient(
   context: PluginInvocationContext,
-  credentialRef: ConnectedAccountRef,
-): Promise<GithubApiClientV1 | ConversationProviderFailureV1> {
+  credentialRef: ConnectedAccountRef | null,
+  config: GithubChannelProviderConfigV1,
+): Promise<GithubApiMediaClientV1 | ConversationProviderFailureV1> {
   try {
-    return await createGithubApiClient(context, credentialRef);
+    const client = credentialRef === null ? await createGithubNativeApiClient(context, GITHUB_CONNECTED_ACCOUNT_SERVICE)
+      : await createGithubApiClient(context, credentialRef);
+    assertGithubChannelClientMatchesConfig(client, config);
+    return client;
   } catch (error) {
     return classifyConversationProviderMaterializationFailureV1(error, context.signal);
   }
@@ -247,10 +272,6 @@ function readGithubChannelConnection(
     });
   }
   const credentialRef = readCredentialRef(input.credentialRef, pluginId);
-  // The current Connected Account is the exact PAT selector, while
-  // integrationPrincipal is the authenticated user returned for that PAT.
-  // Future App-installation support needs its own canonical account mode and
-  // supported App identity path rather than reinterpreting this PAT flow.
   return Object.freeze({ config, credentialRef });
 }
 
@@ -258,26 +279,21 @@ function decodeIssueNumber(query: string, repository: GithubRepositorySourceConf
   const trimmed = query.trim();
   const direct = /^#?([1-9][0-9]*)$/u.exec(trimmed);
   if (direct) return Number(direct[1]);
-  try {
-    const url = new URL(trimmed);
-    if (url.origin !== 'https://github.com') return null;
-    const expected = `/${repository.owner}/${repository.name}/`;
-    if (!url.pathname.toLowerCase().startsWith(expected.toLowerCase())) return null;
-    const match = /^\/(?:[^/]+)\/(?:[^/]+)\/(?:issues|pull)\/([1-9][0-9]*)\/?$/u.exec(url.pathname);
-    return match ? Number(match[1]) : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseGithubConversationUrlV1(trimmed);
+  return parsed !== null && parsed.repository.toLowerCase() === repository.nameWithOwner.toLowerCase()
+    ? parsed.number : null;
 }
 
 function makeChannelConfig(
   repository: GithubRepositorySourceConfigV1,
   identity: Readonly<{ id: string; label: string }>,
+  installationId?: string,
 ): GithubChannelProviderConfigV1 {
   return Object.freeze({
     v: 1,
     repository,
     integrationPrincipal: identity,
+    ...(installationId === undefined ? {} : { githubAppInstallationId: installationId }),
   });
 }
 
@@ -296,34 +312,32 @@ export async function setupGithubChannels(
   assertChannelsCoreCaller(context);
   if (isRecord(input) && Object.keys(input).length === 1 && typeof input.repository === 'string') {
     const selected = await context.services.connectedAccounts.getBinding(GITHUB_CONNECTED_ACCOUNT_PURPOSE, { signal: context.signal });
-    if (selected === null) throw new PluginError({ code: 'github_channel_credential_unavailable', message: 'Choose a GitHub Connected Account before linking a pull request.' });
-    input = { ...input, credentialRef: selected.account };
+    input = { ...input, credentialRef: selected?.account ?? null };
   }
-  const setup = parseGithubRepositorySetupInput(input, context.plugin.id);
-  const client = await createGithubApiClient(context, setup.credentialRef);
-  const [repository, identity] = await Promise.all([
+  const setup = parseGithubRepositorySetupInput(input, context.plugin.id, 'channels');
+  const client = setup.credentialRef === null ? await createGithubNativeApiClient(context, GITHUB_CONNECTED_ACCOUNT_SERVICE)
+    : await createGithubApiClient(context, setup.credentialRef);
+  const [repository, patIdentity] = await Promise.all([
     resolveGithubRepositoryWithClient(client, setup.repository),
-    readConfiguredIdentityWithClient(client),
+    client.installation ? null : readConfiguredIdentityWithClient(client),
   ]);
+  if (client.installation && client.installation.repositoryId !== repository.repositoryId) {
+    throw new PluginError({ code: 'github_repository_unavailable', message: 'Select the repository authorized by this GitHub App installation.' });
+  }
+  const identity = patIdentity ?? await readConfiguredIdentityWithClient(client);
   context.signal.throwIfAborted();
   return ConversationProviderSetupResultV1Schema.parse({
     v: 1,
     credentialRef: setup.credentialRef,
     providerConnectionKey: `github:repository:${repository.repositoryId}`,
     providerConfigVersion: 1,
-    providerConfig: makeChannelConfig(repository, identity),
+    providerConfig: makeChannelConfig(repository, identity, client.installation?.id),
     integrationPrincipal: identity,
-    // Generic webhook dispatch has not yet supplied the authenticated endpoint
-    // identity required to bind the durable-push consumer. Do not expose a
-    // selectable transport until that one canonical host contract is live.
-    supportedTransports: ['checkpointedPull'],
+    supportedTransports: client.installation ? ['checkpointedPull', 'durablePush'] : ['checkpointedPull'],
+    ...(client.installation ? { webhookContributionRef: { pluginId: context.plugin.id, localId: GITHUB_WEBHOOK_CONTRIBUTION_ID } } : {}),
     recommendedTransport: 'checkpointedPull',
     overlapSafety: 'safe',
-    replayContinuity: 'checkpointed',
-    // The REST comment history supports `since`, not Telegram's update expiry:
-    // https://docs.github.com/en/rest/issues/comments#list-issue-comments-for-a-repository
-    // This provider's recommendation is policy, not a GitHub retention guarantee.
-    recommendedMaximumObservationAgeMs: 30 * 86_400_000,
+    replayContinuity: client.installation ? 'none' : 'checkpointed',
     // GitHub's native REST comment limit; Channels owns lossless chunking.
     outboundTextLimit: { maximum: 65_536, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   });
@@ -336,7 +350,9 @@ export async function testGithubChannelConnection(
   assertChannelsCoreCaller(context);
   try {
     const request = ConversationConnectionTestInputV1Schema.parse(input);
-    if (request.selectedTransport !== 'checkpointedPull') {
+    if (request.selectedTransport !== 'checkpointedPull'
+      && (request.selectedTransport !== 'durablePush' || !isRecord(request.providerConfig)
+        || request.providerConfig.githubAppInstallationId === undefined)) {
       return ConversationConnectionTestResultV1Schema.parse({
         kind: 'notReady',
         reason: 'unsupported',
@@ -344,9 +360,9 @@ export async function testGithubChannelConnection(
       });
     }
     const connection = readGithubChannelConnection(request, context.plugin.id);
-    const client = await createGithubChannelApiClient(context, connection.credentialRef);
+    const client = await createGithubChannelApiClient(context, connection.credentialRef, connection.config);
     if ('kind' in client) return ConversationConnectionTestResultV1Schema.parse(client);
-    const identity = await readConfiguredIdentityWithClient(client);
+    const identity = client.installation ? connection.config.integrationPrincipal : await readConfiguredIdentityWithClient(client);
     if (identity.id !== connection.config.integrationPrincipal.id) {
       return ConversationConnectionTestResultV1Schema.parse({
         kind: 'notReady',
@@ -380,7 +396,7 @@ export async function resolveGithubChannelEndpoint(
     }
     const issueNumber = decodeIssueNumber(request.query, config.repository);
     if (issueNumber === null) return ConversationEndpointResolveResultV1Schema.parse({ kind: 'resolved', candidates: [] });
-    const client = await createGithubChannelApiClient(context, credentialRef);
+    const client = await createGithubChannelApiClient(context, credentialRef, config);
     if ('kind' in client) return ConversationEndpointResolveResultV1Schema.parse(client);
     const response = await client.request({ url: issueUrl(config.repository, issueNumber) });
     if (response.status !== 200) throw new GithubApiResponseError(response);
@@ -416,7 +432,7 @@ export async function resolveGithubChannelPrincipal(
     const url = new URL('/search/users', 'https://api.github.com');
     url.searchParams.set('q', request.query);
     url.searchParams.set('per_page', '50');
-    const client = await createGithubChannelApiClient(context, credentialRef);
+    const client = await createGithubChannelApiClient(context, credentialRef, config);
     if ('kind' in client) return ConversationPrincipalResolveResultV1Schema.parse(client);
     const response = await client.request({ url: url.toString() });
     if (response.status !== 200) throw new GithubApiResponseError(response);
@@ -458,7 +474,7 @@ export async function pollGithubChannelObservations(
   try {
     const request = ConversationPollInputV1Schema.parse(input);
     const { config, credentialRef } = readGithubChannelConnection(request, context.plugin.id);
-    const client = await createGithubChannelApiClient(context, credentialRef);
+    const client = await createGithubChannelApiClient(context, credentialRef, config);
     if ('kind' in client) return ConversationPollResultV1Schema.parse(client);
     return ConversationPollResultV1Schema.parse(await pollGithubIssueCommentsForChannels({
       client,
@@ -467,13 +483,16 @@ export async function pollGithubChannelObservations(
       limit: request.limit,
       connectionId: request.connectionId,
       providerConnectionKey: request.providerConnectionKey,
-      ciEndpoints: request.bindings?.filter((binding) => binding.scopedTriggerKind === 'ciFailed').map((binding) => binding.endpoint),
+      ciEndpoints: request.bindings?.filter((binding) => binding.pullRequestUpdates === true || binding.scopedTriggerKind === 'ciFailed').map((binding) => binding.endpoint),
+      feedbackEndpoints: request.bindings?.filter((binding) => binding.pullRequestUpdates === true || binding.scopedTriggerKind === 'prComment').map((binding) => binding.endpoint),
+      commentDemand: request.bindings === undefined || request.bindings.some(binding => binding.endpoint.kind !== 'githubPullRequest'
+        || binding.pullRequestUpdates === true || binding.scopedTriggerKind === 'prComment'),
       pullRequestEndpoints: request.bindings?.filter((binding) => binding.endpoint.kind === 'githubPullRequest').map((binding) => binding.endpoint),
       signal: context.signal,
     }));
   } catch (error) {
     rethrowConversationProviderLifecycleFailureV1(error, context.signal);
-    if (error instanceof GithubIssueCommentCheckpointError) {
+    if (error instanceof GithubIssueCommentCheckpointError || error instanceof GithubPullRequestUpdateHistoryGapError) {
       return ConversationPollResultV1Schema.parse({
         kind: 'historyGap',
         reason: 'providerHistoryUnavailable',
@@ -515,7 +534,7 @@ export async function deliverGithubChannelMessage(
   // cannot alter this provider's already-frozen issue or pull-request route.
   const body = formatGithubIssueCommentBodyForDelivery(request.content.text);
   const endpoint = parseEndpointId(request.endpoint, config.repository.repositoryId);
-  const client = await createGithubChannelApiClient(context, credentialRef);
+  const client = await createGithubChannelApiClient(context, credentialRef, config);
   if ('kind' in client) {
     return ConversationDeliveryResultV1Schema.parse({
       kind: 'notDelivered', retry: client.reason === 'network' ? 'safe' : 'never',
@@ -528,6 +547,9 @@ export async function deliverGithubChannelMessage(
     rethrowConversationProviderLifecycleFailureV1(error, context.signal);
     // This is the endpoint GET, not a comment POST, so GitHub has no message
     // effect to reconcile and the normal delivery owner may retry it safely.
+    context.services.logger.warn('[GitHub] delivery endpoint read failed', {
+      failureCause: projectActionFailureCauseV1(error, 'github.delivery_revalidate', { allowUnknownErrorCode: false }),
+    });
     return safeRetryBeforeGithubCommentPost();
   }
   if (revalidated.status !== 200) {
@@ -573,6 +595,9 @@ export async function deliverGithubChannelMessage(
     return ConversationDeliveryResultV1Schema.parse({ kind: 'outcomeUnknown' });
   } catch (error) {
     if (context.signal.aborted) throw error;
+    context.services.logger.warn('[GitHub] comment send failed', {
+      failureCause: projectActionFailureCauseV1(error, 'github.delivery_send', { allowUnknownErrorCode: false }),
+    });
     return ConversationDeliveryResultV1Schema.parse({ kind: 'outcomeUnknown' });
   }
 }

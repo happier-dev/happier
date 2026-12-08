@@ -29,18 +29,44 @@ import { createCliActionDeps } from './createCliActionDeps';
 import { normalizeWorkflowActionThrownError } from './workflowActionExecutor';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
-import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+import { commitActiveNotificationChannelCatalog, commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { bindAutomationWorkflowInputs } from '@/daemon/workflows/input';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { notificationSettingsFixture as accountSettingsParse, notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { configuration } from '@/configuration';
+import * as persistenceBoundary from '@/persistence';
+import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import type { ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+
+function confirmedAccountInvocation(actionId: ActionId, input: unknown, accountId = 'account', machineId = 'notification-machine', directory?: string): ActionExecutorContext {
+  const requestId = crypto.randomUUID();
+  const target = { kind: 'machine' as const, machineId, ...(directory ? { project: { machineId, directory } } : {}) };
+  const review = recordPresentUserApprovalV1({ actionId, input, requestId, requestSurface: 'ui', decidingAccountId: accountId });
+  return { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+    serverId: 'notification-home', serverIdentityId: 'notification-home', actionRequestId: requestId, externalActionTarget: target,
+    // This fixture starts at the receiving host with the Home's private admission carrier.
+    externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted',
+      binding: { accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        accountEncryptionMode: 'plain', serverIdentityId: 'notification-home', actionId, requestId,
+        machineId, installationId: 'notification-installation', target, requestEnvelopeDigest: 'a'.repeat(43) } }),
+    presentUserConfirmation: { actionId, requestId, accountId, serverId: 'notification-home', target, inputDigest: review.inputDigest },
+  };
+}
 
 function hostParams(settings = accountSettingsParse({}), workflowAction?: ActionExecutorDeps['workflowAction']) {
   if (getActiveAccountSettingsSnapshot()?.settings !== settings) {
@@ -69,10 +95,178 @@ describe('CLI Notify me host composition', () => {
     vi.clearAllMocks();
     boundary.send.mockResolvedValue([{ status: 'ok', id: 'push-ticket' }]);
     boundary.get.mockImplementation(async (url: string) => ({ status: 200,
-      data: new URL(url).pathname.startsWith('/v2/sessions/') ? { session: createSessionNotificationContextFixture('session-1') }
+      data: new URL(url).pathname.startsWith('/v2/sessions/') ? { session: {
+        ...createSessionNotificationContextFixture('session-1'), encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()),
+      } }
+        : url.endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture()
         : url.endsWith('/v1/push-tokens')
           ? { tokens: [{ id: 'device-1', token: 'ExponentPushToken[test]', createdAt: 1, updatedAt: 1 }] }
           : { badgeCount: 0 } }));
+  });
+
+  it('reports an explicit Notify failure when every attempted delivery fails', async () => {
+    boundary.send.mockResolvedValue([{ status: 'error', message: 'PRIVATE_PROVIDER_BODY', details: { error: 'DeviceNotRegistered' } }]);
+    const result = await host().notificationsNotifyMe?.({ message: 'PRIVATE_MESSAGE', channels: ['builtin:expo_push'] }, { surface: 'cli' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+      details: { attemptedChannels: 1, deliveredChannels: 0 } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_');
+  });
+
+  it('requires private requester custody before a signed notification can use daemon destinations', async () => {
+    const params = hostParams();
+    const operations = createHostActionOperationRuntime({ machineId: 'notification-machine', resolveAccountId: async () => 'account' });
+    const executor = createCliActionExecutorHarness(params, { runActionOperation: operations.runActionOperation }).executor;
+    const input = { message: 'Ready', channels: ['builtin:expo_push'] };
+    await expect(executor.execute('notifications.notify_me', input, { surface: 'cli', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'notifications.notify_me' } }))
+      .resolves.toMatchObject({ ok: true, result: { deliveredChannels: 1 } });
+    boundary.get.mockClear();
+    boundary.send.mockClear();
+    await expect(executor.execute('notifications.notify_me', { ...input, open: { kind: 'session', sessionId: 'session-1' } },
+      confirmedAccountInvocation('notifications.notify_me', { ...input, open: { kind: 'session', sessionId: 'session-1' } })))
+      .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
+    expect(boundary.get).not.toHaveBeenCalled();
+    expect(boundary.send).not.toHaveBeenCalled();
+  });
+
+  it('uses admitted requester custody for channel discovery, Session links and push delivery', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const params = hostParams();
+    const home = 'https://notification-requester.test';
+    const credentials = { token: 'requester-notification-token', encryption: null };
+    const originalGet = boundary.get.getMockImplementation()!;
+    boundary.get.mockImplementation(async (url: string, options: unknown) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'requester' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      return originalGet(url, options);
+    });
+    const input = { message: 'Ready', channels: ['builtin:expo_push'], open: { kind: 'session' as const, sessionId: 'session-1' } };
+    const context = confirmedAccountInvocation('notifications.notify_me', input, 'requester');
+    const custody = await admitRequesterAccountActionContext({ authorization: context.externalActionExecutionAuthorization!,
+      credentials, serverId: 'notification-home', serverIdentityId: 'notification-home', serverHttpBaseUrl: home,
+      isCurrent: async () => true });
+    try {
+      expect(custody).not.toBeNull();
+      const operation = custody!.savedSecretOperationContext;
+      expect(await operation.commitNotificationChannelCatalog({ expectedSettingsVersion: 1,
+        catalog: notificationCatalogFixture(accountSettingsParse({})).notificationChannelCatalog })).toBe(true);
+      boundary.get.mockClear();
+      const deps = createCliActionDeps(params);
+      const requesterContext = { ...context, externalActionExecutionAuthorization: custody!.authorization };
+      await expect(deps.notificationChannelsList?.(requesterContext)).resolves.toMatchObject({ items: [{ value: 'builtin:expo_push' }] });
+      await expect(deps.notificationsNotifyMe?.(input, requesterContext))
+        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+      const reads = boundary.get.mock.calls.filter(([url]) => String(url).startsWith(home));
+      expect(reads.some(([url]) => String(url).includes('/v2/sessions/'))).toBe(true);
+      expect(reads.some(([url]) => String(url).endsWith('/v1/push-tokens'))).toBe(true);
+      expect(reads.every(([, options]) => options.headers.Authorization === `Bearer ${credentials.token}`)).toBe(true);
+      expect(boundary.get.mock.calls.every(([url]) => String(url).startsWith(home))).toBe(true);
+      expect(boundary.send).toHaveBeenCalled();
+    } finally { await custody?.dispose(); await channel.close(); }
+  });
+
+  it.each(['ordinary', 'native-confirmed'] as const)('tests one configured webhook with its real signature, reports refusal, and retries only when invoked again (%s)', async admission => {
+    const channel = admission === 'native-confirmed' ? await createRequesterCurrentnessSocketHarness() : null;
+    const custody: { current: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> } = { current: null };
+    const observed: { body: Buffer; signature: string | undefined }[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const signature = request.headers['x-happier-signature-256'];
+      observed.push({ body: Buffer.concat(chunks), signature: typeof signature === 'string' ? signature : undefined });
+      response.writeHead(observed.length === 1 ? 503 : 204); response.end();
+    });
+    receiver.listen(0, '127.0.0.1'); await once(receiver, 'listening');
+    try {
+      const address = receiver.address();
+      if (!address || typeof address === 'string') throw new Error('Loopback receiver unavailable');
+      const settings = accountSettingsParse({});
+      hostParams(settings);
+      const snapshot = getActiveAccountSettingsSnapshot();
+      if (!snapshot?.scopeKey) throw new Error('Missing admitted snapshot');
+      const incumbent = { scopeKey: snapshot.scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
+      const secret = ' byte-exact webhook test signing\n';
+      expect(commitActiveNotificationChannelCatalog({ ...incumbent,
+        catalog: { status: 'ready', revision: 8, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
+          v: 1, kind: 'webhook', id: 'test-channel', enabled: false, topics: {},
+          url: `http://127.0.0.1:${address.port}/test`, signingSecretRef: 'happier:shared-secret:v1:test-signing',
+        })] } })).toBe(true);
+      expect(commitActiveSavedSecretCatalog({ ...incumbent, state: 'ready', resources: [{ resourceId: 'test-signing', ownerAccountId: 'account',
+          displayName: 'Signing', kind: 'other', revision: 1, encryptionMode: 'plain', materialStatus: 'ready',
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'test-signing', mode: 'plain',
+            content: { v: 1, name: 'Signing', kind: 'other', value: secret } }) }] })).toBe(true);
+      const home = resolveServerHttpBaseUrl();
+      let signingAvailable = true;
+      const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: 'test-signing',
+        encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: 'happier:shared-secret:v1:test-signing', source: 'shared_resource', relationship: 'owner',
+          ownerAccountId: 'account', name: 'Signing', kind: 'other', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'test-signing', mode: 'plain',
+          content: { v: 1, name: 'Signing', kind: 'other', value: secret } }) }] });
+      // Account material hydration is a real HTTP boundary; the sender still uses the actual loopback socket.
+      boundary.get.mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        expect(url).toBe(`${home}/v1/account/saved-secrets/resources/materials`);
+        return { status: 200, data: { resources: signingAvailable ? materials.resources : [] } };
+      });
+      const admittedSnapshot = getActiveAccountSettingsSnapshot();
+      if (!admittedSnapshot) throw new Error('Missing configured snapshot');
+      const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'account-token', encryption: null },
+        snapshot: admittedSnapshot, serverHttpBaseUrl: home, isCurrent: async () => true });
+      const operations = createHostActionOperationRuntime({ machineId: 'notification-machine', resolveAccountId: async () => 'account' });
+      const params = { ...hostParams(settings), savedSecretOperationContext: operation };
+      const executor = admission === 'native-confirmed'
+        ? createCliActionExecutorHarness(params, { runActionOperation: operations.runActionOperation }).executor
+        : createActionExecutor(createCliActionDeps(params));
+      const actionId = 'notifications.webhooks.test';
+      const context = { surface: 'cli' as const, actionsSettings: normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { [actionId]: ['cli'] } }) };
+      const send = async (channelId: string) => {
+        if (admission !== 'native-confirmed') return executor.execute(actionId, { channelId }, context);
+        await custody.current?.dispose();
+        const confirmed = confirmedAccountInvocation(actionId, { channelId });
+        custody.current = await admitRequesterAccountActionContext({ authorization: confirmed.externalActionExecutionAuthorization!,
+          credentials: operation.credentials, serverId: 'notification-home', serverIdentityId: 'notification-home',
+          serverHttpBaseUrl: home, isCurrent: async () => true });
+        expect(custody.current).not.toBeNull();
+        expect(await custody.current!.savedSecretOperationContext.commitNotificationChannelCatalog({ expectedSettingsVersion: 1,
+          catalog: admittedSnapshot!.notificationChannelCatalog! })).toBe(true);
+        return executor.execute(actionId, { channelId }, { ...confirmed, externalActionExecutionAuthorization: custody.current!.authorization });
+      };
+      await expect(send('test-channel'))
+        .resolves.toEqual({ ok: true, result: { status: 'refused', reason: 'http_rejected', httpStatus: 503 } });
+      expect(observed).toHaveLength(1);
+      await expect(send('test-channel'))
+        .resolves.toEqual({ ok: true, result: { status: 'delivered' } });
+      expect(observed).toHaveLength(2);
+      for (const request of observed) {
+        expect(request.signature).toBe(`sha256=${createHmac('sha256', secret).update(request.body).digest('hex')}`);
+        const payload = JSON.parse(request.body.toString());
+        expect(payload).toMatchObject({ channelId: 'test-channel', topic: 'notify_me' });
+        expect(payload.session).toBeUndefined();
+        expect(request.body.toString()).not.toContain(secret);
+      }
+      await expect(send('missing'))
+        .resolves.toEqual({ ok: true, result: { status: 'refused', reason: 'channel_not_found' } });
+      expect(observed).toHaveLength(2);
+      expect(boundary.send).not.toHaveBeenCalled();
+      signingAvailable = false;
+      await expect(send('test-channel'))
+        .resolves.toEqual({ ok: true, result: { status: 'refused', reason: 'signing_secret_unavailable' } });
+      expect(observed).toHaveLength(2);
+      signingAvailable = true;
+      receiver.close(); await once(receiver, 'close');
+      await expect(send('test-channel'))
+        .resolves.toEqual({ ok: true, result: { status: 'unreachable', reason: 'ECONNREFUSED' } });
+      expect(observed).toHaveLength(2);
+    } finally {
+      await custody.current?.dispose();
+      await channel?.close();
+      if (receiver.listening) { receiver.close(); await once(receiver, 'close'); }
+    }
   });
 
   it('refuses unavailable channel discovery and Notify me without substituting registered push', async () => {
@@ -112,6 +306,8 @@ describe('CLI Notify me host composition', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'notification_channel_catalog_unavailable', details: { reason: 'forbidden' } });
     await expect(deps.notificationsNotifyMe?.({ message: 'ready', channels: ['builtin:expo_push'] }, { surface: 'cli' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'notification_channel_catalog_unavailable', details: { reason: 'forbidden' } });
+    await expect(deps.notificationConfigurationAction?.({ actionId: 'notifications.webhooks.test', input: { channelId: 'daemon-only' },
+      context: { surface: 'cli' } })).resolves.toEqual({ status: 'refused', reason: 'catalog_unavailable' });
     expect(boundary.send).not.toHaveBeenCalled();
     expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toMatchObject({ status: 'ready', revision: 9 });
     expect(operationContext.readSnapshot()?.notificationChannelCatalog).toMatchObject({ status: 'unavailable', reason: 'forbidden' });
@@ -158,6 +354,8 @@ describe('CLI Notify me host composition', () => {
 
   it('delivers a retained Workflow channel identity to the destination webhook after settings root removal', async () => {
     const observed: { body: Buffer; signature: string | undefined }[] = [];
+    const storedCredentials = vi.spyOn(persistenceBoundary, 'readStoredCredentials')
+      .mockResolvedValue({ token: 'account-token', encryption: null });
     const receiver = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -193,6 +391,17 @@ describe('CLI Notify me host composition', () => {
           displayName: 'Signing', kind: 'other', revision: 2, encryptionMode: 'plain', materialStatus: 'ready',
           storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
             content: { v: 1, name: 'Signing', kind: 'other', value: signingBytes } }) }] });
+      const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId,
+        encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner',
+          ownerAccountId: 'account', name: 'Signing', kind: 'other', revision: 2, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+          content: { v: 1, name: 'Signing', kind: 'other', value: signingBytes } }) }] });
+      boundary.get.mockImplementation(async (url: string) => {
+        expect(url).toBe(`${resolveServerHttpBaseUrl()}/v1/account/saved-secrets/resources/materials`);
+        return { status: 200, data: materials };
+      });
       const deps = host(settings);
       await expect(deps.notificationChannelsList?.({ surface: 'cli' }))
         .resolves.toEqual({ items: [{ value: channelId, label: channelId, disabled: false }] });
@@ -203,7 +412,10 @@ describe('CLI Notify me host composition', () => {
       expect(observed[0]!.signature).toBe(`sha256=${createHmac('sha256', signingBytes).update(observed[0]!.body).digest('hex')}`);
       expect(observed[0]!.body.toString('utf8')).not.toContain('Private Workflow content');
       expect(boundary.send).not.toHaveBeenCalled();
-    } finally { await new Promise<void>((resolve, reject) => receiver.close(error => error ? reject(error) : resolve())); }
+    } finally {
+      storedCredentials.mockRestore();
+      await new Promise<void>((resolve, reject) => receiver.close(error => error ? reject(error) : resolve()));
+    }
   });
 
   it('dispatches through policy and suppresses a replay with the same Action request id', async () => {
@@ -227,23 +439,28 @@ describe('CLI Notify me host composition', () => {
   });
 
   it('runs authenticated Session notifications through agent policy and refuses non-Account placement', async () => {
+    const sessionId = 'c000000000000000000000001';
+    const get = boundary.get.getMockImplementation()!;
+    boundary.get.mockImplementation(async (url: string) => new URL(url).pathname === `/v2/sessions/${sessionId}`
+      ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(sessionId),
+        encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()) } } } : get(url));
     const sessionHome = { serverId: 'home', serverHttpBaseUrl: resolveServerHttpBaseUrl(), token: 'account-token' };
     const execute = createDaemonSessionAccountActionExecutor({ ...sessionHome,
-      createExecutor: () => createCliActionExecutor(hostParams(accountSettingsParse({ actionsSettingsV1: {
+      createExecutor: () => createCliActionExecutor({ ...hostParams(accountSettingsParse({ actionsSettingsV1: {
         v: 1, actions: { 'notifications.notify_me': { disabledSurfaces: ['agent'] } },
-      } }))) });
-    const authority = { sessionId: 'session-1', isCurrent: async () => true };
+      } })), sessionId }) });
+    const authority = { sessionId, isCurrent: async () => true };
     const witness = { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
-      agentStartCaller: { kind: 'session' as const, sessionId: 'session-1', starterDepth: 0, turnDepth: 0 } };
+      agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
     await expect(execute({ kind: 'action.execute', requestId: 'session-notify',
       actionId: 'notifications.notify_me', input: { message: 'ready', channels: ['builtin:expo_push'] }, witness }, authority))
       .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
     await expect(execute({ kind: 'action.execute', requestId: 'foreign-placement',
-      actionId: 'session.message.send', input: { sessionId: 'session-1', message: 'hello' }, witness }, authority))
+      actionId: 'session.message.send', input: { sessionId, message: 'hello' }, witness }, authority))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(boundary.send).not.toHaveBeenCalled();
     const allowed = createDaemonSessionAccountActionExecutor({ ...sessionHome,
-      createExecutor: () => createCliActionExecutor(hostParams()) });
+      createExecutor: () => createCliActionExecutor({ ...hostParams(), sessionId }) });
     await expect(allowed({ kind: 'action.execute', requestId: 'session-notify-allowed',
       actionId: 'notifications.notify_me', input: { message: 'ready', channels: ['builtin:expo_push'] }, witness }, authority))
       .resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
@@ -285,10 +502,17 @@ describe('CLI Notify me host composition', () => {
       randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
     });
     const workflowAction: NonNullable<ActionExecutorDeps['workflowAction']> = async (args) => {
-      if (args.actionId !== 'workflow.run.get') throw new Error('unexpected_workflow_operation');
+      if (args.actionId !== 'workflow.run.get' && args.actionId !== 'workflow.run.start') throw new Error('unexpected_workflow_operation');
       try { return await runOwner.execute(args); }
       catch (error) { return normalizeWorkflowActionThrownError(error); }
     };
+    const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => 'account-1' });
+    const startInput = { runId, source: { kind: 'saved' as const, definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } };
+    const { executor: confirmedExecutor } = createCliActionExecutorHarness(hostParams(accountSettingsParse({}), workflowAction),
+      { runActionOperation: operations.runActionOperation });
+    await expect(confirmedExecutor.execute('workflow.run.start', startInput,
+      confirmedAccountInvocation('workflow.run.start', startInput, 'account-1', 'machine-a', '/repo')))
+      .resolves.toMatchObject({ ok: true, result: { admission: 'existing', run: { id: runId } } });
     const deps = host(accountSettingsParse({}), workflowAction);
     const executor = createActionExecutor(deps);
     const input = { message: 'Panel finished', title: 'Review', channels: ['builtin:expo_push'],

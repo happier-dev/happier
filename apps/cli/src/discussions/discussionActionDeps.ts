@@ -1,10 +1,19 @@
-import axios, { type Method } from 'axios';
+import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import axios from '@/api/client/credentialAxios';
+import { type Method } from 'axios';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod/mini';
 import { ApprovalRequestOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildDiscussionAttachmentBindingsV1 } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionAttachmentBindingsV1, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
+import { openCliDiscussionKey } from './taskDiscussionKeys';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -16,11 +25,13 @@ import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/
 import { DiscussionInitialParticipantsV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import type { ActionExecutorContext, ActionExecutorDeps, StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision, StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getRandomBytes } from '@/api/encryption';
-import { createResourceDataKey, openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -48,6 +59,22 @@ import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1 } from '@h
 import { createDiscussionAttachmentFileReader, prepareDiscussionAttachmentUpload, type DiscussionAttachmentSourceReader } from './discussionAttachmentUpload';
 import type { DiscussionAttachmentSourceV1 } from '@happier-dev/protocol/discussions/attachments';
 import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { bindDiscussionDraftReply } from './bindDiscussionDraftReply';
+
+const diagnosticRequestId = z.uuid();
+type DiscussionReadStage = 'summary' | 'messages' | 'request';
+type DiscussionUnavailableDiagnostic =
+  | Readonly<{ stage: 'feature'; blockerCode: FeatureDecision['blockerCode'];
+      probeStatus: CliServerFeaturesSnapshot['status'] | 'missing';
+      probeReason?: Extract<CliServerFeaturesSnapshot, { status: 'error' }>['reason']; httpStatus?: number }>
+  | Readonly<{ stage: DiscussionReadStage } & ({ transport: 'timeout' | 'request_failed' } | { httpStatus: number })>;
+
+function reportUnavailable(actionId: string, context: ActionExecutorContext, details: DiscussionUnavailableDiagnostic) {
+  const requestId = diagnosticRequestId.safeParse(context.actionRequestId);
+  logger.warnLocalFile('[Discussion] Action unavailable', { actionId,
+    ...(requestId.success ? { actionRequestId: requestId.data } : {}), code: 'discussions_unavailable', ...details });
+}
 
 function failure(code: string) {
   return { ok: false as const, errorCode: code, error: code };
@@ -118,11 +145,13 @@ export function createDiscussionActionDeps(options: Readonly<{
   postAgentMessage?: (request: DiscussionAgentPublisherRequestV1, options?: Readonly<{
     signal?: AbortSignal;
     approvedActionReplay?: ActionExecutorContext['approvedActionReplay'];
+    /** Resolved by the exact Task lookup. Consumed only by the local daemon publication bridge. */
+    taskThread?: Pick<DiscussionSummaryV1, 'id' | 'anchor'>;
   }>) => Promise<DiscussionAgentPublisherResponseV1>;
   /** Exact accepted Workflow custody, supplied only by its host publication owner. */
   postWorkflowMessage?: (request: Readonly<{ discussionId: string; request: import('@happier-dev/protocol/discussions/api').DiscussionPostRequestV1 }>,
     options: Readonly<{ signal?: AbortSignal; context: ActionExecutorContext;
-      content: import('@happier-dev/protocol/discussions/content').DiscussionMessageContentV1 }>) => Promise<import('@happier-dev/protocol/discussions/api').DiscussionAgentPostResponseV1>;
+      content: import('@happier-dev/protocol/discussions/content').DiscussionMessageContentV1 }>) => Promise<import('@happier-dev/protocol/discussions/api').DiscussionAgentPostResponseV1 | ActionExecuteFailure>;
 }> & ExternalActionHomeBinding & DiscussionActionFixedHome): DiscussionActionDeps {
   if ((options.serverId === undefined) !== (options.serverHttpBaseUrl === undefined)
     || (options.serverId !== undefined && !options.serverId.trim())
@@ -131,10 +160,11 @@ export function createDiscussionActionDeps(options: Readonly<{
   }
   const serverId = options.serverId ?? configuration.activeServerId;
   const serverUrl = (options.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
+  const discussionHomeId = options.serverIdentityId ?? serverId;
 
   async function openKey(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
     if (!row.keyReadiness) throw new DiscussionRequestError('encryption_material_unavailable');
-    try { return await openResourceDataKey({ credentials: options.credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey }); }
+    try { return await openCliDiscussionKey(options.credentials, row); }
     catch { throw new DiscussionRequestError('encryption_material_unavailable'); }
   }
 
@@ -144,53 +174,64 @@ export function createDiscussionActionDeps(options: Readonly<{
     const opened = DiscussionMessageContentV1StoredSchema.safeParse(openPayload(cryptoContext(key), content));
     return DiscussionOpenedMessageV1Schema.parse({
       ...row, content: opened.success ? opened.data : null,
-      messageRef: createDiscussionMessageRefV1({ serverId, discussionId }, stored),
+      messageRef: createDiscussionMessageRefV1({ serverId: discussionHomeId, discussionId }, stored),
     });
   }
 
   function createTransport({ actionId, context, signal }: Pick<Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0], 'actionId' | 'context' | 'signal'>) {
     const root = SignedRootActionIdSchema.safeParse(context.externalActionExecutionAuthorization?.binding.actionId);
     // Roster preparation remains signed under its admitted containing operation.
-    const effectActionId = actionId === 'discussion.participants.list' && root.success
+    const sourceRead = root.success && root.data === 'session.transcript.get'
+      && (actionId === 'discussion.get' || actionId === 'discussion.read')
+      && hasProtectedDiscussionActionContextV1(context);
+    const effectActionId = sourceRead ? root.data : actionId === 'discussion.participants.list' && root.success
       && (isSessionTargetPreparationAction(root.data) || root.data === 'discussion.post' || root.data === 'discussion.reply')
-      ? root.data : actionId;
+      ? root.data : root.success && root.data === 'discussion.post' && actionId === 'discussion.create'
+        && context.externalActionExecutionAuthorization?.binding.discussionTask ? root.data : actionId;
     const authorizationFor = (method: string, path: string, body?: unknown) => resolveExternalActionServerRequestHeaders({
       context, effectActionId, method, path, ...(body === undefined ? {} : { body }),
       daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
       ...(options.externalActionMachineRequestPrivateKey ? { privateKey: options.externalActionMachineRequestPrivateKey } : {}),
       ...(options.externalActionMachineInstallationId ? { installationId: options.externalActionMachineInstallationId } : {}),
     });
-    async function rawRequest(method: string, path: string, body?: unknown, binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>) {
+    async function rawRequest(method: string, path: string, body?: unknown, binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>,
+      stage: DiscussionReadStage = 'request') {
       if (signal?.aborted) throw new DiscussionRequestError('cancelled');
       const authorization = authorizationFor(method, path, body);
       if (!authorization.ok) throw new DiscussionRequestError('not_authenticated');
       try {
+        const data = binary ? Readable.from(binary.body) : body === undefined ? undefined
+          : authorization.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] ? body : JSON.stringify(body);
         return await axios.request<unknown>({ url: serverUrl + path, method: method as Method,
-          ...(binary ? { data: Readable.from(binary.body) } : body === undefined ? {} : { data: JSON.stringify(body) }),
+          ...(data === undefined ? {} : { data }),
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers,
             'Content-Type': binary?.contentType ?? 'application/json' },
           timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
         });
-      } catch {
-        throw new DiscussionRequestError(method === 'GET'
-          ? signal?.aborted ? 'cancelled' : 'discussions_unavailable' : 'outcome_unknown');
+      } catch (error) {
+        const code = method === 'GET' ? signal?.aborted ? 'cancelled' : 'discussions_unavailable' : 'outcome_unknown';
+        if (code === 'discussions_unavailable') reportUnavailable(actionId, context, { stage,
+          transport: classifyServerEndpointError(error).kind === 'timeout' ? 'timeout' : 'request_failed' });
+        throw new DiscussionRequestError(code);
       }
     }
     async function request(bound: ReturnType<typeof bindDiscussionActionHttpRequestV1>, body = bound.body,
-      binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>): Promise<unknown> {
-      const response = await rawRequest(bound.method, bound.path, body, binary);
+      binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>, stage: DiscussionReadStage = 'request'): Promise<unknown> {
+      const response = await rawRequest(bound.method, bound.path, body, binary, stage);
       if (response.status !== 200) {
         if (response.status === 403 && response.data && typeof response.data === 'object'
           && 'error' in response.data && response.data.error === 'present_user_required') throw new DiscussionRequestError('present_user_required');
         const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
         const error = DiscussionErrorResponseV1Schema.safeParse(response.data);
-        throw new DiscussionRequestError(rollback?.code ?? (error.success ? error.data.error
-          : bound.method === 'GET' ? 'discussions_unavailable' : 'outcome_unknown'));
+        const code = rollback?.code ?? (error.success ? error.data.error
+          : bound.method === 'GET' ? 'discussions_unavailable' : 'outcome_unknown');
+        if (code === 'discussions_unavailable') reportUnavailable(actionId, context, { stage, httpStatus: response.status });
+        throw new DiscussionRequestError(code);
       }
       return response.data;
     }
     async function getSummary(discussionId: string) {
-      const value = DiscussionDetailsResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.get', { discussionId })));
+      const value = DiscussionDetailsResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.get', { discussionId }), undefined, undefined, 'summary'));
       if (value.discussion.id !== discussionId) throw new DiscussionRequestError('discussion_content_unavailable');
       return value.discussion;
     }
@@ -199,9 +240,15 @@ export function createDiscussionActionDeps(options: Readonly<{
 
   const discussionAction = async ({ actionId, input, context, signal }: Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0],
     openedAttachment?: OpenedDiscussionAttachment): Promise<unknown> => {
-    if (context.serverId && context.serverId !== serverId) return failure('server_target_mismatch');
+    if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, serverId,
+      id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null)) return failure('server_target_mismatch');
     const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
     if (!parsed.success) return failure('discussion_invalid_content');
+    const signedBinding = context.externalActionExecutionAuthorization?.binding;
+    if (signedBinding?.actionId === actionId
+        && !sameStrictJsonValue(signedBinding.discussionTask, 'anchorTask' in parsed.data ? parsed.data.anchorTask : undefined)) {
+      return failure('discussion_access_forbidden');
+    }
     if (signal?.aborted) return failure('cancelled');
     const isPost = actionId === 'discussion.post' || actionId === 'discussion.reply';
     if ((actionId === 'discussion.create' || isPost) && 'attachmentSources' in parsed.data
@@ -219,19 +266,31 @@ export function createDiscussionActionDeps(options: Readonly<{
     const origin = ApprovalRequestOriginV1Schema.safeParse(context.approvalOrigin);
     const publicationOptions = { ...(signal ? { signal } : {}),
       // Original caller defaults are host-only, not part of the private RPC ABI.
-      ...(context.approvedActionReplay ? { approvedActionReplay: { artifactId: context.approvedActionReplay.artifactId } } : {}) };
+      ...(context.approvedActionReplay?.artifactId ? { approvedActionReplay: { artifactId: context.approvedActionReplay.artifactId } } : {}) };
     const omittedLocalId = (purpose: Parameters<typeof deriveApprovedDiscussionMutationLocalId>[0]['purpose']) =>
-      context.approvedActionReplay ? deriveApprovedDiscussionMutationLocalId({ artifactId: context.approvedActionReplay.artifactId, purpose }) : randomUUID();
-    if (agentOrigin && !(isPost && options.postWorkflowMessage && workflowReturn) && (isPost || actionId === 'discussion.create')
-      && (!admittedSessionId || (context.defaultSessionId !== undefined && context.defaultSessionId !== admittedSessionId)
-        || (context.approvalOrigin !== undefined && (!origin.success || origin.data.sessionId !== admittedSessionId))
-        || !options.postAgentMessage)) return failure('discussion_post_denied');
+      context.approvedActionReplay && context.actionRequestId
+        ? deriveApprovedDiscussionMutationLocalId({ requestId: context.actionRequestId, purpose }) : randomUUID();
+    if (agentOrigin && !(isPost && options.postWorkflowMessage && workflowReturn) && (isPost || actionId === 'discussion.create')) {
+      if (!admittedSessionId) return failure('discussion_action_session_missing');
+      if (context.defaultSessionId !== undefined && context.defaultSessionId !== admittedSessionId) {
+        return failure('discussion_action_session_mismatch');
+      }
+      // A reviewed draft without a tool call replays with an explicit null origin.
+      if (context.approvalOrigin !== undefined && context.approvalOrigin !== null) {
+        if (!origin.success) return failure('discussion_action_approval_origin_invalid');
+        if (origin.data.sessionId !== admittedSessionId) return failure('discussion_action_approval_session_mismatch');
+      }
+      if (!options.postAgentMessage) return failure('discussion_action_session_publisher_missing');
+    }
 
-    async function projectSummary(input: unknown) {
-      const { titleContent, firstMessage, ...row } = DiscussionSummaryV1Schema.parse(input);
+    async function projectSummary(input: unknown, openedKey?: ResourceDataKey | null) {
+      const { titleContent, firstMessage, taskKey, ...row } = DiscussionSummaryV1Schema.parse(input);
       let key: ResourceDataKey | null = null;
       let crypto: SessionStoredContentCryptoContext | null = null;
-      try { key = await openKey({ ...row, titleContent }); crypto = cryptoContext(key); } catch { /* Locked resources remain visible without disclosure. */ }
+      try {
+        key = openedKey === undefined ? await openKey({ ...row, titleContent, taskKey }) : openedKey;
+        crypto = key === null ? null : cryptoContext(key);
+      } catch { /* Locked resources remain visible without disclosure. */ }
       const first = firstMessage === undefined ? {} : { firstMessage: firstMessage === null || key === null
         ? null : projectMessage(key, row.id, firstMessage) };
       const title = DiscussionTitleV1StoredSchema.safeParse(openPayload(crypto, titleContent));
@@ -287,6 +346,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (discussion.encryptionMode === 'plain') return;
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
+        purpose: 'discussion',
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({
           method: 'GET', path: path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), body: undefined,
@@ -304,21 +364,29 @@ export function createDiscussionActionDeps(options: Readonly<{
 
     try {
       let decision: Awaited<ReturnType<typeof resolveCliFeatureDecisionForServer>>['decision'];
+      let serverSnapshot: CliServerFeaturesSnapshot | undefined;
       if (options.resolveServerFeaturesSnapshot) {
-        let serverSnapshot: CliServerFeaturesSnapshot | undefined;
         try { serverSnapshot = await options.resolveServerFeaturesSnapshot(); } catch { serverSnapshot = undefined; }
-        decision = resolveCliFeatureDecision({ featureId: 'sessions.conversations', env: process.env,
+        decision = resolveCliFeatureDecision({ featureId: 'sessions.conversations',
           ...(serverSnapshot ? { serverSnapshot } : {}) });
       } else {
-        decision = (await resolveCliFeatureDecisionForServer({
-          featureId: 'sessions.conversations', env: process.env, serverUrl,
+        const resolved = await resolveCliFeatureDecisionForServer({
+          featureId: 'sessions.conversations', serverUrl,
           ...(context.externalActionCredential ? { resolveAuthorizationHeaders: (request: Readonly<{ method: 'GET'; path: string }>) => {
             const authorization = authorizationFor(request.method, request.path);
-            return authorization.ok ? authorization.headers : null;
+            return requireExternalActionHeaders(authorization);
           } } : {}),
-        })).decision;
+        });
+        decision = resolved.decision;
+        serverSnapshot = resolved.serverSnapshot;
       }
-      if (decision.state !== 'enabled') return failure('unsupported_action');
+      if (decision.state !== 'enabled') {
+        if (decision.state === 'unknown') reportUnavailable(actionId, context, { stage: 'feature',
+          blockerCode: decision.blockerCode, probeStatus: serverSnapshot?.status ?? 'missing',
+          ...(serverSnapshot?.status === 'error' ? { probeReason: serverSnapshot.reason,
+            ...(serverSnapshot.httpStatus === undefined ? {} : { httpStatus: serverSnapshot.httpStatus }) } : {}) });
+        return failure(decision.state === 'unknown' ? 'discussions_unavailable' : 'unsupported_action');
+      }
       if (actionId === 'discussion.candidates.list') {
         const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? readAccountIdFromToken(options.credentials.token);
         if (!accountId) return failure('not_authenticated');
@@ -333,32 +401,65 @@ export function createDiscussionActionDeps(options: Readonly<{
           path: DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1,
           body: projectDiscussionSecondOpinionPreviewInputV1(args) }));
       }
-      const bound = bindDiscussionActionHttpRequestV1(actionId, parsed.data);
       const envelope = { v: 1 as const, serverId };
+      let actionInput: unknown = parsed.data;
+      let taskThread: DiscussionSummaryV1 | null = null;
+      if (actionId !== 'discussion.list' && 'anchorTask' in parsed.data && parsed.data.anchorTask) {
+        const { anchorTask, ...operands } = parsed.data;
+        const readTaskThread = () => readDiscussionTaskAnchorV1(anchorTask, signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token) ?? '', request);
+        taskThread = await readTaskThread();
+        let retryLocalId: string | undefined;
+        if (taskThread === null && actionId === 'discussion.post' && !workflowReturn && !protectedDiscussionContext) {
+          const localId = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(parsed.data).localId ?? omittedLocalId('post');
+          const createInput = projectDiscussionTaskFirstPostV1(parsed.data, localId);
+          const created = await discussionAction({ actionId: 'discussion.create', input: createInput, context, signal });
+          const value = DiscussionCreateResultV1Schema.safeParse(created);
+          if (value.success) return DiscussionPostResultV1Schema.parse({ ...envelope,
+            message: value.data.firstMessage, messageSeq: value.data.discussion.messageSeq });
+          const refusal = ActionExecuteFailureSchema.safeParse(created);
+          if (!refusal.success || refusal.data.errorCode !== 'discussion_task_thread_exists') return created;
+          taskThread = await readTaskThread();
+          retryLocalId = localId;
+        }
+        if (!taskThread) return failure('discussion_not_found');
+        actionInput = { ...operands, discussionId: taskThread.id, ...(retryLocalId ? { localId: retryLocalId } : {}) };
+      }
+      const bound = bindDiscussionActionHttpRequestV1(actionId, actionInput);
 
       if (actionId === 'discussion.list') {
         const value = DiscussionListResponseV1Schema.parse(await request(bound));
-        const discussions = await Promise.all(value.discussions.map(projectSummary));
+        const discussions = await Promise.all(value.discussions.map(row => projectSummary(row)));
         return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
           incomplete: discussions.some(row => row.title === null || row.latestMessage?.content === null) });
       }
       if (actionId === 'discussion.get') {
         const value = DiscussionDetailsResponseV1Schema.parse(await request(bound));
-        return DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion: await projectSummary(value.discussion) });
+        const key = await openKey(value.discussion).catch(() => null);
+        const discussion = await projectSummary(value.discussion, key);
+        if (key?.mode === 'e2ee' && value.discussion.recipientKeyPreparationRequired === true) {
+          // Home projects demand from the current audience, bindings and envelopes.
+          // Keep a readable result when maintenance is unavailable; a later
+          // demanded open retries through the same fenced owner.
+          try { await prepareRecipients(value.discussion, key); } catch { /* retry on a later open */ }
+        }
+        return DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion });
       }
       if (actionId === 'discussion.create') {
         const args = DiscussionCreateInputV1Schema.parse(parsed.data);
         const participants = args.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(args.participants);
         const creationLocalId = args.creationLocalId ?? omittedLocalId('creation');
         const localId = args.firstMessage.localId ?? omittedLocalId('first_message');
-        const currentness = await fetchAccountEncryptionCurrentness({
-          token: options.credentials.token, serverBaseUrl: serverUrl, allowCredentialRecovery: false, signal,
+        const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
+        const currentness = !internalTask ? await fetchAccountEncryptionCurrentness({
+          credentials: options.credentials, token: options.credentials.token, serverBaseUrl: serverUrl, allowCredentialRecovery: false, signal,
           request: () => rawRequest('GET', '/v1/account/encryption/currentness'),
-        });
-        const existing = (args.creationLocalId || context.approvedActionReplay) && currentness.mode === 'e2ee' ? await recoverCreation(creationLocalId) : null;
-        if (currentness.mode === 'e2ee' && !currentness.contentKeyFingerprint) throw new DiscussionRequestError('recipient_key_unavailable');
+        }) : null;
+        const existing = signedBinding?.discussionTask === undefined
+          && (args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
+          ? await recoverCreation(creationLocalId) : null;
+        if (currentness?.mode === 'e2ee' && !currentness.contentKeyFingerprint) throw new DiscussionRequestError('recipient_key_unavailable');
         let ownerContentPublicKeyFingerprint: string | undefined;
-        if (currentness.mode === 'e2ee') {
+        if (currentness?.mode === 'e2ee') {
           const encryption = options.credentials.encryption;
           if (!encryption) throw new ResourceDataKeyUnavailableError();
           let material;
@@ -371,8 +472,23 @@ export function createDiscussionActionDeps(options: Readonly<{
             !== currentness.contentKeyFingerprint) throw new ResourceDataKeyUnavailableError();
           ownerContentPublicKeyFingerprint = material.contentPublicKeyFingerprint;
         }
-        const key = existing ? await openKey(existing) : await createResourceDataKey({
-          credentials: options.credentials, mode: currentness.mode,
+        let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
+        let key: ResourceDataKey;
+        if (existing) key = await openKey(existing);
+        else if (internalTask) {
+          const accountId = readAccountIdFromToken(options.credentials.token);
+          if (!accountId) return failure('not_authenticated');
+          const prepared = await prepareTaskDiscussionKeyV1(internalTask, createCliTaskResourceOptions({ credentials: options.credentials,
+            serverBaseUrl: serverUrl, accountId, signal, requireCurrent: () => signal?.throwIfAborted(),
+            resolveAuthorizationHeaders: ({ method, path, body }) => {
+              const auth = authorizationFor(method, path, body);
+              return auth.ok ? auth.headers : null;
+            } }));
+          taskKey = prepared.taskKey;
+          key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
+            : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
+        } else key = await createResourceDataKey({
+          credentials: options.credentials, mode: currentness!.mode, suite: 'legacy', purpose: 'discussion',
           ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
         });
         const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
@@ -389,7 +505,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage, anchor: args.anchor, participants })),
           ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
           ...(participants === undefined ? {} : { participants }),
-          ...(key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
+          ...(taskKey ? { taskKey } : key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
             expectedOwnerContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           firstMessage: { ...firstMessage, authoredContent: firstMessage.content, content: sealSessionStoredContent({ ...crypto, payload: firstMessage.content }),
             requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },
@@ -397,7 +513,8 @@ export function createDiscussionActionDeps(options: Readonly<{
         let value;
         if (agentOrigin) {
           if (readDiscussionAttachmentReferencesV1(firstMessage.content).length && !args.attachmentSources) return failure('discussion_attachment_source_unavailable');
-          if (!options.postAgentMessage || !admittedSessionId) return failure('discussion_post_denied');
+          if (!options.postAgentMessage) return failure('discussion_action_session_publisher_missing');
+          if (!admittedSessionId) return failure('discussion_action_session_missing');
           const toolCallId = origin.success ? origin.data.toolCallId : context.actionRequestId;
           let response;
           try {
@@ -412,19 +529,19 @@ export function createDiscussionActionDeps(options: Readonly<{
         } else value = DiscussionCreateResponseV1Schema.parse(await writeMutation(bound, 'create', body, firstMessage.content, key, undefined, args.attachmentSources));
         // The create transaction already includes every chosen grant. Key
         // delivery then uses the admitted resource census, never a fake one.
-        if (key.mode === 'e2ee' && participants?.some(participant => participant.kind === 'account')) {
+        if (!taskKey && key.mode === 'e2ee' && participants?.some(participant => participant.kind === 'account')) {
           try { await prepareRecipients(value.discussion, key); }
           catch { return failure('outcome_unknown'); }
         }
-        return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await projectSummary(value.discussion),
+        return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await projectSummary(value.discussion, key),
           firstMessage: projectMessage(key, value.discussion.id, value.firstMessage) });
       }
       if (actionId === 'discussion.read') {
-        const args = DiscussionReadInputV1Schema.parse(parsed.data);
+        const args = DiscussionReadInputV1Schema.parse(actionInput);
         const boundedArgs = narrowRead(args);
         const cutoff = boundedArgs.throughSeq;
-        const key = await openKey(await getSummary(args.discussionId));
-        const value = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs)));
+        const key = await openKey(taskThread ?? await getSummary(args.discussionId));
+        const value = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs), undefined, undefined, 'messages'));
         if (cutoff !== undefined && (value.messageSeq > cutoff || value.messages.some(message => message.seq > cutoff))) {
           return failure('discussion_content_unavailable');
         }
@@ -454,6 +571,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         if (!reference) throw new DiscussionRequestError('discussion_content_unavailable');
         const response = DiscussionAttachmentReadResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1(actionId, args)));
         if (response.blobId !== reference.blobId) throw new DiscussionRequestError('discussion_content_unavailable');
+        if ('removedByAccountId' in response) return response;
         let bytes: Uint8Array;
         try { bytes = await openResourceBinaryContent(key, reference, response.content); }
         catch { throw new DiscussionRequestError('discussion_content_unavailable'); }
@@ -468,8 +586,8 @@ export function createDiscussionActionDeps(options: Readonly<{
           mime: reference.mime, sizeBytes: reference.sizeBytes, sha256: reference.sha256 });
       }
       if (isPost) {
-        const args = DiscussionPostInputV1Schema.parse(parsed.data);
-        const key = await openKey(await getSummary(args.discussionId));
+        const args = DiscussionPostInputV1Schema.parse(actionInput);
+        const key = await openKey(taskThread ?? await getSummary(args.discussionId));
         const mentions = readDiscussionMentionedParticipantIdsV1(args.content);
         const intent = { content: args.content, mentionedAccountIds: args.mentionedAccountIds ?? mentions.mentionedAccountIds,
           mentionedSessionIds: args.mentionedSessionIds ?? mentions.mentionedSessionIds,
@@ -487,14 +605,20 @@ export function createDiscussionActionDeps(options: Readonly<{
         if (options.postWorkflowMessage && workflowReturn) {
           if (readDiscussionAttachmentReferencesV1(args.content).length) return failure('discussion_attachment_source_unavailable');
           let response;
-          try { response = DiscussionAgentPostResponseV1Schema.parse(await options.postWorkflowMessage({
-            discussionId: args.discussionId, request: postRequest }, { context, content: args.content, ...(signal ? { signal } : {}) })); }
+          try {
+            const raw = await options.postWorkflowMessage({ discussionId: args.discussionId, request: postRequest },
+              { context, content: args.content, ...(signal ? { signal } : {}) });
+            const refusal = ActionExecuteFailureSchema.safeParse(raw);
+            if (refusal.success) return failure(refusal.data.errorCode);
+            response = DiscussionAgentPostResponseV1Schema.parse(raw);
+          }
           catch { return failure('outcome_unknown'); }
           if (!response.ok) return failure(response.error);
           value = response.value;
         } else if (agentOrigin) {
           if (readDiscussionAttachmentReferencesV1(args.content).length && !args.attachmentSources) return failure('discussion_attachment_source_unavailable');
-          if (!options.postAgentMessage || !admittedSessionId) return failure('discussion_post_denied');
+          if (!options.postAgentMessage) return failure('discussion_action_session_publisher_missing');
+          if (!admittedSessionId) return failure('discussion_action_session_missing');
           const toolCallId = origin.success ? origin.data.toolCallId : context.actionRequestId;
           let response;
           try {
@@ -503,7 +627,7 @@ export function createDiscussionActionDeps(options: Readonly<{
               ...(args.attachmentSources ? { attachmentSources: args.attachmentSources } : {}),
               ...(context.discussionReplyReturn ? { replyReturn: context.discussionReplyReturn } : {}),
               ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}), ...(toolCallId ? { toolCallId } : {}),
-            }), publicationOptions));
+            }), { ...publicationOptions, ...(taskThread ? { taskThread: { id: taskThread.id, anchor: taskThread.anchor } } : {}) }));
           } catch { return failure('outcome_unknown'); }
           if (!response.ok) return failure(response.error);
           value = response.value;
@@ -545,7 +669,18 @@ export function createDiscussionActionDeps(options: Readonly<{
       return failure('outcome_unknown');
     }
   };
-  return { discussionAction, readAttachmentContext: async input => {
+  const preparedDiscussionAction = Object.assign(discussionAction, {
+    prepareInput: async ({ actionId, input, context, readAnswerPolicy }: Parameters<NonNullable<NonNullable<ActionExecutorDeps['discussionAction']>['prepareInput']>>[0]) => {
+      const bound = await bindDiscussionDraftReply({ actionId, input, context, serverId, serverIdentityId: options.serverIdentityId,
+        discussionAction, readAnswerPolicy, credentials: options.credentials, serverHttpBaseUrl: serverUrl });
+      if ('failure' in bound) return bound.failure;
+      if (bound.actionId !== 'discussion.post' && bound.actionId !== 'discussion.reply') return failure('invalid_parameters');
+      return { actionId: bound.actionId, input: bound.input,
+        ...(bound.context.actionRequestId ? { actionRequestId: bound.context.actionRequestId } : {}),
+        ...(bound.context.discussionReplyReturn ? { discussionReplyReturn: bound.context.discussionReplyReturn } : {}) };
+    },
+  });
+  return { discussionAction: preparedDiscussionAction, readAttachmentContext: async input => {
     const { getSummary } = createTransport({ actionId: 'discussion.attachment.read',
       context: { surface: 'cli', authority: 'account_automation', serverId }, signal: input.signal });
     return await openKey(await getSummary(input.discussionId));

@@ -1,11 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   PluginActionDangerLevelV2Schema,
   PluginActionSurfaceV2Schema,
 } from '../actions/vocabulary.js';
 import {
+  admitCanonicalProtocolComposableSchema,
   rehydrateCanonicalProtocolComposableSchema,
   cloneStrictPluginJsonValue,
   type ProtocolComposableSchema,
@@ -21,31 +22,23 @@ import {
   PluginUiRendererChainBindingV1Schema,
 } from './ui/rendererChainBinding.js';
 import {
+  PLUGIN_UI_TARGETED_CONTRIBUTION_OPERATIONS_MAX_V1,
+  PLUGIN_UI_TARGETED_CONTRIBUTION_POINTS_MAX_V1,
   PLUGIN_UI_TARGETED_CONTRIBUTION_PROTOCOLS_MAX_V1,
+  PLUGIN_UI_TARGETED_CONTRIBUTION_SURFACES_MAX_V1,
   PluginUiTargetedContributionSurfacePresentationV1Schema,
   type PluginUiTargetedContributionSurfacePresentationV1,
 } from '../ui/targetedContributions.js';
 import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 
-const TARGETED_CONTRIBUTION_MAX_ROLES_PER_PROTOCOL = 16;
-const TARGETED_CONTRIBUTION_MAX_POINTS_PER_PLUGIN = 16;
-const TARGETED_CONTRIBUTION_MAX_TARGET_PLUGINS_PER_CONTRIBUTOR = 16;
-const TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_PLUGIN = 64;
-const TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_POINT = 16;
-const TARGETED_CONTRIBUTION_MAX_DESCRIPTOR_BYTES = 16 * 1024;
-
-function utf8Length(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function boundedOperationMap<TValue extends z.core.SomeType>(valueSchema: TValue): z.ZodMiniType<Record<string, z.infer<TValue>>> {
   return z.record(PluginContributionOperationRoleV1Schema, valueSchema).check(z.superRefine((operations, ctx) => {
     const count = Object.keys(operations).length;
-    if (count > TARGETED_CONTRIBUTION_MAX_ROLES_PER_PROTOCOL) {
+    if (count > PLUGIN_UI_TARGETED_CONTRIBUTION_OPERATIONS_MAX_V1) {
       ctx.addIssue({
         code: "custom",
-        message: `Targeted contribution operation maps may contain at most ${TARGETED_CONTRIBUTION_MAX_ROLES_PER_PROTOCOL} roles.`,
+        message: `Targeted contribution operation maps may contain at most ${PLUGIN_UI_TARGETED_CONTRIBUTION_OPERATIONS_MAX_V1} roles.`,
       });
     }
   }));
@@ -54,10 +47,10 @@ function boundedOperationMap<TValue extends z.core.SomeType>(valueSchema: TValue
 function boundedSurfaceMap<TValue extends z.ZodMiniType>(valueSchema: TValue): z.ZodMiniType<Record<string, z.infer<TValue>>> {
   return z.record(asProtocolZod(PluginContributionLocalIdSchema), valueSchema).check(z.superRefine((surfaces, ctx) => {
     const count = Object.keys(surfaces).length;
-    if (count < 1 || count > TARGETED_CONTRIBUTION_MAX_ROLES_PER_PROTOCOL) {
+    if (count < 1 || count > PLUGIN_UI_TARGETED_CONTRIBUTION_SURFACES_MAX_V1) {
       ctx.addIssue({
         code: "custom",
-        message: `Targeted contribution surface maps must contain 1 to ${TARGETED_CONTRIBUTION_MAX_ROLES_PER_PROTOCOL} roles.`,
+        message: `Targeted contribution surface maps must contain 1 to ${PLUGIN_UI_TARGETED_CONTRIBUTION_SURFACES_MAX_V1} roles.`,
       });
     }
   }));
@@ -93,7 +86,7 @@ export type PluginTargetedContributionOperationV1 = z.infer<typeof PluginTargete
 
 /** The manifest and mounted-UI projection share this one Surface presentation vocabulary. */
 export const PluginTargetedContributionSurfacePresentationV1Schema =
-  PluginUiTargetedContributionSurfacePresentationV1Schema;
+  lazyZodSchema(() => PluginUiTargetedContributionSurfacePresentationV1Schema);
 export type PluginTargetedContributionSurfacePresentationV1 =
   PluginUiTargetedContributionSurfacePresentationV1;
 
@@ -162,46 +155,55 @@ export type RehydratedPluginContributionPointSemanticsV1 = Readonly<{
 export function rehydratePluginContributionPointSemanticsV1(
   protocol: PluginContributionPointProtocolV1,
 ): RehydratedPluginContributionPointSemanticsV1 | null {
-  const descriptor = protocol.descriptor === undefined
-    ? undefined
-    : rehydrateCanonicalProtocolComposableSchema(protocol.descriptor);
-  if (descriptor === null) return null;
+  // Validity is decided here, as admission needs it; each parser is built on its first read
+  // (most daemons never invoke most contribution points) and then kept by its owner.
+  const admitted = (schema: PluginJsonSchemaV2) => admitCanonicalProtocolComposableSchema(schema);
+  // The rehydrator owns the parser once built; the admitted document is immutable, so it
+  // always rehydrates to the same parser.
+  const parserOf = (document: PluginJsonSchemaV2) => () => {
+    const parser = rehydrateCanonicalProtocolComposableSchema(document);
+    if (!parser) throw new Error('An admitted canonical contribution schema no longer rehydrates');
+    return parser;
+  };
+  const withParser = <T extends object>(target: T, key: string, document: PluginJsonSchemaV2): T => {
+    Object.defineProperty(target, key, { get: parserOf(document), enumerable: true, configurable: false });
+    return target;
+  };
+
+  const descriptorDocument = protocol.descriptor === undefined ? undefined : admitted(protocol.descriptor);
+  if (descriptorDocument === null) return null;
 
   const operations: RehydratedPluginContributionPointOperationV1[] = [];
   for (const role of Object.keys(protocol.operations).sort()) {
     const operation = protocol.operations[role]!;
-    const input = operation.input.kind === 'contributorDefined'
+    const inputDocument = operation.input.kind === 'contributorDefined' ? undefined : admitted(operation.input.schema);
+    const resultDocument = admitted(operation.resultSchema);
+    if (inputDocument === null || resultDocument === null) return null;
+    const input = inputDocument === undefined
       ? Object.freeze({ kind: 'contributorDefined' as const })
-      : (() => {
-        const schema = rehydrateCanonicalProtocolComposableSchema(operation.input.schema);
-        return schema === null
-          ? null
-          : Object.freeze({ kind: 'protocolDefined' as const, schema });
-      })();
-    const resultSchema = rehydrateCanonicalProtocolComposableSchema(operation.resultSchema);
-    if (input === null || resultSchema === null) return null;
-    operations.push(Object.freeze({ role, input, resultSchema }));
+      : Object.freeze(withParser({ kind: 'protocolDefined' as const }, 'schema', inputDocument));
+    operations.push(Object.freeze(withParser({ role, input }, 'resultSchema', resultDocument)) as RehydratedPluginContributionPointOperationV1);
   }
 
   const surfaces: RehydratedPluginContributionPointSurfaceV1[] = [];
   for (const role of Object.keys(protocol.surfaces ?? {}).sort()) {
     const surface = protocol.surfaces?.[role];
     if (!surface) return null;
-    const inputSchema = rehydrateCanonicalProtocolComposableSchema(surface.inputSchema);
-    if (inputSchema === null) return null;
-    surfaces.push(Object.freeze({ role, inputSchema, presentation: surface.presentation }));
+    const inputDocument = admitted(surface.inputSchema);
+    if (inputDocument === null) return null;
+    surfaces.push(Object.freeze(withParser({ role, presentation: surface.presentation }, 'inputSchema', inputDocument)) as RehydratedPluginContributionPointSurfaceV1);
   }
 
-  return Object.freeze({
-    ...(descriptor === undefined ? {} : { descriptor }),
+  const semantics = descriptorDocument === undefined ? {} : withParser({}, 'descriptor', descriptorDocument);
+  return Object.freeze(Object.assign(semantics, {
     operations: Object.freeze(operations),
     surfaces: Object.freeze(surfaces),
-  });
+  })) as RehydratedPluginContributionPointSemanticsV1;
 }
 
 export const PluginContributionPointV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
-  maxContributionsPerContributor: z.optional(z.number().check(z.int(), z.positive(), z.int(), z.maximum(TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_POINT))),
+  maxContributionsPerContributor: z.optional(z.number().check(z.int(), z.positive())),
   protocols: z.array(PluginContributionPointProtocolV1Schema).check(z.minLength(1), z.maxLength(PLUGIN_UI_TARGETED_CONTRIBUTION_PROTOCOLS_MAX_V1)),
 }).check(z.superRefine((point, ctx) => {
   const seen = new Set<string>();
@@ -235,7 +237,8 @@ export function preparePluginContributionPointDeclarationsV1<T extends Readonly<
       // otherwise admitted release or its unrelated contribution points.
       return schema;
     }
-    rehydrateCanonicalProtocolComposableSchema(owned);
+    // Owning declaration bytes is not demand for an executable parser. The
+    // canonical rehydrator admits/compiles this immutable schema on first use.
     return owned;
   };
   return { ...contributes, pluginContributionPoints: contributes.pluginContributionPoints.map(point => ({
@@ -283,8 +286,8 @@ export const PluginTargetedContributionV1Schema = lazyZodSchema(() => z.strictOb
 export type PluginTargetedContributionV1 = z.infer<typeof PluginTargetedContributionV1Schema>;
 
 /**
- * Manifest-local bounds which do not need a target plugin. Target presence,
- * role qualification, and active-snapshot limits stay with catalog admission.
+ * A target's declared points must fit its mounted UI snapshot. Catalog
+ * admission owns target presence, role qualification and active contributions.
  */
 export function validateTargetedContributionEnvelopeBoundsV1(
   value: Readonly<{
@@ -293,48 +296,11 @@ export function validateTargetedContributionEnvelopeBoundsV1(
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
-  if (value.pluginContributionPoints.length > TARGETED_CONTRIBUTION_MAX_POINTS_PER_PLUGIN) {
+  if (value.pluginContributionPoints.length > PLUGIN_UI_TARGETED_CONTRIBUTION_POINTS_MAX_V1) {
     ctx.addIssue({
       code: "custom",
       path: ['pluginContributionPoints'],
-      message: `At most ${TARGETED_CONTRIBUTION_MAX_POINTS_PER_PLUGIN} targeted contribution points are allowed.`,
-    });
-  }
-  if (value.targetedPluginContributions.length > TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_PLUGIN) {
-    ctx.addIssue({
-      code: "custom",
-      path: ['targetedPluginContributions'],
-      message: `At most ${TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_PLUGIN} targeted contributions are allowed.`,
-    });
-  }
-  const targets = new Set<string>();
-  const contributionsByPoint = new Map<string, number>();
-  value.targetedPluginContributions.forEach((contribution, index) => {
-    if (contribution.descriptor !== undefined
-      && utf8Length(JSON.stringify(contribution.descriptor)) > TARGETED_CONTRIBUTION_MAX_DESCRIPTOR_BYTES) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['targetedPluginContributions', index, 'descriptor'],
-        message: `A targeted contribution descriptor may not exceed ${TARGETED_CONTRIBUTION_MAX_DESCRIPTOR_BYTES} bytes.`,
-      });
-    }
-    targets.add(contribution.target.pluginId);
-    const pointKey = `${contribution.target.pluginId}/${contribution.target.pointId}`;
-    const count = (contributionsByPoint.get(pointKey) ?? 0) + 1;
-    contributionsByPoint.set(pointKey, count);
-    if (count > TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_POINT) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['targetedPluginContributions', index],
-        message: `At most ${TARGETED_CONTRIBUTION_MAX_CONTRIBUTIONS_PER_POINT} targeted contributions may bind one target point.`,
-      });
-    }
-  });
-  if (targets.size > TARGETED_CONTRIBUTION_MAX_TARGET_PLUGINS_PER_CONTRIBUTOR) {
-    ctx.addIssue({
-      code: "custom",
-      path: ['targetedPluginContributions'],
-      message: `At most ${TARGETED_CONTRIBUTION_MAX_TARGET_PLUGINS_PER_CONTRIBUTOR} target plugins may be named.`,
+      message: `At most ${PLUGIN_UI_TARGETED_CONTRIBUTION_POINTS_MAX_V1} targeted contribution points are allowed.`,
     });
   }
 }

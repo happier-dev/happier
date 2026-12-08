@@ -1,4 +1,7 @@
-import axios, { type AxiosResponse } from 'axios';
+import axios from '@/api/client/credentialAxios';
+import type { ConnectedAccountActionOperationRequestHeaders } from '@happier-dev/protocol/connect/connectedAccountInvocationPurposeBinding';
+import { type AxiosResponse } from 'axios';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertRequestV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema, TeamCredentialDirectMaterialWithdrawRequestV1Schema, TeamCredentialDirectMaterialWithdrawResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialDirectMaterialCensusOutputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialCensusV1';
@@ -6,6 +9,12 @@ import type { TeamCredentialDirectMaterialWithdrawRequestV1, TeamCredentialDirec
 import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
+import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
+import { TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema,
+  type TeamCredentialNativeBindingReadRequestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+
+export { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 
 export class TeamCredentialDirectMaterialHttpTransportError extends Error {
   constructor() {
@@ -14,11 +23,9 @@ export class TeamCredentialDirectMaterialHttpTransportError extends Error {
   }
 }
 
-export class TeamCredentialDirectMaterialHttpContractError extends Error {
-  constructor() {
-    super('team_credential_direct_material_http_contract_invalid');
-    this.name = 'TeamCredentialDirectMaterialHttpContractError';
-  }
+function materialTransportFailure(error: unknown, phase: 'providers.team_credential.direct_material_read' | 'providers.team_credential.native_binding_read') {
+  logger.warnLocalFile('[team-credential-material] Home transport unavailable', projectActionFailureCauseV1(error, phase));
+  return new TeamCredentialDirectMaterialHttpTransportError();
 }
 
 function route(params: Readonly<{ serverUrl?: string; teamId: string; resourceId: string }>): string {
@@ -33,25 +40,38 @@ function config(token: string, signal?: AbortSignal) {
   };
 }
 
+/** Existing requester HTTP projection required by finite operation consumers. */
+export type TeamCredentialOperationRequestHeaders = ConnectedAccountActionOperationRequestHeaders;
+
 export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
   token: string;
   serverUrl?: string;
   teamId: string;
   resourceId: string;
   request: TeamCredentialDirectMaterialOpenRequestV1;
+  resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
   signal?: AbortSignal;
 }>) {
   const request = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(params.request);
   if (!request.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  const url = route(params);
+  const consumer = request.data.consumer;
+  const requiresSignedOperation = consumer.kind === 'platform_operation' || consumer.kind === 'action_operation';
+  const operationHeaders = requiresSignedOperation
+    ? await params.resolvePlatformOperationRequestHeaders?.({ method: 'POST', path: new URL(url).pathname,
+      body: request.data, ...(params.signal ? { signal: params.signal } : {}) }) : undefined;
+  if (requiresSignedOperation && !operationHeaders)
+    return { status: 'unavailable' as const, reason: 'access_removed' as const };
   let response: AxiosResponse<unknown>;
   try {
-    response = await axios.post(route(params), request.data, {
+    response = await axios.post(url, request.data, {
       ...config(params.token, params.signal),
+      ...(operationHeaders ? { headers: operationHeaders } : {}),
       validateStatus: () => true,
     });
-  } catch {
+  } catch (error) {
     params.signal?.throwIfAborted();
-    throw new TeamCredentialDirectMaterialHttpTransportError();
+    throw materialTransportFailure(error, 'providers.team_credential.direct_material_read');
   }
   if (response.status < 200 || response.status >= 300) {
     const error = TeamCredentialResourceErrorV1Schema.safeParse(response.data);
@@ -62,6 +82,34 @@ export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
     };
   }
   const result = TeamCredentialDirectMaterialMineResponseV1Schema.safeParse(response.data);
+  if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  return result.data;
+}
+
+/** Exact installed-guest private arm; no direct-material or catalog fallback. */
+export async function fetchTeamCredentialNativeBinding(params: Readonly<{
+  token: string; serverUrl?: string; request: TeamCredentialNativeBindingReadRequestV1; signal?: AbortSignal;
+}>) {
+  params.signal?.throwIfAborted();
+  const request = TeamCredentialNativeBindingReadRequestV1Schema.safeParse(params.request);
+  if (!request.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  let response: AxiosResponse<unknown>;
+  try {
+    response = await axios.post(route({ ...params, teamId: request.data.teamId, resourceId: request.data.resourceId }), request.data, {
+      ...config(params.token, params.signal), validateStatus: () => true,
+    });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    throw materialTransportFailure(error, 'providers.team_credential.native_binding_read');
+  }
+  params.signal?.throwIfAborted();
+  if (response.status < 200 || response.status >= 300) {
+    logger.warnLocalFile('[team-native-binding] Home refused the installed binding read', {
+      phase: 'providers.team_credential.native_binding_read', httpStatus: response.status,
+    });
+    return { status: 'unavailable', reason: 'binding_unavailable' } as const;
+  }
+  const result = TeamCredentialNativeBindingReadResponseV1Schema.safeParse(response.data);
   if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
   return result.data;
 }
@@ -78,7 +126,9 @@ export async function fetchTeamCredentialDirectMaterialPreparation(params: Reado
   const query = new URLSearchParams({ view: 'preparation', sourceMemberKey: params.sourceMemberKey });
   if (params.cursor) query.set('cursor', params.cursor);
   const response = await axios.get(`${route(params)}?${query.toString()}`, config(params.token, params.signal));
-  return TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(response.data);
+  const result = TeamCredentialDirectMaterialPreparationResponseV1Schema.safeParse(response.data);
+  if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  return result.data;
 }
 
 export async function fetchTeamCredentialDirectMaterialCensus(params: Readonly<{
@@ -92,7 +142,9 @@ export async function fetchTeamCredentialDirectMaterialCensus(params: Readonly<{
   const query = new URLSearchParams({ view: 'census' });
   if (params.cursor) query.set('cursor', params.cursor);
   const response = await axios.get(`${route(params)}?${query.toString()}`, config(params.token, params.signal));
-  return TeamCredentialDirectMaterialCensusOutputV1Schema.parse(response.data);
+  const result = TeamCredentialDirectMaterialCensusOutputV1Schema.safeParse(response.data);
+  if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  return result.data;
 }
 
 export async function upsertTeamCredentialDirectMaterial(params: Readonly<{
@@ -103,9 +155,20 @@ export async function upsertTeamCredentialDirectMaterial(params: Readonly<{
   body: TeamCredentialDirectMaterialUpsertRequestV1;
   signal?: AbortSignal;
 }>) {
-  const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.parse(params.body);
-  const response = await axios.put(route(params), body, config(params.token, params.signal));
-  return TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(response.data);
+  const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(params.body);
+  if (!body.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  const response = await axios.put(route(params), body.data, {
+    ...config(params.token, params.signal),
+    validateStatus: () => true,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    const refusal = TeamCredentialResourceErrorV1Schema.safeParse(response.data);
+    if (refusal.success) throw refusal.data;
+    throw new TeamCredentialDirectMaterialHttpTransportError();
+  }
+  const result = TeamCredentialDirectMaterialUpsertResponseV1Schema.safeParse(response.data);
+  if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  return result.data;
 }
 
 export async function withdrawTeamCredentialDirectMaterial(params: Readonly<{
@@ -116,7 +179,10 @@ export async function withdrawTeamCredentialDirectMaterial(params: Readonly<{
   body: TeamCredentialDirectMaterialWithdrawRequestV1;
   signal?: AbortSignal;
 }>) {
-  const body = TeamCredentialDirectMaterialWithdrawRequestV1Schema.parse(params.body);
-  const response = await axios.delete(route(params), { ...config(params.token, params.signal), data: body });
-  return TeamCredentialDirectMaterialWithdrawResponseV1Schema.parse(response.data);
+  const body = TeamCredentialDirectMaterialWithdrawRequestV1Schema.safeParse(params.body);
+  if (!body.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  const response = await axios.delete(route(params), { ...config(params.token, params.signal), data: body.data });
+  const result = TeamCredentialDirectMaterialWithdrawResponseV1Schema.safeParse(response.data);
+  if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
+  return result.data;
 }

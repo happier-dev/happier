@@ -1,8 +1,12 @@
-import { copyFile, mkdtemp, rm, stat } from 'node:fs/promises';
+import { Session } from 'node:inspector';
+import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import type { DaemonDatabaseMigrationReadTransaction, DaemonDatabaseMigrationTransaction } from '@happier-dev/plugin-sdk/storage';
 
 import { openSqliteDatabaseSync } from '@/daemon/persistence/sqliteSync';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -11,13 +15,19 @@ import {
     createPluginDaemonDatabaseOwner,
     createStablePluginDaemonDatabaseHost,
 } from './daemonDatabase';
+import { createMachinePluginDaemonDatabaseLimitsPolicy } from './daemonDatabaseLimitsPolicy';
 import {
     createDaemonDatabaseWorkerClient,
     type DaemonDatabaseWorkerAllRequestOptions,
 } from './daemonDatabaseWorker';
 import { createStablePluginStorageService } from './storage';
+import { createLogRetentionOwner } from '@/utils/logs/logRetention';
 
 const observedWorkerResponses = vi.hoisted((): unknown[] => []);
+const observedWorkers = vi.hoisted(() => ({
+    started: 0,
+    live: new Set<import('node:child_process').ChildProcess>(),
+}));
 
 vi.mock('@/utils/spawnHappyCLI', async () => {
     const [{ spawn }, { createRequire }, { dirname, join }, { pathToFileURL }] = await Promise.all([
@@ -52,6 +62,12 @@ vi.mock('@/utils/spawnHappyCLI', async () => {
                     ...process.env,
                     TSX_TSCONFIG_PATH: join(process.cwd(), 'tsconfig.json'),
                 },
+            });
+            observedWorkers.started += 1;
+            observedWorkers.live.add(child);
+            child.once('exit', () => observedWorkers.live.delete(child));
+            child.once('error', () => {
+                if (child.pid === undefined) observedWorkers.live.delete(child);
             });
             let buffered = '';
             child.stdout?.on('data', (chunk: Buffer) => {
@@ -90,7 +106,260 @@ function observedRowsResponseCount(): number {
     }).length;
 }
 
+// These scenarios issue a series of separate transactions, each launching
+// a real source-mode child. Keep the harness budget separate from SQL limits.
+const sequentialWorkerTestTimeoutMs = 120_000;
+
 describe('plugin daemon database owner', () => {
+    it('registers cold databases without workers and preserves the first-use storage error', async () => {
+        const home = await makeHappyHome();
+        const paths = resolvePluginStorePaths({ happyHomeDir: home });
+        const limits = { maximumDatabaseBytes: 1_048_576, maximumInputBytes: 16_384,
+            maximumResultBytes: 16_384, maximumResultRows: 100,
+            maximumAffectedRows: 1_000, maximumElapsedMs: 5_000 } as const;
+        const openHost = () => createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: {
+            protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits,
+        } });
+        let host = openHost();
+        const definition = { migrations: [{ version: 1, id: 'events', up: async (tx: DaemonDatabaseMigrationTransaction) => {
+            await tx.execute('CREATE TABLE events (value INTEGER)');
+        } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => {
+            await tx.query('SELECT value FROM events');
+        } } };
+        const input = { pluginId: 'acme.capture', occurrenceId: 'cold', signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true, deferStorageOpen: true,
+            declarations: ['healthy', 'damaged'].map(id => ({ id, migrations: [{ version: 1, id: 'events' }], incumbentQueryFixtureId: 'events' })),
+            runtime: { healthy: definition, damaged: definition } };
+        try {
+            const before = observedWorkers.started;
+            await host.prepare(input);
+            expect(observedWorkers.started - before).toBe(0);
+            expect(host.readCapability(input.pluginId)).toMatchObject({ status: 'available' });
+            const directory = join(paths.storageDir, input.pluginId, 'databases');
+            await mkdir(directory, { recursive: true });
+            await writeFile(join(directory, 'damaged.sqlite'), 'invalid sqlite bytes');
+            const service = host.bind(input);
+            await expect(service.database('damaged', definition)).rejects.toMatchObject({
+                code: 'daemon_database_unavailable', message: expect.stringContaining('ERR_SQLITE_ERROR'),
+            });
+            const database = await service.database('healthy', definition);
+            expect(await database.query('SELECT value FROM events')).toEqual([]);
+            expect(observedWorkers.started - before).toBeGreaterThan(0);
+            await host.close();
+            host = openHost();
+            const beforeReplacement = observedWorkers.started;
+            await host.prepare(input);
+            await host.quiesce([input.pluginId]);
+            expect(host.readPreparedContracts(input.pluginId)).toContainEqual({
+                id: 'healthy', incumbentQueryFixtureId: 'events', incumbentQueryFixture: definition.incumbentQueryFixture,
+            });
+            expect(observedWorkers.started - beforeReplacement).toBe(0);
+        } finally {
+            await host.close();
+            await rm(home, { recursive: true, force: true });
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
+    it('reserves percentage disk headroom and enforces growth at the byte budget', async () => {
+        const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const home = await makeHappyHome();
+        let reads = 0;
+        const totalBytes = 1_000 * 1024 * 1024;
+        const reservedBytes = Math.floor(0.1 * totalBytes);
+        let freeBytes = reservedBytes + 144 * 1024 * 1024;
+        const expectedBudget = freeBytes - reservedBytes;
+        const policy = createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'default', policy: MachineResourcesPolicyV1Schema.parse({ v: 1 }) }),
+            readCapacity: async path => { reads++; return { status: 'known', path, freeBytes, totalBytes, observedAt: 0 }; },
+        });
+        const paths = resolvePluginStorePaths({ happyHomeDir: home });
+        const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: DaemonDatabaseMigrationTransaction) => {
+            await tx.execute('CREATE TABLE events (at INTEGER, body BLOB)');
+            await tx.execute('CREATE TABLE samples (value INTEGER)');
+            await tx.execute('INSERT INTO samples SELECT 1 FROM json_each(?)', [JSON.stringify(Array(100).fill(1))]);
+        } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => { await tx.query('SELECT at FROM events LIMIT 1'); } } };
+        const input = { pluginId: 'acme.capture', occurrenceId: 'allocation', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            declarations: [{ id: 'main', migrations: [{ version: 1, id: 'create' }], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }], runtime: { main: definition } };
+        let host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
+        try {
+            const directory = join(paths.storageDir, input.pluginId, 'databases');
+            await mkdir(directory, { recursive: true });
+            await writeFile(join(directory, 'main.sqlite'), '');
+            await host.prepare(input);
+            expect(host.readCapability(input.pluginId)).toMatchObject({ status: 'available', protocolMaximumDatabaseBytes: expectedBudget, limits: { maximumDatabaseBytes: expectedBudget } });
+            const database = await host.bind(input).database('main', definition);
+            const readsBeforeWrites = reads;
+            await database.execute('INSERT INTO events VALUES (0, zeroblob(136314880))');
+            // A new sample includes the space consumed by the first commit.
+            freeBytes = reservedBytes + 8 * 1024 * 1024;
+            await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+            expect(await database.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 1 }]);
+            expect(reads - readsBeforeWrites).toBe(2);
+            freeBytes = reservedBytes + 64 * 1024 * 1024;
+            const readsBeforeNonGrowingWrites = reads;
+            const repliesBeforeNonGrowingWrites = observedWorkerResponses.length;
+            for (let batch = 0; batch < 10; batch++) {
+                await database.transaction(tx => tx.execute('UPDATE samples SET value = value + 1'));
+            }
+            const controlReplies = observedWorkerResponses.slice(repliesBeforeNonGrowingWrites)
+                .filter(response => (response as { result?: { kind: string } }).result?.kind === 'void');
+            expect(await database.query('SELECT COUNT(*) AS count FROM samples WHERE value = 11')).toEqual([{ count: 100 }]);
+            expect.soft(reads - readsBeforeNonGrowingWrites).toBe(0);
+            expect.soft(controlReplies).toHaveLength(20); // BEGIN and COMMIT only.
+            const readsBeforeReopen = reads;
+            await host.close();
+            freeBytes = Math.floor(reservedBytes / 2);
+            host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
+            await host.prepare(input);
+            const reopened = await host.bind(input).database('main', definition);
+            await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+            await reopened.execute('DELETE FROM events');
+            expect(await reopened.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 0 }]);
+            expect(reads - readsBeforeReopen).toBe(2);
+        } finally { await host.close(); await rm(home, { recursive: true, force: true }); }
+    });
+
+    it('projects policy unavailable for an opted-in store with unknown capacity', async () => {
+        const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const home = await makeHappyHome();
+        const host = createStablePluginDaemonDatabaseHost({ paths: resolvePluginStorePaths({ happyHomeDir: home }), daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({ v: 1 }) }),
+            readCapacity: async path => ({ status: 'unknown', path, reason: 'ENOTSUP' }),
+        }) });
+        try {
+            await host.prepare({ pluginId: 'acme.capture', occurrenceId: 'unknown', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                declarations: [{ id: 'main', migrations: [], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }], runtime: {} });
+            expect(host.readCapability('acme.capture')).toEqual({ status: 'unavailable', code: 'daemon_database_policy_unavailable' });
+        } finally { await host.close(); await rm(home, { recursive: true, force: true }); }
+    });
+
+    it('publishes committed retention changes only to affected active capture subscribers', async () => {
+        const { localCaptureBackground: publisher } = await import('@happier-dev/plugins-telemetry');
+        const { DATABASE_CAPTURE_PLUGIN } = await import('@happier-dev/plugins-telemetry/manifest');
+        const definition = DATABASE_CAPTURE_PLUGIN.daemonDatabases.capture;
+        const parsedManifest = ingestPluginManifestV2(DATABASE_CAPTURE_PLUGIN.manifest);
+        if (!parsedManifest.ok) throw new Error('Invalid telemetry retention fixture manifest');
+        const home = await makeHappyHome();
+        const limits = { maximumDatabaseBytes: 1_048_576, maximumInputBytes: 16_384,
+            maximumResultBytes: 16_384, maximumResultRows: 100,
+            maximumAffectedRows: 1_000, maximumElapsedMs: 5_000 } as const;
+        const host = createStablePluginDaemonDatabaseHost({ paths: resolvePluginStorePaths({ happyHomeDir: home }),
+            daemonDatabaseLimits: { protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits } });
+        const controller = new AbortController();
+        let changed = 0;
+        let lastPageChanged = 0;
+        let unchanged = 0;
+        const publishedReads: Promise<readonly import('@happier-dev/plugin-sdk/storage').DaemonDatabaseRow[]>[] = [];
+        let database!: import('@happier-dev/plugin-sdk/storage').DaemonDatabase;
+        const unsubscribeChanged = publisher.subscribe(['expired-1'], () => {
+            changed += 1;
+            publishedReads.push(database.query('SELECT COUNT(*) AS count FROM captureSummaries WHERE worktree = ?', ['expired-1']));
+        });
+        const unsubscribeLastPage = publisher.subscribe(['expired-999'], () => { lastPageChanged += 1; });
+        const unsubscribeUnchanged = publisher.subscribe(['recent'], () => { unchanged += 1; });
+        const errors: unknown[] = [];
+        try {
+            await host.prepare({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
+                signal: controller.signal, isOccurrenceCurrent: () => true, runtime: DATABASE_CAPTURE_PLUGIN.daemonDatabases,
+                declarations: parsedManifest.manifest.contributes.daemonDatabases });
+            database = await host.bind({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
+                signal: controller.signal, isOccurrenceCurrent: () => true }).database('capture', definition);
+            await database.execute("WITH RECURSIVE batch(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM batch WHERE n<1000) INSERT INTO captureSummaries(id,worktree,kind,source,at) SELECT 'event', CASE WHEN n BETWEEN 2 AND 220 THEN 'expired-' || n || '-' || printf('%0200d',n) ELSE 'expired-' || n END, 'span', 'otlp', 0 FROM batch");
+            await database.execute("INSERT INTO captureSummaries(id,worktree,kind,source,at) VALUES ('event','expired-1001','span','otlp',0),('event','recent','span','otlp',86400000)");
+            const retention = createLogRetentionOwner({ happyHomeDir: home, currentLogPaths: () => [],
+                daemonDatabases: host, onError: error => errors.push(error) });
+            expect(await retention.run(1, 86399999)).toMatchObject({ pruned: 0 });
+            expect(changed).toBe(0);
+            expect(unchanged).toBe(0);
+            expect(await retention.run(1, 86400000)).toMatchObject({ pruned: 1001, nextDueAtMs: 172800000 });
+            expect(errors).toEqual([]);
+            expect(changed).toBe(1);
+            expect(await Promise.all(publishedReads)).toEqual([[{ count: 0 }]]);
+            expect(lastPageChanged).toBe(1);
+            expect(unchanged).toBe(0);
+            expect(await database.query('SELECT worktree FROM captureSummaries')).toEqual([{ worktree: 'recent' }]);
+            expect(await retention.run(1, 86400000)).toMatchObject({ pruned: 0 });
+            expect(changed).toBe(1);
+            expect(unchanged).toBe(0);
+            const analytics = await host.bind({ pluginId: DATABASE_CAPTURE_PLUGIN.manifest.id, occurrenceId: 'retention',
+                signal: controller.signal, isOccurrenceCurrent: () => true })
+                .database('analytics', DATABASE_CAPTURE_PLUGIN.daemonDatabases.analytics);
+            const day = 86_400_000;
+            const now = 400 * day;
+            await database.execute("INSERT INTO captureSummaries(id,worktree,kind,source,at) VALUES ('event','old','span','otlp',?)", [now - 30 * day]);
+            await analytics.execute("INSERT INTO analyticsEvents(partition,id,at,name) VALUES ('environment:p','keep',?,'buy'),('environment:p','expire',?,'buy')",
+                [now - 30 * day, now - 366 * day]);
+            expect.soft(await host.runRetention(7, now)).toMatchObject({ pruned: 3 });
+            expect(await database.query('SELECT id FROM captureSummaries')).toEqual([]);
+            expect(await analytics.query('SELECT id FROM analyticsEvents')).toEqual([{ id: 'keep' }]);
+        } finally {
+            unsubscribeChanged(); unsubscribeLastPage(); unsubscribeUnchanged();
+            await host.close(); await rm(home, { recursive: true, force: true });
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
+    it('expires declared telemetry in bounded chunks only on the existing log-retention pass', async () => {
+        const happyHomeDir = await makeHappyHome();
+        const limits = {
+            maximumDatabaseBytes: 1_048_576, maximumInputBytes: 16_384,
+            maximumResultBytes: 16_384, maximumResultRows: 100,
+            maximumAffectedRows: 1_000, maximumElapsedMs: 5_000,
+        } as const;
+        const openHost = () => createStablePluginDaemonDatabaseHost({
+            paths: resolvePluginStorePaths({ happyHomeDir }),
+            daemonDatabaseLimits: { protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes, resolvePluginLimits: () => limits },
+        });
+        let host = openHost();
+        const runtime = {
+            main: {
+                migrations: [{ version: 1, id: 'create-observations', up: async (tx: import('@happier-dev/plugin-sdk/storage').DaemonDatabaseMigrationTransaction) => {
+                    await tx.execute('CREATE TABLE observations (at INTEGER NOT NULL, value TEXT NOT NULL)');
+                    await tx.execute('CREATE TABLE unrelated (value TEXT NOT NULL)');
+                    await tx.execute("INSERT INTO unrelated VALUES ('keep')");
+                } }],
+                incumbentQueryFixture: { id: 'read-observations', run: async () => undefined },
+            },
+        };
+        const controller = new AbortController();
+        const errors: unknown[] = [];
+        try {
+            const input = { pluginId: 'acme.capture', occurrenceId: '1', signal: controller.signal,
+                isOccurrenceCurrent: () => true, runtime,
+                declarations: [{ id: 'main', migrations: [{ version: 1, id: 'create-observations' }],
+                    incumbentQueryFixtureId: 'read-observations', retention: [{ table: 'observations', timeColumn: 'at' }] }],
+            };
+            await host.prepare(input);
+            let database = await host.bind(input).database('main', runtime.main);
+            // Cross the owner's 1000 affected-row boundary: one unbounded DELETE rolls back.
+            await database.execute("WITH RECURSIVE batch(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM batch WHERE n < 1000) INSERT INTO observations SELECT 0, 'old' FROM batch");
+            await database.execute("INSERT INTO observations VALUES (0, 'old'), (86400000, 'recent')");
+            const count = async () => (await database.query('SELECT COUNT(*) AS count FROM observations'))[0]?.count;
+            expect(await count()).toBe(1002);
+            await host.close();
+            host = openHost();
+            const before = observedWorkers.started;
+            await host.prepare({ ...input, deferStorageOpen: true });
+            expect(observedWorkers.started - before).toBe(0);
+            const retention = createLogRetentionOwner({ happyHomeDir, currentLogPaths: () => [],
+                daemonDatabases: host, onError: error => errors.push(error) });
+            expect(await retention.run(null, 86400000)).toMatchObject({ pruned: 0, nextDueAtMs: null });
+            expect(observedWorkers.started - before).toBe(0);
+            expect(await retention.run(1, 86400000)).toMatchObject({ pruned: 1001, nextDueAtMs: 172800000 });
+            database = await host.bind(input).database('main', runtime.main);
+            expect(await count()).toBe(1);
+            expect(await database.query('SELECT value FROM unrelated')).toEqual([{ value: 'keep' }]);
+            // Recording has stopped; the host's retained database remains eligible.
+            expect(await retention.run(1, 172800000)).toMatchObject({ pruned: 1, nextDueAtMs: null });
+            expect(await count()).toBe(0);
+            expect(errors).toEqual([]);
+        } finally {
+            await host.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
     it('stops at row and encoded-byte result overages before evaluating later SQLite rows', async () => {
         const happyHomeDir = await makeHappyHome();
         const worker = createDaemonDatabaseWorkerClient(join(happyHomeDir, 'bounded-results.sqlite'));
@@ -381,7 +650,7 @@ describe('plugin daemon database owner', () => {
         }
     }, 120_000);
 
-    it('prepares every declared database deterministically, binds it through storage.daemon, and closes it at retirement', async () => {
+    it('drains preparation workers, binds without a worker, and reopens durable data on demand', async () => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
         const controller = new AbortController();
@@ -448,6 +717,7 @@ describe('plugin daemon database owner', () => {
                 runtime,
             });
             expect(migrationOrder).toEqual(['alpha', 'beta']);
+            expect(observedWorkers.live.size).toBe(0);
             expect(host.readCapability('acme.indexer')).toEqual({
                 status: 'available',
                 protocolMaximumDatabaseBytes: limits.maximumDatabaseBytes,
@@ -465,13 +735,72 @@ describe('plugin daemon database owner', () => {
             await storage.daemon.set('retained-key', 'retained-value');
             await expect(storage.daemon.get('retained-key')).resolves.toBe('retained-value');
 
+            const preparedStarts = observedWorkers.started;
             const database = await storage.daemon.database('alpha', runtime.alpha);
-            await database.execute('INSERT INTO entries (value) VALUES (?)', ['retained']);
-            await expect(database.query('SELECT value FROM entries')).resolves.toEqual([
-                { value: 'retained' },
-            ]);
+            expect(observedWorkers.started).toBe(preparedStarts);
+            expect(observedWorkers.live.size).toBe(0);
+
+            await database.transaction(async (transaction) => {
+                expect(observedWorkers.started - preparedStarts).toBe(1);
+                expect(observedWorkers.live.size).toBe(1);
+                await transaction.execute('INSERT INTO entries (value) VALUES (?)', ['retained']);
+                await expect(transaction.query('SELECT value FROM entries')).resolves.toEqual([
+                    { value: 'retained' },
+                ]);
+            });
+            // Warm worker stays alive across back-to-back queries within the idle TTL.
+            expect(observedWorkers.live.size).toBe(1);
+
+            // Match Capture's two SQLite writes per ingested event and ten committed batches.
+            const repliesBeforeIngest = observedWorkerResponses.length;
+            for (let batch = 0; batch < 10; batch += 1) {
+                await database.transaction(async (transaction) => {
+                    for (let event = 0; event < 100; event += 1) {
+                        await transaction.execute('INSERT INTO entries (value) VALUES (?)', ['summary']);
+                        await transaction.execute('INSERT INTO entries (value) VALUES (?)', ['detail']);
+                    }
+                });
+            }
+            const ingestReplies = observedWorkerResponses.slice(repliesBeforeIngest) as readonly Readonly<{
+                ok: boolean;
+                result?: { kind: string; row?: { page_count?: unknown; page_size?: unknown } };
+            }>[];
+            const writeStatements = ingestReplies.filter((response) => response.result?.kind === 'run').length;
+            const controlStatements = ingestReplies.filter((response) => response.result?.kind === 'void').length;
+            const quotaPragmas = 2 * ingestReplies.filter((response) => (
+                response.result?.row?.page_count !== undefined && response.result.row.page_size !== undefined
+            )).length;
+            expect.soft(ingestReplies.every((response) => response.ok)).toBe(true);
+            expect.soft({ writeStatements, controlStatements, quotaPragmas }).toEqual({
+                writeStatements: 2_000, controlStatements: 20, quotaPragmas: 20,
+            });
+
+            const externalWriter = openSqliteDatabaseSync(join(
+                paths.storageDir, 'acme.indexer', 'databases', 'alpha.sqlite',
+            ));
+            try {
+                externalWriter.exec('BEGIN IMMEDIATE');
+                externalWriter.prepare('UPDATE entries SET value = ? WHERE value = ?').run('pending', 'retained');
+                const repliesBeforeRead = observedWorkerResponses.length;
+                await expect(database.query('SELECT value FROM entries WHERE value = ?', ['retained']))
+                    .resolves.toEqual([{ value: 'retained' }]);
+                expect(observedWorkerResponses.length - repliesBeforeRead).toBe(1);
+                expect(observedWorkerResponses.at(-1)).toMatchObject({
+                    ok: true, result: { kind: 'rows', changes: null },
+                });
+                await expect(database.query(
+                    'WITH retained AS (SELECT value FROM entries WHERE value = ?) SELECT value FROM retained',
+                    ['retained'],
+                )).resolves.toEqual([{ value: 'retained' }]);
+                externalWriter.exec('ROLLBACK');
+            } finally {
+                externalWriter.close();
+            }
+            expect(observedWorkers.started - preparedStarts).toBe(1);
+            expect(observedWorkers.live.size).toBe(1);
 
             await host.close();
+            expect(observedWorkers.live.size).toBe(0);
             await expect(database.query('SELECT value FROM entries')).rejects.toMatchObject({
                 code: 'daemon_database_closed',
             });
@@ -479,7 +808,7 @@ describe('plugin daemon database owner', () => {
             await host.close();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
-    });
+    }, sequentialWorkerTestTimeoutMs);
 
     it('counts every retained plugin database file, including undeclared ones written while quiesced', async () => {
         const happyHomeDir = await makeHappyHome();
@@ -553,9 +882,10 @@ describe('plugin daemon database owner', () => {
         }
     }, 120_000);
 
-    it('enforces one aggregate plugin byte budget across declared databases while retaining per-file page limits', async () => {
+    it.each(['pending peer', 'committed peer'] as const)('enforces the aggregate byte budget with a %s', async (peerState) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
+        let growthAllowance = 40 * 1024;
         const limits = {
             maximumDatabaseBytes: 64 * 1024,
             maximumInputBytes: 64 * 1024,
@@ -570,6 +900,9 @@ describe('plugin daemon database owner', () => {
             signal: new AbortController().signal,
             isOccurrenceCurrent: () => true,
             limits,
+            ...(peerState === 'committed peer' ? {
+                readGrowthAllowance: async () => growthAllowance,
+            } : {}),
             declarations: [
                 { id: 'alpha', migrations: [{ version: 1, id: 'create-alpha' }], incumbentQueryFixtureId: 'alpha-v1' },
                 { id: 'beta', migrations: [{ version: 1, id: 'create-beta' }], incumbentQueryFixtureId: 'beta-v1' },
@@ -602,25 +935,35 @@ describe('plugin daemon database owner', () => {
             const alpha = await owner.storage.database('alpha', runtime.alpha);
             const beta = await owner.storage.database('beta', runtime.beta);
 
-            let releaseAlphaCommit!: () => void;
-            const alphaCommitGate = new Promise<void>((resolveGate) => {
-                releaseAlphaCommit = resolveGate;
-            });
-            let markAlphaWritten!: () => void;
-            const alphaWritten = new Promise<void>((resolveWritten) => {
-                markAlphaWritten = resolveWritten;
-            });
-            const alphaWrite = alpha.transaction(async (transaction) => {
-                await transaction.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [32 * 1024]);
-                markAlphaWritten();
-                await alphaCommitGate;
-            });
-            await alphaWritten;
-
-            await expect(beta.execute('INSERT INTO entries (value) VALUES (zeroblob(?))', [32 * 1024]))
-                .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
-            releaseAlphaCommit();
-            await expect(alphaWrite).resolves.toBeUndefined();
+            const insert = 'INSERT INTO entries (value) VALUES (zeroblob(?))';
+            const held = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            if (peerState === 'pending peer') {
+                const alphaWrite = alpha.transaction(async transaction => {
+                    await transaction.execute(insert, [32 * 1024]);
+                    held.resolve();
+                    await release.promise;
+                });
+                await held.promise;
+                try {
+                    await expect(beta.execute(insert, [32 * 1024]))
+                        .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                } finally { release.resolve(); await alphaWrite; }
+            } else {
+                const betaWrite = beta.transaction(async transaction => {
+                    held.resolve();
+                    await release.promise;
+                    await transaction.execute(insert, [32 * 1024]);
+                });
+                const outcome = expect(betaWrite).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                await held.promise;
+                try {
+                    await alpha.execute(insert, [32 * 1024]);
+                    // The Machine's next capacity sample reflects alpha's commit.
+                    growthAllowance -= 32 * 1024;
+                }
+                finally { release.resolve(); await outcome; }
+            }
 
             await expect(alpha.query('SELECT COUNT(*) AS count FROM entries')).resolves.toEqual([{ count: 1 }]);
             await expect(beta.query('SELECT COUNT(*) AS count FROM entries')).resolves.toEqual([{ count: 0 }]);
@@ -850,10 +1193,38 @@ describe('plugin daemon database owner', () => {
             await database.execute('INSERT INTO records (value) VALUES (?)', ['persisted']);
             await database.execute('INSERT INTO records (value) VALUES (?)', ['second']);
 
-            await expect(database.query('SELECT value FROM records')).resolves.toEqual([
-                { value: 'persisted' },
-                { value: 'second' },
-            ]);
+            const inspector = new Session();
+            const post = <T>(method: string, params = {}) => new Promise<T>((resolve, reject) => {
+                inspector.post(method, params, (error, value) => error ? reject(error) : resolve(value as T));
+            });
+            inspector.connect();
+            try {
+                await post('Profiler.enable');
+                await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+                await post('Profiler.takePreciseCoverage');
+                const read = await database.query("SELECT value, x'01AB' AS blob FROM records ORDER BY value");
+                const changed = await database.query("UPDATE records SET value = value WHERE value = 'second' RETURNING value");
+                expect(read).toEqual([
+                    { value: 'persisted', blob: new Uint8Array([1, 171]) },
+                    { value: 'second', blob: new Uint8Array([1, 171]) },
+                ]);
+                expect(Object.isFrozen(read)).toBe(true);
+                expect(Object.getPrototypeOf(read[0])).toBeNull();
+                expect(read[0]?.blob).not.toBe(read[1]?.blob);
+                expect(changed).toEqual([{ value: 'second' }]);
+                const coverage = await post<{ result: Array<{ url: string; functions: Array<{
+                    functionName: string; ranges: Array<{ count: number }>;
+                }> }> }>('Profiler.takePreciseCoverage');
+                const ownerFunctions = coverage.result.filter(script => script.url.endsWith('/daemonDatabase.ts'))
+                    .flatMap(script => script.functions);
+                const calls = (name: string) => ownerFunctions.filter(fn => fn.functionName === name)
+                    .reduce((count, fn) => count + (fn.ranges[0]?.count ?? 0), 0);
+                expect({ classifications: calls('assertClassifiedPluginStatement'), secondPasses: calls('cloneResultRows') })
+                    .toEqual({ classifications: 2, secondPasses: 0 });
+            } finally {
+                await post('Profiler.stopPreciseCoverage');
+                inspector.disconnect();
+            }
             await expect(database.query('SELECT * FROM _happier_plugin_schema')).rejects.toMatchObject({
                 code: 'daemon_database_reserved_schema',
             });
@@ -868,8 +1239,15 @@ describe('plugin daemon database owner', () => {
                 .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
             await expect(database.query("SELECT * FROM (SELECT * FROM ('_happier_plugin_schema'))"))
                 .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
-            await expect(database.query("SELECT name FROM ('sqlite_master')"))
-                .rejects.toMatchObject({ code: 'daemon_database_reserved_schema' });
+            await expect(database.execute('BEGIN')).rejects.toMatchObject({
+                code: 'daemon_database_statement_forbidden',
+            });
+            await database.execute('CREATE VIRTUAL TABLE records_search USING fts5(value)');
+            await database.execute("INSERT INTO records_search VALUES ('searchable')");
+            await expect(database.query("SELECT value FROM records_search WHERE records_search MATCH 'searchable'"))
+                .resolves.toEqual([{ value: 'searchable' }]);
+            await expect(database.query("SELECT name FROM ('sqlite_master') WHERE name = 'records_search'"))
+                .resolves.toEqual([{ name: 'records_search' }]);
             await expect(database.query("DELETE FROM '_happier_plugin_schema'")).rejects.toMatchObject({
                 code: 'daemon_database_reserved_schema',
             });
@@ -936,8 +1314,13 @@ describe('plugin daemon database owner', () => {
             ]);
             await expect(database.execute("INSERT INTO records (value) VALUES ('ignored'); DELETE FROM records"))
                 .rejects.toMatchObject({ code: 'daemon_database_statement_tail' });
-            await expect(database.execute('CREATE TABLE "temp".escaped_records (value TEXT NOT NULL)'))
-                .rejects.toMatchObject({ code: 'daemon_database_statement_forbidden' });
+            await database.execute('CREATE TABLE "temp".scratch (value TEXT NOT NULL)');
+            await database.execute("INSERT INTO temp.scratch VALUES ('temporary')");
+            await expect(database.query('SELECT value FROM temp.scratch')).resolves.toEqual([{ value: 'temporary' }]);
+            await database.execute("ATTACH DATABASE ':memory:' AS scratch");
+            await database.execute('CREATE TABLE scratch.test (value TEXT)');
+            await expect(database.query("SELECT name FROM scratch.sqlite_schema WHERE name = 'test'"))
+                .resolves.toEqual([{ name: 'test' }]);
 
             current = false;
             await expect(database.query('SELECT value FROM records')).rejects.toMatchObject({
@@ -947,7 +1330,7 @@ describe('plugin daemon database owner', () => {
             await owner.close();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
-    });
+    }, sequentialWorkerTestTimeoutMs);
 
     it('rejects a later open that tries to reinterpret an already prepared static declaration', async () => {
         const happyHomeDir = await makeHappyHome();
@@ -1419,7 +1802,8 @@ describe('plugin daemon database owner', () => {
             }],
         });
         let migrationRuns = 0;
-        const open = async () => await owner.storage.database('main', {
+        const open = async (signal?: AbortSignal) => await owner.storage.database('main', {
+            ...(signal ? { signal } : {}),
             migrations: [{
                 version: 1,
                 id: 'create-records',
@@ -1436,6 +1820,13 @@ describe('plugin daemon database owner', () => {
             },
         });
         try {
+            const initialStarts = observedWorkers.started;
+            const controller = new AbortController();
+            const cancelledOpen = open(controller.signal);
+            controller.abort();
+            await expect(cancelledOpen).rejects.toMatchObject({ code: 'daemon_database_cancelled' });
+            expect(observedWorkers.started).toBe(initialStarts);
+
             const databases = await Promise.all([
                 open(),
                 open(),
@@ -1444,6 +1835,8 @@ describe('plugin daemon database owner', () => {
             ]);
 
             expect(migrationRuns).toBe(1);
+            expect(observedWorkers.started - initialStarts).toBe(1);
+            expect(observedWorkers.live.size).toBe(0);
             let releaseFirstTransaction!: () => void;
             const firstTransactionGate = new Promise<void>((resolveGate) => {
                 releaseFirstTransaction = resolveGate;
@@ -1470,15 +1863,227 @@ describe('plugin daemon database owner', () => {
             releaseFirstTransaction();
             await expect(firstTransaction).resolves.toBeUndefined();
             await expect(secondTransaction).resolves.toBeUndefined();
+            expect(observedWorkers.started - initialStarts).toBe(2);
+            expect(observedWorkers.live.size).toBe(1);
             await expect(databases[3]!.query('SELECT value FROM records ORDER BY value')).resolves.toEqual([
                 { value: 'first' },
                 { value: 'second' },
             ]);
+            expect(observedWorkers.started - initialStarts).toBe(2);
         } finally {
             await owner.close();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
     });
+
+    it.each(['retained only', 'new declaration'] as const)('opens WAL-backed data below the Machine disk reserve and recovers growth with %s', async (upgrade) => {
+        const happyHomeDir = await makeHappyHome();
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const binding = {
+            pluginId: 'acme.capture',
+            occurrenceId: 'seed',
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+        };
+        const definition = {
+            migrations: [{
+                version: 1,
+                id: 'create-events',
+                async up(transaction: DaemonDatabaseMigrationTransaction) {
+                    await transaction.execute('CREATE TABLE events (at INTEGER NOT NULL, payload BLOB NOT NULL)');
+                },
+            }],
+            incumbentQueryFixture: {
+                id: 'events-v1',
+                async run(transaction: DaemonDatabaseMigrationReadTransaction) {
+                    await transaction.query('SELECT at FROM events');
+                },
+            },
+        };
+        const declarations = [{
+            id: 'capture',
+            migrations: [{ version: 1, id: 'create-events' }],
+            incumbentQueryFixtureId: 'events-v1',
+            retention: [{ table: 'events', timeColumn: 'at' }],
+        }];
+        const databasePath = join(paths.storageDir, binding.pluginId, 'databases', 'capture.sqlite');
+        let freeBytes = 512 * 1024 * 1024;
+        const daemonDatabaseLimits = createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({
+                v: 1, alerts: { disk: { threshold: { freeFraction: 0.1 } } },
+            }) }),
+            readCapacity: async path => ({ status: 'known', path, observedAt: 1, freeBytes, totalBytes: 1024 ** 3 }),
+        });
+        const seed = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
+        const cold = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
+        const prepare = { ...binding, declarations, runtime: { capture: definition } };
+        try {
+            await seed.prepare(prepare);
+            await seed.close();
+            const writer = openSqliteDatabaseSync(databasePath);
+            try {
+                writer.exec('PRAGMA wal_autocheckpoint=0');
+                const mainBytes = (await stat(databasePath)).size;
+                writer.exec('INSERT INTO events VALUES (1, randomblob(65536))');
+                expect((await stat(`${databasePath}-wal`)).size).toBeGreaterThan(0);
+                expect((await stat(`${databasePath}-shm`)).size).toBeGreaterThan(0);
+                expect((await stat(databasePath)).size).toBe(mainBytes);
+
+                freeBytes = 45 * 1024 * 1024;
+                const coldBinding = { ...binding, occurrenceId: 'cold' };
+                const upgradedPrepare = upgrade === 'new declaration' ? {
+                    declarations: [...declarations, { ...declarations[0]!, id: 'analytics', retention: [] }],
+                    runtime: { ...prepare.runtime, analytics: definition },
+                } : prepare;
+                await cold.prepare({ ...upgradedPrepare, ...coldBinding });
+                const database = await cold.bind(coldBinding).database('capture', definition);
+                await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
+                await expect(database.execute('INSERT INTO events VALUES (2, randomblob(4096))'))
+                    .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                await expect(database.query('SELECT at FROM events')).resolves.toEqual([{ at: 1 }]);
+                if (upgrade === 'new declaration') {
+                    await expect(cold.bind(coldBinding).database('analytics', definition))
+                        .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+                }
+                freeBytes = 512 * 1024 * 1024;
+                await expect(database.execute('INSERT INTO events VALUES (2, randomblob(65536))'))
+                    .resolves.toMatchObject({ changes: 1 });
+                await expect(database.query('SELECT at FROM events ORDER BY at')).resolves.toEqual([{ at: 1 }, { at: 2 }]);
+                if (upgrade === 'new declaration') {
+                    const analytics = await cold.bind(coldBinding).database('analytics', definition);
+                    await expect(analytics.query('SELECT at FROM events')).resolves.toEqual([]);
+                }
+                freeBytes = 45 * 1024 * 1024;
+                await expect(database.execute('DELETE FROM events WHERE at = 1')).resolves.toMatchObject({ changes: 1 });
+            } finally {
+                writer.close();
+            }
+        } finally {
+            await cold.close();
+            await seed.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
+    it.each(['matching', 'mismatched', 'missing'] as const)(
+        'prepares a retained database on a cold host with a %s migration history',
+        async (history) => {
+            const happyHomeDir = await makeHappyHome();
+            const paths = resolvePluginStorePaths({ happyHomeDir });
+            const firstOwner = {
+                pluginId: 'acme.indexer',
+                paths,
+                signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+                limits: {
+                    maximumDatabaseBytes: 1_048_576,
+                    maximumInputBytes: 16_384,
+                    maximumResultBytes: 16_384,
+                    maximumResultRows: 100,
+                    maximumAffectedRows: 1_000,
+                    maximumElapsedMs: 5_000,
+                },
+            } as const;
+            const initialMigration = {
+                version: 1,
+                id: 'create-records',
+                up: async (transaction: import('@happier-dev/plugin-sdk/storage').DaemonDatabaseMigrationTransaction) => {
+                    await transaction.execute('CREATE TABLE records (value TEXT NOT NULL)');
+                },
+            };
+            const first = createPluginDaemonDatabaseOwner({
+                ...firstOwner,
+                declarations: [{
+                    id: 'main',
+                    migrations: [{ version: 1, id: initialMigration.id }],
+                    incumbentQueryFixtureId: 'records-v1',
+                }],
+            });
+            const databasePath = join(paths.storageDir, firstOwner.pluginId, 'databases', 'main.sqlite');
+            const migrations = [
+                { ...initialMigration, id: history === 'mismatched' ? 'different-history' : initialMigration.id },
+                {
+                    version: 2,
+                    id: 'add-label',
+                    up: async (transaction: import('@happier-dev/plugin-sdk/storage').DaemonDatabaseMigrationTransaction) => {
+                        await transaction.execute('ALTER TABLE records ADD COLUMN label TEXT');
+                    },
+                },
+            ];
+            const successorDefinition = {
+                migrations,
+                incumbentQueryFixture: {
+                    id: 'records-v2',
+                    run: async (transaction: import('@happier-dev/plugin-sdk/storage').DaemonDatabaseMigrationReadTransaction) => {
+                        await transaction.query('SELECT value, label FROM records');
+                    },
+                },
+            };
+            const host = createStablePluginDaemonDatabaseHost({
+                paths,
+                daemonDatabaseLimits: {
+                    protocolMaximumDatabaseBytes: firstOwner.limits.maximumDatabaseBytes,
+                    resolvePluginLimits: () => firstOwner.limits,
+                },
+            });
+            try {
+                const database = await first.storage.database('main', {
+                    migrations: [initialMigration],
+                    incumbentQueryFixture: {
+                        id: 'records-v1',
+                        run: async (transaction) => { await transaction.query('SELECT value FROM records'); },
+                    },
+                });
+                await database.execute('INSERT INTO records VALUES (?)', ['retained']);
+                await first.close();
+                if (history === 'missing') {
+                    const raw = openSqliteDatabaseSync(databasePath);
+                    try {
+                        raw.exec('DROP TABLE _happier_plugin_schema');
+                    } finally {
+                        raw.close();
+                    }
+                }
+
+                const successor = {
+                    pluginId: firstOwner.pluginId,
+                    occurrenceId: 'cold',
+                    signal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true,
+                };
+                const prepared = host.prepare({
+                    ...successor,
+                    declarations: [{
+                        id: 'main',
+                        migrations: migrations.map(({ version, id }) => ({ version, id })),
+                        incumbentQueryFixtureId: successorDefinition.incumbentQueryFixture.id,
+                    }],
+                    runtime: { main: successorDefinition },
+                });
+                if (history === 'matching') {
+                    await prepared;
+                    const upgraded = await host.bind(successor).database('main', successorDefinition);
+                    await expect(upgraded.query('SELECT value, label FROM records')).resolves.toEqual([
+                        { value: 'retained', label: null },
+                    ]);
+                } else {
+                    await expect(prepared).rejects.toMatchObject({
+                        code: history === 'missing' ? 'daemon_database_ledger_invalid' : 'daemon_database_declaration_mismatch',
+                    });
+                    const raw = openSqliteDatabaseSync(databasePath);
+                    try {
+                        expect(raw.prepare('SELECT * FROM records').all()).toEqual([{ value: 'retained' }]);
+                    } finally {
+                        raw.close();
+                    }
+                }
+            } finally {
+                await host.close();
+                await first.close();
+                await rm(happyHomeDir, { recursive: true, force: true });
+            }
+        },
+    );
 
     it('refuses a retained migration when the carried prior fixture identity was altered', async () => {
         const happyHomeDir = await makeHappyHome();

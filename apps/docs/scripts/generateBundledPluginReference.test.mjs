@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readIndexedBundledDeclarationManifest } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
 import {
   categorize,
@@ -14,6 +15,25 @@ import {
 } from './generateBundledPluginReference.mjs';
 
 const plugin = (id, name, families = []) => ({ id, name, description: '', families, dir: id });
+
+async function bundledPlugins() {
+  const registry = await readBundledPluginRegistry();
+  return registry.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.map((entry) => {
+    const manifest = readIndexedBundledDeclarationManifest(fileURLToPath(new URL(`../../cli/${entry.manifestRelativePath}`, import.meta.url)));
+    return plugin(entry.pluginId, entry.pluginId, contributedFamilies(manifest.contributes));
+  });
+}
+
+test('secret sources are categorized by their declared contribution family regardless of plugin id', async () => {
+  const plugins = await bundledPlugins();
+  const custom = plugin('example.vault', 'Vault', ['secretSources']);
+  plugins.push(custom);
+  const members = plugins.filter((entry) => entry.families.includes('secretSources'));
+  assert.ok(members.length > 1);
+  const sections = categorize(plugins);
+  const section = sections.find((entry) => entry.plugins.includes(custom));
+  assert.deepEqual(section?.plugins, members);
+});
 
 test('the projected manifest carries every family, so only the used ones are rendered', () => {
   // `contributes` is projected with all ~38 families present and mostly empty.
@@ -69,13 +89,11 @@ test('the admitted bundled registry contains projected plugin ids', async () => 
 });
 
 test('the bundled Machine and language families are categorized without dropping their plugins', async () => {
-  const registry = await readBundledPluginRegistry();
-  const plugins = registry.BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map((entry) => entry.pluginId)
-    .map((id) => plugin(id, id));
-  for (const prefix of ['happier.machine.', 'happier.language.']) {
-    const members = plugins.filter((entry) => entry.id.startsWith(prefix));
+  const plugins = await bundledPlugins();
+  for (const category of [{ family: 'machineProvisioners', prefix: 'happier.machine.' }, { prefix: 'happier.language.' }]) {
+    const members = plugins.filter((entry) => (category.family && entry.families.includes(category.family)) || entry.id.startsWith(category.prefix));
     assert.ok(members.length > 0);
-    const section = categorize(plugins).find((entry) => entry.prefix === prefix);
+    const section = categorize(plugins).find((entry) => category.family ? entry.family === category.family : entry.prefix === category.prefix);
     assert.deepEqual(section?.plugins, members);
   }
 });
@@ -85,6 +103,8 @@ test('source-admitted CodeBuddy and Email are included without requiring packed 
   const markdown = await renderBundledPluginReferenceMarkdown();
   assert.ok(markdown.includes('`happier.agent.codebuddy`'));
   assert.ok(markdown.includes('`happier.channel.email`'));
+  // Localized `{ key, fallback }` manifest descriptions publish their authored fallback.
+  assert.ok(markdown.includes('Sandboxes that keep their files between runs.'));
 });
 
 test('the normal docs renderer reads source projections without caller-provided TypeScript preloads', () => {
@@ -99,16 +119,16 @@ test('the normal docs renderer reads source projections without caller-provided 
 
 test('missing or mismatched admitted projections fail instead of skipping or publishing another plugin', async (t) => {
   const emailPath = fileURLToPath(new URL('../../cli/assets/bundled-plugin-manifests/channel-email.json', import.meta.url));
-  const discordBytes = fs.readFileSync(new URL('../../cli/assets/bundled-plugin-manifests/channel-discord.json', import.meta.url));
-  const readFileSync = fs.readFileSync;
-  for (const [bytes, expected] of [
+  const discordPath = fileURLToPath(new URL('../../cli/assets/bundled-plugin-manifests/channel-discord.json', import.meta.url));
+  const openSync = fs.openSync;
+  for (const [replacement, expected] of [
     [null, /Cannot read bundled manifest projection for 'happier\.channel\.email'/],
-    [discordBytes, /Bundled manifest id 'happier\.channel\.discord' does not match locator 'happier\.channel\.email'/],
+    [discordPath, /Bundled manifest id 'happier\.channel\.discord' does not match locator 'happier\.channel\.email'/],
   ]) {
     // Filesystem bytes are the external boundary; ingress and rendering stay real.
-    t.mock.method(fs, 'readFileSync', (path, ...args) => {
-      if (path !== emailPath) return readFileSync(path, ...args);
-      if (bytes !== null) return bytes;
+    t.mock.method(fs, 'openSync', (path, ...args) => {
+      if (path !== emailPath) return openSync(path, ...args);
+      if (replacement !== null) return openSync(replacement, ...args);
       throw Object.assign(new Error('Missing projection'), { code: 'ENOENT' });
     });
     syncBuiltinESMExports();

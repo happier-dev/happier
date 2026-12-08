@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { writeChangedFileSync } from './writeChangedFile.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const OUT_DIR = join(ROOT, 'src/i18n/generated');
@@ -106,7 +108,7 @@ async function loadModules(modules) {
 const CLI_SUBCOMMANDS = new Set([
     'attach', 'connect', 'daemon', 'doctor', 'tools', 'auth', 'login', 'logout',
     'status', 'update', 'machine', 'session', 'sessions', 'help', 'version',
-    'claude', 'codex', 'opencode', 'cursor', 'gemini', 'copilot', 'qwen',
+    'claude', 'codex', 'opencode', 'cursor', 'antigravity', 'copilot', 'qwen',
     'kimi', 'kilo', 'kiro', 'auggie', 'pi', 'grok',
 ]);
 
@@ -201,7 +203,6 @@ if (CHECK) {
     process.exit(0);
 }
 
-mkdirSync(OUT_DIR, { recursive: true });
-writeFileSync(catalogueFile, catalogueJson, 'utf8');
-writeFileSync(metaFile, metaJson, 'utf8');
+writeChangedFileSync(catalogueFile, catalogueJson);
+writeChangedFileSync(metaFile, metaJson);
 console.log(`\nwrote src/i18n/generated/en.json (${ids.length} ids) and dnt.json (${dntCount})`);

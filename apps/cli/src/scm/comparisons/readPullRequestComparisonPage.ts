@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
 import type { GitComparisonFile } from './readGitComparisonFiles';
 
@@ -9,6 +10,17 @@ export type ReadPullRequestComparisonPage = (input: Readonly<{
   sourceAction: PullRequestComparisonSourceAction;
   continuation?: string;
 }>) => Promise<unknown>;
+
+export function createPullRequestComparisonPageReader(
+  execute: (action: PullRequestComparisonSourceAction['action'], input: Record<string, unknown>) => Promise<unknown>,
+): ReadPullRequestComparisonPage {
+  return async ({ sourceAction, continuation }) => {
+    const input = sourceAction.input;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Pull-request source Action requires object input');
+    const selectedInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'continuation'));
+    return await execute(sourceAction.action, { ...selectedInput, comparison: true, ...(continuation ? { continuation } : {}) });
+  };
+}
 
 // Projection of the source Action's validated changedFiles response. Source admission,
 // credentials, native pagination limits and continuation integrity remain source-owned.
@@ -22,7 +34,7 @@ const PageSchema = z.looseObject({
     ])), truncated: z.optional(z.boolean()) })),
   omittedRowCount: z.number().check(z.int(), z.nonnegative()), projectionTruncated: z.boolean(),
   incomplete: z.optional(z.enum(['ceiling', 'pagination'])), continuation: z.optional(z.string().check(z.minLength(1))),
-  comparison: z.looseObject({ beforeOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)),
+  comparison: z.looseObject({ title: z.optional(z.string().check(z.minLength(1))), url: z.optional(z.string().check(z.url())), beforeOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)),
     baseOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)), headOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)),
     locator: z.optional(z.strictObject({ providerId: z.string().check(z.minLength(1)), repository: z.string().check(z.minLength(1)), number: z.number().check(z.int(), z.positive()) })),
     totalFileCount: z.nullable(z.number().check(z.int(), z.nonnegative())), enumeratedFileCount: z.number().check(z.int(), z.nonnegative()),
@@ -90,7 +102,8 @@ export async function readPullRequestComparison(input: Readonly<{
       }
       if (!before) {
         before = facts.beforeOid; after = facts.headOid; totalFileCount = facts.totalFileCount;
-        pullRequest = { baseOid: facts.baseOid };
+        pullRequest = { baseOid: facts.baseOid, ...(facts.url ? { url: facts.url } : {}),
+          ...(facts.title ? { title: facts.title } : {}) };
         if ((input.source.locator.baseOid && input.source.locator.baseOid !== pullRequest.baseOid)
           || (input.source.locator.headOid && input.source.locator.headOid !== after)) {
           reasons.push('Selected pull-request endpoint no longer matches the source'); freshness = 'stale'; break;
@@ -123,6 +136,7 @@ export async function readPullRequestComparison(input: Readonly<{
       }
     } while (continuation);
   } catch (error) {
+    if (isActionExecuteFailure(error)) throw error;
     reasons.push(error instanceof Error ? error.message : 'Pull-request source could not be read');
   }
   return { before, after, ...(pullRequest ? { pullRequest } : {}), files, reasons: [...new Set(reasons)], freshness,

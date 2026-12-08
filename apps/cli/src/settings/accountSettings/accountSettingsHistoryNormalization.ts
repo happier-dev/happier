@@ -5,13 +5,20 @@ import { normalizeAccountSettingsHistoryClientV1,
   type AccountSettingsHistoryCleanupResultV1, type AccountSettingsHistorySavedSecretRecoveryV1,
   type AccountSettingsHistoryNormalizationCheckpointV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import type { AccountSettingsHistoryDestinationAuthorityV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
+import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
 import { parseSettingsFromContent, sealAccountSettingsV2RawContent } from './updateAccountSettingsV2WithRetry';
 import { resolveAccountSettingsScopeKey } from './accountSettingsScopeKey';
-import { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+import {
+  AccountSettingsEncryptionMaterialUnavailableError,
+  matchesRotatedAccountSettingsCurrentness,
+  readRotatedSettingsEncryption,
+} from './accountSettingsEncryptionMaterial';
+
 
 // Keep Protocol's completion evidence with the captured credential lifetime, Account and Home.
 // Protocol still recaptures head/destination authority; this never caches admission.
@@ -60,7 +67,7 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
   // Optional history work can outlive the catalog's first-ready publication.
   // Own its read checkpoint rather than borrowing one that can finish earlier.
   // Only an actual history mutation leaves it for fresh requester authority.
-  return runWithRequesterSessionCurrentnessCheckpoint(() => normalizeAccountSettingsHistoryClientV1({ checkpoint, destinationAuthority: input.destinationAuthority,
+  return (() => normalizeAccountSettingsHistoryClientV1({ checkpoint, destinationAuthority: input.destinationAuthority,
     ...(input.savedSecretRecovery ? { savedSecretRecovery: input.savedSecretRecovery } : {}),
     ...(input.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: input.expectedProfileTransferRevision }), ports: {
     isCurrent,
@@ -76,14 +83,27 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
         return { status: response.status, data: response.data };
       };
       if (request.method === 'GET') return dispatch();
-      return runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+      return (async () => {
         if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
         return dispatch();
-      });
+      })();
     },
-    readCurrentness: () => fetchAccountEncryptionCurrentness({ token: input.credentials.token,
+    readCurrentness: () => fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token,
       serverBaseUrl, authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
       ...(input.signal ? { signal: input.signal } : {}) }),
+    ...(!input.authorizeRequest ? {
+      readObservedCurrentness: () => readObservedAccountEncryptionCurrentnessWitness({
+        token: input.credentials.token,
+        serverBaseUrl,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }) ?? fetchAccountEncryptionCurrentness({
+        credentials: input.credentials,
+        token: input.credentials.token,
+        serverBaseUrl,
+        authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    } : {}),
     resolveTransferMaterial: async mode => {
       if (mode === 'plain') return null;
       if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
@@ -96,7 +116,14 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
     },
     openSnapshot: async content => (await parseSettingsFromContent({ content,
       credentials: input.credentials, emptyEnvelopeKind: content.t })).raw,
-    resealSnapshot: (raw, recorded) => sealAccountSettingsV2RawContent({ credentials: input.credentials,
-      raw, envelopeKind: recorded.t, randomBytes: size => new Uint8Array(randomBytes(size)) }),
-  } }));
+    resealSnapshot: async (raw, recorded, currentness) => {
+      const rotated = recorded.t === 'encrypted' ? readRotatedSettingsEncryption(input.credentials) : null;
+      if (rotated && (!usesAccountScopedV2Writes(currentness) || !await matchesRotatedAccountSettingsCurrentness(rotated, currentness))) {
+        throw new AccountSettingsEncryptionMaterialUnavailableError();
+      }
+      return sealAccountSettingsV2RawContent({ credentials: input.credentials,
+        accountScopedWriteV2At: currentness.accountScopedWriteV2At, raw, envelopeKind: recorded.t,
+        randomBytes: size => new Uint8Array(randomBytes(size)) });
+    },
+  } }))();
 }

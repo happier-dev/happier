@@ -1,3 +1,5 @@
+import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import type { ServerFetch } from '@/sync/http/client';
 import type { ApiChangeEntry, ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -30,16 +32,25 @@ export function socketRequiresSessionMetadataUpgradeDiscovery(body: ApiUpdateCon
 /** Account-scoped migration demand, independent of ordinary list invalidation. */
 export class SessionMetadataUpgradeDiscovery {
     private pending = true;
+    private initialDiscovery = true;
     private inFlight: Promise<void> | null = null;
     private changedDuringFlight = false;
 
+    satisfyEmptyBootstrap(): void {
+        if (this.initialDiscovery) this.pending = false;
+    }
+
     invalidate(): void {
+        this.initialDiscovery = false;
         this.pending = true;
         if (this.inFlight) this.changedDuringFlight = true;
     }
 
     requestRefresh(): void {
-        if (!this.inFlight) this.pending = true;
+        if (!this.inFlight) {
+            this.initialDiscovery = false;
+            this.pending = true;
+        }
     }
 
     refresh(context: DiscoveryContext, force = false): Promise<void> {
@@ -49,7 +60,11 @@ export class SessionMetadataUpgradeDiscovery {
         if (this.inFlight) return this.inFlight;
         if (!this.pending || !context.isCurrent()) return Promise.resolve();
         const run = async () => {
+            await whenLaunchUsable();
             do {
+                await yieldToEventLoop();
+                if (!this.pending || !context.isCurrent()) return;
+                this.initialDiscovery = false;
                 this.pending = false;
                 this.changedDuringFlight = false;
                 await this.discoverAndMigrate(context);

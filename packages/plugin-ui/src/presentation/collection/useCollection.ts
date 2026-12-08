@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { I18nManager, Platform } from 'react-native';
 
 import { useOptionalHappierUiLocalization } from '../../environment/context.js';
+import type { PluginUiEphemeralSharedScope } from '../../hostApi/ephemeralSharedScope.public.js';
+import { createCollectionExpansion } from './expansion.js';
 import {
   HAPPIER_COLLECTION_WINDOW_COMPLETE,
   deriveHappierCollectionTree,
@@ -67,6 +69,8 @@ export type HappierCollectionModelInput<Item> = Readonly<{
    * never a guess.
    */
   initialSelection?: Readonly<{ memory: HappierCollectionVisitMemory<HappierCollectionKey>; ready?: boolean }>;
+  /** Stable logical view shared by sibling surfaces of this plugin occurrence. Omit for mount-local scroll. */
+  retainedViewport?: Readonly<{ scope: PluginUiEphemeralSharedScope | null; key: string }>;
   /** The draft being added, while its route is open. */
   draft?: HappierCollectionDraftInput | null;
 }>;
@@ -76,6 +80,8 @@ export type HappierCollectionViewport = Readonly<{
   horizontalOffsetRef: { current: number };
   anchorRef: { current: HappierCollectionKey | null };
 }>;
+
+type CollectionViewports = Map<HappierCollectionPresentation, Map<string | undefined, HappierCollectionViewport>>;
 
 export type HappierCollectionActions = Readonly<{
   focus: (key: HappierCollectionKey, viewport?: HappierCollectionViewport) => void;
@@ -91,6 +97,8 @@ export type HappierCollectionActions = Readonly<{
   navigate: (input: Readonly<{
     key: string;
     from: string;
+    /** Viewport position resolved by the active presentation's virtualizer. */
+    pageTargetKey?: string;
     presentation: 'table' | 'list' | 'board' | 'grid';
     /** This rendered row offers the table's Space peek. */
     peek?: boolean;
@@ -110,6 +118,8 @@ export type HappierCollectionModel<Item> = Readonly<{
   /** The caller's identity rule, so a presentation keys its cells exactly as the model does. */
   keyOf: (item: Item) => HappierCollectionKey;
   sections: readonly HappierCollectionSection<Item>[];
+  /** How many groups the axis declares, whichever of them hold rows now; 0 when the items are not grouped. */
+  declaredGroupCount: number;
   /** Every reachable key in traversal order, the draft first. */
   keys: readonly HappierCollectionKey[];
   window: HappierCollectionWindow;
@@ -117,12 +127,14 @@ export type HappierCollectionModel<Item> = Readonly<{
   /** New request identity means a physical move; observing focus does not create a request. */
   focusRequest: Readonly<{ key: string }> | null;
   boardColumnKey: string | null;
-  /** Mount-lifetime viewport facts; columns have separate anchors without a second logical cursor. */
+  /** Viewport facts by presentation and column, held by the Collection's viewport owner. */
   viewport: (view: HappierCollectionPresentation, columnKey?: string) => HappierCollectionViewport;
   selection: HappierListMultiSelectionSnapshot | null;
   selectionStore: HappierListMultiSelectionStore | null;
   /** Rows peeking in place. */
   expanded: ReadonlySet<HappierCollectionKey>;
+  /** Key-local Peek subscription, sharing the expanded set above. */
+  useExpanded: (key: HappierCollectionKey) => boolean;
   /** Each row's place in its group's tree; `null` unless the input nests (`parentKey`). */
   tree: HappierCollectionTree | null;
   /** The nested parents the reader opened (a narrowing filter also holds some open: `tree` node `held`). */
@@ -159,6 +171,28 @@ export function useHappierCollectionVisit<Visit>(
 }
 const noopSubscribe = () => () => {};
 const readInertSnapshot = () => HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT;
+
+function useCollectionViewports(retention: HappierCollectionModelInput<unknown>['retainedViewport']): CollectionViewports {
+  const scope = retention?.scope ?? null;
+  const key = retention?.key;
+  const [local] = useState<CollectionViewports>(() => new Map());
+  const [retained, setRetained] = useState<Readonly<{
+    scope: PluginUiEphemeralSharedScope; key: string; viewports: CollectionViewports;
+  }> | null>(null);
+  useLayoutEffect(() => {
+    if (scope === null || key === undefined) {
+      setRetained(null);
+      return;
+    }
+    const lease = scope.acquire(`@happier-dev/plugin-ui/collection-viewport/v1/${key}`, () => {
+      const value: CollectionViewports = new Map();
+      return { value, retainWhenIdle: true, dispose: () => value.clear() };
+    });
+    setRetained(lease === null ? null : { scope, key, viewports: lease.value });
+    return lease?.release;
+  }, [scope, key]);
+  return retained !== null && retained.scope === scope && retained.key === key ? retained.viewports : local;
+}
 
 /**
  * The headless Collection model (COLLECTION.md §2). It owns the Collection's facts — sections,
@@ -200,18 +234,19 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
   const [focusKey, setFocusKey] = useState<HappierCollectionKey | null>(null);
   const [focusRequest, setFocusRequest] = useState<Readonly<{ key: string }> | null>(null);
   const [boardColumnKey, showColumn] = useState<string | null>(null);
-  const viewports = useRef(new Map<HappierCollectionPresentation, Map<string | undefined, HappierCollectionViewport>>());
+  const viewports = useCollectionViewports(input.retainedViewport);
   const viewport = useCallback((view: HappierCollectionPresentation, columnKey?: string) => {
-    let columns = viewports.current.get(view);
-    if (columns === undefined) { columns = new Map(); viewports.current.set(view, columns); }
+    let columns = viewports.get(view);
+    if (columns === undefined) { columns = new Map(); viewports.set(view, columns); }
     let current = columns.get(columnKey);
     if (current === undefined) {
       current = { offsetRef: { current: 0 }, horizontalOffsetRef: { current: 0 }, anchorRef: { current: null } };
       columns.set(columnKey, current);
     }
     return current;
-  }, []);
-  const [expanded, setExpanded] = useState<ReadonlySet<HappierCollectionKey>>(EMPTY_EXPANDED);
+  }, [viewports]);
+  const [expansion] = useState(createCollectionExpansion);
+  const expanded = useSyncExternalStore(expansion.subscribe, expansion.getSnapshot, expansion.getSnapshot);
   const [openBranches, setOpenBranches] = useState<ReadonlySet<HappierCollectionKey>>(
     () => (input.initialOpenBranches === undefined ? EMPTY_EXPANDED : new Set(input.initialOpenBranches)),
   );
@@ -257,13 +292,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
   const consumeFocusRequest = useCallback((request: Readonly<{ key: string }>) => {
     setFocusRequest(current => current === request ? null : current);
   }, []);
-  const toggleExpanded = useCallback((key: HappierCollectionKey) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  }, []);
+  const toggleExpanded = expansion.toggle;
   const open = useCallback((key: HappierCollectionKey) => onOpenChangeRef.current(key), []);
   const close = useCallback(() => onOpenChangeRef.current(null), []);
   const handleKey = useCallback((key: string) => {
@@ -313,6 +342,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
     }
     const next = intent?.kind === 'extendRange' ? allKeys[intent.toIndex] ?? null
       : resolveHappierCollectionSpatialFocus({ key: input.key, from, sections: sectionKeys,
+        ...(input.pageTargetKey === undefined ? {} : { pageTargetKey: input.pageTargetKey }),
         presentation: input.presentation, ...(input.columns === undefined ? {} : { columns: input.columns }),
         ...(input.gridRows === undefined ? {} : { gridRows: input.gridRows }),
         ...(eligible === null ? {} : { eligibleKeys: eligible }), listNavigationKeys: input.onValueChange === undefined, rtl });
@@ -342,6 +372,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
   return {
     keyOf,
     sections,
+    declaredGroupCount: groups?.axis.length ?? 0,
     keys,
     window: input.window ?? HAPPIER_COLLECTION_WINDOW_COMPLETE,
     focusKey,
@@ -351,6 +382,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
     selection: selectionStore === null ? null : selectionSnapshot,
     selectionStore,
     expanded,
+    useExpanded: expansion.useExpanded,
     tree,
     openBranches,
     openKey,

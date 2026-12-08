@@ -1,8 +1,14 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
+  "jsPlugins": ["./scripts/request-origin-lint.mjs", "./scripts/perf-wall-lint.mjs"],
   "categories": { "correctness": "off" },
   "rules": {
+    "request-origin/declared-purpose": "warn",
+    "perf-wall/require-use-storage-hook": "error",
+    "perf-wall/no-direct-owned-state-bypass": "error",
+    "perf-wall/require-setinterval-owner-comment": "error",
+    "perf-wall/no-prisma-await-in-loop": "error",
     "no-debugger": "error",
     "no-dupe-keys": "error",
     "constructor-super": "error",
@@ -27,6 +33,103 @@
     "apps/ui/android/**"
   ],
   "overrides": [
+    {
+      "files": [
+        "apps/cli/src/settings/**/*Store.ts",
+        "apps/cli/src/settings/secrets/hydrateSavedSecretCatalog.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [{
+            "regex": "(?:^|/)(?:accountEncryptionCurrentness|connectedServiceCredentialApi)(?:\\.[cm]?[jt]s)?$",
+            "importNames": ["fetchAccountEncryptionCurrentness", "fetchAccountEncryptionCurrentnessFromServer"],
+            "message": "Use readAccountEncryptionCurrentnessForRead for read-only access. Stores that also write or seal should use resolveCliAccountStorageContext with the appropriate usage."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["apps/ui/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }, {
+            "name": "expo-router",
+            "importNames": ["usePathname", "useGlobalSearchParams"],
+            "message": "Expo's route is the hosted workspace's URL mirror and may name the previous instance of the same route pattern. Read the current route with useCurrentRoutePathname/useCurrentRouteParams (appShell/workspace/currentRouteLocation), or a destination's own params through destinationRoute."
+          }]
+        }]
+      }
+    },
+    {
+      "files": [
+        "apps/ui/sources/components/appShell/workspace/currentRouteLocation.tsx",
+        "apps/ui/sources/components/appShell/workspace/WorkspaceProvider.tsx",
+        "apps/ui/sources/components/appShell/workspace/DestinationInstanceHost.tsx",
+        "apps/ui/sources/components/appShell/workspace/createWorkspaceRouteEntry.tsx",
+        "apps/ui/sources/components/appShell/workspace/destinationRoute.tsx",
+        "apps/ui/sources/components/appShell/workspace/destinationInstanceContext.ts",
+        "apps/ui/sources/embed/**/*.{ts,tsx}",
+        "apps/ui/sources/**/*.test.{ts,tsx}",
+        "apps/ui/sources/dev/testkit/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["packages/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "allowTypeImports": true,
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["packages/plugin-ui/src/presentation/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "allowTypeImports": true,
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }],
+          "patterns": [{
+            "group": [
+              "@happier-dev/plugin-sdk",
+              "@happier-dev/plugin-sdk/*",
+              "!@happier-dev/plugin-sdk/actions/input-hints",
+              "!@happier-dev/plugin-sdk/ui/icon-tokens",
+              "!@happier-dev/plugin-sdk/ui/theme-surfaces"
+            ],
+            "allowTypeImports": true,
+            "message": "Shared presentation imports SDK values only from leaf subpaths; SDK barrels reach the protocol action catalog."
+          }]
+        }]
+      }
+    },
+    {
+      "files": [
+        "packages/protocol/**",
+        "packages/tests/**",
+        "packages/**/*.{test,spec,test-d,testkit}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
+        "packages/**/*.{testSupport,test-support,testHost}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
     {
       "files": [
         "apps/ui/sources/**/*.{ts,tsx}",

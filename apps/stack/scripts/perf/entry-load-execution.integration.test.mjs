@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, rename, symlink, writeFile } from 'node:fs/promises';
+import { dirname, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import test from 'node:test';
+import { refreshToolingPin } from '../../bin/localToolingPackagePin.mjs';
+import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
+import { ENTRY_GRAPHS, loadEntryGraph } from './entry-load.mjs';
+
+const entry = fileURLToPath(new URL('./entry-load.mjs', import.meta.url));
+
+function graphResults(stdout) {
+  return stdout.split('\n').filter(line => line.startsWith('{"graph":')).map(line => JSON.parse(line));
+}
+
+test('a symlinked entry executes every declared graph and preserves aggregate failure status', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-entry-symlink-' });
+  const link = fixture.path('entry-load.mjs');
+  await symlink(entry, link, 'file');
+  const result = await runNodeCapture([link]);
+  const graphs = graphResults(result.stdout);
+  assert.deepEqual(graphs.map(graph => graph.graph), ENTRY_GRAPHS.map(graph => graph.id),
+    `exit=${result.code}; graph records=${graphs.length}; ${result.stderr}`);
+  assert.equal(result.code, graphs.some(graph => graph.status === 'failed') ? 1 : 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /Entry loads incomplete/);
+});
+
+test('a symlinked native-child entry imports its requested graph instead of passing silently', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-entry-child-' });
+  const link = fixture.path('entry-load.mjs');
+  await symlink(entry, link, 'file');
+  await mkdir(fixture.path('apps/cli/src'), { recursive: true });
+  await writeFile(fixture.path('apps/cli/src/index.ts'), "throw new Error('ENTRYGUARD_CHILD_REACHED');\n");
+  const result = await runNodeCapture([link, '--child=cli', `--repo-dir=${fixture.root}`]);
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /ENTRYGUARD_CHILD_REACHED/);
+  assert.equal(graphResults(result.stdout).length, 0, 'the child must not run the parent graph suite');
+  assert.doesNotMatch(result.stderr, /Entry loads incomplete/);
+});
+
+test('a moving-source CLI entry resolves aliases through the worker checkout rather than its tooling pin', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'entry-live-package-' });
+  const repo = new URL('../../../../', import.meta.url);
+  const write = async (path, text) => {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), text);
+  };
+  for (const path of ['apps/stack/bin/localToolingPackagePin.mjs', ...[
+    'registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+    'cliRuntimeSidecars.mjs', 'packageExportMatch.cjs',
+  ].map(name => `packages/cli-common/${name}`)]) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await copyFile(new URL(path, repo), fixture.path(path));
+  }
+  await mkdir(fixture.path('node_modules'));
+  await symlink(fileURLToPath(new URL('node_modules/tsx', repo)), fixture.path('node_modules/tsx'), 'junction');
+  const manifest = 'apps/cli/package.json';
+  const importer = 'apps/cli/src/probe.ts';
+  const tsconfig = 'apps/cli/tsconfig.runtime.json';
+  const entrypoint = 'apps/stack/scripts/fixture-entry.mjs';
+  await write(manifest, JSON.stringify({ name: 'fixture-cli', type: 'module' }));
+  await write(tsconfig, JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }));
+  await write(importer, 'import "@/daemon/retired";\n');
+  await write(entrypoint, 'await import("../../cli/src/probe.ts");\n');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { cwd: fixture.root, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '--', manifest, importer, tsconfig);
+  git('commit', '-qm', 'Pinned worker baseline');
+  await write(importer, 'import "@/daemon/active";\n');
+  await write('apps/cli/src/daemon/active.ts', 'export {};\n');
+  refreshToolingPin({ repoDir: fixture.root });
+  await rename(fixture.path('.git'), fixture.path('controller-only-git'));
+
+  const result = await loadEntryGraph({ id: 'daemon', entry: entrypoint, args: [], cwd: 'apps/cli', tsconfig },
+    { repoDir: fixture.root, env: { ...process.env, NODE_OPTIONS: '', HAPPIER_STACK_TOOLING_PACKAGES: 'pinned' }, signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+});
+
+test('an early successful process exit fails explicitly for zero or partial graph results', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-entry-incomplete-' });
+  for (const completed of [0, 2]) {
+    await t.test(`${completed} completed graphs`, async () => {
+      const preload = fixture.path(`exit-after-${completed}.mjs`);
+      // Process creation and filesystem allocation are OS boundaries. Keep the
+      // real graph loop, result aggregation and exit handling under test.
+      await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import fs from 'node:fs/promises';
+      import { EventEmitter } from 'node:events';
+      import { PassThrough } from 'node:stream';
+      import { syncBuiltinESMExports } from 'node:module';
+      const mkdtemp = fs.mkdtemp;
+      let started = 0;
+      fs.mkdtemp = async (...args) => {
+        if (String(args[0]).includes('hstack-entry-load-') && started++ === ${completed}) process.exit(0);
+        return mkdtemp(...args);
+      };
+      childProcess.spawn = () => {
+        const child = new EventEmitter();
+        child.stderr = new PassThrough();
+        process.nextTick(() => child.emit('close', 0, null));
+        return child;
+      };
+      syncBuiltinESMExports();
+      `);
+      const result = await runNodeCapture(['--import', pathToFileURL(preload).href, entry]);
+      assert.equal(graphResults(result.stdout).length, completed, result.stderr);
+      assert.equal(result.code, 1, `exit after ${completed} results must fail: ${result.stderr}`);
+      assert.match(result.stderr, new RegExp(`Entry loads incomplete: ${completed}/${ENTRY_GRAPHS.length} graph results`));
+      for (const graph of ENTRY_GRAPHS.slice(completed)) assert.ok(result.stderr.includes(graph.id), `missing graph ${graph.id} must be named`);
+    });
+  }
+});
+
+// Fresh processes preserve each failing cycle root: the Stack browser wrapper,
+// plugin UI producer, service placement and managed credential delivery.
+test('browser-start preflight and cyclic Protocol schema maps load from their real roots', async t => {
+  for (const id of ['source-plugin-ui-producer', 'stack-browser-start', 'protocol-service-placement', 'protocol-service-placement-actions', 'protocol-managed-credential-delivery']) {
+    await t.test(id, async () => {
+      const graph = ENTRY_GRAPHS.find(graph => graph.id === id);
+      assert.ok(graph, `missing startup graph: ${id}`);
+      const result = await loadEntryGraph(graph, { signal: t.signal });
+      assert.equal(result.status, 'passed', JSON.stringify(result));
+    });
+  }
+});
+
+test('entry loads enforce the Protocol evaluation-cycle baseline', async t => {
+  const graph = ENTRY_GRAPHS.find(graph => graph.id === 'protocol-import-cycles');
+  assert.ok(graph, 'missing Protocol cycle guard in entry loads');
+  const result = await loadEntryGraph(graph, { signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+});
+
+// Fork C 2026-11-18 01:53Z: the bundled manifest check failed 13/14 for every
+// lane and printed no cause. The generator's diagnostic is the evidence the
+// manifest owner acts on. The generator process is replaced by a fixture.
+test('a failing bundled manifest check prints the generator diagnostic', async t => {
+  const { BUNDLED_MANIFEST_GRAPH } = await import('./entry-graphs.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'entry-manifest-diagnostic-' });
+  const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
+  for (const [name, thrown, expected] of [
+    ['drift', 'generated output differs: /fixture/plugin.json at byte 12 (actual="\\"databaseEngines\\": [", expected="\\"id\\"")',
+      { module: '/fixture/plugin.json', message: /generated output differs: \/fixture\/plugin\.json at byte 12 .*databaseEngines/u }],
+    ['source', 'definePlugin input contains unknown field \'skills\'',
+      { module: null, message: /definePlugin input contains unknown field 'skills'/u }],
+  ]) {
+    const generator = fixture.path(`${name}.mjs`);
+    await writeFile(generator, `throw new Error(${JSON.stringify(thrown)});\n`);
+    const result = await loadEntryGraph({ ...BUNDLED_MANIFEST_GRAPH, entry: relative(repoDir, generator), args: [] },
+      { signal: t.signal });
+    assert.equal(result.status, 'failed', name);
+    assert.match(result.loadError.message, expected.message, name);
+    if (expected.module) assert.equal(result.firstFailingModule, expected.module, name);
+  }
+});

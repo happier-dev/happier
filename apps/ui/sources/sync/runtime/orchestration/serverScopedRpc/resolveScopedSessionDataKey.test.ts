@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 
 import { resolveScopedSessionCryptoContext } from './resolveScopedSessionDataKey';
 import { resetSessionByIdHttpReadsForTests } from '@/sync/engine/sessions/sessionByIdHttp';
@@ -13,10 +14,16 @@ async function resolveScopedSessionDataKey(
 }
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
+const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-  runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+      runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
+      get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 const validSessionById = {
   id: 'session-1',
@@ -36,7 +43,40 @@ const validSessionById = {
 };
 
 describe('resolveScopedSessionDataKey', () => {
+  it.each(['ios', 'android'] as const)('opens a recipient OTHER envelope for exact %s Session demand in JS', async platform => {
+    Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: platform });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { createFakeCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto');
+    const { resolveScopedSessionEncryption } = await import('./resolveScopedSessionDataKey');
+    const secret = new Uint8Array(32).fill(22);
+    const dataKey = new Uint8Array(32).fill(43);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
+    const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'session', dataKey,
+      recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(47) });
+    const encryption = await Encryption.create(secret);
+    const worker = createFakeCryptoWorker();
+    const decryptDataKeyEnvelopeV1 = vi.spyOn(worker, 'decryptDataKeyEnvelopeV1');
+    encryption.configureNativeCryptoWorker({ worker, routing: { mode: 'require', minPayloadBytes: 0 } });
+    const context = { scope: 'scoped', encryption, targetServerId: 'server-a', targetAccountId: 'recipient',
+      targetServerUrl: 'https://server-a.test', token: 't', timeoutMs: 1000 } as const satisfies Parameters<typeof resolveScopedSessionEncryption>[0]['context'];
+    const sessionId = 'admitted-share';
+    const result = await resolveScopedSessionEncryption({ context, sessionId, admittedSession: {
+      id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(envelope, 'base64'), viewerRole: 'recipient', isCurrent: () => true,
+    } });
+    const message = { text: 'shared content' };
+    const ciphertext = encodeBase64(await sealSessionDataKeyBundleV0(message, dataKey), 'base64');
+    await expect(result.decryptRaw(ciphertext)).resolves.toEqual(message);
+    expect(decryptDataKeyEnvelopeV1).not.toHaveBeenCalled();
+    expect(runtimeFetchMock).not.toHaveBeenCalled();
+  });
+
   afterEach(async () => {
+    Object.defineProperty(Platform, 'OS', originalPlatform);
     runtimeFetchMock.mockReset();
     resetSessionByIdHttpReadsForTests();
     try {
@@ -45,6 +85,35 @@ describe('resolveScopedSessionDataKey', () => {
     } catch {
       // ignore
     }
+  });
+
+  it.each([
+    { name: 'a recipient without its envelope', envelope: null, readiness: undefined, availability: 'encrypted_access_pending' },
+    { name: 'an envelope this Account cannot open', envelope: 'AAAA', readiness: undefined, availability: 'encrypted_access_needs_repair' },
+    { name: 'a recipient whose Account needs encryption setup', envelope: null,
+      readiness: { refused: { status: 'unavailable', reason: 'encryption_setup_required' } }, availability: 'recipient_encryption_setup_required' },
+    { name: 'a plain recipient Account', envelope: null,
+      readiness: { observed: { status: 'unavailable', reason: 'plain_account' } }, availability: 'recipient_encryption_setup_required' },
+    { name: 'an inconsistent recipient Account', envelope: null,
+      readiness: { observed: { status: 'unavailable', reason: 'encryption_inconsistent' } }, availability: 'encrypted_access_needs_repair' },
+  ] as const)('fails closed with the content availability of $name', async ({ envelope, readiness, availability }) => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { AccountEncryptionCurrentnessReadinessError } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+    const { resolveScopedSessionEncryption } = await import('./resolveScopedSessionDataKey');
+    const context = { scope: 'scoped', encryption, credentials: { token: 't', secret: 's' }, targetServerId: 'server-a',
+      targetServerUrl: 'https://server-a.test', token: 't', timeoutMs: 1000 } as unknown as Parameters<typeof resolveScopedSessionEncryption>[0]['context'];
+    // The Account currentness owner answers readiness (or refuses with it); this resolver only consumes it.
+    const readAccountCurrentness = readiness === undefined ? undefined : async () => {
+      if (readiness.refused !== undefined) throw new AccountEncryptionCurrentnessReadinessError(readiness.refused);
+      return { recipientEnvelopeReadiness: readiness.observed } as unknown as import('@happier-dev/sync-client').AccountEncryptionIdentity;
+    };
+    const failure = await resolveScopedSessionEncryption({ context, sessionId: 'team-session', admittedSession: {
+      id: 'team-session', encryptionMode: 'e2ee', dataEncryptionKey: envelope, viewerRole: 'recipient', isCurrent: () => true,
+    }, ...(readAccountCurrentness ? { readAccountCurrentness } : {}) }).catch((error: unknown) => error);
+    // The scoped code stays; the typed reason is the canonical availability, never plaintext.
+    expect(failure).toMatchObject({ code: 'scoped_session_encryption_unavailable', contentAvailability: availability });
+    expect(encryption.getSessionEncryption('team-session')).toBeNull();
   });
 
   it('retires one caller-owned Session key read without cancelling another reader', async () => {
@@ -76,11 +145,13 @@ describe('resolveScopedSessionDataKey', () => {
     async (initialEnvelope) => {
       const { Encryption } = await import('@/sync/encryption/encryption');
       const { encodeBase64 } = await import('@/encryption/base64');
-      const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+      const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
       const encryption = await Encryption.create(new Uint8Array(32).fill(7));
       const otherRecipient = await Encryption.create(new Uint8Array(32).fill(8));
       const sessionKey = new Uint8Array(32).fill(9);
       const sealTo = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionKey,
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -138,7 +209,7 @@ describe('resolveScopedSessionDataKey', () => {
     });
 
     expect(runtimeFetchMock.mock.calls.some(([input]) => String(input).includes('/v2/sessions/session-1'))).toBe(true);
-    expect(decrypt).toHaveBeenCalledWith('k1');
+    expect(decrypt).toHaveBeenCalledWith('k1', { dataKeyPurpose: 'session', workClass: 'interactive' });
     expect(key).toEqual(expectedKey);
   });
 

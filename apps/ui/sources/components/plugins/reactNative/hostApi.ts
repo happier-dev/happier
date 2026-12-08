@@ -1,4 +1,9 @@
+import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
+    PluginUiSetPageNavigationRequestV1Schema,
+    PluginUiActionControlRequestV1Schema,
+    PluginUiSetUnsavedChangesRequestV1Schema,
     PluginUiWidgetAreaRequestV1Schema,
     PluginUiWidgetAreaResultV1Schema,
     PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema,
@@ -10,6 +15,7 @@ import {
     PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
     PLUGIN_UI_HOST_SUBSCRIPTION_METHODS_V1,
     PluginUiExecuteActionRequestV1Schema,
+    PluginUiDownloadFileRequestV1Schema,
     PluginUiActionAdmissionResultV1Schema,
     PluginUiEphemeralInputSettlementV1Schema,
     PluginUiAcquireComposerInputLockRequestV1Schema,
@@ -22,8 +28,13 @@ import {
     PluginUiHostApiRequestEnvelopeV1Schema,
     PluginUiJsonValueV1Schema,
     PluginUiOpenNewSessionRequestV1Schema,
+    PluginUiOpenSideChatRequestV1Schema,
+    PluginUiOpenAutomationEventRequestV1Schema,
     PluginUiOpenConnectedAccountsRequestV1Schema,
-    PluginUiArtifactDigestV1Schema,
+    PluginUiOpenConnectedAccountsResultV1Schema,
+    PluginUiPickWorkspaceFileResultV1Schema,
+    PluginUiOpenManagedMachineConfigurationRequestV1Schema,
+    PluginUiOpenDeploymentRequestV1Schema,
     PluginUiDisposeHostResourceRequestV1Schema,
     PluginUiResourceSubscriptionRequestV1Schema,
     PluginUiResourceSubscriptionTargetV1Schema,
@@ -36,9 +47,13 @@ import {
     PluginUiReplacePageLocationResultV1Schema,
     PluginUiSetComposerDecorationsRequestV1Schema,
     PluginUiSelectActionInputRequestV1Schema,
+    describePluginUiSelectActionInputRefusalV1,
     PluginUiSelectActionInputResultV1Schema,
     PluginUiWatchComposerRequestV1Schema,
     PluginUiReadSessionRequestV1Schema,
+    PluginUiReadMachineDisplayNameRequestV1Schema,
+    PluginUiReadMachineDisplayNameResultV1Schema,
+    PluginUiRevealSessionInputRequestV1Schema,
     PluginUiReadSessionResultV1Schema,
     PluginUiReadStoredImageRequestV1Schema,
     PluginUiReadStoredImageResultV1Schema,
@@ -51,7 +66,6 @@ import {
     ComposerReadResultV1Schema,
     ComposerSnapshotV1Schema,
     ComposerTransactionResultV1Schema,
-    type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiRequestMethodV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiHostMethodV1,
@@ -62,12 +76,16 @@ import {
     type PluginUiWatchSessionRequestV1,
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     OpenableContentReadResultV1Schema,
     OpenableContentStatResultV1Schema,
 } from '@happier-dev/protocol/plugins/openableContent';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginUiPresenceLocationV1Schema, PluginUiPresenceSnapshotV1Schema, PluginUiWatchPresenceRequestV1Schema,
+    type PluginUiPresenceSnapshotV1, type PluginUiWatchPresenceRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiCurrentUiActionResultV1Schema, type PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type {
     PluginUiHostApi,
     PluginUiActionExecutionOptions,
@@ -84,7 +102,6 @@ import {
 import { loadPluginUiHostSupport } from '../hostApi/loadPluginUiHostSupport';
 
 import { resolveNegotiatedPluginSurfaceHostApiMethods } from '../hostApi/negotiatedMethods';
-import { pluginSurfaceSettlementSurvivesRetirement } from '../hostApi/outwardEffectSettlement';
 import { createPluginUiHostSubscriptionRegistry } from '../hostApi/subscriptions';
 import {
     createPluginSurfaceHostApiPluginErrorData,
@@ -94,6 +111,7 @@ import {
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { decodeBase64 } from '@/encryption/base64';
 import { createSelectedActionInputCustody } from '../hostApi/selectedActionInputCustody';
+import { recordPluginActionControlPlacement } from '@/components/plugins/surfaces/pluginSurfaceActionControls';
 
 export type PluginReactNativeHostApiRequestHandler = (
     request: PluginUiHostApiRequestEnvelopeV1,
@@ -102,12 +120,8 @@ export type PluginReactNativeHostApiRequestHandler = (
 
 type PluginReactNativeHostRequestSubscription = Readonly<{
     subscriptionId: string;
-    /**
-     * Host-private watch establishment fact. The public SDK Disposable remains
-     * intentionally contentless; the mounted Resource store uses this only to
-     * suppress a redundant read when its baseline already has these bytes.
-     */
     admittedDigest?: string;
+    initialSnapshot?: ResourceContent;
     dispose: () => Promise<void>;
 }>;
 
@@ -117,6 +131,11 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
  * context or a second source of author-visible surface facts.
  */
 type PluginReactNativeHostRequestTransport = Readonly<{
+    watchPresence: (payload: PluginUiWatchPresenceRequestV1, listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
+    watchCurrentUiAction: (subscriptionId: string, listener: (result: PluginUiCurrentUiActionResultV1) => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
+    actionControl: (payload: Extract<import('@happier-dev/protocol/plugins/ui').PluginUiActionControlRequestV1, { kind: 'bind' }>, listener: (event: unknown, subscriptionId: string) => void, onRetire: () => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchEntityDragDrop: (payload: import('@happier-dev/protocol/plugins/ui').PluginUiWatchEntityDragDropRequestV1 & Readonly<{ subscriptionId: string }>, listener: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void, options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchLiveStream: (payload: import('@happier-dev/protocol/plugins/ui').PluginUiWatchLiveStreamRequestV1,
         listener: (event: PluginUiResourceSubscriptionEventV1) => void,
@@ -125,6 +144,7 @@ type PluginReactNativeHostRequestTransport = Readonly<{
         method: PluginUiHostApiRequestMethodV1,
         payload?: PluginUiJsonValueV1,
         options?: PluginSurfaceHostApiRequestOptions,
+        onIssued?: (requestId: string) => void,
     ) => Promise<PluginUiJsonValueV1 | undefined>;
     watchResource: (
         payload: PluginUiResourceSubscriptionRequestV1,
@@ -155,15 +175,16 @@ type PluginReactNativeHostRequestTransport = Readonly<{
 }>;
 
 function createHostApiError(
-    code: PluginUiHostApiErrorCodeV1,
+    code: string,
     diagnostics: readonly string[] = [],
     message?: string,
+    metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
 ): PluginError {
-    return new PluginError(createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message));
+    return new PluginError(createPluginSurfaceHostApiPluginErrorData(code, diagnostics, message, metadata));
 }
 
 function throwHostApiError(
-    code: PluginUiHostApiErrorCodeV1,
+    code: string,
     diagnostics: readonly string[] = [],
     message?: string,
 ): never {
@@ -188,18 +209,6 @@ function createRequestEnvelope(input: Readonly<{
         throwHostApiError('invalid_payload');
     }
     return envelope;
-}
-
-function readResourceWatchAdmittedDigest(
-    value: PluginUiJsonValueV1 | undefined,
-    subscriptionId: string,
-): string | undefined {
-    const record = value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Readonly<Record<string, unknown>>
-        : null;
-    if (record?.subscriptionId !== subscriptionId) return undefined;
-    const digest = PluginUiArtifactDigestV1Schema.safeParse(record.digest);
-    return digest.success ? digest.data : undefined;
 }
 
 function createPluginReactNativeHostRequestTransport(params: Readonly<{
@@ -247,11 +256,13 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
     ): Promise<T> {
         if (!signal) return settlement;
         if (signal.aborted) {
-            return Promise.reject(createHostApiError('unavailable', ['aborted']));
+            return Promise.reject(createHostApiError('unavailable', ['aborted'], undefined,
+                { layer: 'transport', phase: 'settlement', retryable: false }));
         }
         let removeAbortListener: (() => void) | undefined;
         const cancellation = new Promise<never>((_resolve, reject) => {
-            const onAbort = () => reject(createHostApiError('unavailable', ['aborted']));
+            const onAbort = () => reject(createHostApiError('unavailable', ['aborted'], undefined,
+                { layer: 'transport', phase: 'settlement', retryable: false }));
             removeAbortListener = () => signal.removeEventListener('abort', onAbort);
             signal.addEventListener('abort', onAbort, { once: true });
         });
@@ -276,6 +287,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
         rawMethod: PluginUiHostApiRequestMethodV1,
         payload?: PluginUiJsonValueV1,
         options?: PluginSurfaceHostApiRequestOptions,
+        onIssued?: (requestId: string) => void,
     ): Promise<PluginUiJsonValueV1 | undefined> {
         const parsedMethod = PluginUiHostApiRequestMethodV1Schema.safeParse(rawMethod);
         if (!parsedMethod.success) {
@@ -289,39 +301,34 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
         assertActive();
         throwIfAborted(options?.signal);
         const envelope = createRequestEnvelope({
-            requestId: createRequestId(),
+            requestId: options?.requestId ?? createRequestId(),
             surface: params.requestSurface,
             method,
             ...(payload !== undefined ? { payload } : {}),
         });
+        onIssued?.(envelope.requestId);
 
         const settlement = settlePluginSurfaceHostApiRequest(
             envelope,
             () => params.handleRequest(envelope, options),
         );
-        const response = await (subscriptionEstablishmentMethods.has(method)
+        const submittedControl = method === 'actionControl' && payload !== null && typeof payload === 'object'
+            && 'kind' in payload && payload.kind === 'prepared';
+        // The prepared request carries an explicit Stop to the mounted owner. Keep
+        // its receipt so the control can present the operation's terminal result.
+        const response = await (submittedControl || subscriptionEstablishmentMethods.has(method)
+            && (method !== 'actionControl' || options?.actionControlSubscription !== undefined)
             ? settlement
             : settleWithCallerCancellation(settlement, options?.signal));
-        // The ONE settlement rule both physical carriers apply (§3.5): a
-        // retirement the carrier only observes AFTER the mounted owner settled
-        // an outward effect must not erase it — the navigation or settlement
-        // already happened, and `stale_surface` would tell the author nothing
-        // happened after something did, inviting a blind retry. Reads and
-        // decisions are answers ABOUT the mount, so the same shared classifier
-        // still refuses them from a mount that can no longer vouch for the
-        // answer. This replaces the per-method post-request `assertActive`
-        // placement it once took: adding a method can no longer require a
-        // second, implicit retirement decision.
-        if (
-            method !== 'disposeHostResource'
-            && (disposed || params.isRequestSurfaceCurrent?.(params.requestSurface) === false)
-            && !subscriptionEstablishmentMethods.has(method)
-            && !pluginSurfaceSettlementSurvivesRetirement({ method, response, requestPayload: payload })
-        ) {
-            throwHostApiError('stale_surface');
-        }
+        // Admission (`assertActive` above, then the mounted owner) is the one
+        // currentness decision. Once the owner settled admitted finite work,
+        // that outcome is delivered even when the effect's own consequence tore
+        // this carrier down (opening New Session unmounts its requester); only
+        // the caller's withdrawal, settled by the race above, replaces it.
+        // Subscription establishment owns its own late-lease cleanup.
         if (response.kind === 'error') {
-            throwHostApiError(response.payload.code, response.payload.diagnostics, response.payload.message);
+            throw createHostApiError(response.payload.code, response.payload.diagnostics, response.payload.message,
+                { ...response.payload, requestId: response.payload.requestId ?? response.requestId });
         }
         return response.payload;
     }
@@ -366,7 +373,10 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
         listener: (event: PluginUiResourceSubscriptionEventV1) => void,
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<PluginReactNativeHostRequestSubscription> {
-        const parsedPayload = PluginUiWatchSessionRequestV1Schema.safeParse({ sessionId: payload.sessionId });
+        const parsedPayload = PluginUiWatchSessionRequestV1Schema.safeParse({
+            sessionId: payload.sessionId,
+            ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
+        });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
             throwHostApiError('invalid_payload');
@@ -452,10 +462,13 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             throw error;
         }
         removeAbortListener?.();
-        const admittedDigest = readResourceWatchAdmittedDigest(
-            established,
-            subscriptionId,
-        );
+        const admission = method === 'watchResource'
+            ? (await loadPluginUiHostSupport()).decodePluginUiResourceWatchAdmission(
+                established,
+                subscriptionId,
+                (bytesBase64) => decodeBase64(bytesBase64, 'base64'),
+            )
+            : {};
         if (
             disposed
             || params.isRequestSurfaceCurrent?.(params.requestSurface) === false
@@ -472,7 +485,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
 
         return Object.freeze({
             subscriptionId,
-            ...(admittedDigest === undefined ? {} : { admittedDigest }),
+            ...admission,
             dispose: async () => {
                 retirePendingSubscription();
                 await disposeSettledHostResource(subscriptionId);
@@ -591,18 +604,48 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
 
     return Object.freeze({
         request,
-        watchEntityDragDrop: async (payload, listener, options) => {
+        actionControl: async (payload, listener, onRetire, options) => {
             let active = true;
             let release: (() => void) | undefined;
-            const retire = () => { active = false; release?.(); };
-            subscriptions.register({ surface: params.requestSurface, subscriptionId: payload.subscriptionId, release: retire, deliverValue: value => listener(PluginUiEntityDragDropStateV1Schema.parse(value)) });
+            const retire = () => { if (!active) return; active = false; onRetire(); release?.(); };
+            subscriptions.register({ surface: params.requestSurface, subscriptionId: payload.subscriptionId,
+                release: retire, deliverValue: value => listener(value, payload.subscriptionId) });
             try {
-                await request('watchEntityDragDrop', payload, { ...options, entityDragDropSubscription: {
+                await request('actionControl', payload, { ...options, actionControlSubscription: {
                     retain: value => { if (active) release = value; else value(); },
-                    publish: state => { subscriptions.publishValue(params.requestSurface, { subscriptionId: payload.subscriptionId, value: state }); },
+                    publish: event => { subscriptions.publishValue(params.requestSurface, {
+                        subscriptionId: payload.subscriptionId, value: PluginUiJsonValueV1Schema.parse(event),
+                    }); },
                 } });
             } catch (error) { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); throw error; }
-            return { subscriptionId: payload.subscriptionId, dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
+            return { subscriptionId: payload.subscriptionId,
+                dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
+        },
+        watchEntityDragDrop: async (payload, listener, options) => {
+            const subscription = subscriptions.registerValue(params.requestSurface, payload.subscriptionId,
+                value => listener(PluginUiEntityDragDropStateV1Schema.parse(value)));
+            try {
+                await request('watchEntityDragDrop', payload, { ...options, entityDragDropSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId: payload.subscriptionId, dispose: async () => { subscription.dispose(); } };
+        },
+        watchPresence: async (payload, listener, options) => {
+            const parsed = PluginUiWatchPresenceRequestV1Schema.safeParse(payload);
+            if (!parsed.success) throwHostApiError('invalid_payload');
+            const subscription = subscriptions.registerValue(params.requestSurface, parsed.data.subscriptionId,
+                value => listener(PluginUiPresenceSnapshotV1Schema.parse(value)));
+            try {
+                await request('watchPresence', parsed.data, { ...options, presenceSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId: parsed.data.subscriptionId, dispose: async () => { subscription.dispose(); } };
+        },
+        watchCurrentUiAction: async (subscriptionId, listener, options) => {
+            const subscription = subscriptions.registerValue(params.requestSurface, subscriptionId,
+                value => listener(PluginUiCurrentUiActionResultV1Schema.parse(value)));
+            try {
+                await request('watchCurrentUiAction', { subscriptionId }, { ...options, currentUiActionSubscription: subscription });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId, dispose: async () => { subscription.dispose(); } };
         },
         watchResource,
         watchSession,
@@ -700,10 +743,24 @@ function canonicalReferencePayload(reference: string | Readonly<{ pluginId: stri
         : { pluginId: reference.pluginId, localId: reference.localId };
 }
 
-function canonicalResourceReferencePayload(reference: Parameters<PluginUiHostApi['readResource']>[0]): PluginUiJsonValueV1 {
+function canonicalResourceReferencePayload(reference: Parameters<PluginUiHostApi['watchResource']>[0]): PluginUiJsonValueV1 {
     const parsed = PluginUiResourceSubscriptionTargetV1Schema.safeParse(reference);
     if (!parsed.success) throwHostApiError('invalid_payload', ['resource_reference_invalid']);
     return parsed.data;
+}
+
+type PublicResourceSubscriptionListener = Parameters<PluginUiHostApi['watchResource']>[1];
+
+/** Authors receive watched pages as bytes, exactly as the hosted SDK client decodes them. */
+function deliverDecodedResourceSubscriptionEvents(
+    listener: PublicResourceSubscriptionListener,
+): (event: PluginUiResourceSubscriptionEventV1) => void {
+    return (event) => {
+        if (event.kind !== 'pages') return listener(event);
+        listener({ ...event, pages: event.pages.map(({ bytesBase64, ...page }) => ({
+            ...page, bytes: decodeBase64(bytesBase64, 'base64'),
+        })) });
+    };
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -810,19 +867,13 @@ function readCanonicalComposerContentInspection(value: PluginUiJsonValueV1 | und
  *   and never reports the withdrawal as a user decision;
  * - a host settlement that wins before withdrawal stays authoritative;
  *   cancellation does not promise to roll back a host effect;
- * - post-settlement retirement is decided ONCE by the shared outward-effect
- *   classifier (`../hostApi/outwardEffectSettlement`) at the request carrier,
- *   not by per-method `assertActive` placement: an accepted outward effect
- *   (including `openNewSession` and a terminal `settleEphemeralInput`)
- *   survives the retirement it caused, while reads and decisions are still
- *   refused from a mount that can no longer vouch for them. Subscription
- *   establishments keep their own establishment-currentness owner with its
- *   exact late-admission host cleanup.
+ * - finite work keeps its admitted result across an authority change; physical
+ *   disposal drops its late response. Subscription establishments keep their
+ *   own establishment-currentness owner and exact late-lease cleanup.
  */
 export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<{
     surface: SurfaceContext;
     requestSurface: PluginUiSurfaceContextV1;
-    requestIdPrefix: string;
     handleRequest: PluginReactNativeHostApiRequestHandler;
     installedMethods: readonly PluginUiHostMethodV1[];
     /**
@@ -842,6 +893,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
 }>): CanonicalPluginReactNativeHostApiAdapter {
     let retired = false;
     let disposed = false;
+    const lifetime = new AbortController();
     const isCurrent = () => !retired && !disposed && params.isCurrent?.() !== false;
     const transport = createPluginReactNativeHostRequestTransport({
         requestSurface: params.requestSurface,
@@ -861,14 +913,18 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
     let currentSurface = params.surface;
     const selectedInputs = createSelectedActionInputCustody();
     const contextWatchers = new Set<(surface: SurfaceContext) => void>();
-    let subscriptionSequence = 0;
     const disposables = new Set<() => void>();
+
+    function assertDeliveryActive(signal?: AbortSignal): void {
+        if (disposed) throwHostApiError('stale_surface');
+        throwIfAborted(signal);
+    }
 
     function assertActive(signal?: AbortSignal): void {
         if (!isCurrent()) {
             throwHostApiError('stale_surface');
         }
-        throwIfAborted(signal);
+        assertDeliveryActive(signal);
     }
 
     function assertInstalled(method: PluginUiHostMethodV1): void {
@@ -927,7 +983,36 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return Object.freeze({ dispose: wrapped });
     }
 
+    // Subscription addresses, like request ids, are opaque wire correlation.
+    // Mount/artifact/target identity stays in the admitted surface envelope;
+    // embedding it here can exceed the daemon's existing subscription-id bound.
     const apiShape: PluginUiHostApi = {
+        presentActionFailure: async (failure, options) => {
+            assertActive(options?.signal);
+            assertInstalled('presentActionFailure');
+            const payload = PluginUiPresentActionFailureRequestV1Schema.parse(failure);
+            return PluginUiActionFailurePresentationV1Schema.parse(await transport.request('presentActionFailure', payload, options));
+        },
+        actionControl: async (control, controller, options) => {
+            assertActive(options?.signal);
+            assertInstalled('actionControl');
+            const payload = PluginUiActionControlRequestV1Schema.safeParse({ kind: 'bind',
+                subscriptionId: randomUUID(), ...control });
+            if (!payload.success || payload.data.kind !== 'bind') throwHostApiError('invalid_payload');
+            const bind = payload.data;
+            const { createPluginUiActionControlBinding } = await loadPluginUiHostSupport();
+            assertActive(options?.signal);
+            const binding = await createPluginUiActionControlBinding({ controller,
+                signal: options?.signal, withdrawalSignal: options?.withdrawalSignal, lifetimeSignal: lifetime.signal,
+                subscribe: (listener, onRetire, signal) => transport.actionControl(bind, listener, onRetire, { signal }),
+                request: (request, signal) => transport.request('actionControl', request, { signal }),
+            });
+            const owned = disposable(() => { void binding.dispose(); });
+            const bound = Object.freeze({ update: binding.update, dispose: owned.dispose });
+            // Same realm: the host draws this control where the author declares it.
+            recordPluginActionControlPlacement(bound, bind.subscriptionId);
+            return bound;
+        },
         widgetArea: async (request, options) => {
             assertActive(options?.signal);
             assertInstalled('widgetArea');
@@ -941,8 +1026,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         watchEntityDragDrop: async (request, listener, options) => {
             assertActive(options?.signal); assertInstalled('watchEntityDragDrop');
             const payload = PluginUiWatchEntityDragDropRequestV1Schema.parse(request);
-            subscriptionSequence += 1;
-            const subscription = await transport.watchEntityDragDrop({ ...payload, subscriptionId: `${params.requestIdPrefix}:entity:${subscriptionSequence}` }, listener, options);
+            const subscription = await transport.watchEntityDragDrop({ ...payload, subscriptionId: randomUUID() }, listener, options);
             if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
             return disposable(() => { void subscription.dispose(); });
         },
@@ -1013,6 +1097,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const actionRequest = PluginUiExecuteActionRequestV1Schema.safeParse({
                 action,
                 ...(input === undefined ? {} : { input }),
+                ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
             });
             if (!actionRequest.success) throwHostApiError('invalid_payload');
             // This mounted-host fact intentionally has no public SDK option
@@ -1029,9 +1114,10 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const custody = selectedInputs.settle(action, options?.selectedActionInput, consumeSelectedActionInput);
             if (!custody.ok) throwHostApiError('invalid_payload', [custody.reason]);
             const targetedSelection = custody.selected;
-            const requestOptions = options?.signal || targetedSelection
+            const requestOptions = options?.signal || options?.requestId || targetedSelection
                 ? {
                     ...(options?.signal ? { signal: options.signal } : {}),
+                    ...(options?.requestId ? { requestId: options.requestId } : {}),
                     ...(targetedSelection
                         ? {
                             targetedOperation: targetedSelection.carrier.operation,
@@ -1040,19 +1126,30 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                         : {}),
                 }
                 : undefined;
-            const result = requestOptions
-                ? await transport.request('executeAction', actionRequest.data, requestOptions)
-                : await transport.request('executeAction', actionRequest.data);
+            const result = await transport.request('executeAction', actionRequest.data, requestOptions, options?.onIssued);
             // The host response is the canonical settlement. Once an outward
             // effect succeeds, later local retirement must not hide that known
             // result and encourage a blind retry.
             return result;
         }) as PluginUiHostApi['executeAction'],
+        downloadFile: async (download, options) => {
+            assertActive(options?.signal);
+            assertInstalled('downloadFile');
+            const payload = PluginUiDownloadFileRequestV1Schema.safeParse(download);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = FilesystemDownloadOutputSchema.safeParse(await transport.request('downloadFile', payload.data,
+                options?.signal ? { signal: options.signal } : undefined));
+            if (!result.success) throwHostApiError('invalid_payload', ['download_result_invalid']);
+            return result.data;
+        },
         selectActionInput: async (selectionRequest, options) => {
             assertActive(options?.signal);
             assertInstalled('selectActionInput');
             const parsedRequest = PluginUiSelectActionInputRequestV1Schema.safeParse(selectionRequest);
-            if (!parsedRequest.success) throwHostApiError('invalid_payload');
+            if (!parsedRequest.success) {
+                const refusal = describePluginUiSelectActionInputRefusalV1(parsedRequest.error.issues, randomUUID());
+                throw createHostApiError(refusal.code, [], undefined, refusal);
+            }
             const result = await transport.request(
                 'selectActionInput',
                 parsedRequest.data,
@@ -1086,9 +1183,10 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // failure, cancellation and an ambiguous transport result cannot
             // leave a replayable workspace mutation.
             selected?.release();
-            const requestOptions = options?.signal || selected
+            const requestOptions = options?.signal || options?.requestId || selected
                 ? {
                     ...(options?.signal ? { signal: options.signal } : {}),
+                    ...(options?.requestId ? { requestId: options.requestId } : {}),
                     ...(selected
                         ? {
                             targetedOperation: selected.carrier.operation,
@@ -1104,8 +1202,25 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             );
             // No post-settlement `assertActive`: opening the New Session screen
             // routinely retires the requesting surface, so an accepted launch
-            // stays a success (the shared outward-effect classifier owns that
-            // decision at the request carrier).
+            // stays a success (the request carrier delivers every admitted
+            // settlement, even after that teardown disposed it).
+        },
+        openSideChat: async (openRequest, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openSideChat');
+            const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(openRequest);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const wirePayload = PluginUiJsonValueV1Schema.safeParse(payload.data);
+            if (!wirePayload.success) throwHostApiError('invalid_payload');
+            await transport.request('openSideChat', wirePayload.data, options?.signal ? { signal: options.signal } : undefined);
+        },
+        openAutomationEvent: async (openRequest, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openAutomationEvent');
+            const payload = PluginUiOpenAutomationEventRequestV1Schema.safeParse(openRequest);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('openAutomationEvent', payload.data,
+                options?.signal ? { signal: options.signal } : undefined);
         },
         settleEphemeralInput: async (settlement, options) => {
             assertActive(options?.signal);
@@ -1117,19 +1232,16 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 payload.data,
                 options?.signal ? { signal: options.signal } : undefined,
             );
-            // No post-settlement `assertActive`: the mounted owner records the
-            // settlement and closes the ephemeral surface as a consequence, so
-            // the accepted settlement stays a success (the shared outward-effect
-            // classifier owns that decision at the request carrier).
         },
         readResource: async (resource, options) => {
             assertActive(options?.signal);
             assertInstalled('readResource');
             const result = await transport.request('readResource', {
                 resource: canonicalResourceReferencePayload(resource),
+                ...(options?.input === undefined ? {} : { input: options.input }),
             }, options?.signal ? { signal: options.signal } : undefined);
             const resourceContent = await readCanonicalResource(result);
-            assertActive(options?.signal);
+            assertDeliveryActive(options?.signal);
             return resourceContent;
         },
         statOpenableContent: async (ref, options) => {
@@ -1138,6 +1250,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const result = await transport.request('statOpenableContent', {
                 ref: { kind: ref.kind, handle: ref.handle },
             }, options?.signal ? { signal: options.signal } : undefined);
+            assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentStat(result);
         },
         readOpenableContent: async (request, options) => {
@@ -1148,6 +1261,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 expectedRevision: request.expectedRevision,
                 ...(request.maxBytes === undefined ? {} : { maxBytes: request.maxBytes }),
             }, options?.signal ? { signal: options.signal } : undefined);
+            assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentRead(result);
         },
         // EU-4b: a real subscription over the mount's daemon-backed
@@ -1159,14 +1273,25 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         watchResource: async (resource, listener, options) => {
             assertActive(options?.signal);
             assertInstalled('watchResource');
-            subscriptionSequence += 1;
+            // A Resource has its own identity; only the explicit operation
+            // carrier can select the retained Action custody for this watch.
+            const custody = selectedInputs.settle(undefined, options?.selectedActionInput, false);
+            if (!custody.ok) throwHostApiError('invalid_payload', [custody.reason]);
+            const targetedSelection = custody.selected;
             const subscription = await transport.watchResource(
                 {
-                    subscriptionId: `${params.requestIdPrefix}:resource:${subscriptionSequence}`,
+                    subscriptionId: randomUUID(),
                     resource: canonicalResourceReferencePayload(resource) as PluginUiResourceSubscriptionRequestV1['resource'],
+                    ...(options?.input === undefined ? {} : { input: options.input }),
                 },
-                listener,
-                options?.signal ? { signal: options.signal } : undefined,
+                deliverDecodedResourceSubscriptionEvents(listener),
+                options?.signal || targetedSelection ? {
+                    ...(options?.signal ? { signal: options.signal } : {}),
+                    ...(targetedSelection ? {
+                        targetedOperation: targetedSelection.carrier.operation,
+                        selectedActionInput: targetedSelection.carrier.result,
+                    } : {}),
+                } : undefined,
             );
             // An author who abandoned establishment must not be left holding a
             // live daemon subscription.
@@ -1177,20 +1302,41 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const disposableSubscription = disposable(() => { void subscription.dispose(); });
             return Object.freeze({
                 ...disposableSubscription,
-                ...(subscription.admittedDigest === undefined
-                    ? {}
-                    : { admittedDigest: subscription.admittedDigest }),
+                subscriptionId: subscription.subscriptionId,
+                ...(subscription.admittedDigest === undefined ? {} : { admittedDigest: subscription.admittedDigest }),
+                ...(subscription.initialSnapshot === undefined ? {} : { initialSnapshot: subscription.initialSnapshot }),
             });
+        },
+        revealSessionInput: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('revealSessionInput');
+            const payload = PluginUiRevealSessionInputRequestV1Schema.safeParse(input);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('revealSessionInput', payload.data,
+                options?.signal ? { signal: options.signal } : undefined);
         },
         readSession: async (sessionId, options) => {
             assertActive(options?.signal);
             assertInstalled('readSession');
-            const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId });
+            const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
+                ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+            });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
                 'readSession',
                 payload.data,
                 options?.signal ? { signal: options.signal } : undefined,
+            ));
+            if (!result.success) throwHostApiError('invalid_payload');
+            return result.data;
+        },
+        readMachineDisplayName: async (readRequest, options) => {
+            assertActive(options?.signal);
+            assertInstalled('readMachineDisplayName');
+            const payload = PluginUiReadMachineDisplayNameRequestV1Schema.safeParse(readRequest);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = PluginUiReadMachineDisplayNameResultV1Schema.safeParse(await transport.request(
+                'readMachineDisplayName', payload.data, options?.signal ? { signal: options.signal } : undefined,
             ));
             if (!result.success) throwHostApiError('invalid_payload');
             return result.data;
@@ -1211,13 +1357,13 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         watchSession: async (sessionId, listener, options) => {
             assertActive(options?.signal);
             assertInstalled('watchSession');
-            subscriptionSequence += 1;
             const subscription = await transport.watchSession(
                 {
-                    subscriptionId: `${params.requestIdPrefix}:session:${subscriptionSequence}`,
+                    subscriptionId: randomUUID(),
                     sessionId,
+                    ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                 },
-                listener,
+                deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,
             );
             if (disposed || options?.signal?.aborted) {
@@ -1228,10 +1374,23 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         },
         watchLiveStream: async (reference, listener, options) => {
             assertActive(options?.signal); assertInstalled('watchLiveStream');
-            subscriptionSequence += 1;
             const subscription = await transport.watchLiveStream({ reference,
-                subscriptionId: `${params.requestIdPrefix}:stream:${subscriptionSequence}` }, listener,
+                subscriptionId: randomUUID() }, deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined);
+            if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
+            return disposable(() => { void subscription.dispose(); });
+        },
+        watchPresence: async (location, listener, options) => {
+            assertActive(options?.signal); assertInstalled('watchPresence');
+            const parsed = PluginUiPresenceLocationV1Schema.safeParse(location);
+            if (!parsed.success) throwHostApiError('invalid_payload');
+            const subscription = await transport.watchPresence({ location: parsed.data, subscriptionId: randomUUID() }, listener, options);
+            if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
+            return disposable(() => { void subscription.dispose(); });
+        },
+        watchCurrentUiAction: async (listener, options) => {
+            assertActive(options?.signal); assertInstalled('watchCurrentUiAction');
+            const subscription = await transport.watchCurrentUiAction(randomUUID(), listener, options);
             if (disposed || options?.signal?.aborted) { await subscription.dispose(); assertActive(options?.signal); }
             return disposable(() => { void subscription.dispose(); });
         },
@@ -1256,6 +1415,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 undefined,
                 options?.signal ? { signal: options.signal } : undefined,
             );
+            assertDeliveryActive(options?.signal);
             return readCanonicalActiveComposer(result);
         },
         readComposer,
@@ -1269,9 +1429,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const payload = PluginUiWatchComposerRequestV1Schema.safeParse({ ref });
             if (!payload.success) throwHostApiError('invalid_payload');
             assertComposerScopeSupported(payload.data.ref);
-            subscriptionSequence += 1;
             const subscription = await transport.watchComposer({
-                subscriptionId: `${params.requestIdPrefix}:composer:${subscriptionSequence}`,
+                subscriptionId: randomUUID(),
                 ...payload.data,
             }, listener, options?.signal ? { signal: options.signal } : undefined);
             if (disposed || options?.signal?.aborted) {
@@ -1325,9 +1484,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             assertComposerScopeSupported(payload.data.ref);
-            subscriptionSequence += 1;
             const subscription = await transport.acquireComposerInputLock({
-                subscriptionId: `${params.requestIdPrefix}:composer-lock:${subscriptionSequence}`,
+                subscriptionId: randomUUID(),
                 ...payload.data,
             }, options?.signal ? { signal: options.signal } : undefined);
             if (disposed || options?.signal?.aborted) {
@@ -1382,12 +1540,39 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 options?.signal ? { signal: options.signal } : undefined,
             );
         },
+        openManagedMachineConfiguration: async (request, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openManagedMachineConfiguration');
+            const payload = PluginUiOpenManagedMachineConfigurationRequestV1Schema.safeParse(request);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('openManagedMachineConfiguration', payload.data, options);
+        },
+        openDeployment: async (request, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openDeployment');
+            const payload = PluginUiOpenDeploymentRequestV1Schema.safeParse(request);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('openDeployment', payload.data, options);
+        },
+        pickWorkspaceFile: async (options) => {
+            assertActive(options?.signal);
+            assertInstalled('pickWorkspaceFile');
+            const result = PluginUiPickWorkspaceFileResultV1Schema.safeParse(
+                await transport.request('pickWorkspaceFile', {}, options),
+            );
+            if (!result.success) throwHostApiError('invalid_payload');
+            return result.data;
+        },
         openConnectedAccounts: async (request = {}, options) => {
             assertActive(options?.signal);
             assertInstalled('openConnectedAccounts');
             const payload = PluginUiOpenConnectedAccountsRequestV1Schema.safeParse(request);
             if (!payload.success) throwHostApiError('invalid_payload');
-            await transport.request('openConnectedAccounts', payload.data, options);
+            const result = PluginUiOpenConnectedAccountsResultV1Schema.safeParse(
+                await transport.request('openConnectedAccounts', payload.data, options),
+            );
+            if (!result.success) throwHostApiError('invalid_payload');
+            return result.data;
         },
         openSurface: async (destination, input, options) => {
             assertActive(options?.signal);
@@ -1403,6 +1588,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 // Protocol schema owns what a legal location is.
                 ...(options?.subPath !== undefined ? { subPath: options.subPath } : {}),
                 ...(options?.instanceKey !== undefined ? { instanceKey: options.instanceKey } : {}),
+                ...(options?.presentation !== undefined ? { presentation: options.presentation } : {}),
             }, options?.signal ? { signal: options.signal } : undefined);
         },
         // EU-5b's interaction counterpart: the page's OWN location, replaced in
@@ -1416,6 +1602,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const payload = PluginUiReplacePageLocationRequestV1Schema.safeParse({
                 subPath,
                 ...(options?.backLocation === undefined ? {} : { backLocation: options.backLocation }),
+                ...(options?.preserveUnsavedChanges === undefined ? {} : { preserveUnsavedChanges: options.preserveUnsavedChanges }),
+                ...(options?.view === undefined ? {} : { view: options.view }),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const settled = PluginUiReplacePageLocationResultV1Schema.safeParse(await transport.request(
@@ -1426,13 +1614,33 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             if (!settled.success) throwHostApiError('invalid_payload', ['page_location_result_invalid']);
             return Object.freeze(settled.data);
         },
+        setPageNavigation: async (navigation, options) => {
+            assertInstalled('setPageNavigation');
+            const payload = PluginUiSetPageNavigationRequestV1Schema.parse({ navigation });
+            await transport.request('setPageNavigation', payload, options?.signal ? { signal: options.signal } : undefined);
+        },
+        deviceState: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('deviceState');
+            const payload = PluginUiDeviceStateRequestV1Schema.parse(input);
+            const result = await transport.request('deviceState', payload, options?.signal ? { signal: options.signal } : undefined);
+            assertDeliveryActive(options?.signal);
+            return PluginUiDeviceStateResultV1Schema.parse(result);
+        },
+        setUnsavedChanges: async (isDirty, options) => {
+            assertActive(options?.signal);
+            assertInstalled('setUnsavedChanges');
+            const payload = PluginUiSetUnsavedChangesRequestV1Schema.safeParse({ isDirty });
+            if (!payload.success) throwHostApiError('invalid_payload');
+            await transport.request('setUnsavedChanges', payload.data, options?.signal ? { signal: options.signal } : undefined);
+        },
         admitAction: async (action, input, options) => {
             assertActive(options?.signal);
             assertInstalled('admitAction');
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse({ action, ...(input === undefined ? {} : { input }) });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = await transport.request('admitAction', payload.data, options?.signal ? { signal: options.signal } : undefined);
-            assertActive(options?.signal);
+            assertDeliveryActive(options?.signal);
             const parsed = PluginUiActionAdmissionResultV1Schema.safeParse(result);
             if (!parsed.success) throwHostApiError('invalid_payload');
             return parsed.data.admitted;
@@ -1463,7 +1671,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // plugin would read as the user's decision — while the signal
             // beside the request lets the mount dismiss the open dialog.
             const { decodePluginUiConfirmResult } = await loadPluginUiHostSupport();
-            assertActive(options?.signal);
+            assertDeliveryActive(options?.signal);
             const decoded = decodePluginUiConfirmResult(result);
             if (!decoded.ok) throwHostApiError('invalid_payload', [decoded.diagnostic]);
             return decoded.value;
@@ -1484,7 +1692,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 options?.signal ? { signal: options.signal } : undefined,
             );
             const { decodePluginUiClipboardReadResult } = await loadPluginUiHostSupport();
-            assertActive(options?.signal);
+            assertDeliveryActive(options?.signal);
             const decoded = decodePluginUiClipboardReadResult(result);
             if (!decoded.ok) throwHostApiError('invalid_payload', [decoded.diagnostic]);
             return decoded.value;
@@ -1506,6 +1714,11 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 { url },
                 options?.signal ? { signal: options.signal } : undefined,
             );
+        },
+        openResource: async (resource, options) => {
+            assertActive(options?.signal);
+            assertInstalled('openResource');
+            await transport.request('openResource', resource, options?.signal ? { signal: options.signal } : undefined);
         },
     };
     const api = Object.freeze(apiShape);
@@ -1545,12 +1758,14 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 }
             }
         },
+        // Insertion cleanup fences admission; layout disposal may notify React observers.
         retire: () => { retired = true; },
         isCurrent,
         dispose: () => {
             if (disposed) return;
             retired = true;
             disposed = true;
+            lifetime.abort();
             selectedInputs.dispose();
             for (const dispose of [...disposables]) dispose();
             contextWatchers.clear();

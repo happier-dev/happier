@@ -8,12 +8,14 @@ import {
     signAccountContentKeyBindingV1,
     verifyAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
+import { buildConnectedServicesAccountChangeV1 } from "@happier-dev/protocol/changes";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { openPlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import * as accountCurrentness from "@/app/encryption/accountContentKeyAdmission";
 
@@ -33,6 +35,7 @@ import { buildProfilePhysicalKey, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY } from 
 import { ProfileRecordV1Schema, resolveEffectiveProfileSecretBindingsV1, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import * as resourceService from './savedSecretResourceService';
+import { deleteQualifiedConnectedServiceCredential, listQualifiedConnectedAccounts, mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifactTx, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { mutateProfileTransferInTx, readProfileTransferControlInTx } from '@/app/account/profiles/profileTransferRows';
@@ -41,6 +44,7 @@ import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/t
 import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { mutateRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remoteHostRows';
 import { sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -51,7 +55,20 @@ import type { SavedSecretCatalogRevisionsV1 } from '@happier-dev/protocol/accoun
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1, NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { mutatePromptLibraryRowInTx, readPromptLibraryRowInTx } from '@/app/account/prompts/promptLibraryRows';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { decodeSensitiveContentFromAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import {
+    createManagedMachinePresetSavedSecretReferenceRewriteV1,
+    openManagedMachinePresetContentV1,
+    projectManagedMachinePresetForRecipientV1,
+    rewriteManagedMachinePresetSavedSecretReferencesV1,
+    sealManagedMachinePresetContentV1,
+} from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 const ACCEPTED_EMAIL_PASSWORD = { kind: "home_method" as const, methodId: "email_password" };
 const EMAIL_PASSWORD_EVIDENCE = [ACCEPTED_EMAIL_PASSWORD];
 const HOME_OFFERS_EMAIL_PASSWORD = {
@@ -82,11 +99,31 @@ function createE2eeAccountMaterial() {
         },
         contentPublicKey: content.publicKey,
         fingerprint: verified.contentPublicKeyFingerprint,
+        contentSecretKey: content.secretKey,
     };
+}
+
+function managedPresetRecipientCensus(accountId: string, material: ReturnType<typeof createE2eeAccountMaterial>) {
+    return [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+        readiness: {
+            status: 'available',
+            contentPublicKey: Buffer.from(material.contentPublicKey).toString('base64'),
+            contentPublicKeyFingerprint: material.fingerprint,
+        },
+        envelopeStatus: 'missing',
+    })];
+}
+
+function managedPresetRandomBytes(initialValue: number): (length: number) => Uint8Array {
+    let value = initialValue;
+    return (length) => new Uint8Array(length).fill(value++);
 }
 
 function sealTestDataKey(recipientPublicKey: Uint8Array): Uint8Array {
     return sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'saved-secret',
+        suite: 'legacy',
         dataKey: new Uint8Array(32).fill(7),
         recipientPublicKey,
         randomBytes: (length) => new Uint8Array(length).fill(9),
@@ -136,7 +173,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             () => db.machine.deleteMany(),
             () => db.accountSettingsSnapshot.deleteMany(),
             () => db.userKVStore.deleteMany(),
-            () => db.artifactAccountGrant.deleteMany(),
+            () => db.artifactGrant.deleteMany(),
             () => db.artifactRevision.deleteMany(),
             () => db.artifact.deleteMany(),
             () => db.teamGroupMembership.deleteMany(),
@@ -146,8 +183,171 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             () => db.accountPasswordCredential.deleteMany(),
             () => db.accountIdentity.deleteMany(),
             () => db.userRelationship.deleteMany(),
+            () => db.serviceAccountToken.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('lists value-free storage descriptors without opening %s content', async mode => {
+        const material = createE2eeAccountMaterial();
+        const owner = await db.account.create({ data: mode === 'e2ee' ? material.account : { encryptionMode: mode } });
+        const provider = { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' };
+        const variants: readonly Readonly<{ content: SavedSecretResourceContentV1; storage: object }>[] = [
+            { content: { v: 1, name: 'Value', kind: 'token', value: 'private-value-sentinel' }, storage: { kind: 'value' } },
+            { content: { v: 2, name: 'Passkey', kind: 'other', source: { kind: 'passkey', rpId: 'private-rp.example',
+                credentialId: 'AQID', userHandle: 'BAUG', privateKey: 'cHJpdmF0ZS1rZXk=', algorithm: -7,
+                signCount: 0, backupEligibility: true, backupState: true } }, storage: { kind: 'passkey' } },
+            { content: { v: 2, name: 'Linked', kind: 'token', source: { kind: 'external', contribution: provider,
+                account: 'private-account-sentinel', reference: 'op://private-vault/private-item/private-field' } },
+                storage: { kind: 'external', provider } },
+        ];
+        for (const [index, variant] of variants.entries()) {
+            const resourceId = `storage-${mode}-${index}`;
+            const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: variant.content,
+                resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(8) });
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
+                displayName: variant.content.name, kind: variant.content.kind, encryptionMode: mode, storedContent,
+                ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
+                    encryptedDataKey: sealTestDataKey(material.contentPublicKey),
+                    recipientContentPublicKeyFingerprint: material.fingerprint }] } : {}) }))).toMatchObject({ ok: true });
+            const row = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+            // The incumbent default codec is the pre-descriptor reader: it drops
+            // the additive header and still returns the exact original material.
+            const legacyEnvelope = decodeSensitiveContentFromAtRestStorage({
+                keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], value: row.storedContent });
+            expect(legacyEnvelope).not.toHaveProperty('storage');
+            if (mode === 'e2ee') expect(JSON.stringify(legacyEnvelope)).not.toContain('private-value-sentinel');
+            expect(openSavedSecretResourceStoredContentV1({ resourceId, mode, storedContent: legacyEnvelope,
+                resourceDataKey: new Uint8Array(32).fill(7) })).toEqual(variant.content);
+        }
+        const entries = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
+        const wire = SharedSavedSecretListOutputV1Schema.parse({ resources: entries });
+        for (const variant of variants) {
+            expect(wire.resources.find(entry => 'name' in entry && entry.name === variant.content.name))
+                .toMatchObject({ storage: variant.storage });
+        }
+        const serialized = JSON.stringify(wire);
+        for (const privateFact of ['private-value-sentinel', 'private-rp.example', 'cHJpdmF0ZS1rZXk=',
+            'private-account-sentinel', 'op://private-vault/private-item/private-field', 'storedContent', 'recipientEnvelope']) {
+            expect(serialized).not.toContain(privateFact);
+        }
+        const resourceId = `storage-${mode}-2`;
+        const replacement = { v: 1 as const, name: 'Linked', kind: 'token' as const, value: 'replacement-private-value' };
+        expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId,
+            expectedRevision: 1, displayName: replacement.name, kind: replacement.kind,
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: replacement,
+                resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(9) }) })))
+            .toMatchObject({ ok: true });
+        const updated = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
+        expect(updated.find(entry => 'name' in entry && entry.name === replacement.name))
+            .toMatchObject({ storage: { kind: 'value' }, revision: 2 });
+    });
+
+    it('shares only external references at Plain create, grant, promotion and update boundaries', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        await db.userRelationship.createMany({ data: [
+            { fromUserId: owner.id, toUserId: recipient.id, status: 'friend' },
+            { fromUserId: recipient.id, toUserId: owner.id, status: 'friend' },
+        ] });
+        const storedContent = { t: 'plain' as const, v: { v: 2 as const, name: 'Vault token', kind: 'token' as const,
+            source: { kind: 'external' as const, contribution: { pluginId: 'acme.vault', localId: 'vault' },
+                account: 'my-account', reference: 'op://vault/item/token' } } };
+        const input = { accountId: owner.id, resourceId: 'external-personal', displayName: 'Vault token', kind: 'token' as const,
+            encryptionMode: 'plain' as const, storedContent };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { ...input, resourceId: 'external-shared', accountGrants: [recipient.id] })))
+            .toEqual({ ok: true, value: { resourceId: 'external-shared', revision: 1 } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: true, value: { resourceId: input.resourceId, revision: 1 } });
+        expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: owner.id, resourceId: input.resourceId,
+            expectedRevision: 1, accountGrants: [recipient.id], teamGrants: [], groupGrants: [] })))
+            .toEqual({ ok: true, value: { resourceId: input.resourceId, revision: 2 } });
+        expect(await db.savedSecretAccountGrant.count({ where: { resourceId: input.resourceId } })).toBe(1);
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, { ...input, resourceId: 'external-promote',
+            accountGrants: [recipient.id], nextSettings: null,
+            referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} },
+            profileMutations: [] }))).toMatchObject({ ok: true, value: { resourceId: 'external-promote' } });
+        const inlineShared = { ...input, resourceId: 'inline-shared', accountGrants: [recipient.id],
+            storedContent: { t: 'plain' as const, v: { v: 1 as const, name: input.displayName, kind: input.kind, value: 'inline' } } };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, inlineShared))).toMatchObject({ ok: true });
+        expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId: inlineShared.resourceId,
+            expectedRevision: 1, displayName: input.displayName, kind: input.kind, storedContent })))
+            .toEqual({ ok: true, value: { resourceId: inlineShared.resourceId, revision: 2 } });
+        expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId: input.resourceId,
+            expectedRevision: 2, displayName: input.displayName, kind: input.kind, storedContent })))
+            .toEqual({ ok: true, value: { resourceId: input.resourceId, revision: 3 } });
+        const received = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
+        expect(received).toHaveLength(4);
+        for (const resource of received) {
+            expect(resource).toMatchObject({ encryptionMode: 'plain', storedContent,
+                entry: { relationship: 'recipient', materialStatus: 'ready' } });
+            expect(resource).not.toHaveProperty('value');
+        }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('creates and retries a resource-only external-reference batch in a %s Account without changing Settings or catalogs', async mode => {
+        const material = createE2eeAccountMaterial();
+        const owner = await db.account.create({ data: mode === 'e2ee' ? material.account : { encryptionMode: mode } });
+        const resource = (field: string) => {
+            const resourceId = `vault-bulk-${mode}-${field}`;
+            const content = { v: 2 as const, name: field, kind: 'token' as const,
+                source: { kind: 'external' as const, contribution: { pluginId: 'acme.vault', localId: 'vault' },
+                    account: 'personal', reference: `vault://item/${field}` } };
+            return { resourceId, displayName: content.name, kind: content.kind, encryptionMode: mode,
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode, content,
+                    resourceDataKey: new Uint8Array(32).fill(7), randomBytes: length => new Uint8Array(length).fill(8) }),
+                ...(mode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: owner.id,
+                    encryptedDataKey: sealTestDataKey(material.contentPublicKey),
+                    recipientContentPublicKeyFingerprint: material.fingerprint }] } : {}) };
+        };
+        const first = resource('username');
+        const second = resource('password');
+        const input = { accountId: owner.id, ...first, additionalSavedSecretResources: [second],
+            nextSettings: null, profileMutations: [],
+            referenceCensus: { scope: 'catalogs' as const, accountMode: mode, catalogs: {} } };
+        const expected = { ok: true, value: { resourceId: first.resourceId, settingsVersion: owner.settingsVersion } };
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, input))).toEqual(expected);
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, input))).toEqual(expected);
+        const entries = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
+        expect(entries).toHaveLength(2);
+        for (const created of [first, second]) {
+            expect(entries.find(entry => 'ref' in entry && entry.ref === formatSharedSavedSecretRefV1(created.resourceId)))
+                .toMatchObject({ revision: 1, relationship: 'owner', storage: { kind: 'external' } });
+            const row = await db.savedSecretResource.findUniqueOrThrow({ where: { id: created.resourceId } });
+            const storedContent = decodeSensitiveContentFromAtRestStorage({
+                keyPath: ['storage', 'saved_secret_resource', created.resourceId, 'v1'], value: row.storedContent });
+            const opened = openSavedSecretResourceStoredContentV1({ resourceId: created.resourceId, mode, storedContent,
+                resourceDataKey: new Uint8Array(32).fill(7) });
+            expect(opened).toMatchObject({ v: 2, source: { kind: 'external', reference: `vault://item/${created.displayName}` } });
+            expect(opened).not.toHaveProperty('value');
+        }
+        const after = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+        expect({ settings: after.settings, settingsVersion: after.settingsVersion })
+            .toEqual({ settings: owner.settings, settingsVersion: owner.settingsVersion });
+        expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(0);
+    });
+
+    it.each(['invalid', 'collision'] as const)('rolls back a resource-only batch when its second external reference is %s', async failure => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const resource = (resourceId: string) => ({ resourceId, displayName: 'Vault field', kind: 'token' as const,
+            encryptionMode: 'plain' as const, storedContent: { t: 'plain' as const, v: { v: 2 as const,
+                name: 'Vault field', kind: 'token' as const, source: { kind: 'external' as const,
+                    contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'personal', reference: `vault://item/${resourceId}` } } } });
+        const first = resource('vault-rollback-first');
+        const second = resource('vault-rollback-second');
+        if (failure === 'collision') {
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, ...second,
+                displayName: 'Existing field', storedContent: { ...second.storedContent, v: { ...second.storedContent.v, name: 'Existing field' } } })))
+                .toMatchObject({ ok: true });
+        }
+        const candidate = failure === 'invalid' ? { ...second, displayName: 'Mismatched field' } : second;
+        await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, { accountId: owner.id, ...first,
+            additionalSavedSecretResources: [candidate], nextSettings: null, profileMutations: [],
+            referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} } }))).rejects.toMatchObject({
+            error: failure === 'invalid' ? 'invalid_resource' : 'resource_changed',
+        });
+        expect(await db.savedSecretResource.findUnique({ where: { id: first.resourceId } })).toBeNull();
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: owner.id } })).toBe(failure === 'collision' ? 1 : 0);
+        expect(await db.accountChange.count({ where: { accountId: owner.id } })).toBe(failure === 'collision' ? 1 : 0);
     });
 
     it('retains registry token resources and fences deletion with the captured source revision', async () => {
@@ -187,8 +387,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             servers: [{ id: 'personal', name: 'personal', transport: 'stdio', stdio: { command: 'server', args: [] },
                 env: { TOKEN: { t: 'savedSecret', secretId: 'personal-key' } }, createdAt: 1, updatedAt: 1 }], bindings: [],
         } });
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 'absent',
-            sourceSettingsVersion: 0, content: personalContent, referencedSavedSecretIds: ['personal-key'] })))
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 'absent',
+            sourceSettingsVersion: 0, content: personalContent, referencedSavedSecretIds: ['personal-key'] }) })))
             .toMatchObject({ status: 'updated', revision: 0 });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 0, content: personalContent });
@@ -207,9 +407,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 env: { TOKEN: { t: 'savedSecret' as const, secretId: ownedRef } },
             })),
         } });
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 0,
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 0,
             content, referencedSavedSecretIds: [ownedRef],
-            savedSecretRevisions: [{ resourceId: resource.value.resourceId, expectedRevision: resource.value.revision }] })))
+            savedSecretRevisions: [{ resourceId: resource.value.resourceId, expectedRevision: resource.value.revision }] }) })))
             .toMatchObject({ status: 'updated', revision: 1 });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 1, content });
@@ -218,9 +418,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const shared = { ...content, v: { ...content.v, servers: content.v.servers.map(server => ({ ...server,
             env: { TOKEN: { t: 'savedSecret' as const, secretId: sharedRef } },
         })) } };
-        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, expectedRevision: 1,
+        expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: owner.id, mutation: McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 1,
             content: shared, referencedSavedSecretIds: [sharedRef],
-            savedSecretRevisions: [{ resourceId: 'missing-shared', expectedRevision: 1 }] })))
+            savedSecretRevisions: [{ resourceId: 'missing-shared', expectedRevision: 1 }] }) })))
             .toEqual({ status: 'invalid-reference' });
         expect(await inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId: owner.id })))
             .toMatchObject({ status: 'present', revision: 1, content });
@@ -300,6 +500,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const input = { ...create(resourceId, 'legacy-value'), expectedSettingsVersion: 0,
             nextSettings: { t: 'plain' as const, v: { secrets: [] } }, profileMutations: [],
             personalSecretPromotions: [{ personalSecretId, resourceId }],
+            opaquePresetRewrites: { presets: [], snapshots: [] },
             referenceCensus: { accountMode: 'plain' as const,
                 profiles: { referenceGuardRevision: 'absent' as const, rows: [] } } };
         expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, input))).toEqual(retained
@@ -423,6 +624,145 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(await db.accountSettingsSnapshot.count()).toBe(2);
     });
 
+    it('creates a Connected Account key resource and its referencing credential together, or neither, and keeps it in use', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 2 }, select: { id: true } });
+        const ref = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'one-record' };
+        const credentialFor = (accountId: string, resourceId: string) => ({ ref: { ...ref, accountId }, authenticationModeId: 'api-key',
+            expectedCredentialRevision: null, metadata: { scopes: [] }, savedSecretResourceIds: [resourceId],
+            content: { t: 'plain' as const, v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } } });
+        const promotion = (resourceId: string, accountId: string) => ({ accountId: owner.id, resourceId, displayName: 'Anthropic API key',
+            kind: 'apiKey' as const, encryptionMode: 'plain' as const,
+            storedContent: { t: 'plain' as const, v: { v: 1 as const, name: 'Anthropic API key', kind: 'apiKey' as const, value: 'sk-ant-one-record' } },
+            nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs' as const, accountMode: 'plain' as const, catalogs: {} },
+            connectedAccountCredentialMutation: credentialFor(accountId, resourceId) });
+
+        const promoted = await inTx(tx => promoteSavedSecretResourceInTx(tx, promotion('anthropic-key-1', 'one-record')));
+        expect(promoted).toMatchObject({ ok: true, value: { resourceId: 'anthropic-key-1',
+            connectedAccountCredential: { credentialRevision: expect.any(String), configurationRevision: null } } });
+        const committed = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref });
+        expect(committed).toMatchObject({ status: 'resolved', credential: {
+            credentialRevision: promoted.ok && promoted.value.connectedAccountCredential?.credentialRevision,
+            createdSavedSecretResourceIds: ['anthropic-key-1'],
+        } });
+        const { kind, entityId, hint } = buildConnectedServicesAccountChangeV1(ref.service);
+        await expect(db.accountChange.findUnique({
+            where: { accountId_kind_entityId: { accountId: owner.id, kind, entityId } },
+            select: { hint: true },
+        })).resolves.toEqual({ hint });
+        const stored = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id }, select: { metadata: true, token: true } });
+        expect(stored.metadata).toMatchObject({ savedSecretResourceIds: ['anthropic-key-1'] });
+        // The Account's profile names the one record that holds this key (ids only, no material).
+        expect(await listQualifiedConnectedAccounts({ accountId: owner.id, service: ref.service }))
+            .toEqual([expect.objectContaining({ ref, savedSecretResourceIds: ['anthropic-key-1'] })]);
+        expect(Buffer.from(stored.token).toString('utf8')).not.toContain('sk-ant-one-record');
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: owner.id } })).toBe(1);
+
+        // The same Connected Account cannot be created twice: the resource rolls back with the refused credential.
+        await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, promotion('anthropic-key-2', 'one-record')))).rejects.toMatchObject({ error: 'references_conflict' });
+        expect(await db.savedSecretResource.findUnique({ where: { id: 'anthropic-key-2' } })).toBeNull();
+        expect(await db.serviceAccountToken.count({ where: { accountId: owner.id } })).toBe(1);
+        // Every created resource must be referenced by the credential it was promoted with.
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, { ...promotion('anthropic-key-3', 'other'),
+            connectedAccountCredentialMutation: credentialFor('other', 'anthropic-key-1') }))).toEqual({ ok: false, error: 'references_invalid' });
+        expect(await db.savedSecretResource.findUnique({ where: { id: 'anthropic-key-3' } })).toBeNull();
+
+        const deleteCreated = () => inTx(tx => deleteSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId: 'anthropic-key-1', expectedRevision: 1, onlyIfUnshared: true,
+            expectedSettingsVersion: 2, referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] },
+                catalogs: { mcp: 'absent', acp: 'absent', providerConnections: 'absent', connectedConfigurations: 'absent',
+                    connectedPurposes: 'absent', registrySources: 'absent' } },
+        }));
+        expect(await deleteCreated()).toEqual({ ok: false, error: 'resource_in_use' });
+        if (committed.status !== 'resolved' || !committed.credential.credentialRevision) throw new Error('Expected a revisioned credential');
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: owner.id, ref, cleanupGroupReferences: false,
+            expectedCredentialRevision: committed.credential.credentialRevision })).toEqual({ status: 'deleted' });
+
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const grant = { resourceId: 'anthropic-key-1', accountId: recipient.id, createdByAccountId: owner.id };
+        await db.savedSecretAccountGrant.create({ data: grant });
+        expect(await deleteCreated()).toEqual({ ok: false, error: 'resource_in_use' });
+        await db.savedSecretAccountGrant.deleteMany({ where: grant });
+        expect(await deleteCreated()).toMatchObject({ ok: true, value: { resourceId: 'anthropic-key-1' } });
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+
+        const independent = promotion('independent-key', 'exact-retry');
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, independent))).toMatchObject({ ok: true });
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, independent))).toMatchObject({ ok: true });
+        const reused = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref: { ...ref, accountId: 'exact-retry' } });
+        expect(reused).toMatchObject({ status: 'resolved' });
+        if (reused.status !== 'resolved') throw new Error('Expected the existing-key credential');
+        expect(reused.credential.createdSavedSecretResourceIds).toBeUndefined();
+    });
+
+    it('admits an exact selected key reference at credential commit and refuses stale or foreign references', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const create = (accountId: string, resourceId: string) => inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId, resourceId, displayName: 'Cloud key', kind: 'apiKey', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Cloud key', kind: 'apiKey', value: 'one-key' } },
+        }));
+        expect(await create(owner.id, 'selected-owned-key')).toMatchObject({ ok: true });
+        expect(await create(other.id, 'selected-foreign-key')).toMatchObject({ ok: true });
+        const link = (accountId: string, resourceId: string, expectedRevision: number, secondRevision?: number) => mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: { service: { pluginId: 'happier.fixture', localId: 'cloud' }, accountId },
+            authenticationModeId: 'api-key', expectedCredentialRevision: null, metadata: { scopes: [] },
+            savedSecretResourceIds: [resourceId], savedSecretRevisions: [{ resourceId, expectedRevision },
+                ...(secondRevision === undefined ? [] : [{ resourceId, expectedRevision: secondRevision }])],
+            content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } },
+        });
+        expect(await link('owned', 'selected-owned-key', 1)).toMatchObject({ status: 'written' });
+        const linked = await readQualifiedConnectedServiceCredential({ accountId: owner.id,
+            ref: { service: { pluginId: 'happier.fixture', localId: 'cloud' }, accountId: 'owned' } });
+        expect(linked).toMatchObject({ status: 'resolved' });
+        if (linked.status !== 'resolved') throw new Error('Expected the selected-key credential');
+        expect(linked.credential.createdSavedSecretResourceIds).toBeUndefined();
+        expect(await link('same-selection-two-fields', 'selected-owned-key', 1, 1)).toMatchObject({ status: 'written' });
+        expect(await link('conflicting-selections', 'selected-owned-key', 1, 2)).toEqual({ status: 'saved_secret_reference_invalid' });
+        expect(await link('stale', 'selected-owned-key', 2)).toEqual({ status: 'saved_secret_reference_invalid' });
+        expect(await link('foreign', 'selected-foreign-key', 1)).toEqual({ status: 'saved_secret_reference_invalid' });
+        // An existing use grant is not the custodian's consent to link their key
+        // into the recipient's independent Connected Account.
+        await db.savedSecretAccountGrant.create({ data: {
+            resourceId: 'selected-foreign-key', accountId: owner.id, createdByAccountId: other.id,
+        } });
+        const granted = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
+        expect(granted).toContainEqual(expect.objectContaining({
+            ref: formatSharedSavedSecretRefV1('selected-foreign-key'), relationship: 'recipient',
+            capabilities: expect.objectContaining({ use: true }),
+        }));
+        const credentialsBefore = await db.serviceAccountToken.findMany({ where: { accountId: owner.id } });
+        expect(await link('granted-foreign', 'selected-foreign-key', 1)).toEqual({ status: 'saved_secret_reference_invalid' });
+        expect(await db.serviceAccountToken.findMany({ where: { accountId: owner.id } })).toEqual(credentialsBefore);
+        expect(await db.serviceAccountToken.count({ where: { accountId: owner.id } })).toBe(2);
+        expect(await db.savedSecretResource.count()).toBe(2);
+    });
+
+    it('converts an existing raw Connected Account key on edit, and a stale edit leaves the raw source readable', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 2 }, select: { id: true } });
+        const ref = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'released-key' };
+        const raw = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref, expectedCredentialRevision: null,
+            authenticationModeId: 'api-key', metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'sk-ant-raw' } } } });
+        if (raw.status !== 'written') throw new Error('expected raw credential');
+        const edit = (resourceId: string, expectedCredentialRevision: string) => ({ accountId: owner.id, resourceId, displayName: 'Anthropic API key',
+            kind: 'apiKey' as const, encryptionMode: 'plain' as const,
+            storedContent: { t: 'plain' as const, v: { v: 1 as const, name: 'Anthropic API key', kind: 'apiKey' as const, value: 'sk-ant-edited' } },
+            nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs' as const, accountMode: 'plain' as const, catalogs: {} },
+            connectedAccountCredentialMutation: { ref, authenticationModeId: 'api-key', expectedCredentialRevision, expectedConfigurationRevision: null,
+                metadata: { scopes: [] }, savedSecretResourceIds: [resourceId],
+                content: { t: 'plain' as const, v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } } } });
+        // A stale edit rolls back: no resource, and the raw source is unchanged and readable.
+        await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, edit('edited-key-stale', 'csr_0000000000000000000000STAL')))).rejects.toMatchObject({ error: 'references_conflict' });
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+        await expect(readQualifiedConnectedServiceCredential({ accountId: owner.id, ref })).resolves.toMatchObject({ status: 'resolved',
+            credential: { credentialRevision: raw.credentialRevision, content: { t: 'plain', v: { v: 1, values: { token: 'sk-ant-raw' } } } } });
+        // The current edit converts the row to its one record.
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, edit('edited-key', raw.credentialRevision)))).toMatchObject({ ok: true });
+        const converted = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref });
+        expect(converted).toMatchObject({ status: 'resolved', credential: { content: { t: 'plain', v: { v: 1, values: {},
+            secretRefs: { token: formatSharedSavedSecretRefV1('edited-key') } } } } });
+        expect(JSON.stringify(converted)).not.toContain('sk-ant');
+    });
+
     it('commits a new SSH credential and its host catalog without rewriting Settings, and verifies a lost-response retry', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 4,
             settings: JSON.stringify({ t: 'plain', v: { themePreference: 'dark' } }) }, select: { id: true } });
@@ -501,13 +841,13 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 4,
             settings: JSON.stringify({ t: 'plain', v: raw }) }, select: { id: true } });
         const controller = await db.machine.create({ data: { id: 'scoped-controller', accountId: owner.id, metadata: 'captured-metadata' } });
-        const environment = { secretRefs: { v: 1, bindings: { TOKEN: { ref: 'personal-source', revision: 1 } } } };
+        const setupDefinition = { secretRefs: { v: 1, bindings: { TOKEN: { ref: 'personal-source', revision: 1 } } } };
         const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
         const preset = await db.managedMachinePreset.create({ data: { homeId: 'scoped-home', name: 'Scoped preset',
-            custodianAccountId: owner.id, controllerMachineId: controller.id, controllerInstallationId: 'scoped-install', launch, environment } });
+            custodianAccountId: owner.id, controllerMachineId: controller.id, controllerInstallationId: 'scoped-install', launch, setup: setupDefinition } });
         const machine = await db.managedMachine.create({ data: { homeId: 'scoped-home', custodianAccountId: owner.id,
             controllerMachineId: controller.id, controllerInstallationId: 'scoped-install', admittedActionRequestId: 'scoped-request',
-            admittedInput: {}, launch, retention: {}, wakeOnAcceptedMessage: false, environmentSetup: { environment } } });
+            admittedInput: {}, launch, retention: {}, wakeOnAcceptedMessage: false, machineSetup: { setup: setupDefinition } } });
         const key = '@happier/account/connected-configurations/v1/catalog';
         await db.userKVStore.create({ data: { accountId: owner.id, key, version: 0,
             value: Buffer.from(JSON.stringify({ t: 'plain', v: { key: 'configurations', value: { v: 1, entries: [] } } })) } });
@@ -518,6 +858,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 v: { v: 1 as const, name: 'Credential', kind: 'token' as const, value: 'private' } },
             nextSettings: null, profileMutations: [], personalSecretPromotions: [{ personalSecretId: 'personal-source', resourceId }],
             referenceCensus: { scope: 'catalogs' as const, accountMode: 'plain' as const, catalogs: { connectedConfigurations: 0 } },
+            opaquePresetRewrites: { presets: [], snapshots: [] },
             catalogMutations: { connectedConfigurations: { expectedRevision: 0,
                 content: { t: 'plain' as const, v: { key: 'configurations' as const, value: { v: 1 as const, entries: [{
                     service: { pluginId: 'happier.fixture', localId: 'service' }, modeId: 'api', revision: 'v1', values: {}, secretRefs: { TOKEN: ref },
@@ -571,23 +912,50 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(await db.accountSettingsSnapshot.count()).toBe(0);
     });
 
-    it.each(['plain', 'e2ee'] as const)('retains a shared secret referenced by an archived machine preset for a %s Account', async (accountMode) => {
-        const owner = await db.account.create({ data: accountMode === 'e2ee' ? createE2eeAccountMaterial().account : { encryptionMode: accountMode } });
+    it.each(['plain', 'e2ee'] as const)('refuses deletion when a keyholding opaque Preset census reports a sealed %s reference', async (accountMode) => {
+        const material = createE2eeAccountMaterial();
+        const owner = await db.account.create({ data: accountMode === 'e2ee' ? material.account : { encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `preset-setup-${accountMode}`;
-        await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId, displayName: 'Setup token',
-            kind: 'token', encryptionMode: 'plain', storedContent: { t: 'plain',
-                v: { v: 1, name: 'Setup token', kind: 'token', value: 'private' } } }));
-        const preset = await db.managedMachinePreset.create({ data: { homeId: 'preset-home', name: 'Archived preset',
-            custodianAccountId: owner.id, controllerMachineId: 'preset-controller', controllerInstallationId: 'preset-install',
-            launch: { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
-            archivedAt: new Date(), environment: { setupScript: 'echo setup', futureField: true,
-                secretRefs: { v: 1, bindings: { TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 } } } } } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id,
+            resourceId,
+            displayName: 'Setup token',
+            kind: 'token',
+            encryptionMode: accountMode,
+            storedContent: accountMode === 'plain'
+                ? { t: 'plain', v: { v: 1, name: 'Setup token', kind: 'token', value: 'private' } }
+                : sealTestResource(resourceId, 'Setup token'),
+            ...(accountMode === 'e2ee' ? { keyEnvelopes: [{
+                recipientAccountId: owner.id,
+                encryptedDataKey: sealTestDataKey(material.contentPublicKey),
+                recipientContentPublicKeyFingerprint: material.fingerprint,
+            }] } : {}),
+        }))).toEqual({ ok: true, value: { resourceId, revision: 1 } });
+
+        const presetId = `preset-setup-${accountMode}`;
+        const privateContent = { v: 1 as const, name: 'Archived preset', setup: {
+            secretRefs: { v: 1 as const, bindings: { TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 } } },
+        } };
+        const sealed = accountMode === 'plain'
+            ? sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: privateContent })
+            : sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: privateContent,
+                recipientCensus: managedPresetRecipientCensus(owner.id, material), randomBytes: managedPresetRandomBytes(21) });
+        await db.managedMachinePreset.create({ data: {
+            id: presetId,
+            homeId: 'preset-home',
+            name: '',
+            custodianAccountId: owner.id,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: sealed.content, recipients: sealed.recipients }),
+            archivedAt: new Date(),
+        } });
+
         const input = { accountId: owner.id, resourceId, expectedRevision: 1, expectedSettingsVersion: 0,
-            referenceCensus: { accountMode, profiles: { referenceGuardRevision: 'absent' as const, rows: [] } } };
+            referenceCensus: { accountMode, profiles: { referenceGuardRevision: 'absent' as const, rows: [] },
+                opaquePresetReferences: { presets: [{ presetId }], snapshots: [] } } };
         expect(await inTx(tx => deleteSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'resource_in_use' });
-        expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).not.toBeNull();
-        await db.managedMachinePreset.delete({ where: { id: preset.id } });
-        expect(await inTx(tx => deleteSavedSecretResourceInTx(tx, input))).toEqual({ ok: true, value: { resourceId } });
+        expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toMatchObject({ revision: 1 });
+        expect(readStoredOpaquePresetLaunch((await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } })).launch))
+            .toMatchObject({ content: sealed.content, recipients: sealed.recipients });
     });
 
     it("refuses deletion when the reference census Settings version is stale", async () => {
@@ -653,7 +1021,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const content = arm === 'mcp'
             ? sealMcpServerCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial, catalog: { v: 1, servers: [], bindings: [] } })
             : arm === 'providerConnections'
-                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_provider_connections',
+                ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
                     material: cryptoMaterial, payload: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, randomBytes: tweetnacl.randomBytes }) }
                 : sealConnectedAccountCatalogContentV1({ mode: 'e2ee', material: cryptoMaterial,
                     record: arm === 'connectedConfigurations'
@@ -745,7 +1113,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(body) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
-        await db.artifactAccountGrant.create({ data: { artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
         const capturedStoredArtifact = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
         const content = { t: 'plain' as const, v: { v: 1 as const, id: 'selected',
             definition: { kind: 'artifact' as const, artifactId }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} } };
@@ -764,7 +1132,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 header: { expectedVersion: 1, bytes: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected', title: 'Renamed header title' }) },
             }))).toMatchObject({ ok: true });
         } else if (changed === 'access') {
-            await db.artifactAccountGrant.deleteMany({ where: { artifactId, accountId: owner.id } });
+            await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } });
         }
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: owner.id,
             source: { kind: 'personal-saved-secret', secretId: 'source-secret' } });
@@ -789,7 +1157,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             expect(artifact).toMatchObject({ accountId: foreign.id, headerVersion: 1, bodyVersion: 1 });
             expect(artifact?.body).toEqual(capturedStoredArtifact.body);
             expect(artifact?.header).toEqual(capturedStoredArtifact.header);
-            expect(await db.artifactAccountGrant.findMany({ where: { artifactId, accountId: owner.id } })).toHaveLength(1);
+            expect(await db.artifactGrant.findMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } })).toHaveLength(1);
             return;
         }
         expect(result).toEqual({ ok: false, error: 'references_conflict' });
@@ -817,7 +1185,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(content) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
-        await db.artifactAccountGrant.create({ data: { artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
         if (selected) {
             await db.userKVStore.createMany({ data: [
                 { accountId: owner.id, key: buildProfilePhysicalKey('selected'), version: 0, value: new TextEncoder().encode(JSON.stringify({
@@ -835,7 +1203,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         }));
         expect(result).toEqual(selected ? { ok: false, error: 'resource_in_use' } : { ok: true, value: { resourceId } });
         expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toEqual(selected ? expect.objectContaining({ id: resourceId }) : null);
-        expect(await db.artifactAccountGrant.findMany({ where: { artifactId, accountId: owner.id } })).toHaveLength(1);
+        expect(await db.artifactGrant.findMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } })).toHaveLength(1);
         expect(await db.artifact.findUnique({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 1 });
         if (!selected) {
             const record = { v: 1 as const, id: 'selected', definition: { kind: 'artifact' as const, artifactId },
@@ -854,14 +1222,14 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                     artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }] })))
                 .toMatchObject({ status: 'invalid-reference' });
             expect(await db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } })).toEqual(before);
-            await db.artifactAccountGrant.deleteMany({ where: { artifactId, accountId: owner.id } });
+            await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } });
             expect(await inTx(tx => mutateProfileRowsInTx(tx, { accountId: owner.id,
                 expectedReferenceGuardRevision: 0, mutations: [{ id: record.id, operation: 'create', expectedRevision: 'absent',
                     content: { t: 'plain', v: { ...record, secretBindings: { TOKEN: null } } }, referencedSavedSecretIds: [],
                     artifactRevision: { artifactId, headerVersion: 1, bodyVersion: 1 } }] })))
                 .toMatchObject({ status: 'invalid-reference' });
             expect(await db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } })).toEqual(before);
-            await db.artifactAccountGrant.create({ data: { artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
             let revision = { artifactId, headerVersion: 1, bodyVersion: 1 };
             for (const changed of ['header', 'body'] as const) {
                 const captured = revision;
@@ -1198,123 +1566,142 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(await db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } })).toEqual(before);
     });
 
-    it("returns the committed promotion on a lost-response retry without duplicating the mutable source", async () => {
-        const resourceId = "resource_lost_response_retry";
-        const personalSecretId = "personal_before_lost_response";
+    it.each(['plain', 'e2ee'] as const)('atomically rewrites captured opaque source and retained Preset references for a %s promotion retry', async (accountMode) => {
+        const resourceId = `resource_lost_response_retry_${accountMode}`;
+        const personalSecretId = `personal_before_lost_response_${accountMode}`;
+        const material = createE2eeAccountMaterial();
         const settings = {
-            secrets: [{
-                id: personalSecretId,
-                name: "Shared token",
-                kind: "token" as const,
-                encryptedValue: { _isSecretValue: true as const, value: "promoted-value" },
-                createdAt: 1,
-                updatedAt: 7,
-            }],
-            secretBindingsByProfileId: {
-                default: { API_TOKEN: personalSecretId },
-            },
+            secrets: [{ id: personalSecretId, name: 'Shared token', kind: 'token' as const,
+                encryptedValue: { _isSecretValue: true as const, value: 'promoted-value' }, createdAt: 1, updatedAt: 7 }],
+            secretBindingsByProfileId: { default: { API_TOKEN: personalSecretId } },
         };
-        const nextSettings = promotePersonalSavedSecretReference(settings, {
-            secretId: personalSecretId,
-            expectedUpdatedAt: 7,
-            sharedSecretRef: formatSharedSavedSecretRefV1(resourceId),
+        const nextPlainSettings = promotePersonalSavedSecretReference(settings, {
+            secretId: personalSecretId, expectedUpdatedAt: 7, sharedSecretRef: formatSharedSavedSecretRefV1(resourceId),
         }).settings;
-        const owner = await db.account.create({
-            data: {
-                encryptionMode: "plain",
-                settingsVersion: 1,
-                settings: JSON.stringify({ t: "plain", v: settings }),
-            },
-            select: { id: true },
+        const owner = await db.account.create({ data: accountMode === 'plain'
+            ? { encryptionMode: 'plain', settingsVersion: 1, settings: JSON.stringify({ t: 'plain', v: settings }) }
+            : { ...material.account, settingsVersion: 1, settings: 'captured-e2ee-settings-before' }, select: { id: true } });
+        const presetId = `promotion-source-${accountMode}`;
+        const unlistedPresetId = `promotion-unlisted-${accountMode}`;
+        const privateContent = { v: 1 as const, name: 'Promotion source', setup: {
+            secretRefs: { v: 1 as const, bindings: {
+                TOKEN: { ref: personalSecretId },
+                UNRELATED: { ref: 'unrelated-personal' },
+            } },
+        } };
+        const sealForOwner = (id: string, content: typeof privateContent, seed: number) => accountMode === 'plain'
+            ? sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content })
+            : sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content,
+                recipientCensus: managedPresetRecipientCensus(owner.id, material), randomBytes: managedPresetRandomBytes(seed) });
+        const initial = sealForOwner(presetId, privateContent, 41);
+        const unlisted = sealForOwner(unlistedPresetId, privateContent, 61);
+        const opened = accountMode === 'plain'
+            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: initial.content })
+            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: initial.content, recipients: initial.recipients,
+                accountId: owner.id, accountKey: material.contentSecretKey });
+        if (!opened) throw new Error('expected client-openable source Preset');
+        const rewrites = [{ personalSecretId, resourceId, resourceRevision: 1 }];
+        const rewrittenSource = rewriteManagedMachinePresetSavedSecretReferencesV1({ content: opened, rewrites });
+        if (!rewrittenSource) throw new Error('expected client source rewrite');
+        const replacement = sealForOwner(presetId, rewrittenSource, 81);
+        const projection = projectManagedMachinePresetForRecipientV1({
+            content: initial.content, recipients: initial.recipients, recipientAccountId: owner.id,
         });
-        const recipient = await db.account.create({
-            data: { encryptionMode: "plain" },
-            select: { id: true },
-        });
-        await db.userRelationship.create({
-            data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" },
-        });
-        const controller = await db.machine.create({ data: { id: 'promotion-controller', accountId: owner.id, metadata: '{}',
-            installationId: 'promotion-install' } });
-        const otherController = await db.machine.create({ data: { id: 'promotion-other-controller', accountId: recipient.id, metadata: '{}',
-            installationId: 'promotion-other-install' } });
-        const team = await db.team.create({ data: { name: 'Setup team' } });
-        const environment = { toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"' }, setupScript: 'echo setup',
-            futureStoredMember: { nested: [null, { opaque: true }] },
-            secretRefs: { v: 1, bindings: { TOKEN: { ref: personalSecretId }, UNRELATED: { ref: 'unrelated-personal' } } } };
-        const setup = { state: 'pending', futureStoredMember: { nested: [null, { opaque: true }] }, environment };
-        const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
-        const preset = await db.managedMachinePreset.create({ data: { homeId: 'promotion-home', name: 'Team preset', teamId: team.id,
-            launch, controllerMachineId: controller.id, controllerInstallationId: 'promotion-install', environment, revision: 4 } });
-        const foreignPreset = await db.managedMachinePreset.create({ data: { homeId: 'promotion-home', name: 'Other account',
-            custodianAccountId: recipient.id, launch, controllerMachineId: otherController.id,
-            controllerInstallationId: 'promotion-other-install', environment } });
-        const managed = await db.managedMachine.create({ data: { homeId: 'promotion-home', custodianAccountId: owner.id,
-            controllerMachineId: controller.id, controllerInstallationId: 'promotion-install', launch, presetId: preset.id, presetRevision: 4,
-            admittedActionRequestId: 'promotion-setup', admittedInput: {}, allocation: 'may-exist',
-            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            environmentSetup: setup } });
+        const snapshotOverride = accountMode === 'plain'
+            ? createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'plain', projection, rewrites })
+            : createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId, mode: 'e2ee', projection, rewrites,
+                accountId: owner.id, accountKey: material.contentSecretKey, randomBytes: managedPresetRandomBytes(101) });
+        if (!snapshotOverride) throw new Error('expected client retained snapshot rewrite');
+        const preset = await db.managedMachinePreset.create({ data: {
+            id: presetId, homeId: 'promotion-home', name: '', custodianAccountId: owner.id, revision: 4,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: initial.content, recipients: initial.recipients }),
+        } });
+        await db.managedMachinePreset.create({ data: {
+            id: unlistedPresetId, homeId: 'promotion-home', name: '', custodianAccountId: owner.id, revision: 7,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: unlisted.content, recipients: unlisted.recipients }),
+        } });
+        const managed = await db.managedMachine.create({ data: {
+            homeId: 'promotion-home', custodianAccountId: owner.id, admittedActionRequestId: `promotion-snapshot-${accountMode}`,
+            admittedInput: {}, presetId, presetRevision: 4,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: initial.content, recipients: initial.recipients }),
+            allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } });
         const input = {
             accountId: owner.id,
             resourceId,
-            displayName: "Shared token",
-            kind: "token" as const,
-            encryptionMode: "plain" as const,
-            storedContent: {
-                t: "plain" as const,
-                v: { v: 1 as const, name: "Shared token", kind: "token" as const, value: "promoted-value" },
-            },
+            displayName: 'Shared token',
+            kind: 'token' as const,
+            encryptionMode: accountMode,
+            storedContent: accountMode === 'plain'
+                ? { t: 'plain' as const, v: { v: 1 as const, name: 'Shared token', kind: 'token' as const, value: 'promoted-value' } }
+                : sealTestResource(resourceId, 'Shared token'),
+            ...(accountMode === 'e2ee' ? { keyEnvelopes: [{
+                recipientAccountId: owner.id,
+                encryptedDataKey: sealTestDataKey(material.contentPublicKey),
+                recipientContentPublicKeyFingerprint: material.fingerprint,
+            }] } : {}),
             expectedSettingsVersion: 1,
-            nextSettings: { t: "plain" as const, v: nextSettings },
-            referenceCensus: { accountMode: 'plain' as const, profiles: { referenceGuardRevision: 'absent' as const, rows: [] } },
+            nextSettings: accountMode === 'plain'
+                ? { t: 'plain' as const, v: nextPlainSettings }
+                : { t: 'encrypted' as const, c: 'captured-e2ee-settings-after' },
+            referenceCensus: { accountMode, profiles: { referenceGuardRevision: 'absent' as const, rows: [] } },
             profileMutations: [],
             personalSecretPromotions: [{ personalSecretId, resourceId }],
+            opaquePresetRewrites: {
+                presets: [{ presetId, expectedRevision: 4, replacement }],
+                snapshots: [{ managedId: managed.id, presetId, expectedContentEncryptionMode: accountMode,
+                    expectedContent: projection.content, expectedRecipientEnvelope: projection.recipientEnvelope,
+                    replacementContent: snapshotOverride.content }],
+            },
         };
-        const unmapped = { ...input, personalSecretPromotions: undefined };
-        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, unmapped))).toEqual({ ok: false, error: 'references_invalid' });
+        expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, {
+            ...input, opaquePresetRewrites: undefined,
+        }))).toEqual({ ok: false, error: 'references_invalid' });
         expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
-        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 4, environment });
-        expect(await db.account.findUniqueOrThrow({ where: { id: owner.id } })).toMatchObject({ settingsVersion: 1 });
+        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 4 });
 
-        await expect(inTx((tx) => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
-            ok: true,
-            value: { resourceId, settingsVersion: 2 },
+        await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
+            ok: true, value: { resourceId, settingsVersion: 2 },
         });
-        const rewritten = { ...environment, secretRefs: { ...environment.secretRefs,
-            bindings: { ...environment.secretRefs.bindings, TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 } } } };
-        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 5, environment: rewritten });
-        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({
-            presetRevision: 4, environmentSetup: { ...setup, environment: rewritten } });
-        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id }, select: { environment: true } }))
-            .toEqual({ environment: rewritten });
-        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id }, select: { environmentSetup: true } }))
-            .toEqual({ environmentSetup: { ...setup, environment: rewritten } });
-        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: foreignPreset.id } })).toMatchObject({ revision: 0, environment });
-        // Simulate a client retry after the first committed response was lost.
-        await expect(inTx((tx) => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
-            ok: true,
-            value: { resourceId, settingsVersion: 2 },
+        const sourceRow = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } });
+        const sourceStored = readStoredOpaquePresetLaunch(sourceRow.launch);
+        expect(sourceRow.revision).toBe(5);
+        expect(sourceStored).toMatchObject({ content: replacement.content, recipients: replacement.recipients });
+        const sourceOpened = accountMode === 'plain'
+            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: sourceStored.content })
+            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: sourceStored.content, recipients: sourceStored.recipients,
+                accountId: owner.id, accountKey: material.contentSecretKey });
+        expect(sourceOpened?.setup?.secretRefs?.bindings).toMatchObject({
+            TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 },
+            UNRELATED: { ref: 'unrelated-personal' },
         });
-        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 5, environment: rewritten });
-        await expect(inTx((tx) => promoteSavedSecretResourceInTx(tx, {
-            ...input,
-            accountGrants: [recipient.id],
-        }))).resolves.toEqual({ ok: false, error: "resource_changed" });
+        const snapshotStored = readStoredOpaquePresetLaunch((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).launch);
+        expect(snapshotStored).toMatchObject({ content: snapshotOverride.content, recipients: initial.recipients });
+        const snapshotOpened = accountMode === 'plain'
+            ? openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: snapshotStored.content })
+            : openManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: snapshotStored.content, recipients: snapshotStored.recipients,
+                accountId: owner.id, accountKey: material.contentSecretKey });
+        expect(snapshotOpened?.setup?.secretRefs?.bindings).toMatchObject({
+            TOKEN: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 1 },
+            UNRELATED: { ref: 'unrelated-personal' },
+        });
+        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: unlistedPresetId } })).toMatchObject({ revision: 7, launch:
+            storeOpaquePresetLaunch({ contentEncryptionMode: accountMode, content: unlisted.content, recipients: unlisted.recipients }) });
 
+        // A lost response retries the exact committed body, rather than generating a second source revision.
+        await expect(inTx(tx => promoteSavedSecretResourceInTx(tx, input))).resolves.toEqual({
+            ok: true, value: { resourceId, settingsVersion: 2 },
+        });
+        expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.id } })).toMatchObject({ revision: 5, launch: sourceRow.launch });
         await expect(db.savedSecretResource.count({ where: { id: resourceId } })).resolves.toBe(1);
-        await expect(db.accountSettingsSnapshot.count({ where: { accountId: owner.id } })).resolves.toBe(2);
-        const account = await db.account.findUniqueOrThrow({
-            where: { id: owner.id },
-            select: { settingsVersion: true, settings: true },
-        });
+        const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { settingsVersion: true, settings: true } });
         expect(account.settingsVersion).toBe(2);
-        const currentContent = openPlainAccountSettingsDbValue({
-            accountId: owner.id,
-            dbValue: account.settings,
-        });
-        expect(currentContent).toEqual(input.nextSettings);
-        expect(JSON.stringify(currentContent)).not.toContain(personalSecretId);
-        expect(JSON.stringify(currentContent)).toContain(formatSharedSavedSecretRefV1(resourceId));
+        if (accountMode === 'plain') {
+            const currentContent = openPlainAccountSettingsDbValue({ accountId: owner.id, dbValue: account.settings });
+            expect(currentContent).toEqual(input.nextSettings);
+            expect(JSON.stringify(currentContent)).not.toContain(personalSecretId);
+            expect(JSON.stringify(currentContent)).toContain(formatSharedSavedSecretRefV1(resourceId));
+        } else expect(account.settings).toBe('captured-e2ee-settings-after');
     });
 
     it("server-seals a Plain resource at rest while returning its explicit Plain envelope to its owner", async () => {
@@ -1435,7 +1822,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             data: { teamId: team.id, accountId: unrelated.id, role: "owner" },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Unrelated group", nameKey: "unrelated-group" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Unrelated group") },
             select: { id: true },
         });
 
@@ -1468,7 +1855,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             ],
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Credential group", nameKey: "credential-group" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Credential group") },
             select: { id: true },
         });
 
@@ -1662,7 +2049,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             select: { id: true },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Provenance group", nameKey: "provenance-group" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Provenance group") },
             select: { id: true },
         });
         await db.teamGroupMembership.createMany({
@@ -1727,7 +2114,16 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(withEvidence.accessSources).toEqual([
             { kind: "account" },
             { kind: "team", teamId: team.id, name: "Provenance restricted" },
-            { kind: "group", teamId: team.id, teamName: "Provenance restricted", groupId: group.id, name: "Provenance group" },
+            {
+                kind: "group",
+                teamId: team.id,
+                teamName: "Provenance restricted",
+                groupId: group.id,
+                name: {
+                    kind: "available",
+                    label: { content: { t: "plain", v: "Provenance group" }, recipientEnvelope: null },
+                },
+            },
         ]);
 
         // The custodian owns the resource: their audience projection is the
@@ -1737,7 +2133,16 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         expect(ownerView.accessSources).toEqual([]);
         expect(ownerView.audience).toMatchObject({
             teams: [{ kind: "team", teamId: team.id, name: "Provenance restricted" }],
-            groups: [{ kind: "group", teamId: team.id, teamName: "Provenance restricted", groupId: group.id, name: "Provenance group" }],
+            groups: [{
+                kind: "group",
+                teamId: team.id,
+                teamName: "Provenance restricted",
+                groupId: group.id,
+                name: {
+                    kind: "available",
+                    label: { content: { t: "plain", v: "Provenance group" }, recipientEnvelope: null },
+                },
+            }],
         });
     });
 
@@ -1767,7 +2172,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             select: { id: true },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: inherited.id, name: "Inherited group", nameKey: "inherited-group" },
+            data: { teamId: inherited.id, name: storedPlainPrivateLabel("Inherited group") },
             select: { id: true },
         });
         await db.teamGroupMembership.createMany({
@@ -1872,7 +2277,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             select: { id: true },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Suspension group", nameKey: "suspension-group" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Suspension group") },
             select: { id: true },
         });
         await db.teamGroupMembership.createMany({
@@ -2275,7 +2680,11 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const recipientRows = await inTx((tx) => listSavedSecretResourceMaterialsForAccountInTx(tx, recipient.id));
         expect(recipientRows).toHaveLength(2);
         const corruptRecipientRow = recipientRows.find((row) => row.entry.materialStatus === "resource_corrupt");
+        // ownerAccountId/revision are server-internal row facts for the route's single decision;
+        // the material route serializes only `entry` for a corrupt row.
         expect(corruptRecipientRow).toEqual({
+            ownerAccountId: owner.id,
+            revision: 3,
             entry: {
                 materialStatus: "resource_corrupt",
                 relationship: "recipient",
@@ -2439,7 +2848,8 @@ describe("Saved Secret resource service (SQLite integration)", () => {
     it("converts an owned Plain resource to E2EE with the owner envelope, and refuses one without it", async () => {
         const ownerMaterial = createE2eeAccountMaterial();
         const recipientMaterial = createE2eeAccountMaterial();
-        const owner = await db.account.create({ data: ownerMaterial.account, select: { id: true } });
+        // A Plain resource on an E2EE Account exists only when a Plain-to-E2EE switch left a shared one Plain.
+        const owner = await db.account.create({ data: { ...ownerMaterial.account, encryptionMode: "plain" }, select: { id: true } });
         const recipient = await db.account.create({ data: recipientMaterial.account, select: { id: true } });
         const plainRecipient = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
         await db.userRelationship.createMany({
@@ -2460,6 +2870,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             },
             accountGrants: [recipient.id, plainRecipient.id],
         }));
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
 
         // A Plain recipient can hold no envelope, so naming one is refused
         // rather than silently dropped.

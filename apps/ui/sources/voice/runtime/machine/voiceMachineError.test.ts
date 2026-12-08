@@ -1,4 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { createRpcCallError } from '@/sync/runtime/rpcErrors';
+import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { resolveVoiceMachineErrorTranslationKey } from './voiceMachineErrorCopy';
 
 import {
     classifyMicSessionFailure,
@@ -10,25 +13,118 @@ import {
 } from './voiceMachineError';
 
 describe('createVoiceMachineError', () => {
+    it.each(['voice_balance_depleted', 'voice_lease_expired'])('keeps hosted stop %s visible without a retry', reason => {
+        expect(classifyVoiceMachineError(Object.assign(new Error(reason), { code: reason }))).toMatchObject({
+            reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
+        });
+    });
+    it('keeps a hosted conversation budget stop visible without a balance or retry action', () => {
+        const reason = 'voice_provider_token_limit';
+        const error = createVoiceMachineError({ kind: 'provider_error', reason });
+        expect(error).toMatchObject({
+            reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
+        });
+        expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason)).toBe('settingsVoice.local.machineErrors.provider_error');
+    });
+    it.each(['voice_connection_failed', 'send_failed'])('retains unreachable transport in a generic %s outcome', reason => {
+        const error = createVoiceMachineError({ kind: 'provider_error', reason, cause: new TypeError('Failed to fetch') });
+        expect(error).toMatchObject({
+            reason,
+            failureCause: { phase: 'voice.runtime', errorClass: 'TypeError', errorCode: 'server_unreachable', httpStatus: null },
+            recoveryAction: 'retry',
+            retryPolicy: 'user_action',
+        });
+    });
+
+    it('keeps an unknown provider TypeError on the generic copy and existing Retry', () => {
+        const error = createVoiceMachineError({
+            kind: 'provider_error', reason: 'voice_connection_failed', cause: new TypeError('Unexpected provider result'),
+        });
+        expect(error).toMatchObject({
+            reason: 'voice_connection_failed', failureCause: { errorCode: null }, recoveryAction: 'retry',
+        });
+        expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason)).toBe('settingsVoice.local.machineErrors.provider_error');
+    });
+
+    it('presents the native model-policy startup refusal with its reason and settings repair', () => {
+        const failure = classifyVoiceMachineError(createRpcCallError({
+            error: 'Codex cannot enforce the requested native tool policy for this configuration.',
+            errorCode: 'codex_tool_restriction_unsupported_model',
+        }), { kind: 'provider_error' });
+        expect(failure).toMatchObject({ kind: 'provider_setup_required',
+            reason: 'codex_tool_restriction_unsupported_model',
+            providerMessage: 'Codex cannot enforce the requested native tool policy for this configuration.',
+            recoveryAction: 'open_settings', presentation: 'error', recoverable: false });
+    });
+    it.each(['VOICE_AGENT_TARGET_SESSION_INACTIVE', 'VOICE_AGENT_TARGET_SESSION_OFFLINE'])(
+        'retains %s as a Session refusal with no futile provider retry', code => {
+            const failure = classifyVoiceMachineError(createVoiceTextTurnRejectedBeforeEffectError(
+                Object.assign(new Error('Private transport text'), { code }), 'provider_unavailable_before_acceptance',
+            ), { kind: 'provider_error' });
+            expect(failure).toMatchObject({ kind: 'session_unavailable', reason: code,
+                retryPolicy: 'never', recoveryAction: 'none', presentation: 'error' });
+            expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+                .toBe(code.endsWith('INACTIVE') ? 'settingsVoice.local.machineErrors.target_session_inactive'
+                    : 'settingsVoice.local.machineErrors.target_session_offline');
+        },
+    );
+    it('uses the Provider owner remedy when a model refusal arrives as a code without its optional envelope', () => {
+        const failure = classifyVoiceMachineError(Object.assign(new Error('Private provider text'), { code: 'provider_model_not_found' }));
+        expect(failure).toMatchObject({ reason: 'provider_model_not_found', retryPolicy: 'never',
+            recoveryAction: 'open_settings', presentation: 'error',
+            providerError: { code: 'provider_model_not_found', action: 'choose_model', retryable: false } });
+    });
+    it('presents a directory-preflight Machine content refusal with the Machine remedy', () => {
+        const refusal = createRpcCallError({ error: 'private Machine content details', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+        const failure = classifyVoiceMachineError(refusal, { kind: 'provider_error' });
+        expect(failure).toMatchObject({ kind: 'execution_machine_unavailable',
+            reason: 'MACHINE_ENCRYPTION_UNAVAILABLE', presentation: 'error' });
+        expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+            .toBe('voice.readiness.execution_machine_missing');
+    });
+    it.each(['VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED', 'execution_run_protocol_unsupported'])(
+        'keeps the backend refusal %s actionable through first-Send rejection', code => {
+            const refusal = createRpcCallError({ error: 'private backend details', errorCode: code });
+            const rejected = createVoiceTextTurnRejectedBeforeEffectError(refusal, 'provider_unavailable_before_acceptance');
+            const failure = classifyVoiceMachineError(rejected, { kind: 'provider_error' });
+            expect(failure).toMatchObject({
+                kind: 'provider_setup_required', reason: code, phase: 'preflight',
+                recoveryAction: 'open_settings', presentation: 'error',
+            });
+            expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+                .toBe('settingsVoice.local.machineErrors.agent_selection_unavailable');
+        },
+    );
+    it('keeps an unavailable Agent selection actionable without a provider Retry', () => {
+        expect(classifyVoiceMachineError(Object.assign(new Error('voice_agent_selection_unavailable'), {
+            code: 'VOICE_AGENT_SELECTION_UNAVAILABLE',
+        }), { kind: 'provider_error' })).toMatchObject({ kind: 'provider_setup_required',
+            reason: 'VOICE_AGENT_SELECTION_UNAVAILABLE', recoveryAction: 'open_settings', presentation: 'error' });
+    });
     it.each(['VOICE_AGENT_TARGET_MACHINE_OFFLINE', 'VOICE_AGENT_TARGET_MACHINE_KEY_UNAVAILABLE', 'daemon_streaming_stt_machine_unreachable'])(
         'keeps the unavailable Machine remedy for %s instead of a generic provider retry', (reason) => {
             expect(resolveVoiceMachineErrorKind(reason, 'provider_error')).toBe('execution_machine_unavailable');
         },
     );
+    it('surfaces an unknown daemon Start acknowledgement as a recoverable service outage', () => {
+        const failure = classifyVoiceMachineError(Object.assign(new Error('private acknowledgement detail'), {
+            code: 'VOICE_AGENT_START_OUTCOME_UNKNOWN',
+        }), { kind: 'provider_error' });
+        expect(failure).toMatchObject({
+            kind: 'service_temporarily_unavailable',
+            reason: 'VOICE_AGENT_START_OUTCOME_UNKNOWN',
+            recoveryAction: 'retry',
+            presentation: 'error',
+        });
+        expect(resolveVoiceMachineErrorKind('VOICE_AGENT_START_OUTCOME_UNKNOWN', 'provider_error'))
+            .toBe('service_temporarily_unavailable');
+    });
     it('projects an installed-client setup refusal through the existing visible setup policy', () => {
         const error = Object.assign(new Error('voice_text_segmentation_unavailable'), { code: 'provider_setup_required' });
         expect(classifyVoiceMachineError(error)).toMatchObject({
             kind: 'provider_setup_required', reason: 'voice_text_segmentation_unavailable',
             phase: 'preflight', presentation: 'error', recoverable: false,
         });
-    });
-    it('requires a Voice model change when the Session uses unsupported Team credentials', () => {
-        expect(classifyVoiceMachineError(Object.assign(new Error('Voice does not support Team credential models.'), {
-            code: 'VOICE_AGENT_TEAM_MODEL_UNSUPPORTED',
-        }))).toMatchObject({ kind: 'provider_setup_required', phase: 'preflight',
-            recoveryAction: 'open_settings', presentation: 'error', recoverable: false });
-        expect(resolveVoiceMachineErrorKind('VOICE_AGENT_TEAM_MODEL_UNSUPPORTED', 'provider_error'))
-            .toBe('provider_setup_required');
     });
     it('mints complete structured policy for a preflight microphone denial', () => {
         expect(createVoiceMachineError({ kind: 'mic_permission_denied', reason: 'denied' })).toEqual({
@@ -189,7 +285,6 @@ describe('classifyMicSessionFailure', () => {
             'provider_auth_invalid',
             'provider_setup_required',
             'execution_machine_unavailable',
-            'reconnect_exhausted',
             'audio_context_suspended',
             'stt_timeout',
             'tts_failed',
@@ -209,7 +304,6 @@ describe('classifyMicSessionFailure', () => {
                 'immediate_once',
                 'immediate_once',
                 'backoff',
-                'user_action',
                 'user_action',
                 'user_action',
                 'user_action',

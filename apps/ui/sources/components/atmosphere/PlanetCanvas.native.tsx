@@ -1,51 +1,71 @@
 import * as React from 'react';
-import { PixelRatio } from 'react-native';
-import { AlphaType, BlendMode, Canvas, ColorType, FilterMode, MipmapMode, Picture, Skia, TileMode, createPicture, useFont } from '@shopify/react-native-skia';
-import { orderedFadeMask } from './orderedFadeMask';
-import { createPlanetCanvasSceneCache, snapCanvasBox } from './planetCanvasScene';
-import type { PlanetCanvasProps } from './planetCanvas.types';
-import { paintNativePlanetScene } from './planetCanvasPaint.native';
-import { usePlanetDigits } from './usePlanetDigits';
+import { PixelRatio, StyleSheet, View } from 'react-native';
+import { Image } from 'expo-image';
+import { Canvas, ImageFormat, Picture, Skia, createPicture, type SkPicture } from '@shopify/react-native-skia';
+import { snapCanvasBox } from '@/components/ui/media/canvasBackingStore';
+import { createPlanetCanvasDotsCache } from './planetCanvasDots';
+import type { PlanetCanvasCapture, PlanetCanvasProps } from './planetCanvas.types';
+import { paintNativePlanetDots } from './planetCanvasPaintDots.native';
+
+function rasterizePlanetPicture(picture: SkPicture, pixelWidth: number, pixelHeight: number, dpr: number): string | null {
+    const surface = Skia.Surface.Make(pixelWidth, pixelHeight);
+    if (!surface) return null;
+    try {
+        const canvas = surface.getCanvas();
+        canvas.clear(Skia.Color('transparent'));
+        canvas.scale(dpr, dpr);
+        canvas.drawPicture(picture);
+        surface.flush();
+        const image = surface.makeImageSnapshot();
+        try {
+            const png = image.encodeToBase64(ImageFormat.PNG);
+            return png ? `data:image/png;base64,${png}` : null;
+        } finally { image.dispose(); }
+    } finally { surface.dispose(); }
+}
 
 export const PlanetCanvas = React.memo(function PlanetCanvas(props: PlanetCanvasProps) {
-    return <PlanetDigits {...props} />;
+    const dpr = PixelRatio.get();
+    const box = snapCanvasBox(props.width, props.height, dpr);
+    const resolve = React.useMemo(createPlanetCanvasDotsCache, []);
+    const dots = props.mark ? resolve(props.mark) : props.dots;
+    const scale = props.mark ? props.width / (props.mark.size ?? 24) : 1;
+    const ink = props.mark?.ink ?? props.ink;
+    const picture = React.useMemo(() => createPicture(canvas => {
+        const paint = Skia.Paint();
+        paint.setAntiAlias(true);
+        canvas.scale(scale, scale);
+        paintNativePlanetDots(canvas, paint, dots, ink);
+        paint.dispose();
+    }, { width: box.width, height: box.height }), [box.height, box.width, dots, ink, scale]);
+    React.useEffect(() => () => { picture.dispose(); }, [picture]);
+    const style = [props.style, { width: box.width, height: box.height }];
+    if (props.capture) return <CapturePlanetPicture picture={picture} box={box} capture={props.capture}
+        style={style} testID={props.testID} />;
+    return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={props.testID} style={style}>
+        <Picture picture={picture} />
+    </Canvas>;
 });
 
-/** One surface keeps the original body/emboss/haze/digits blend and ordered fade intact. */
-function PlanetDigits(input: PlanetCanvasProps) {
-    const props = usePlanetDigits(input);
-    const regular = useFont(require('@/assets/fonts/IBMPlexMono-Regular.ttf'), 12);
-    const strong = useFont(require('@/assets/fonts/IBMPlexMono-SemiBold.ttf'), 12);
-    const dpr = props.options?.dpr ?? PixelRatio.get();
-    const box = snapCanvasBox(props.width, props.height, dpr);
-    const resolveScene = React.useMemo(createPlanetCanvasSceneCache, []);
-    const scene = resolveScene(props, dpr);
-    const fadeFrom = props.fade?.from, fadeTo = props.fade?.to;
-    const fade = fadeFrom !== undefined && fadeTo !== undefined ? { from: fadeFrom, to: fadeTo } : null;
-    const picture = React.useMemo(() => {
-        if (scene.cells.length && (!regular || !strong)) return null;
-        return createPicture(canvas => {
-            const scale = props.mark ? props.width / (props.mark.size ?? 24) : 1;
-            canvas.scale(scale, scale);
-            if (fade) canvas.saveLayer();
-            paintNativePlanetScene(canvas, scene, regular, strong, props.mark?.ink ?? props.ink);
-            if (fade) {
-                // The brand's ordered foot fade as an alpha mask, one lattice period wide and tiled across.
-                const mask = orderedFadeMask(box.height, fade.from, fade.to, dpr);
-                const image = Skia.Image.MakeImage({ width: mask.width, height: mask.height, colorType: ColorType.RGBA_8888, alphaType: AlphaType.Unpremul },
-                    Skia.Data.fromBytes(new Uint8Array(mask.rgba.buffer)), mask.width * 4);
-                if (!image) throw new Error('Atmosphere fade mask could not be created');
-                const matrix = Skia.Matrix(); matrix.scale(1 / dpr, 1 / dpr);
-                const maskPaint = Skia.Paint(); maskPaint.setBlendMode(BlendMode.DstIn);
-                maskPaint.setShader(image.makeShaderOptions(TileMode.Repeat, TileMode.Clamp, FilterMode.Nearest, MipmapMode.None, matrix));
-                canvas.drawRect(Skia.XYWHRect(0, 0, box.width, box.height), maskPaint);
-                canvas.restore(); maskPaint.dispose(); image.dispose();
-            }
-        }, { width: box.width, height: box.height });
-    }, [box.height, box.width, dpr, fadeFrom, fadeTo, props.mark?.ink, props.ink, props.mark?.size, props.width, regular, scene, strong]);
-    React.useEffect(() => { if (picture) props.onReady?.(); }, [picture, props.onReady]);
-    React.useEffect(() => () => { picture?.dispose(); }, [picture]);
-    return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={props.testID} style={[props.style, { width: box.width, height: box.height }]}>
-        {picture ? <Picture picture={picture} /> : null}
-    </Canvas>;
+/** ViewShot can omit a GPU-backed Canvas. Composite the same Skia picture as a native image. */
+function CapturePlanetPicture({ picture, box, capture, style, testID }: Readonly<{
+    picture: SkPicture;
+    box: ReturnType<typeof snapCanvasBox>;
+    capture: PlanetCanvasCapture;
+    style: PlanetCanvasProps['style'];
+    testID?: string;
+}>) {
+    const { pixelWidth, pixelHeight, dpr } = box;
+    const snapshot = React.useMemo(() => {
+        try { return rasterizePlanetPicture(picture, pixelWidth, pixelHeight, dpr); }
+        catch { return null; }
+    }, [picture, pixelWidth, pixelHeight, dpr]);
+    React.useEffect(() => {
+        if (!snapshot) capture.onError();
+    }, [capture, snapshot]);
+    if (!snapshot) return null;
+    return <View style={style} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <Image source={snapshot} style={StyleSheet.absoluteFill} contentFit="fill" cachePolicy="none" accessible={false}
+            onDisplay={capture.onReady} onError={capture.onError} testID={testID} />
+    </View>;
 }

@@ -116,11 +116,15 @@ function createReloadController(): PluginReloadController {
         release: ownerMocks.releaseInitialLease,
       });
     }),
+    setRuntimeInitialization: vi.fn(),
+    recoverFailedAccountCensus: vi.fn(async () => undefined),
+    acquireExecutableRuntimeRegistry: vi.fn(async () => null),
     readCurrentDurableRevision: () => -1,
     tryAcquireRuntimeRegistry: vi.fn(() => null),
     isRuntimeRegistryCurrent: vi.fn(() => false),
     invalidateRuntimeProjection: vi.fn(),
     applyResourceSessionAccessWitness: vi.fn(),
+    retireHostResourceWatches: vi.fn(async () => undefined),
     shutdown: vi.fn(async () => undefined),
     getState: () => Object.freeze({
       generation: 0,

@@ -6,6 +6,7 @@ import {
     createReactNativeNativeRuntime,
     createReactNativeWebRuntime,
     installReactNativeWebRuntime,
+    reactNativeWebAppState,
     type TestReactNativeAppStateStatus,
     type TestReactNativeNativePlatformOS,
     type TestReactNativeRuntimeOverrides,
@@ -20,17 +21,17 @@ type TestReactNativeHostProps = Record<string, unknown> & Readonly<{
     children?: React.ReactNode;
 }>;
 
-export { createReactNativeAppStateEmitter };
+export { createReactNativeAppStateEmitter, reactNativeWebAppState };
 // `react-native` aliases this stub in Vitest. A normal import while its async
 // mock is resolving can await that same mock; only the framework adapter owns
 // bypassing it, while reusable runtime factories stay framework-independent.
 const loadReactNativeStub: TestReactNativeStubLoader = () => vi.importActual<typeof import('../../reactNativeStub')>('@/dev/reactNativeStub');
 
-export function createReactNativeWebMock(overrides?: TestReactNativeOverrides) {
+export function createReactNativeWebMock(overrides?: TestReactNativeOverrides): ReturnType<typeof createReactNativeWebRuntime> {
     return createReactNativeWebRuntime(overrides, loadReactNativeStub);
 }
 
-export function installReactNativeWebMock(overrides?: TestReactNativeOverrides) {
+export function installReactNativeWebMock(overrides?: TestReactNativeOverrides): ReturnType<typeof installReactNativeWebRuntime> {
     return installReactNativeWebRuntime(overrides, loadReactNativeStub);
 }
 
@@ -45,10 +46,26 @@ export function createMeasuredImageMock(size: Readonly<{ width: number; height: 
     });
 }
 
+/** Native layout is absent from the host renderer; report the addressed view's real-sized box. */
+export function createMeasuredViewMock(
+    size: Readonly<{ width: number; height: number }>,
+    matchesTestID: (testID: string) => boolean,
+) {
+    return React.forwardRef<unknown, TestReactNativeHostProps>(function MeasuredView(props, ref) {
+        const { onLayout, testID } = props;
+        React.useLayoutEffect(() => {
+            if (typeof testID === 'string' && matchesTestID(testID) && typeof onLayout === 'function') {
+                onLayout({ nativeEvent: { layout: { x: 0, y: 0, ...size } } });
+            }
+        }, [onLayout, testID]);
+        return React.createElement('View', { ...props, ref });
+    });
+}
+
 export function createReactNativeNativeMock(
     options: Readonly<{ platformOS: TestReactNativeNativeMockPlatformOS }>,
     overrides?: TestReactNativeOverrides,
-) {
+): ReturnType<typeof createReactNativeNativeRuntime> {
     return createReactNativeNativeRuntime(options, overrides, loadReactNativeStub);
 }
 

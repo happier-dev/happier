@@ -40,9 +40,9 @@ import {
   ConnectedServiceRefreshCoordinator,
   type QualifiedConnectedAccountRefreshRuntime,
 } from './ConnectedServiceRefreshCoordinator';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID, type BuiltInLegacyConnectedAccountCompatibility } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -51,6 +51,13 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { startConnectedServiceRefreshLoop } from './startConnectedServiceRefreshLoop';
+
+// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
+vi.mock('undici', async importOriginal => {
+  const runtime = await importOriginal<typeof import('undici')>();
+  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+});
 
 let pluginLease: PluginRuntimeRegistryLease;
 beforeAll(async () => {
@@ -59,20 +66,6 @@ beforeAll(async () => {
       contributes: getResolvedContributionRegistry(),
       pluginIds: ['happier.agent.codex', 'happier.agent.claude'],
       resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({ kind: 'development', registeredRootId: `refresh-fixture:${pluginId}`, canonicalRoot: rootPath, observedRevision: 1 }),
-      networkDependencies: {
-        resolveNetworkAddresses: async () => ['8.8.8.8'],
-        openPinnedStream: async (request) => {
-          const response = await globalThis.fetch(request.url, {
-            method: request.method, headers: request.headers,
-            body: request.body ? new TextDecoder().decode(request.body) : undefined,
-            signal: request.signal,
-          });
-          const body = new Uint8Array(await response.arrayBuffer());
-          let delivered = false;
-          return { status: response.status, headers: Object.fromEntries(response.headers.entries()), contentLength: body.length,
-            read: async () => { if (delivered) return null; delivered = true; return body; }, cancel() {} };
-        },
-      },
     }),
   });
 });
@@ -393,7 +386,7 @@ function createQualifiedServerBoundary(params: ConstructorParameters<typeof Conn
       qualifiedMetadata.set(`${binding.serviceId}:${binding.profileId}`, input.metadata);
       const result = mode === 'plain'
         ? await api.registerConnectedServiceCredentialPlain({ ...binding, content: { t: 'plain', v: record }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId })
-        : await api.registerConnectedServiceCredentialSealed({ ...binding, sealed: { format: 'account_scoped_v1', ciphertext: sealAccountScopedBlobCiphertext({ kind: 'connected_service_credential', material: material!, payload: record, randomBytes }) }, metadata: { kind: record.kind, expiresAt: record.expiresAt, providerAccountId: record.oauth?.providerAccountId ?? null, providerEmail: record.oauth?.providerEmail ?? null }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId });
+        : await api.registerConnectedServiceCredentialSealed({ ...binding, sealed: { format: 'account_scoped_v1', ciphertext: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'connected_service_credential', material: material!, payload: record, randomBytes }) }, metadata: { kind: record.kind, expiresAt: record.expiresAt, providerAccountId: record.oauth?.providerAccountId ?? null, providerEmail: record.oauth?.providerEmail ?? null }, expectedCredentialRevision: input.expectedCredentialRevision, refreshLeaseOwnerId: input.refreshLeaseOwnerId });
       return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ ...result, configurationRevision: null });
     },
   };
@@ -435,6 +428,7 @@ function createNeedsReauthRefreshHarness(params: Readonly<{
     },
   });
   let sealedCiphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: { type: 'legacy', secret: credentials.encryption.secret },
     payload: record,
@@ -845,6 +839,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1027,6 +1022,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1572,6 +1568,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1742,6 +1739,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1842,6 +1840,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -1931,6 +1930,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2058,6 +2058,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2079,12 +2080,18 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     completeCredentialAuthorityBoundaryFixture(api);
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-    const materializer = vi.fn(async () => ({
-      env: { CLAUDE_CONFIG_DIR: materializedRoot },
-      diagnostics: [],
-      cleanupOnFailure: true,
-      cleanupOnExit: true,
-    }));
+    const events: string[] = [];
+    const materializer = vi.fn(async (params: { registerSecretValues?: (values: readonly string[]) => Promise<void> }) => {
+      // The owner hands the refreshed home credential to the live Session before writing it.
+      await params.registerSecretValues?.(['dummy-refreshed-home-token']);
+      events.push('home-written');
+      return {
+        env: { CLAUDE_CONFIG_DIR: materializedRoot },
+        diagnostics: [],
+        cleanupOnFailure: true,
+        cleanupOnExit: true,
+      };
+    });
     materializeConnectedServicesForSpawnOverride.mockImplementation((agentId) =>
       agentId === 'claude' ? materializer : undefined,
     );
@@ -2093,6 +2100,10 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         ? { isMaterializedHomeStale: vi.fn(async () => true) }
         : undefined,
     );
+    // The running Session's runner is a separate process reached over the local channel.
+    const registerSessionTranscriptSecrets = vi.fn(async (input: Readonly<{ sessionId: string; values: readonly string[] }>) => {
+      events.push(`registered:${input.sessionId}:${input.values.join(',')}`);
+    });
     const purposeSnapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
       agentId: 'claude',
       bindings: ConnectedServiceBindingsV2IngressSchema.parse({
@@ -2132,6 +2143,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       resolveQualifiedPurposeBindingSnapshot: async () => purposeSnapshot,
       activatePurposeBindings,
       onAuthUpdated,
+      registerSessionTranscriptSecrets,
     });
 
     coordinator.registerSpawnTarget({
@@ -2169,6 +2181,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       binding: { serviceId: 'claude-subscription', profileId: 'work' },
       affectedTargets: [expect.objectContaining({ pid: 123, agentId: 'claude' })],
     }));
+    expect(events).toEqual(['registered:happy-session-1:dummy-refreshed-home-token', 'home-written']);
   });
 
   async function buildClaudeGroupHomeOwnershipHarness() {
@@ -2201,12 +2214,14 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
     const sealedByProfileId = new Map<string, string>([
       ['workA', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: buildProfileRecord('workA', 'active-access'),
         randomBytes: (length) => randomBytes(length),
       })],
       ['workB', sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'connected_service_credential',
         material: { type: 'legacy', secret: credentials.encryption.secret },
         payload: buildProfileRecord('workB', 'member-access'),
@@ -2248,7 +2263,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       incarnation: 'qualified-group-row-pool',
       displayName: 'Pool',
       policy: {
-        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
         autoSwitch: false,
       },
       activeConnectedAccountId: 'workA',
@@ -2442,6 +2457,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2557,6 +2573,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -2678,6 +2695,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const seal = (payload: typeof codexRecord | typeof claudeRecord) => sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: legacySecret },
       payload,
@@ -2797,6 +2815,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedPrimaryCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: primaryRecord,
@@ -2859,7 +2878,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       incarnation: 'qualified-group-row-team',
       displayName: 'Team',
       policy: {
-        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
         autoSwitch: false,
       },
       activeConnectedAccountId: 'primary',
@@ -2977,6 +2996,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3052,13 +3072,13 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       health: expect.objectContaining({
         status: 'needs_reauth',
         reconnectRequired: true,
-        providerErrorCode: 'openai_codex_oauth_rejected',
+        providerErrorCode: 'invalid_grant',
       }),
     });
     expect(onCredentialHealthNotification).toHaveBeenCalledWith(expect.objectContaining({
       diagnostic: expect.objectContaining({
         status: 'blocked_by_credential_health',
-        providerErrorCode: 'openai_codex_oauth_rejected',
+        providerErrorCode: 'invalid_grant',
       }),
       healthStatus: 'reconnect_required',
       affectedTargets: [expect.objectContaining({ pid: 123, sessionId: 'happy-session-1' })],
@@ -3144,7 +3164,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       health: expect.objectContaining({
         status: 'needs_reauth',
         reconnectRequired: true,
-        providerErrorCode: 'openai_codex_oauth_rejected',
+        providerErrorCode: 'invalid_grant',
       }),
     }));
     expect(onCredentialHealthNotification).not.toHaveBeenCalled();
@@ -3398,6 +3418,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3480,7 +3501,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
   });
 
-  it('distributes a spawn-preflight rotation to registered targets by construction (RR-1)', async () => {
+  it.each([false, true])('distributes a rotation to registered targets by construction (RR-1, stopAfterCommit=%s)', async (stopAfterCommit) => {
     // A spawn-preflight refresh that ROTATES (the store credential is near expiry) must distribute the
     // fresh token to every already-registered target for the binding — not only when the caller
     // remembers to. This is the 13:27 murder-window shape: a sibling session holding the superseded
@@ -3515,7 +3536,12 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
 
+    let loop: ReturnType<typeof startConnectedServiceRefreshLoop> = null;
+    let stopping: Promise<void> | undefined;
+    let committed!: () => void;
+    const credentialCommitted = new Promise<void>(resolve => { committed = resolve; });
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3534,6 +3560,10 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
       registerConnectedServiceCredentialSealed: vi.fn(async (params: { sealed: { ciphertext: string } }) => {
         sealedCiphertext = params.sealed.ciphertext;
+        if (stopAfterCommit) {
+          stopping = loop!.stop();
+          committed();
+        }
       }),
       updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
     } as unknown as ApiClient;
@@ -3548,7 +3578,16 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       }),
     })));
 
-    const onAuthUpdated = vi.fn();
+    let distributionEntered!: () => void;
+    const distributionStarted = new Promise<void>(resolve => { distributionEntered = resolve; });
+    let releaseDistribution!: () => void;
+    const distributionRelease = new Promise<void>(resolve => { releaseDistribution = resolve; });
+    let adopted = false;
+    const onAuthUpdated = vi.fn(async () => {
+      distributionEntered();
+      if (stopAfterCommit) await distributionRelease;
+      adopted = true;
+    });
     const coordinator = createRefreshCoordinator({
       api,
       credentials,
@@ -3574,12 +3613,34 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       materializationKey: 'session-claude-preflight-sibling',
     });
 
-    const result = await coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
-      serviceId: 'claude-subscription',
-      profileId: 'work',
-    });
-
-    expect(result.status).toBe('refreshed');
+    if (stopAfterCommit) {
+      loop = startConnectedServiceRefreshLoop({ enabled: true, tickMs: 30_000, coordinator,
+        runImmediately: true, onTickError: () => {} });
+      try {
+        await credentialCommitted;
+        const first = await Promise.race([
+          distributionStarted.then(() => 'distribution'),
+          stopping!.then(() => 'stopped'),
+        ]);
+        expect(first).toBe('distribution');
+        let stopped = false;
+        void stopping!.then(() => { stopped = true; });
+        await Promise.resolve();
+        expect(stopped).toBe(false);
+        expect(adopted).toBe(false);
+        releaseDistribution();
+        await stopping;
+        expect(adopted).toBe(true);
+      } finally {
+        releaseDistribution();
+        await loop?.stop();
+      }
+    } else {
+      const result = await coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+        serviceId: 'claude-subscription', profileId: 'work',
+      });
+      expect(result.status).toBe('refreshed');
+    }
     const stableConfigDir = join(
       activeServerDir,
       'daemon',
@@ -3628,6 +3689,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3753,6 +3815,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -3886,6 +3949,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4030,12 +4094,14 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     const sealedByServiceId = new Map<string, string>();
     const credentialKey = (serviceId: string, profileId: string) => `${serviceId}/${profileId}`;
     sealedByServiceId.set(credentialKey('openai-codex', 'work'), sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: openaiRecord,
       randomBytes: (length) => randomBytes(length),
     }));
     sealedByServiceId.set(credentialKey('openai-codex', 'backup'), sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: backupRecord,
@@ -4147,6 +4213,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4244,6 +4311,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       },
     });
     const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4475,6 +4543,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,
@@ -4807,6 +4876,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     let sealedCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: record,

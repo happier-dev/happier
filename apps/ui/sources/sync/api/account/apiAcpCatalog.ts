@@ -8,8 +8,9 @@ import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/cata
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerFetch } from '@/sync/http/client';
@@ -17,16 +18,15 @@ import { captureSavedSecretReferenceRevisionsInContext, type SavedSecretReferenc
 import { sealAccountSettingsCleanup } from '@/sync/engine/settings/sealAccountSettingsCleanup';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { applyAcknowledgedAcpCatalog } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyAcknowledgedAcpCatalog, getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
 export type AcpCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
-export type AcpCatalogProjection = Readonly<{ catalog: AcpCatalogSnapshotV1; cleanup?: AcpCatalogCleanupV1;
+export type AcpCatalogProjection = Readonly<{ catalog: AcpCatalogSnapshotV1;
     source?: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number; mode: 'plain' | 'e2ee' }> }>;
 type AcpCatalogReadPublication = Readonly<{
     onReady: (projection: AcpCatalogProjection, isAccountCurrent: () => boolean) => void;
-    hasPendingCleanup: () => boolean;
 }>;
 type AcpCatalogWireMutationResponseV1 = ReturnType<typeof AcpCatalogRowMutationResponseV1Schema.parse>;
 export type AcpCatalogRowMutationResponseV1 = Exclude<AcpCatalogWireMutationResponseV1, { status: 'updated' }>
@@ -80,14 +80,20 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
             if (row.status === 'present') {
                 const opened = openAcpCatalogContentV1({ mode, material, content: row.content });
                 catalog = opened.status === 'opened' ? { status: 'ready', record: opened.record, revision: row.revision }
-                    : opened.status === 'partial' ? { ...opened, revision: row.revision } : opened;
+                    : { ...opened, revision: row.revision };
             } else if (row.status === 'absent') {
-                const { encryption } = await context.resolveAccountEncryption();
-                const baseline = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-                    request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                // A passive projection: Sync has normally just admitted this document. Writes stay CAS-bound to its version.
+                const baseline = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
+                    { credentials: context.credentials, request: context.request, signal, readBaseline: async () => {
+                        const { encryption } = await context.resolveAccountEncryption();
+                        const read = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                            request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                        // `raw` is null only for an empty document; unreadable content throws.
+                        return { raw: read.raw ?? {}, version: read.version };
+                    } });
                 context.assertCurrent();
-                const rawSettings = baseline.format === 'empty' ? {} : baseline.raw;
-                if (rawSettings !== null) capturedSource = { raw: rawSettings, version: baseline.version, mode };
+                const rawSettings = baseline.raw;
+                capturedSource = { raw: rawSettings, version: baseline.version, mode };
                 const source = readFreshAcpCatalogSourceV1(rawSettings);
                 if (source.status === 'ready') catalog = { status: 'ready', record: source.record, revision: 'absent', source: 'fresh', sourceSettingsVersion: baseline.version };
                 else {
@@ -101,14 +107,12 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
             } else if (row.status === 'deleted') catalog = { status: 'ready', record: { v: 1, definitions: [] }, revision: row.revision };
             else catalog = { status: 'unavailable', reason: row.status };
             const { encryption } = await context.resolveAccountEncryption();
-            const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
             context.assertCurrent();
             if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' } };
             const projection = { catalog, ...(capturedSource ? { source: capturedSource } : {}) };
             if (publication && catalog.status === 'ready' && typeof catalog.revision === 'number') {
                 publication.onReady(projection, context.accountLifetime.isCurrent);
-                if (!publication.hasPendingCleanup()) return { ...projection,
-                    cleanup: await normalizeAcpCatalogHistoryInContext(context, catalog.revision) };
             }
             return projection;
         });
@@ -218,9 +222,7 @@ async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext
             if (opened.status === 'opened') applyAcknowledgedAcpCatalog(context.accountLifetime.scope, opened.record,
                 parsed.data.revision, context.accountLifetime.isCurrent());
         } catch { /* Display publication cannot retract the durable row receipt. */ }
-        // Only source activation creates the historical cleanup obligation. An
-        // ordinary destination edit cannot be held by unrelated retained history.
-        if (mutation.expectedRevision !== 'absent') return parsed.data;
+        if (!mutation.settingsCleanup) return parsed.data;
         const cleanup = await normalizeAcpCatalogHistoryInContext(context, parsed.data.revision);
         return { ...parsed.data, cleanup };
     }
@@ -263,9 +265,18 @@ export async function writeAcpCatalogRecordAndPublishInContext(context: AcpCatal
     const result = await writeAcpCatalogRecordInContext(context, input, signal);
     if (result.status === 'updated') {
         try {
-            const { invalidateAcpCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/acpCatalogEngine');
-            fireAndForget(invalidateAcpCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-                { tag: 'acpCatalog.afterAcknowledgedMutation' });
+            const { retainAcknowledgedAcpCatalog, invalidateAcpCatalogAfterAcknowledgedMutation } =
+                await import('@/sync/engine/settings/acpCatalogEngine');
+            const scope = context.accountLifetime.scope;
+            if (context.accountLifetime.isCurrent()) {
+                const catalog = getAcpCatalogSnapshot(scope)?.catalog;
+                if (catalog?.status === 'ready' && typeof catalog.revision === 'number' && catalog.revision >= result.revision) {
+                    retainAcknowledgedAcpCatalog(scope);
+                } else {
+                    fireAndForget(invalidateAcpCatalogAfterAcknowledgedMutation(scope, context.assertAccountCurrent),
+                        { tag: 'acpCatalog.afterAcknowledgedMutation' });
+                }
+            }
         } catch { /* A failed projection refresh cannot retract the durable row receipt. */ }
     }
     return result;

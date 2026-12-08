@@ -1,4 +1,5 @@
-import type { BackendRuntimeHandlers, WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
+import type { BackendRuntimeContext, BackendRuntimeHandlers, WorkspaceIntegrationHandlers, WorkspaceLocationInspection } from '@happier-dev/plugin-sdk/scm/backend';
+import type { ScmCommandRunner } from './runtime';
 import type {
     ScmBackendDescribeRequest,
     ScmBackendDescribeResponse,
@@ -90,9 +91,8 @@ import type {
     ScmWorktreeReinstateRequest,
     ScmWorktreeRemoveResponse,
     ScmBackendId,
-    WorkspaceCheckoutKind,
-    WorkspaceLocationScm,
 } from '@happier-dev/protocol';
+import type { ScmArchivedCleanWorktreeRequest, ScmArchivedCleanWorktreeResult } from '@happier-dev/plugin-sdk/scm';
 import type { ScmCommitUndoLastRequest, ScmCommitUndoLastResponse, ScmConflictAcceptSideRequest, ScmConflictMarkResolvedRequest } from '@happier-dev/protocol/scm';
 import type { ScmBlameFileRequest, ScmBlameFileResponse, ScmFileAtRevisionRequest, ScmFileAtRevisionResponse } from '@happier-dev/protocol/scm';
 
@@ -126,14 +126,18 @@ export type ScmRepoDetection = {
 
 export type ScmCommitTargetCaptureResponse = Awaited<ReturnType<NonNullable<NonNullable<BackendRuntimeHandlers['commit']>['captureTarget']>>>;
 
+type PullRequestListStatesHandler = NonNullable<NonNullable<BackendRuntimeHandlers['hosting']>['pullRequestListStates']>;
+
 export type ScmBackendContext = {
     cwd: string;
     projectKey: string;
     detection: ScmRepoDetection;
     signal?: AbortSignal;
+    /** Bound by the host to the current Session's admitted Exec authority. */
+    scmCommandRunner?: ScmCommandRunner;
     /** Host policy check for backend-derived filesystem mutation targets. */
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
-    beforeFilesystemMutation?: () => Promise<void>;
+    beforeFilesystemMutation?: BackendRuntimeContext['beforeFilesystemMutation'];
 };
 
 export type ScmBackendSelection = {
@@ -141,20 +145,9 @@ export type ScmBackendSelection = {
     preferenceAllowedModes?: readonly ScmRepoMode[];
 };
 
-export type ScmWorkspaceIntegrationWorkspaceLocationInspection = Readonly<{
-    rootPath: string;
-    scmProvider?: WorkspaceLocationScm['provider'];
-    /** Exact committed revision at inspection time, when supplied by the selected SCM contribution. */
-    committedRevision?: string;
-    checkoutDiscovery?: readonly ScmWorkspaceIntegrationCheckoutDiscovery[];
-    checkoutProviderKinds?: readonly Exclude<WorkspaceCheckoutKind, 'primary'>[];
-}>;
+export type ScmWorkspaceIntegrationWorkspaceLocationInspection = WorkspaceLocationInspection;
 
-export type ScmWorkspaceIntegrationCheckoutDiscovery = Readonly<{
-    kind: Exclude<WorkspaceCheckoutKind, 'primary'>;
-    path?: string;
-    repositoryIdentityPath?: string;
-}>;
+export type ScmWorkspaceIntegrationCheckoutDiscovery = NonNullable<WorkspaceLocationInspection['checkoutDiscovery']>[number];
 
 export type ScmWorkspaceIntegrationPostMaterializationInput = Readonly<{
     context: ScmBackendContext;
@@ -216,7 +209,12 @@ export type ScmWorkspaceIntegrationAdministrativePathInput = Readonly<{
 export type ScmWorkspaceIntegrationPortableWorkspacePathInput = ScmWorkspaceIntegrationPortableWorkspacePathRequest;
 
 export type ScmWorkspaceIntegration = Readonly<{
+    checkoutRef?: WorkspaceIntegrationHandlers['checkoutRef'];
+    fetchCommitRef?: WorkspaceIntegrationHandlers['fetchCommitRef'];
+    resolveCommitRef?: WorkspaceIntegrationHandlers['resolveCommitRef'];
+    exportCommit?: WorkspaceIntegrationHandlers['exportCommit'];
     classifyDirectoryIgnores?: WorkspaceIntegrationHandlers['classifyDirectoryIgnores'];
+    watchInputs?: WorkspaceIntegrationHandlers['watchInputs'];
     inspectWorkspaceLocation?: (input: Readonly<{
         context: ScmBackendContext;
     }>) => Promise<ScmWorkspaceIntegrationWorkspaceLocationInspection | null>;
@@ -370,6 +368,7 @@ export interface ScmBackend {
         request: ScmWorktreeRemoveRequest;
     }): Promise<ScmWorktreeRemoveResponse>;
     worktreeRetire?(input: { context: ScmBackendContext; request: ScmWorktreeRetireRequest }): Promise<ScmWorktreeRemoveResponse>;
+    worktreeRemoveArchivedClean?(input: { context: ScmBackendContext; request: ScmArchivedCleanWorktreeRequest }): Promise<ScmArchivedCleanWorktreeResult>;
     worktreeReinstate?(input: { context: ScmBackendContext; request: ScmWorktreeReinstateRequest }): Promise<ScmWorktreeRemoveResponse>;
     worktreePrune(input: {
         context: ScmBackendContext;
@@ -407,6 +406,10 @@ export interface ScmBackend {
         context: ScmBackendContext;
         request: ScmPullRequestListRequest;
     }): Promise<ScmPullRequestListResponse>;
+    pullRequestListStates?(input: {
+        context: ScmBackendContext;
+        request: Parameters<PullRequestListStatesHandler>[0]['request'];
+    }): ReturnType<PullRequestListStatesHandler>;
     pullRequestGet?(input: {
         context: ScmBackendContext;
         request: ScmPullRequestGetRequest;

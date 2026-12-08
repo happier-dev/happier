@@ -1,13 +1,25 @@
 import { useContext, useMemo, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiResourceSnapshot } from '../hostApi/resourceStore.js';
+import type { PluginUiResourceError, PluginUiResourceSnapshot } from '../hostApi/resourceStore.js';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { PluginUiSurfaceNoticeContext, useClaimedPluginUiSurfaceNotice } from '../presentationHost/surfaceNotice.js';
+import { PluginUiSurfaceNoticeContext, useClaimedPluginUiSurfaceNotice, useReportSurfaceStateContent } from '../presentationHost/surfaceNotice.js';
 import { resolveHappierFreshnessText } from '../presentation/state/asOfTime.js';
 import { usePluginSurfaceActivity } from '../hostApi/context.js';
-import { HappierSkeletonRows } from '../presentation/feedback/Skeleton.js';
+import { HappierSkeletonRows, type HappierSkeletonRowGeometry } from '../presentation/feedback/Skeleton.js';
+import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, resolveHappierPlainListTextInset } from '../presentation/collection/List.js';
+
+const compactSkeletonGeometries = new Map<number, HappierSkeletonRowGeometry>();
+/** One-line rows on the plain list's text edge, no glyph column. */
+function compactSkeletonGeometry(insetPx: number): HappierSkeletonRowGeometry {
+  let geometry = compactSkeletonGeometries.get(insetPx);
+  if (geometry === undefined) {
+    geometry = Object.freeze({ insetStart: insetPx, insetEnd: insetPx, glyphColumn: 0, gap: 0 });
+    compactSkeletonGeometries.set(insetPx, geometry);
+  }
+  return geometry;
+}
 import {
   HAPPIER_EMPTY_STATE_FRAME,
   HAPPIER_FRESHNESS_LINE_METRICS,
@@ -20,6 +32,7 @@ import {
   HappierStateLine,
   resolveHappierStateAnnouncement,
   resolveHappierStateFailureGlyph,
+  resolveHappierStateLineGlyphTone,
   HAPPIER_STATE_LINE_METRICS,
   type HappierStateSize,
   type HappierSurfaceStateKind,
@@ -29,11 +42,11 @@ import {
   type HappierSurfaceStateAction,
   type HappierSurfaceStateBindings,
 } from '../presentation/state/SurfaceState.js';
-import { useHappierPageChrome } from '../presentation/layout/pageChrome.js';
 import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import { useHappierUiAnimationActivityInternal, useOptionalHappierUiPalette } from '../environment/context.js';
 import {
   HAPPIER_SCENE_ART_METRICS,
+  HAPPIER_SURFACE_FAILURE_SCENE,
   resolveHappierScene,
   resolveHappierSceneArtSize,
   type HappierSceneInput,
@@ -42,11 +55,12 @@ import {
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { HappierEmptySlot } from '../presentation/state/EmptySlot.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { HappierDisclosureCaret } from './DisclosureCaret.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 import { Spinner } from './Spinner.js';
-import { Button } from './Button.js';
+import { Button, PluginUiButtonFillContext, PluginUiQuietStateActionContext, PluginUiStateActionSizeContext, type ButtonSize } from './Button.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 
 const STATE_LOADING_TRANSLATION_KEY = 'happier.plugin-ui.state.loading';
@@ -106,6 +120,11 @@ export type LoadingStateProps = StateCopyProps & Readonly<{
    * spinner. The title stays the one accessible name of the wait.
    */
   rows?: number;
+  /**
+   * With `rows`: the loaded rows' shape. `compact` is a List's one-line compact row on the list's text edge, with no
+   * glyph (a file list); the default is a two-line row with a leading glyph.
+   */
+  rowShape?: 'compact';
 }>;
 export type EmptyStateProps = StateCopyProps & Readonly<{
   /**
@@ -137,6 +156,13 @@ export type EmptyStateProps = StateCopyProps & Readonly<{
   actionUnavailableReason?: string;
   actionUnavailableReasonKey?: string;
   /**
+   * The settled Resource refusal that keeps this state's action from succeeding now (no Machine yet).
+   * The mount's recovery ("Add a machine") becomes the state's one primary in the action's place, with
+   * its reason as the note under it; without a recovery the reason alone stands there. `action` and
+   * `secondaryAction` return when the refusal clears.
+   */
+  resourceError?: PluginUiResourceError;
+  /**
    * A quiet second way forward under the one primary `action` (a plain `Button`): "Browse PRs &
    * Issues" beside "Attach a PR or issue". Never a second primary.
    */
@@ -145,6 +171,8 @@ export type EmptyStateProps = StateCopyProps & Readonly<{
 export type ErrorStateProps = StateCopyProps & Readonly<{
   kind?: 'error' | 'unavailable' | 'denied';
   layout?: 'centered' | 'line';
+  /** Presents a settled Resource prerequisite with the mount's recovery, when available. */
+  resourceError?: PluginUiResourceError;
   /**
    * Diagnostic detail for a support or expert reader — a code, a diagnostic.
    * It sits behind a collapsed "Details" disclosure under the state and is
@@ -176,7 +204,8 @@ function useResolvedCopy({ title, titleKey, description, descriptionKey }: State
  * screen-reader user learns WHAT is loading rather than only that something is.
  */
 export function LoadingState(props: LoadingStateProps): ReactElement {
-  if (props.rows !== undefined) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
+  const hostNotice = useContext(PluginUiSurfaceNoticeContext);
+  if (props.rows !== undefined && hostNotice === null) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
   return <SpinnerLoadingState {...props} />;
 }
 
@@ -189,6 +218,11 @@ function SkeletonRowsLoadingState(props: LoadingStateProps & Readonly<{ rows: nu
       testID={props.testID}
       rows={props.rows}
       theme={theme}
+      {...(props.rowShape === 'compact' ? {
+        lines: 1 as const,
+        rowHeight: HAPPIER_ITEM_DENSITY_ROW_HEIGHT.compact,
+        geometry: compactSkeletonGeometry(resolveHappierPlainListTextInset(theme.spacing.medium)),
+      } : {})}
       animationEnabled={surfaceActivity.active}
       accessibilityLabel={title ?? translate(STATE_LOADING_TRANSLATION_KEY, 'Loading')}
     />
@@ -218,57 +252,91 @@ function SpinnerLoadingState(props: LoadingStateProps): ReactElement {
  * content column, a centred pane state, or one quiet line among rows.
  */
 export function EmptyState(props: EmptyStateProps): ReactElement {
+  return <QuietStateActions><EmptyStateView {...props} /></QuietStateActions>;
+}
+
+/**
+ * In a container that never owns its page's primary (the host's `stateActions: 'quiet'`, a widget card), the
+ * author's own action Buttons inside a state draw quiet, as the host's states there do: one frame decision,
+ * never a variant restated per widget.
+ */
+function QuietStateActions(props: Readonly<{ children: ReactNode }>): ReactElement {
+  const quiet = useOptionalPluginUiPresentationHost()?.stateActions === 'quiet';
+  return quiet ? <PluginUiQuietStateActionContext.Provider value>{props.children}</PluginUiQuietStateActionContext.Provider> : <>{props.children}</>;
+}
+
+function EmptyStateView(props: EmptyStateProps): ReactElement {
   const { translate, title, description } = useResolvedCopy(props);
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
-  const chrome = useHappierPageChrome();
   const resolvedSize = useStateSize(props.size);
   // A line container makes an unplaced state its one quiet line; an explicit layout or size still wins.
   const layout = props.layout ?? (resolvedSize === 'line' ? 'line' : 'centered');
   const stateSize = resolvedSize === 'line' ? undefined : resolvedSize;
-  const scene = useStateScene(props.scene, layout, stateSize, props.testID);
+  const widgetState = useContext(PluginUiQuietStateActionContext) && layout === 'centered' && !props.variant;
+  useReportSurfaceStateContent(widgetState, true, false, false);
+  const scene = useStateScene(props.scene ?? (widgetState ? 'firstRun' : undefined), layout, stateSize, props.testID);
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_EMPTY_STATE_FRAME.page.marginHorizontal);
-  const unavailableReason = resolveAuthorText(
+  const readiness = useResourceReadinessFailure(props.resourceError, translate)
+    ?? (props.resourceError === undefined ? undefined
+      : { description: translate('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.') });
+  const unavailableReason = readiness?.description ?? resolveAuthorText(
     translate,
     props.actionUnavailableReason,
     props.actionUnavailableReasonKey,
   );
+  const recovery = readiness?.action ? (
+    <Button variant="primary" testID={readiness.action.testID} title={readiness.action.label} onPress={readiness.action.onPress} />
+  ) : undefined;
+  const authoredAction = readiness ? recovery : props.action;
 
   if (layout === 'line') {
     return (
       <HappierStateLine
         testID={props.testID}
         accessibilitySemantics={props.accessibilitySemantics}
-        action={props.action ?? (unavailableReason ? (
+        action={authoredAction ?? (unavailableReason ? (
           <HappierText variant="micro" tone="secondary">{unavailableReason}</HappierText>
         ) : undefined)}
       ><HappierText tone="secondary" style={HAPPIER_STATE_LINE_METRICS.text}>{title}{title && description ? ' · ' : null}{description}</HappierText></HappierStateLine>
     );
   }
 
-  const primaryAction = props.action ?? (unavailableReason ? (
+  const unavailableNote = unavailableReason ? (
     <HappierText
       tone="secondary"
       style={HAPPIER_EMPTY_STATE_FRAME.unavailableReason}
     >
       {unavailableReason}
     </HappierText>
-  ) : undefined);
+  ) : undefined;
+  // A recovery leads and its reason is the note under it, like a prerequisite line under a primary.
+  const primaryAction = recovery !== undefined && unavailableNote !== undefined ? (
+    <View style={{ alignItems: 'center', gap: theme.spacing.large }}>
+      {recovery}
+      {unavailableNote}
+    </View>
+  ) : authoredAction ?? unavailableNote;
+  const secondaryAction = readiness ? undefined : props.secondaryAction;
   // The primary leads and the quiet second way follows it, in reading order.
-  const action = primaryAction !== undefined && props.secondaryAction !== undefined ? (
+  const action = primaryAction !== undefined && secondaryAction !== undefined ? (
     <View style={{ alignItems: 'center', gap: theme.spacing.xsmall }}>
       {primaryAction}
-      {props.secondaryAction}
+      {secondaryAction}
     </View>
-  ) : primaryAction ?? props.secondaryAction;
+  ) : primaryAction ?? secondaryAction;
   const add = props.variant === 'add';
   const page = layout === 'page';
   const size = page ? undefined : stateSize;
+  // A sized state's author action takes the size the state owner gives its own actions (`renderButton`).
+  const sizedAction = size && action !== undefined
+    ? <PluginUiStateActionSizeContext.Provider value={STATE_ACTION_BUTTON_SIZE}>{action}</PluginUiStateActionSizeContext.Provider>
+    : action;
   const state = (
-    <HappierInfoState testID={add || page ? undefined : props.testID} action={action} size={size}>
+    <HappierInfoState testID={add || page ? undefined : props.testID} action={sizedAction} size={size}>
       <HappierInfoTile
         icon={scene ?? (props.icon ? (
-          <View style={size ? { marginBottom: HAPPIER_STATE_SIZE_METRICS[size].glyphGapPx } : undefined}>
+          <View style={{ marginBottom: size ? HAPPIER_STATE_SIZE_METRICS[size].glyphGapPx : UNSIZED_STATE_GLYPH_GAP_PX }}>
             <PluginUiIconGlyph name={props.icon} size={size ? HAPPIER_STATE_SIZE_METRICS[size].glyphPx : 24} tone="secondary" />
           </View>
         ) : undefined)}
@@ -289,7 +357,7 @@ export function EmptyState(props: EmptyStateProps): ReactElement {
           testID={props.testID}
           {...resolveHappierStateAnnouncement(props.accessibilitySemantics)}
           style={[
-            { width: '100%', maxWidth: chrome?.columnMaxWidthPx },
+            { width: '100%' },
             HAPPIER_EMPTY_STATE_FRAME.page,
             // On the sheet edge, also inside a column that already draws part of it (a detail's body).
             { marginHorizontal: pageSheetInsetPx },
@@ -393,6 +461,13 @@ function useStateScene(
   );
 }
 
+function useResourceReadinessFailure(error: PluginUiResourceError | undefined, translate: ReturnType<typeof usePluginTranslation>) {
+  const host = useOptionalPluginUiPresentationHost();
+  if (error?.readinessCause === undefined) return undefined;
+  return (error.readinessCause === 'machine_not_ready' ? host?.readMachineResourceRecovery?.() : undefined)
+    ?? { description: translate('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.') };
+}
+
 /**
  * The resource could not be resolved.
  *
@@ -404,7 +479,8 @@ function useStateScene(
  */
 export function ErrorState(props: ErrorStateProps): ReactElement {
   const translate = usePluginTranslation();
-  const retry = props.onRetry && props.action === undefined ? {
+  const readiness = useResourceReadinessFailure(props.resourceError, translate);
+  const retry = !readiness && props.onRetry && props.action === undefined ? {
     label: props.retryLabel ?? translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'),
     onPress: props.onRetry,
   } : undefined;
@@ -414,12 +490,12 @@ export function ErrorState(props: ErrorStateProps): ReactElement {
       testID={props.testID}
       title={props.title}
       titleKey={props.titleKey}
-      description={props.description}
-      descriptionKey={props.descriptionKey}
+      description={readiness?.description ?? props.description}
+      descriptionKey={readiness ? undefined : props.descriptionKey}
       size={props.layout === 'line' ? 'line' : props.size}
       accessibilitySemantics={props.accessibilitySemantics}
       details={props.details}
-      action={retry}
+      action={props.action === undefined ? readiness?.action ?? retry : undefined}
       actionSlot={props.action}
     />
   );
@@ -452,6 +528,11 @@ export type SurfaceStateProps = Readonly<{
    * one quiet sentence among a list's rows. Omit it to use the container the host mounted the surface in.
    */
   size?: HappierStateSize | 'line';
+  /**
+   * `start` for a state under the page's own header and tabs: it stands where the first section would be instead
+   * of floating in the middle of a tall page. Default `center`.
+   */
+  placement?: 'center' | 'start';
   /** Overrides the kind's glyph. */
   icon?: IconName;
   /** The present, under the copy ("Reconnecting · next try in 8 s"); `busy` draws a working ring. */
@@ -469,6 +550,8 @@ export type SurfaceStateProps = Readonly<{
   noteKey?: string;
   /** A quiet "How it works" link after the note. */
   learnMore?: SurfaceStateAction;
+  /** A second way forward that stands apart from the state, after its note (a handoff row). Never drawn in a `line`. */
+  alternative?: ReactNode;
   /** Diagnostic detail behind a collapsed "Details" disclosure on a failure. Never the sentence. */
   details?: string;
   /** Static states stay quiet; opt in when a lifecycle transition needs announcing. */
@@ -491,24 +574,35 @@ const STATE_DEFAULT_GLYPH: Partial<Record<HappierSurfaceStateKind, IconName>> = 
   warning: 'warning',
 };
 const UNSIZED_STATE_GLYPH_PX = 32;
+/** The one size a state's actions draw at, the shared composition's and an author's alike. */
+const STATE_ACTION_BUTTON_SIZE: ButtonSize = 'small';
 const UNSIZED_STATE_GLYPH_GAP_PX = 8;
 
 function SurfaceStateAdapter(authored: SurfaceStateProps & Readonly<{ actionSlot?: ReactNode }>): ReactElement {
+  return <QuietStateActions><SurfaceStateAdapterView {...authored} /></QuietStateActions>;
+}
+
+function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ actionSlot?: ReactNode }>): ReactElement {
   // While the host has one sentence about a part that cannot run now (its Machine cannot be reached), a
   // failure state says that sentence in its own place, with its own action, instead of its own copy:
   // the cause is said once, where it failed, and the host draws nothing of its own beside it.
-  const hostSentence = useClaimedPluginUiSurfaceNotice(authored.kind === 'error' || authored.kind === 'unavailable');
-  const hostAction = useContext(PluginUiSurfaceNoticeContext)?.action;
+  const hostSentence = useClaimedPluginUiSurfaceNotice(authored.kind === 'loading' || authored.kind === 'error' || authored.kind === 'unavailable');
+  const hostNotice = useContext(PluginUiSurfaceNoticeContext);
+  const hostAction = hostNotice?.action;
+  const quietActions = useContext(PluginUiQuietStateActionContext);
+  const hostSize = useStateSize(undefined);
+  const authoredSize = authored.size ?? hostSize;
   const props = hostSentence === null ? authored : {
-    ...authored, kind: 'warning' as const, title: hostSentence, titleKey: undefined,
-    ...(hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {}),
+    ...authored, kind: 'unavailable' as const, size: quietActions ? authoredSize : 'line' as const, title: hostSentence, titleKey: undefined,
+    ...(hostAction === null ? { action: undefined, actionSlot: undefined }
+      : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {}),
     description: undefined, descriptionKey: undefined, note: undefined, noteKey: undefined, details: undefined, icon: undefined,
     body: undefined, live: undefined, actionCaption: undefined, secondaryAction: undefined, learnMore: undefined,
+    alternative: undefined,
   };
   const translate = usePluginTranslation();
   const theme = usePluginTheme();
   const surfaceActivity = usePluginSurfaceActivity();
-  const hostSize = useStateSize(undefined);
   const size = props.size ?? hostSize;
   const title = resolveAuthorText(translate, props.title, props.titleKey);
   const description = resolveAuthorText(translate, props.description, props.descriptionKey);
@@ -516,19 +610,28 @@ function SurfaceStateAdapter(authored: SurfaceStateProps & Readonly<{ actionSlot
   const resolveAction = (action: SurfaceStateAction | undefined): HappierSurfaceStateAction | undefined => {
     if (!action) return undefined;
     const label = resolveAuthorText(translate, action.label, action.labelKey) ?? '';
-    return { label, onPress: () => action.onPress() as void | Promise<unknown>, disabled: action.disabled, busy: action.busy, testID: action.testID };
+    return { label, onPress: () => action.onPress() as void | Promise<unknown>, disabled: action.disabled, busy: action.busy, testID: action.testID,
+      ...(quietActions ? { invitation: false } : {}) };
   };
   const line = size === 'line';
+  const widgetState = quietActions && !line && props.placement !== 'start' && props.body === undefined;
+  const empty = props.kind === 'empty';
+  const unavailable = props.kind === 'unavailable';
+  const failure = unavailable || props.kind === 'error';
+  useReportSurfaceStateContent(widgetState && (empty || unavailable), true, false, false);
+  const scene = useStateScene(widgetState && (empty || failure)
+    ? empty ? 'firstRun' : HAPPIER_SURFACE_FAILURE_SCENE
+    : undefined, 'centered', line ? undefined : size, props.testID);
   const metrics = size && size !== 'line' ? HAPPIER_STATE_SIZE_METRICS[size] : null;
   const loadingLabel = title ?? translate(STATE_LOADING_TRANSLATION_KEY, 'Loading');
-  const iconName = props.icon ?? resolveHappierStateFailureGlyph(props.kind, line) ?? STATE_DEFAULT_GLYPH[props.kind];
+  const iconName = props.icon ?? resolveHappierStateFailureGlyph(props.kind) ?? STATE_DEFAULT_GLYPH[props.kind];
   const glyph = props.kind === 'loading'
     ? <Spinner size={line ? HAPPIER_STATE_LINE_METRICS.glyphPx - 2 : metrics ? metrics.glyphPx - 4 : 28} accessibilityLabel={loadingLabel} />
     : iconName
       ? <PluginUiIconGlyph
           name={iconName}
           size={line ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? UNSIZED_STATE_GLYPH_PX}
-          tone={line ? (props.kind === 'error' || props.kind === 'warning' ? 'warning' : 'muted') : 'secondary'}
+          tone={line ? resolveHappierStateLineGlyphTone(props.kind) : 'secondary'}
         />
       : undefined;
   const bindings: HappierSurfaceStateBindings = {
@@ -536,20 +639,23 @@ function SurfaceStateAdapter(authored: SurfaceStateProps & Readonly<{ actionSlot
       if (role === 'quietLink') {
         return <HappierText testID={testID} accessibilityRole="link" onPress={onPress} tone="secondary" style={{ textDecorationLine: 'underline' }}>{children}</HappierText>;
       }
+      if (role === 'details') return <HappierText accessible={false} variant="meta" tone="secondary">{children}</HappierText>;
       if (role === 'lineAction') return <HappierText tone="neutral" style={{ ...textMetrics, fontWeight: '600' }}>{children}</HappierText>;
       if (role === 'quiet') return <HappierText testID={testID} tone="muted" style={{ ...textMetrics, textAlign: align === 'start' ? 'auto' : 'center' }}>{children}</HappierText>;
       return <HappierText testID={testID} tone="secondary" tabularNumbers={role === 'live'} style={textMetrics}>{children}</HappierText>;
     },
-    renderButton: ({ action, emphasis, tone, testID }) => (
-      <Button
-        testID={testID}
-        title={action.label}
-        variant={emphasis === 'secondary' ? 'plain' : tone === 'filled' ? 'primary' : 'secondary'}
-        size="small"
-        disabled={action.disabled}
-        busy={action.busy}
-        onPress={action.onPress}
-      />
+    renderButton: ({ action, emphasis, tone, testID, fullWidth }) => (
+      <PluginUiButtonFillContext.Provider value={fullWidth}>
+        <Button
+          testID={testID}
+          title={action.label}
+          variant={emphasis === 'secondary' ? 'plain' : tone === 'filled' ? 'primary' : 'secondary'}
+          size={STATE_ACTION_BUTTON_SIZE}
+          disabled={action.disabled}
+          busy={action.busy}
+          onPress={action.onPress}
+        />
+      </PluginUiButtonFillContext.Provider>
     ),
     renderSpinner: (sizePx) => (
       <HappierSpinner size={sizePx} color={theme.colors.mutedText} animationEnabled={surfaceActivity.active} />
@@ -558,26 +664,32 @@ function SurfaceStateAdapter(authored: SurfaceStateProps & Readonly<{ actionSlot
       <HappierInfoState action={tile.action} size={tile.size}>
         <HappierInfoTile
           size={tile.size}
-          icon={tile.glyph ? (
+          quietTitle={tile.quietTitle}
+          icon={scene ?? (tile.glyph ? (
             <View style={{ marginBottom: tile.size ? HAPPIER_STATE_SIZE_METRICS[tile.size].glyphGapPx : UNSIZED_STATE_GLYPH_GAP_PX }}>{tile.glyph}</View>
-          ) : undefined}
+          ) : undefined)}
           title={title}
           description={description}
         />
       </HappierInfoState>
     ),
     detailsLabel: translate(STATE_DETAILS_TRANSLATION_KEY, 'Details'),
+    renderDetailsCaret: (open) => <HappierDisclosureCaret expanded={open} density="compact" />,
+    focusRing: theme.colors.focus,
     pressedFill: theme.colors.control,
   };
+  if (hostSentence !== null && hostNotice?.replacement) return <>{hostNotice.replacement}</>;
   return (
     <HappierSurfaceState
       testID={props.testID}
       kind={props.kind}
       size={size}
+      placement={props.placement}
       glyph={glyph}
       lineText={<>{title}{title && description ? ' · ' : null}{description}</>}
       live={props.live}
       body={line ? undefined : props.body}
+      alternative={line ? undefined : props.alternative}
       actionCaption={props.actionCaption}
       action={resolveAction(props.action)}
       secondaryAction={resolveAction(props.secondaryAction)}
@@ -603,6 +715,8 @@ export type FreshnessLineProps = Readonly<{
   busy?: boolean;
   /** `warning` when the refresh failed rather than is merely pending. */
   tone?: 'neutral' | 'warning';
+  /** The line's own mark when the cause has one (`unavailable` for out of reach); defaults to the retained-content glyph. */
+  icon?: IconName;
   /** The one recovery (Retry). */
   action?: Readonly<{ label: string; onPress: () => void }>;
   testID?: string;
@@ -638,14 +752,13 @@ export function FreshnessLine(props: FreshnessLineProps): ReactElement {
       icon={props.busy ? (
         <HappierSpinnerGlyph color={glyphColor} animationEnabled={surfaceActivity.active} />
       ) : (
-        <PluginUiIconGlyph name={props.tone === 'warning' ? 'warning' : 'refresh'} size={metrics.glyphPx} tone={props.tone === 'warning' ? 'warning' : 'muted'} />
+        <PluginUiIconGlyph name={props.icon ?? (props.tone === 'warning' ? 'warning' : 'refresh')} size={metrics.glyphPx} tone={props.tone === 'warning' ? 'warning' : 'muted'} />
       )}
       action={props.action ? (
         <HappierPressable
           testID={props.testID ? `${props.testID}-action` : undefined}
           accessibilityRole="button"
           accessibilityLabel={props.action.label}
-          hitSlop={6}
           onPress={props.action.onPress}
           style={{ minHeight: metrics.minHeightPx, justifyContent: 'center', paddingHorizontal: 4 }}
         >
@@ -708,6 +821,7 @@ export function State({
   children,
 }: StateProps): ReactElement | null {
   const translate = usePluginTranslation();
+  const readiness = useResourceReadinessFailure(resource?.value === undefined ? undefined : resource.error, translate);
   if (resource?.value !== undefined) {
     const retained = isEmpty
       ? empty ?? <EmptyState title={translate(STATE_EMPTY_TRANSLATION_KEY, 'Nothing to show')} />
@@ -718,11 +832,12 @@ export function State({
       {refreshing || resource.error || resource.freshness === 'stale' ? (
         <FreshnessLine
           busy={refreshing}
-          reason={resource.error?.message ?? (refreshing
+          reason={readiness?.description ?? (refreshing
             ? translate(STATE_REFRESHING_TRANSLATION_KEY, 'Refreshing plugin content')
             : translate(STATE_STALE_TRANSLATION_KEY, 'Plugin content may be out of date'))}
           tone={resource.error ? 'warning' : 'neutral'}
-          action={onRetry ? { label: translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'), onPress: () => { void onRetry(); } } : undefined}
+          action={readiness?.action ?? (!readiness && onRetry
+            ? { label: translate(STATE_RETRY_TRANSLATION_KEY, 'Retry'), onPress: () => { void onRetry(); } } : undefined)}
         />
       ) : null}
     </>;
@@ -734,7 +849,7 @@ export function State({
     if (error !== undefined) {
       return <>{typeof error === 'function' ? error(resource) : error}</>;
     }
-    return <ErrorState title={translate(STATE_ERROR_TRANSLATION_KEY, 'Something went wrong')} onRetry={onRetry} />;
+    return <ErrorState title={translate(STATE_ERROR_TRANSLATION_KEY, 'Something went wrong')} resourceError={resource.error} onRetry={onRetry} />;
   }
   return <>{empty ?? <EmptyState title={translate(STATE_EMPTY_TRANSLATION_KEY, 'Nothing to show')} />}</>;
 }

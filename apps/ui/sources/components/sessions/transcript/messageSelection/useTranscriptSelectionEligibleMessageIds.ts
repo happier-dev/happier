@@ -3,8 +3,8 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
-import { compareTranscriptMessagesOldestFirst } from "@happier-dev/session-core/messages";
-import { storage, useSetting } from '@/sync/domains/state/storage';
+import { sortTranscriptMessagesOldestFirst } from "@happier-dev/session-core/messages";
+import { useStorage, useSetting } from '@/sync/domains/state/storage';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 
@@ -37,19 +37,47 @@ function buildDiscardedMessageLocalIdsSignature(metadata: Metadata | null | unde
 }
 
 function listMessagesByFallbackOrder(messagesById: Record<string, Message | undefined>): Message[] {
-    return Object.values(messagesById)
-        .filter((message): message is Message => message != null)
-        .sort(compareTranscriptMessagesOldestFirst);
+    return sortTranscriptMessagesOldestFirst(Object.values(messagesById)
+        .filter((message): message is Message => message != null));
 }
 
-function resolveMessageEligibility(message: Message, discarded: boolean, hiddenThinking: boolean, debugInformationEnabled: boolean): Readonly<{
+type MessageEligibilityResult = Readonly<{
     token: string;
     eligible: boolean;
-}> {
+}>;
+
+type CachedMessageEligibilityEntry = Readonly<{
+    text: unknown;
+    meta: unknown;
+    result: MessageEligibilityResult;
+}>;
+
+// Committed Message objects in messagesById retain identity across streaming deltas.
+// Actively streaming messages are never cached (a streaming object may be reused in place when it
+// completes), and cached entries validate `text`/`meta` references so in-place mutations never stale.
+const messageEligibilityCache = new WeakMap<Message, Array<CachedMessageEligibilityEntry | undefined>>();
+
+function resolveMessageEligibility(message: Message, discarded: boolean, hiddenThinking: boolean, debugInformationEnabled: boolean): MessageEligibilityResult {
+    const isTextMessage = message.kind === 'user-text' || message.kind === 'agent-text';
+    if (isTextMessage && !discarded && isAgentTextMessageActivelyStreamingForSelection(message)) {
+        // Active assistant segments change text very frequently. Their selection eligibility cannot
+        // change until the segment leaves the streaming state, so keep this token independent of text.
+        return { token: `${message.id}:${message.kind}:streaming`, eligible: false };
+    }
+
+    const flagSlot = (discarded ? 4 : 0) | (hiddenThinking ? 2 : 0) | (debugInformationEnabled ? 1 : 0);
+    const text = 'text' in message ? message.text : undefined;
+    const meta = message.meta;
+    let slots = messageEligibilityCache.get(message);
+    const cached = slots?.[flagSlot];
+    if (cached !== undefined && cached.text === text && cached.meta === meta) {
+        return cached.result;
+    }
+
     let token = `${message.id}:unsupported`;
     let eligible = false;
 
-    if (message.kind === 'user-text' || message.kind === 'agent-text') {
+    if (isTextMessage) {
         if (discarded) {
             token = `${message.id}:${message.kind}:discarded`;
         } else if (isTranscriptSelectionHiddenUnsupportedContent(message, debugInformationEnabled)) {
@@ -59,10 +87,6 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
             debugInformationEnabled,
         })) {
             token = `${message.id}:${message.kind}:thinking-hidden`;
-        } else if (isAgentTextMessageActivelyStreamingForSelection(message)) {
-            // Active assistant segments change text very frequently. Their selection eligibility cannot
-            // change until the segment leaves the streaming state, so keep this token independent of text.
-            token = `${message.id}:${message.kind}:streaming`;
         } else {
             const parsedSessionMediaMeta = message.kind === 'user-text'
                 ? parseSessionMediaMessageMeta(message.meta)
@@ -80,7 +104,13 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
         }
     }
 
-    return { token, eligible };
+    const result: MessageEligibilityResult = { token, eligible };
+    if (!slots) {
+        slots = new Array<CachedMessageEligibilityEntry | undefined>(8);
+        messageEligibilityCache.set(message, slots);
+    }
+    slots[flagSlot] = { text, meta, result };
+    return result;
 }
 
 function readCachedEligibleIds(cacheKey: string): readonly string[] | null {
@@ -126,8 +156,13 @@ export function useTranscriptSelectionEligibleMessageIds(
         () => buildDiscardedMessageLocalIdsSignature(options?.metadata ?? null),
         [options?.metadata],
     );
+    // Only this Session's transcript can change the result: other Sessions' traffic must not rescan it.
+    const subscriptionScope = React.useMemo(
+        () => ({ sessionMessages: enabled ? [sessionId] : EMPTY_ELIGIBLE_MESSAGE_IDS }),
+        [enabled, sessionId],
+    );
 
-    return storage(useShallow((state) => {
+    return useStorage(useShallow((state) => {
         if (!enabled) return EMPTY_ELIGIBLE_MESSAGE_IDS;
 
         const sessionMessages = state.sessionMessages[sessionId];
@@ -181,5 +216,5 @@ export function useTranscriptSelectionEligibleMessageIds(
             signatureParts.join('|'),
             eligibleIds,
         );
-    }));
+    }), subscriptionScope);
 }

@@ -5,15 +5,17 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
 import { HappierDisclosureChevron } from '../collection/DisclosureChevron.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT } from '../collection/CollectionList.js';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '../collection/CollectionRowContent.js';
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import {
   HAPPIER_PRESS_FEEDBACK_V1,
-  happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from '../interaction/pressFeedback.js';
-import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
+import type { HappierFocusable, HappierStyleProp, HappierGestureResponderEvent } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import type { HappierTreeNode } from './treeInteraction.js';
@@ -25,9 +27,10 @@ import type { HappierTreeNode } from './treeInteraction.js';
  * column beside its names.
  */
 export const HAPPIER_TREE_ROW_METRICS = Object.freeze({
-  minHeightPx: Object.freeze({ precise: 28, touch: 36 }),
+  /** A touch tree row is a single-line list row: the phone list's one pitch, shared with Session rows. */
+  minHeightPx: Object.freeze({ precise: 28, touch: HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact }),
   /** A tree drawn as a table (Code folder pages): each row carries a column, so it takes a list row's rhythm. */
-  tableMinHeightPx: Object.freeze({ precise: 36, touch: 52 }),
+  tableMinHeightPx: Object.freeze({ precise: 36, touch: HAPPIER_COLLECTION_ROW_METRICS.height.touchCompact }),
   basePaddingPx: 10,
   indentStepPx: 14,
   maxIndentDepth: 6,
@@ -114,7 +117,6 @@ export function HappierTreeDisclosure(
       expanded={props.expanded}
       accessibilityLabel={props.accessibilityLabel}
       tabIndex={-1}
-      hitSlop={4}
       hitReach={props.hitReach ?? DISCLOSURE_HIT_REACH}
       style={{
         width: box,
@@ -140,6 +142,8 @@ export function HappierTreeDisclosure(
 export type HappierTreeRowProps = Readonly<{
   node: HappierTreeNode;
   title: string;
+  /** The row's place among its siblings (`useHappierTreeInteraction().positionOf`), announced as "n of m". */
+  position?: Readonly<{ positionInSet: number; setSize: number }> | null;
   /** The item's own mark (a folder or file glyph, a brand mark); it stands alone, never on a tile. */
   mark?: ReactNode;
   /** A controlled selection control before the mark (for example, a changed-file checkbox). */
@@ -163,12 +167,17 @@ export type HappierTreeRowProps = Readonly<{
   /** The roving tab stop of the tree. */
   tabStop: boolean;
   presentation?: 'tree' | 'table';
+  /**
+   * Whether a leaf keeps the disclosure column as space. A tree with no branch to disclose passes `false`, so its
+   * rows start with their marks on the content edge, as a list's do. Default `true`: names align under branches.
+   */
+  disclosureColumn?: boolean;
   touch?: boolean;
   /** Phone-narrow: the finger's row height and the reading type step, so a phone tree is not a squeezed sidebar. */
   compact?: boolean;
   theme: HappierUiTheme;
   reducedMotion?: boolean;
-  onActivate: () => void;
+  onActivate: (event?: HappierGestureResponderEvent) => void;
   onLongPress?: () => void;
   /**
    * Touch: the long press that opens the row's actions reached its threshold (the host plays its haptic
@@ -231,6 +240,8 @@ const ROW_ACTIONS_HIDDEN_ANCHOR_STYLE = {
 export function HappierTreeRow(props: HappierTreeRowProps) {
   const { node, theme } = props;
   const palette = useOptionalHappierUiPalette(theme);
+  // The selection chip and hover resolve through the plane's material: on a glass sidebar they are its tint.
+  const paintColor = useHappierMaterialColorResolver();
   const typography = useOptionalHappierUiTypography();
   const branch = node.kind === 'branch';
   const editing = Boolean(props.inlineEdit);
@@ -263,6 +274,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
       // Tree rows stack flush: the row's own box is its hit area, never reaching over the next row.
       hitReach={0}
       accessibilityLevel={node.depth + 1}
+      {...(props.position ? { accessibilityPositionInSet: props.position.positionInSet, accessibilitySetSize: props.position.setSize } : {})}
       accessibilityLabel={props.title}
       expanded={branch ? node.expanded : undefined}
       selected={props.selected === true}
@@ -286,8 +298,8 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
         props.onContextMenu?.(event);
       } : props.onContextMenu}
       keyboardShortcuts={props.keyboardShortcuts}
-      onPress={() => {
-        if (!editing) props.onActivate();
+      onPress={(event) => {
+        if (!editing) props.onActivate(event);
       }}
       style={(state) => [
         {
@@ -310,16 +322,16 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
           }),
           backgroundColor:
             props.selected === true
-              ? (palette?.navigationSelected ?? theme.colors.elevatedSurface)
+              ? paintColor(palette?.navigationSelected ?? theme.colors.elevatedSurface)
               : state.hovered && !state.disabled
-                ? (palette?.navigationHover ?? 'transparent')
+                ? paintColor(palette?.navigationHover ?? 'transparent')
                 : 'transparent',
           opacity: state.disabled
             ? 0.5
             : state.pressed
               ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle
               : 1,
-          ...happierPressTransitionStyle(state.pressed, ['opacity']),
+          ...happierInteractionTransitionStyle(state, ['opacity']),
         },
         props.style,
       ]}
@@ -333,7 +345,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
           : null;
         const glyphs = (
           <>
-            <HappierTreeDisclosure
+            {props.disclosureColumn === false && !branch ? null : <HappierTreeDisclosure
               kind={node.kind}
               expanded={node.expanded}
               color={theme.colors.mutedText}
@@ -349,7 +361,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
                 right: HAPPIER_TREE_ROW_METRICS.glyphGapPx / 2,
               }}
               testID={props.disclosure?.testID}
-            />
+            />}
             {props.selection ?? null}
             {props.mark ? (
               <View aria-hidden style={{ alignItems: 'center', justifyContent: 'center' }}>
@@ -418,7 +430,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
                     {actions ? (
                       <View style={props.touch
                         ? ROW_ACTIONS_HIDDEN_ANCHOR_STYLE
-                        : [ROW_ACTIONS_OVERLAY_STYLE, { backgroundColor: palette?.navigationHover ?? theme.colors.elevatedSurface }]}
+                        : [ROW_ACTIONS_OVERLAY_STYLE, { backgroundColor: paintColor(palette?.navigationHover ?? theme.colors.elevatedSurface) }]}
                       >
                         {actions}
                       </View>

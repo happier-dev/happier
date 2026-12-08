@@ -1,12 +1,15 @@
 import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -100,29 +103,39 @@ export function resolveSessionMachineWorkspacePath(params: Readonly<{
   currentMachineId?: unknown;
   candidatePath?: unknown;
 }>): string | null {
-  const candidatePath = readString(params.candidatePath);
-  if (!candidatePath) return null;
+  const candidatePath = readString(params.candidatePath) ?? '';
   const currentMachineId = readString(params.currentMachineId);
-  if (!currentMachineId) return candidatePath;
+  if (!currentMachineId) return candidatePath || null;
   return resolveSessionWorkspaceRootForMachine({
     metadata: params.metadata,
     machineId: currentMachineId,
     candidatePath,
-  }).machinePath;
+  }).machinePath || null;
+}
+
+/** A placed Session can outlive the workspace holder that serves it. */
+export function requiresManagedSessionWorkspace(metadata: unknown): boolean {
+  const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
+  return recipe !== undefined && (recipe.inPlaceWorkspace !== undefined
+    || recipe.projectFilesOrigin?.targetWorkspace.kind === 'managed'
+    || recipe.managedCreationOrigin !== undefined && recipe.managedCreation !== undefined);
 }
 
 /** Exact owner metadata and locality read shared by installed and admitted Account custody. */
 export async function readOwnSessionMachineWorkspace(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; sessionId: string; machineId: string;
   currentMachineHost: string; currentMachineHomeDir: string; candidatePath?: string; signal?: AbortSignal;
-}>): Promise<Readonly<{ rootPath: string; requestedPath?: string }> | null> {
-  const session = await fetchSessionById({ token: input.credentials.token, serverUrl: input.serverHttpBaseUrl,
+}>): Promise<Readonly<{ rootPath: string; requestedPath?: string; requiresManagedTarget?: true }> | null> {
+  const session = await fetchSessionById({ reason: 'session-control', token: input.credentials.token, serverUrl: input.serverHttpBaseUrl,
     sessionId: input.sessionId, signal: input.signal, accessProjectionVersion: 1 });
   if (!session || session.id !== input.sessionId || session.effectiveAccess?.level !== 'owner') return null;
-  const mode = await readAccountEncryptionModeOnce({ request: () => axios.get(`${input.serverHttpBaseUrl}/v1/account/encryption`, {
+  const mode = await readAccountEncryptionModeOnce({ credentials: input.credentials, request: () => axios.get(`${input.serverHttpBaseUrl}/v1/account/encryption`, {
     headers: { Authorization: `Bearer ${input.credentials.token}` }, signal: input.signal,
     timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true,
   }) });
+  if (mode.kind === 'http_error' && !input.signal?.aborted) {
+    rethrowRequesterHomeReadFailure(createHttpStatusError(mode.status, 'Account encryption mode read failed'));
+  }
   if (mode.kind !== 'resolved') return null;
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, accountEncryptionMode: mode.mode, rawSession: session });
   if (!metadata) return null;
@@ -138,5 +151,6 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   const requestedPath = input.candidatePath === undefined ? undefined
     : resolveSessionMachineWorkspacePath({ metadata, currentMachineId: input.machineId, candidatePath: input.candidatePath });
   if (input.candidatePath !== undefined && !requestedPath) return null;
-  return { rootPath, ...(requestedPath ? { requestedPath } : {}) };
+  return { rootPath, ...(requestedPath ? { requestedPath } : {}),
+    ...(requiresManagedSessionWorkspace(metadata) ? { requiresManagedTarget: true as const } : {}) };
 }

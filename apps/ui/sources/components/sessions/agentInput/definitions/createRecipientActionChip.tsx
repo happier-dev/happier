@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { ParticipantRecipientV1 } from '@happier-dev/protocol';
+import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
 import type {
     AgentInputExtraActionChip,
@@ -9,8 +9,10 @@ import type {
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { t } from '@/text';
+import { getRecipientActionChipPlacement } from './agentInputActionChipPlacements';
+export { getRecipientActionChipPlacement } from './agentInputActionChipPlacements';
 
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RecipientChip, resolveRecipientMultiSelectLabel } from '../routing/RecipientChip';
@@ -27,6 +29,9 @@ import {
     resolveRecipientLabel,
     resolveRecipientPopoverSelectedOptionId,
 } from '../routing/recipientOptions';
+import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
+import { resolveExecutableModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 /**
  * Shared root-step builder used by BOTH the chip-definition factory (action-menu
@@ -74,8 +79,20 @@ export function buildRecipientMultiSelectRootStep(model: RecipientMultiSelectMod
         sections: [{
             kind: 'static',
             id: 'recipients',
-            options: model.targets.map((target) => ({ id: target.id, label: target.label, onSelect: () => model.toggle(target.id) })),
-        }],
+            options: model.targets.map((target) => ({
+                id: target.id, label: target.label, onSelect: () => model.toggle(target.id),
+                ...(target.subtitle ? { subtitle: target.subtitle } : {}),
+                ...(target.icon ? { icon: target.icon } : {}),
+            })),
+        }, ...(model.skipped?.length ? [{
+            kind: 'static' as const,
+            id: 'skipped',
+            title: t('session.participants.skippedGroupTitle'),
+            options: model.skipped.map((skipped) => ({
+                id: `skipped:${skipped.id}`, label: skipped.label, subtitle: skipped.reason, disabled: true,
+                ...(skipped.icon ? { icon: skipped.icon } : {}),
+            })),
+        }] : [])],
     };
 }
 
@@ -88,14 +105,18 @@ export const SESSION_RECIPIENT_CHIP_KEY = 'participants-recipient';
 export function createRecipientMultiSelectActionChip(params: Readonly<{
     isReadOnly: boolean;
     model: RecipientMultiSelectModel<unknown>;
+    onIntent?: () => void;
 }>): AgentInputExtraActionChip | undefined {
     const { model } = params;
-    if (params.isReadOnly || (model.targets.length === 0 && model.selectedIds.length === 0)) return undefined;
+    if (params.isReadOnly || (!params.onIntent && model.targets.length === 0 && model.selectedIds.length === 0)) return undefined;
     const label = resolveRecipientMultiSelectLabel(model);
     return {
         key: SESSION_RECIPIENT_CHIP_KEY,
         controlId: 'recipient',
-        stabilityKey: JSON.stringify([model.selectedIds, model.targets.map((target) => [target.id, target.label])]),
+        onIntent: params.onIntent,
+        // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
+        placement: { ...getRecipientActionChipPlacement('discussion'), line: 'header', pending: model.selectedIds.length > 0 },
+        stabilityKey: JSON.stringify([model.selectedIds, model.targets.map((target) => [target.id, target.label, target.subtitle ?? null])]),
         collapsedOptionsPopover: {
             presentation: 'list',
             title: t('session.participants.sendToTitle'),
@@ -107,7 +128,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
             onSelect: () => {},
             maxHeightCap: 360,
         },
-        render: (ctx: AgentInputExtraActionChipRenderContext) => <RecipientChip multi={model} ctx={ctx} />,
+        render: (ctx: AgentInputExtraActionChipRenderContext) => <RecipientChip multi={model} ctx={ctx} onIntent={params.onIntent} />,
     };
 }
 
@@ -117,6 +138,7 @@ export type SessionTalkChipBinding = Readonly<{
     serverId: string | null;
     intent: SessionTalkIntent | null;
     onIntentChange: (next: SessionTalkIntent | null) => void;
+    failure?: Readonly<{ busy: boolean; onRetry: () => void }>;
 }>;
 
 /** "To" while chatting; otherwise the whole sentence: "Ask Siblings", "Post update". */
@@ -125,6 +147,9 @@ export function resolveSessionTalkChipLabel(
     participantLabel: string | null,
 ): string {
     if (intent?.kind === 'post_update') return t('session.participants.talk.chipPostUpdate');
+    if (intent?.kind === 'ask_new_session') return t('session.participants.talk.chipModelAsk', {
+        model: resolveExecutableModelParticipantDisplay(intent.launch, []).modelLabel,
+    });
     const selector = readSessionTalkSelector(intent);
     if (intent && selector) {
         return t(intent.kind === 'ask' ? 'session.participants.talk.chipAsk' : 'session.participants.talk.chipSend', {
@@ -162,6 +187,7 @@ export function createRecipientActionChip(params: Readonly<{
     return {
         key: SESSION_RECIPIENT_CHIP_KEY,
         controlId: 'recipient',
+        placement: { ...getRecipientActionChipPlacement(), pending: params.recipient !== null || Boolean(params.pendingLabel) },
         collapsedOptionsPopover: {
             presentation: 'list',
             title: t('session.participants.sendToTitle'),
@@ -197,25 +223,27 @@ function createSessionTalkChip(params: Readonly<{
     sessionTalk: SessionTalkChipBinding;
 }>): AgentInputExtraActionChip {
     const participantLabel = params.recipient ? resolveRecipientLabel(params.participantTargets, params.recipient) : null;
-    const label = resolveSessionTalkChipLabel(params.sessionTalk.intent, participantLabel);
+    const failure = params.sessionTalk.intent?.kind === 'ask_new_session' ? params.sessionTalk.failure : undefined;
+    const label = failure ? t('session.participants.talk.modelAskFailed') : resolveSessionTalkChipLabel(params.sessionTalk.intent, participantLabel);
     const participants = params.participantTargets.length > 0 || params.recipient
         ? { targets: params.participantTargets, recipient: params.recipient, onRecipientChange: params.onRecipientChange }
         : null;
     return {
         key: SESSION_RECIPIENT_CHIP_KEY,
         controlId: 'recipient',
-        stabilityKey: JSON.stringify([params.sessionTalk.intent, params.recipient, params.participantTargets.length]),
+        placement: { ...getRecipientActionChipPlacement(), pending: params.recipient !== null || params.sessionTalk.intent !== null },
+        stabilityKey: JSON.stringify([params.sessionTalk.intent, params.recipient, params.participantTargets.length, failure?.busy ?? null]),
         collapsedContentPopover: {
             title: t('session.participants.talk.title'),
             label,
             icon: (tint) => <Icon name="navigation-arrow" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />,
             maxWidthCap: 400,
             maxHeightCap: 560,
-            phonePresentation: 'sheet',
-            header: { title: t('session.participants.talk.title'), placement: 'sheet' },
-            renderContent: ({ requestClose, maxHeight }) => (
+            header: { title: t('session.participants.talk.title'), placement: 'label' },
+            renderContent: ({ requestClose, maxHeight, presentation }) => (
                 <SessionTalkPicker
                     maxHeight={maxHeight}
+                    presentation={presentation}
                     sessionId={params.sessionTalk.sessionId}
                     serverId={params.sessionTalk.serverId}
                     intent={params.sessionTalk.intent}
@@ -226,7 +254,8 @@ function createSessionTalkChip(params: Readonly<{
             ),
         },
         render: ({ chipStyle, iconColor, textStyle, showLabel, chipAnchorRef, toggleCollapsedPopover }) => (
-            <Pressable
+            <View style={styles.chipRow}>
+            <AgentInputRailChip
                 ref={chipAnchorRef}
                 testID="agent-input-recipient-chip"
                 accessibilityRole="button"
@@ -235,19 +264,22 @@ function createSessionTalkChip(params: Readonly<{
                     hapticsLight();
                     toggleCollapsedPopover?.(SESSION_RECIPIENT_CHIP_KEY);
                 }}
-                hitSlop={{ top: 8, bottom: 10, left: 4, right: 4 }}
-                style={(state) => chipStyle(state.pressed)}
+                style={chipStyle}
             >
                 <View style={styles.chipRow}>
                     <Icon name="navigation-arrow" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />
-                    {showLabel ? <Text numberOfLines={1} style={textStyle}>{label}</Text> : null}
+                    {showLabel ? <Text numberOfLines={1} style={[textStyle, failure ? styles.failedText : undefined]}>{label}</Text> : null}
                 </View>
-            </Pressable>
+            </AgentInputRailChip>
+            {failure ? <TextLinkButton testID="session-model-ask-chip-retry" label={t('common.retry')}
+                disabled={failure.busy} onPress={failure.onRetry} /> : null}
+            </View>
         ),
     };
 }
 
 const styles = StyleSheet.create((theme) => ({
+    failedText: { color: theme.colors.state.danger.textForeground },
     chipRow: {
         flexDirection: 'row',
         alignItems: 'center',

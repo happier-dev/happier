@@ -1,50 +1,51 @@
 import type { Prisma as PrismaNamespace, PrismaClient as PrismaClientInstance } from "@prisma/client";
+import type { SqlDriverAdapter, SqlDriverAdapterFactory } from "@prisma/driver-adapter-utils";
 import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { existsSync } from "node:fs";
+import { FramedPgliteSocketServer } from "./pgliteFramedSocketServer.mjs";
 import { mkdir } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { acquirePgliteDirLock } from "./locks/pgliteLock";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
 import { log, warn } from "@/utils/logging/log";
 import { AsyncLock } from "@/utils/runtime/lock";
-import { isPrismaErrorCode, readSharedQaSchemaMismatchDiagnostic, withPrismaQueryValidationDiagnostic } from './prismaErrors';
-import { annotateWebLatencyQuery, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { databaseQueryDurationHistogram, readDatabasePoolLogFields, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
+import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
+import { readDatabaseTransactionConfigFromEnv } from "@/config/databaseTransactions";
+import { isSharedDatabaseConsumer } from "@/config/sharedDatabaseConsumer";
+import {
+    createDefaultPrismaClient,
+    createGeneratedPrismaClient,
+    loadDefaultPrismaClientModule,
+    type PrismaClientConstructionOptions,
+    withConnectionLimit,
+} from "./prismaClientConstruction";
+import { isPrismaErrorCode, readPrismaDriverErrorCause, readSharedQaSchemaMismatchDiagnostic, withPrismaQueryValidationDiagnostic } from './prismaErrors';
+import { annotateWebLatencyQuery, hasWebLatencyDriverStatements, recordWebLatencySqliteStatementAttempt, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { isSqlTelemetryEnabled, recordSqlOrmOperation, recordSqlTransaction, withSqlOrmOperationSite } from "@/utils/sqlTelemetry";
+import { notifySqliteCommittedWrite } from './sqliteCommittedWrites';
+import { resolvePostgresServerApplicationName } from "./postgresApplicationName";
+import { createPrismaDriverAdapter, type PostgresDriverTrace } from "./prismaDriverAdapters";
 export { isPrismaErrorCode } from './prismaErrors';
 export type TransactionClient = PrismaNamespace.TransactionClient;
 export type PrismaClientType = PrismaClientInstance;
+export {
+    applyConfiguredDatabaseConnectionLimit,
+    createDbMaintenanceClient,
+    createDbSqliteMaintenanceClient,
+    loadPackagedPrismaClientModule,
+    onDbClientQuery,
+    resolveGeneratedClientEntrypoint,
+    resolvePackagedDefaultPrismaClientEntrypoint,
+    resolvePackagedGeneratedClientEntrypoint,
+    resolvePreferredGeneratedClientEntrypoint,
+    type DbClientLog,
+    type SqliteMaintenanceClient,
+} from "./prismaClientConstruction";
 
 export * from "./enums.generated";
 
 import type { DbProvider } from '@/config/databaseProvider';
 export { parseDbProvider, getDbProviderFromEnv, requireDbProviderFromEnv, type DbProvider } from '@/config/databaseProvider';
-
-const requireFromHere = createRequire(import.meta.url);
-
-export function resolvePackagedDefaultPrismaClientEntrypoint(executablePath: string = process.execPath): string {
-    return join(dirname(executablePath), "node_modules", ".prisma", "client", "index.js");
-}
-
-export function loadPackagedPrismaClientModule(
-    executablePath: string = process.execPath,
-): typeof import("@prisma/client") | null {
-    const packagedEntrypoint = resolvePackagedDefaultPrismaClientEntrypoint(executablePath);
-    if (!existsSync(packagedEntrypoint)) {
-        return null;
-    }
-    const requireFromPackagedEntrypoint = createRequire(pathToFileURL(packagedEntrypoint).href);
-    return requireFromPackagedEntrypoint(packagedEntrypoint) as typeof import("@prisma/client");
-}
-
-function loadDefaultPrismaClientModule(): typeof import("@prisma/client") {
-    const packaged = loadPackagedPrismaClientModule();
-    if (packaged) {
-        return packaged;
-    }
-    return requireFromHere("@prisma/client") as typeof import("@prisma/client");
-}
 
 /**
  * Canonical provider-matched runtime Prisma namespace.
@@ -72,80 +73,55 @@ export function getActivePrismaRuntime(): typeof import("@prisma/client").Prisma
     return activePrismaRuntime;
 }
 
-function createDefaultPrismaClient(databaseUrl?: string, provider: 'postgres' | 'pglite' = 'postgres'): PrismaClientType {
-    preparePrismaEngineRuntime(provider, databaseUrl);
-    const { PrismaClient } = loadDefaultPrismaClientModule();
-    // Server diagnostics consume Prisma codes/messages, never source snippets.
-    // Prisma 6 otherwise allocates a call-site Error for every development query.
-    return new PrismaClient({
-        errorFormat: "minimal",
-        ...(databaseUrl ? { datasources: { db: { url: databaseUrl } } } : {}),
+function forwardExtendedClient(client: PrismaClientType, extended: object): PrismaClientType {
+    const propertyCache = new Map<PropertyKey, unknown>();
+    return new Proxy(client, {
+        get(_target, property) {
+            const cached = propertyCache.get(property);
+            if (cached !== undefined) return cached;
+            const value = Reflect.get(extended, property, extended);
+            if (typeof value === "function") {
+                const bound = value.bind(extended);
+                propertyCache.set(property, bound);
+                return bound;
+            }
+            if (value !== null && typeof value === "object") {
+                propertyCache.set(property, value);
+            }
+            return value;
+        },
+        set(_target, property, value) {
+            propertyCache.delete(property);
+            return Reflect.set(extended, property, value, extended);
+        },
     });
 }
 
-export function applyConfiguredDatabaseConnectionLimit(rawUrl: string, env: NodeJS.ProcessEnv): string {
-    const rawLimit = env.HAPPIER_DB_CONNECTION_LIMIT?.trim() || env.HAPPY_DB_CONNECTION_LIMIT?.trim();
-    if (!rawLimit) {
-        return rawUrl;
-    }
-
-    const parsed = Number.parseInt(rawLimit, 10);
-    if (!Number.isFinite(parsed) || parsed < 1) {
-        return rawUrl;
-    }
-
-    return withConnectionLimit(rawUrl, parsed);
-}
-
-let prismaEngineRuntimePrepared = false;
-function preparePrismaEngineRuntime(provider: DbProvider, databaseUrl?: string): void {
-    // PGlite's resolved socket URL is a fixed single-connection resource, not an operator-sized pool.
-    if (provider !== 'pglite' && process.env.DATABASE_URL) {
-        process.env.DATABASE_URL = applyConfiguredDatabaseConnectionLimit(process.env.DATABASE_URL, process.env);
-    }
-    // Tokio is process-wide: honor its operator override, otherwise fix the server-pool budget before first engine load.
-    if (prismaEngineRuntimePrepared) return;
-    prismaEngineRuntimePrepared = true;
-    if (process.env.TOKIO_WORKER_THREADS !== undefined) return;
-    const connectionLimit = parsePositiveInteger(readDatabaseUrlSearchParam({
-        DATABASE_URL: provider === 'pglite' ? databaseUrl ?? process.env.DATABASE_URL : process.env.DATABASE_URL || databaseUrl,
-    }, "connection_limit"));
-    if (connectionLimit !== null) {
-        // Size Prisma's native scheduler from its configured database connection pool.
-        process.env.TOKIO_WORKER_THREADS = String(connectionLimit);
-    }
-}
-
-export function resolveGeneratedClientEntrypoint(modulePath: string): string {
-    const trimmed = modulePath.trim();
-    if (/\.(?:mjs|cjs|js)$/.test(trimmed)) return trimmed;
-    return trimmed.endsWith("/") ? `${trimmed}index.js` : `${trimmed}/index.js`;
-}
-
-export function resolvePackagedGeneratedClientEntrypoint(
-    provider: "mysql" | "sqlite",
-    executablePath: string = process.execPath,
-): string {
-    return join(dirname(executablePath), "generated", `${provider}-client`, "index.js");
-}
-
-export function resolvePreferredGeneratedClientEntrypoint(
-    provider: "mysql" | "sqlite",
-    executablePath: string = process.execPath,
-): string {
-    const packaged = resolvePackagedGeneratedClientEntrypoint(provider, executablePath);
-    // Compiled binaries (e.g. Bun --compile) may embed workspace paths into generated Prisma clients
-    // (import.meta.url / __dirname). Prefer the on-disk packaged client next to the executable when present.
-    if (existsSync(packaged)) {
-        return packaged;
-    }
-    return provider === "mysql"
-        ? resolveGeneratedClientEntrypoint("../../generated/mysql-client")
-        : resolveGeneratedClientEntrypoint("../../generated/sqlite-client");
+function withRuntimeQueryDiagnostics(client: PrismaClientType): PrismaClientType {
+    const diagnosed = withSharedQaSchemaDiagnostics(client);
+    if (!isSqlTelemetryEnabled()) return diagnosed;
+    let cachedRuntime: typeof import("@prisma/client").Prisma | null = null;
+    let cachedModels: typeof defaultPrismaRuntime.dmmf.datamodel.models | null = null;
+    return forwardExtendedClient(diagnosed, diagnosed.$extends({
+        query: {
+            $allOperations({ args, query, model, operation }) {
+                const runtime = getActivePrismaRuntime();
+                if (runtime !== cachedRuntime || cachedModels === null) {
+                    cachedRuntime = runtime;
+                    cachedModels = runtime.dmmf.datamodel.models;
+                }
+                const models = cachedModels;
+                try {
+                    recordSqlOrmOperation(model, operation, args, models);
+                } catch { /* Diagnostics cannot change the operation's result. */ }
+                return withSqlOrmOperationSite(models, () => query(args));
+            },
+        },
+    }));
 }
 
 function withSharedQaSchemaDiagnostics(client: PrismaClientType): PrismaClientType {
-    if (!process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK?.trim() && process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return client;
+    if (!isSharedDatabaseConsumer(process.env) && process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return client;
     const extended = client.$extends({
         query: {
             async $allOperations({ args, query, model, operation }) {
@@ -167,17 +143,69 @@ function withSharedQaSchemaDiagnostics(client: PrismaClientType): PrismaClientTy
     });
     // Query diagnostics do not change the generated client's public contract.
     // Retain that contract while forwarding queries with the extended receiver.
-    return new Proxy(client, {
-        get(_target, property) {
-            const value = Reflect.get(extended, property, extended);
-            return typeof value === 'function' ? value.bind(extended) : value;
+    return forwardExtendedClient(client, extended);
+}
+
+const SQLITE_READ_OPERATIONS: ReadonlySet<string> = new Set([
+    "findUnique",
+    "findUniqueOrThrow",
+    "findFirst",
+    "findFirstOrThrow",
+    "findMany",
+    "count",
+    "aggregate",
+    "groupBy",
+]);
+
+/**
+ * Reports every completed non-read operation of the light server's primary SQLite
+ * client to the committed-write edge. Raw SQL counts as a write: it can mutate, and
+ * an extra checkpoint after a raw read is harmless while a missed write is not.
+ * A write inside an interactive transaction reports before COMMIT; the consumer
+ * (WAL maintenance) acts an interval later, never synchronously.
+ */
+function withSqliteCommittedWriteSignal(client: PrismaClientType): PrismaClientType {
+    const extended = client.$extends({
+        query: {
+            async $allOperations({ args, query, operation }) {
+                const result = await query(args);
+                if (!SQLITE_READ_OPERATIONS.has(operation)) notifySqliteCommittedWrite();
+                return result;
+            },
         },
     });
+    return forwardExtendedClient(client, extended);
+}
+
+const postgresWebLatencyTrace: PostgresDriverTrace = {
+    checkout(connect) {
+        if (!hasWebLatencyDriverStatements()) return connect();
+        const pool = readDatabasePoolLogFields();
+        return timeWebLatencyPhase('db.driver.pool.checkout', connect, undefined, undefined, () => ({ pool }));
+    },
+    query(run) {
+        return hasWebLatencyDriverStatements()
+            ? timeWebLatencyPhase('db.driver.query', run, undefined, undefined, result => ({ rowCount: result.rows.length }))
+            : run();
+    },
+};
+
+/** Serving clients use the existing metrics and request trace gates independently. */
+function runtimeClientOptions(): Pick<PrismaClientConstructionOptions, "observeStatementDurationMs" | "onSqliteStatementAttempt" | "postgresTrace"> {
+    return {
+        ...(readMetricsServerConfigFromEnv(process.env).enabled
+            ? { observeStatementDurationMs: (durationMs: number) => databaseQueryDurationHistogram.observe(durationMs) } : {}),
+        ...(process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? {
+            onSqliteStatementAttempt: recordWebLatencySqliteStatementAttempt,
+            postgresTrace: postgresWebLatencyTrace,
+        } : {}),
+    };
 }
 
 let _db: ReturnType<typeof withSharedQaSchemaDiagnostics> | null = null;
+let _dbPropertyCache: Map<PropertyKey, unknown> | null = null;
 let _pglite: PGlite | null = null;
-let _pgliteServer: PGLiteSocketServer | null = null;
+let _pgliteServer: FramedPgliteSocketServer | null = null;
 let _provider: DbProvider | null = null;
 let _connectionPool: {
     connectionLimit: number | null;
@@ -191,6 +219,10 @@ let sqliteReadSnapshot: {
     lock: AsyncLock;
     client: ReturnType<typeof withSharedQaSchemaDiagnostics> | null;
 } | null = null;
+let sqliteReadiness: {
+    factory: SqlDriverAdapterFactory;
+    connection?: Promise<SqlDriverAdapter>;
+} | null = null;
 
 export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
     get(_target, prop) {
@@ -202,8 +234,18 @@ export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
                 "Database client is not initialized. Call initDbPostgres(), initDbMysql(), initDbSqlite(), or initDbPglite() before using db.",
             );
         }
+        const cached = _dbPropertyCache?.get(prop);
+        if (cached !== undefined) return cached;
         const value = (_db as any)[prop];
-        return typeof value === "function" ? value.bind(_db) : value;
+        if (typeof value === "function") {
+            const bound = value.bind(_db);
+            _dbPropertyCache?.set(prop, bound);
+            return bound;
+        }
+        if (value !== null && typeof value === "object") {
+            _dbPropertyCache?.set(prop, value);
+        }
+        return value;
     },
     set(_target, prop, value) {
         if (!_db) {
@@ -211,43 +253,29 @@ export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
                 "Database client is not initialized. Call initDbPostgres(), initDbMysql(), initDbSqlite(), or initDbPglite() before using db.",
             );
         }
+        _dbPropertyCache?.delete(prop);
         (_db as any)[prop] = value;
         return true;
     },
 }) as PrismaClientType;
 
-export function initDbPostgres(): void {
+export function initDbPostgres(
+    options: Pick<PrismaClientConstructionOptions, "onDriverStatement"> = {},
+): void {
     if (_db || _pglite || _pgliteServer) {
         throw new Error("Database client is already initialized.");
     }
     _provider = "postgres";
-    _db = withSharedQaSchemaDiagnostics(createDefaultPrismaClient());
+    const { client, poolStats } = createDefaultPrismaClient(undefined, "postgres", {
+        ...runtimeClientOptions(),
+        ...options,
+        postgresApplicationName: resolvePostgresServerApplicationName(),
+    });
+    _db = withRuntimeQueryDiagnostics(client);
+    _dbPropertyCache = new Map();
+    registerDatabasePoolStatsReader(poolStats);
     activePrismaRuntime = defaultPrismaRuntime;
     initializeConnectionPool("postgres");
-}
-
-async function importGeneratedClient(provider: "mysql" | "sqlite"): Promise<any> {
-    const preferred = resolvePreferredGeneratedClientEntrypoint(provider);
-    if (isAbsolute(preferred)) {
-        try {
-            return await import(pathToFileURL(preferred).href);
-        } catch {
-            // Fall back to workspace path below.
-        }
-    }
-    try {
-        if (provider === "mysql") {
-            return await import("../../generated/mysql-client/index.js");
-        }
-        return await import("../../generated/sqlite-client/index.js");
-    } catch (error) {
-        const packagedEntrypoint = resolvePackagedGeneratedClientEntrypoint(provider);
-        try {
-            return await import(pathToFileURL(packagedEntrypoint).href);
-        } catch {
-            throw error;
-        }
-    }
 }
 
 async function initDbFromGeneratedClient(provider: "mysql" | "sqlite"): Promise<void> {
@@ -255,71 +283,14 @@ async function initDbFromGeneratedClient(provider: "mysql" | "sqlite"): Promise<
         throw new Error("Database client is already initialized.");
     }
     _provider = provider;
-    const generated = await createGeneratedPrismaClient(provider);
-    _db = withSharedQaSchemaDiagnostics(generated.client);
+    const generated = await createGeneratedPrismaClient(provider, undefined, runtimeClientOptions());
+    _db = withRuntimeQueryDiagnostics(
+        provider === "sqlite" ? withSqliteCommittedWriteSignal(generated.client) : generated.client,
+    );
+    _dbPropertyCache = new Map();
+    registerDatabasePoolStatsReader(generated.poolStats);
     activePrismaRuntime = generated.prisma;
     initializeConnectionPool(provider);
-}
-
-async function createGeneratedPrismaClient(
-    provider: "mysql" | "sqlite",
-    databaseUrl?: string,
-): Promise<Readonly<{
-    client: PrismaClientType;
-    prisma: typeof import("@prisma/client").Prisma;
-}>> {
-    preparePrismaEngineRuntime(provider, databaseUrl);
-    const entrypoint =
-        provider === "mysql"
-            ? resolveGeneratedClientEntrypoint("../../generated/mysql-client")
-            : resolveGeneratedClientEntrypoint("../../generated/sqlite-client");
-    let mod: any;
-    try {
-        mod = await importGeneratedClient(provider);
-    } catch (err: any) {
-        const code = err?.code ? String(err.code) : "";
-        const hint =
-            `This usually means the server was built without the ${provider} Prisma client. Rebuild with HAPPIER_BUILD_DB_PROVIDERS including ${provider} (or leave it unset to build all providers).`;
-        if (code === "ERR_MODULE_NOT_FOUND" || /Cannot find module/i.test(String(err?.message ?? ""))) {
-            throw new Error(
-                `Missing generated Prisma client for provider ${provider} (${entrypoint}). ${hint}`.trim(),
-            );
-        }
-        throw err;
-    }
-    if (!mod?.PrismaClient) {
-        throw new Error(`Invalid generated Prisma client module: ${entrypoint}`);
-    }
-    if (!mod?.Prisma) {
-        throw new Error(`Invalid generated Prisma runtime module: ${entrypoint}`);
-    }
-    return {
-        // Generated provider clients share the repository's Prisma client contract.
-        client: new mod.PrismaClient({
-            errorFormat: "minimal",
-            ...(databaseUrl ? { datasources: { db: { url: databaseUrl } } } : {}),
-        }) as PrismaClientType,
-        prisma: mod.Prisma as typeof import("@prisma/client").Prisma,
-    };
-}
-
-/**
- * Creates an isolated migration/maintenance client without changing the
- * process-wide runtime DB owner. Deployment maintenance must release this
- * client before normal server initialization starts.
- */
-export async function createDbMaintenanceClient(
-    provider: DbProvider,
-    databaseUrl?: string,
-): Promise<PrismaClientType> {
-    if (provider === "postgres" || provider === "pglite") {
-        return createDefaultPrismaClient(databaseUrl, provider);
-    }
-    return (await createGeneratedPrismaClient(provider, databaseUrl)).client;
-}
-
-export async function createDbSqliteMaintenanceClient(): Promise<PrismaClientType> {
-    return (await createGeneratedPrismaClient("sqlite")).client;
 }
 
 export async function initDbMysql(): Promise<void> {
@@ -339,6 +310,11 @@ export async function initDbSqlite(): Promise<void> {
         lock: new AsyncLock(),
         client: null,
     };
+    const { factory } = createPrismaDriverAdapter("sqlite", sqliteReadSnapshot.databaseUrl, {
+        sqliteBusyTimeoutMs: resolveLightSqliteBusyTimeoutMsFromEnv(process.env),
+        onSqliteStatementAttempt: runtimeClientOptions().onSqliteStatementAttempt,
+    });
+    sqliteReadiness = { factory };
     const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
     log(
         { module: "storage", event: "sqlite-startup-diagnostics", sqlite: diagnostics },
@@ -358,46 +334,48 @@ export async function initDbSqlite(): Promise<void> {
 }
 
 /**
- * Prisma's SQLite interactive transactions begin IMMEDIATE, even for reads.
  * Keep snapshot reads off the write pool with one storage-owned connection.
- * The existing lock serializes BEGIN/read/ROLLBACK on that single connection;
+ * The existing lock serializes transactions on that single connection;
  * query_only prevents a read callback from accidentally becoming a writer.
  */
 export async function withSqliteReadSnapshot<T>(
     read: (reader: TransactionClient) => Promise<T>,
-    options: Readonly<{ deadlineAtMs?: number }> = {},
+    options: Readonly<{
+        deadlineAtMs?: number;
+        /** The read issues exactly one statement: SQLite runs it as its own snapshot, with no BEGIN/ROLLBACK frame. */
+        singleStatement?: boolean;
+    }> = {},
 ): Promise<T> {
     const state = sqliteReadSnapshot;
     if (!state) throw new Error("SQLite database client is not initialized.");
     return await state.lock.inLock(async () => {
         if (sqliteReadSnapshot !== state) throw new Error("SQLite database client is shutting down.");
         if (!state.client) {
-            const { client } = await createGeneratedPrismaClient("sqlite", state.databaseUrl);
+            const { client } = await createGeneratedPrismaClient("sqlite", state.databaseUrl, runtimeClientOptions());
             try {
-                const pragmas = resolveSqliteRuntimePragmasFromEnv(state.env);
-                await client.$queryRawUnsafe(`PRAGMA busy_timeout=${pragmas.busyTimeoutMs};`);
+                // The adapter owns the busy wait (resolveSqliteRuntimePragmasFromEnv busy timeout).
                 await client.$queryRawUnsafe("PRAGMA query_only=ON;");
-                state.client = withSharedQaSchemaDiagnostics(client);
+                state.client = withRuntimeQueryDiagnostics(client);
             } catch (error) {
                 await client.$disconnect();
                 throw error;
             }
         }
         const client = state.client;
-        await client.$executeRawUnsafe("BEGIN DEFERRED;");
-        try {
-            return await read(client);
-        } finally {
-            try {
-                // No writes are permitted, so rollback also ends successful reads.
-                await client.$executeRawUnsafe("ROLLBACK;");
-            } catch (error) {
-                // Never reuse a connection whose transaction state is unknown.
-                state.client = null;
-                await client.$disconnect();
-                throw error;
-            }
-        }
+        // An autocommit statement is atomic and sees one committed state; the read-only
+        // connection keeps it off the writer queue either way.
+        if (options.singleStatement) return await read(client);
+        // Give Prisma the transaction context so internally chunked relation reads
+        // share this snapshot rather than attempting a second BEGIN on the connection.
+        // Reuse the transaction owner's budgets instead of Prisma's shorter defaults.
+        const config = readDatabaseTransactionConfigFromEnv(process.env, "sqlite");
+        const readInTransaction = isSqlTelemetryEnabled() ? (tx: TransactionClient) => {
+            recordSqlTransaction();
+            return read(tx);
+        } : read;
+        return await client.$transaction(readInTransaction, {
+            isolationLevel: "Serializable", maxWait: config.maxWaitMs, timeout: config.timeoutMs,
+        });
     }, options);
 }
 
@@ -414,25 +392,6 @@ function resolveLightPgliteDirFromEnv(env: NodeJS.ProcessEnv): string {
     return join(dataDir, "pglite");
 }
 
-function withConnectionLimit(rawUrl: string, limit: number): string {
-    const url = (() => {
-        try {
-            return new URL(rawUrl);
-        } catch {
-            // `PGLiteSocketServer#getServerConn()` returns `host:port` (no scheme). Prisma expects a full Postgres URL.
-            // Disable SSL: pglite-socket does not support TLS negotiation.
-            return new URL(`postgresql://postgres@${rawUrl}/postgres?sslmode=disable`);
-        }
-    })();
-    url.searchParams.set("connection_limit", String(limit));
-    if (url.protocol === "file:") {
-        // Prisma accepts relative and Windows file paths that URL serialization would relocate.
-        const suffixAt = rawUrl.search(/[?#]/u);
-        const filePath = suffixAt < 0 ? rawUrl : rawUrl.slice(0, suffixAt);
-        return `${filePath}${url.search}${url.hash}`;
-    }
-    return url.toString();
-}
 
 export async function initDbPglite(): Promise<void> {
     if (_db || _pglite || _pgliteServer) {
@@ -449,12 +408,12 @@ export async function initDbPglite(): Promise<void> {
         const releaseLock = await acquirePgliteDirLock(dbDir, { purpose: "server:initDbPglite" });
 
         let pglite: PGlite | null = null;
-        let server: PGLiteSocketServer | null = null;
+        let server: FramedPgliteSocketServer | null = null;
         try {
             pglite = new PGlite(dbDir);
             // `PGlite` initializes asynchronously. Ensure it's ready before starting the socket server.
             await pglite.waitReady;
-            server = new PGLiteSocketServer({
+            server = new FramedPgliteSocketServer({
                 db: pglite,
                 host: "127.0.0.1",
                 port: 0,
@@ -465,11 +424,13 @@ export async function initDbPglite(): Promise<void> {
             // because pglite is single-connection.
             process.env.DATABASE_URL = withConnectionLimit(server.getServerConn(), 1);
 
-            const prismaClient = createDefaultPrismaClient(process.env.DATABASE_URL, 'pglite');
+            const { client: prismaClient, poolStats } = createDefaultPrismaClient(process.env.DATABASE_URL, 'pglite', runtimeClientOptions());
             _pglite = pglite;
             _pgliteServer = server;
             _provider = "pglite";
-            _db = withSharedQaSchemaDiagnostics(prismaClient);
+            _db = withRuntimeQueryDiagnostics(prismaClient);
+            _dbPropertyCache = new Map();
+            registerDatabasePoolStatsReader(poolStats);
             activePrismaRuntime = defaultPrismaRuntime;
             initializeConnectionPool("pglite");
             _releasePgliteDirLock = releaseLock;
@@ -493,44 +454,14 @@ export async function initDbPglite(): Promise<void> {
     }
 }
 
-function readErrorMessageParts(err: unknown): string {
-    const parts: string[] = [];
-    if (err instanceof Error && typeof err.message === "string") {
-        parts.push(err.message);
-    } else if (err && typeof err === "object" && "message" in err) {
-        const value = (err as { message?: unknown }).message;
-        if (typeof value === "string") parts.push(value);
-    }
-    if (err && typeof err === "object" && "meta" in err) {
-        const metaMessage = (err as { meta?: { message?: unknown } }).meta?.message;
-        if (typeof metaMessage === "string") parts.push(metaMessage);
-    }
-    return parts.join("\n").toLowerCase();
-}
-
 export function isPrismaUniqueConstraintError(err: unknown): boolean {
     if (isPrismaErrorCode(err, "P2002")) {
         return true;
     }
-    if (isPrismaErrorCode(err, "P2010")) {
-        const rawCode = (err as { meta?: { code?: unknown } }).meta?.code;
-        if (
-            rawCode === 1062
-            || rawCode === 2067
-            || rawCode === "1062"
-            || rawCode === "2067"
-            || rawCode === "23505"
-        ) {
-            return true;
-        }
-    }
-    // Raw writes may omit a driver code from Prisma's `meta`. Match only the
-    // native provider signatures so application text mentioning uniqueness is
-    // never treated as a database constraint violation.
-    const message = readErrorMessageParts(err);
-    return /\bunique constraint failed:/.test(message)
-        || /\bduplicate key value violates unique constraint\b/.test(message)
-        || /\bduplicate entry\b[^\n]*\bfor key\b/.test(message);
+    const cause = readPrismaDriverErrorCause(err);
+    if (cause?.kind === "UniqueConstraintViolation") return true;
+    // SQLITE_CONSTRAINT_UNIQUE / _PRIMARYKEY, MySQL ER_DUP_ENTRY, PostgreSQL unique_violation.
+    return cause !== null && (cause.code === "2067" || cause.code === "1555" || cause.code === "1062" || cause.code === "23505");
 }
 
 type SqliteJournalMode = "WAL" | "DELETE";
@@ -680,20 +611,49 @@ export function resolveSqliteStartupDiagnosticsFromEnv(env: NodeJS.ProcessEnv): 
     };
 }
 
-export async function applySqliteRuntimePragmas(client: Pick<PrismaClientType, "$queryRawUnsafe">, env: NodeJS.ProcessEnv): Promise<void> {
+export async function applySqliteRuntimePragmas(client: { $queryRawUnsafe(query: string): PromiseLike<unknown> }, env: NodeJS.ProcessEnv): Promise<void> {
     const pragmas = resolveSqliteRuntimePragmasFromEnv(env);
     // These PRAGMA values come from strict allow-list / numeric-range resolvers above.
     // Keep the resolution step as the SQL safety boundary for these raw statements.
     await client.$queryRawUnsafe(`PRAGMA journal_mode=${pragmas.journalMode};`);
     await client.$queryRawUnsafe(`PRAGMA synchronous=${pragmas.synchronous};`);
-    await client.$queryRawUnsafe(`PRAGMA busy_timeout=${pragmas.busyTimeoutMs};`);
     await client.$queryRawUnsafe(`PRAGMA journal_size_limit=${pragmas.journalSizeLimitBytes};`);
+}
+
+// Readiness checks the database on its own SQLite connection. The server-light app pool
+// is deliberately a single connection, so one slow application read would otherwise queue
+// the probe behind it (#832). Reading `sqlite_master` opens a read transaction on the file,
+// so an unreadable or non-database file fails the probe; SQLite answers `SELECT 1` without
+// touching the file. Other providers keep `SELECT 1` on the app pool.
+export async function probeDbReadiness(): Promise<void> {
+    const readiness = sqliteReadiness;
+    if (readiness) {
+        // The fixed SQL needs the SQLite adapter's busy handling and connection isolation.
+        // Go directly to that adapter so the probe does not retain a Prisma compiler.
+        const connection = readiness.connection ??= readiness.factory.connect().catch((error) => {
+            readiness.connection = undefined;
+            throw error;
+        });
+        const adapter = await connection;
+        await adapter.queryRaw({ sql: "SELECT count(*) FROM sqlite_master;", args: [], argTypes: [] });
+        return;
+    }
+    await db.$queryRaw`SELECT 1`;
+}
+
+export async function disconnectDbReadinessProbe(): Promise<void> {
+    const connection = sqliteReadiness?.connection;
+    sqliteReadiness = null;
+    // The readiness caller owns reporting connection failures.
+    const adapter = await connection?.catch(() => undefined);
+    await adapter?.dispose();
 }
 
 export async function shutdownDbClient(): Promise<void> {
     if (_pglite || _pgliteServer || _provider === "pglite") {
         throw new Error("shutdownDbClient() cannot shut down PGlite; call shutdownDbPglite() instead");
     }
+    await disconnectDbReadinessProbe();
     const reader = sqliteReadSnapshot;
     sqliteReadSnapshot = null;
     if (reader) {
@@ -701,9 +661,11 @@ export async function shutdownDbClient(): Promise<void> {
     }
     const client = _db;
     _db = null;
+    _dbPropertyCache = null;
     _provider = null;
     _connectionPool = null;
     activePrismaRuntime = null;
+    registerDatabasePoolStatsReader(null);
     if (client) {
         await client.$disconnect();
     }
@@ -715,9 +677,11 @@ export async function shutdownDbPglite(): Promise<void> {
     }
     const client = _db;
     _db = null;
+    _dbPropertyCache = null;
     _provider = null;
     _connectionPool = null;
     activePrismaRuntime = null;
+    registerDatabasePoolStatsReader(null);
     if (client) {
         await client.$disconnect();
     }

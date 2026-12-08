@@ -1,5 +1,6 @@
 import { useEffectiveDiffPresentation } from '../diffPresentationStyle';
 import { DiffHunkRowTextInsetContext } from '../hunks/DiffHunkRow';
+import { DiffFindOpenedFoldRow } from '../DiffFindOpenedFoldRow';
 import { CODE_LINE_BASE_HEIGHT } from '@/components/ui/code/view/CodeLineRow';
 import * as React from 'react';
 import { PierreDiffScrollAnchor } from './PierreDiffScrollAnchor.web';
@@ -11,8 +12,9 @@ import { hydratePartialDiff, parseDiffFromFile, parsePatchFiles, VirtualizedFile
 import { applyHunks, parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import type { DiffLineAnnotation, FileDiffMetadata, FileDiffOptions, OnDiffLineClickProps, FileDiff as PierreFileDiffInstance, SelectedLineRange } from '@pierre/diffs';
 import { FileDiff, Virtualizer, VirtualizerContext, WorkerPoolContext, useVirtualizer } from '@pierre/diffs/react';
-import { usePierreScrollRootVirtualizer } from './PierreScrollRootVirtualizerProvider.web';
+import { usePierreEnclosingScrollRoot, usePierreScrollRootVirtualizer } from './PierreScrollRootVirtualizerProvider.web';
 import { readPierreDomLine } from './pierreDomLine';
+import { PIERRE_LEADING_LANE_UNSAFE_CSS, PIERRE_LEADING_LANE_WIDTH_VAR, PierreLeadingLane, readPierreLeadingLaneRows, samePierreLeadingLaneRows, type PierreLeadingLaneRow } from './PierreLeadingLane.web';
 import { localizePierreSeparatorText } from './pierreSeparatorText.web';
 
 import { useSetting } from '@/sync/store/settingsReadHooks';
@@ -25,6 +27,7 @@ import type { DiffViewerProps } from '../diffViewerTypes';
 import { ensureHappierPierreThemeRegistered, resolveHappierPierreThemeIds } from './pierreThemeRegistry.web';
 import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed, subscribePierreDiffWorkerPool } from './pierreWorkerPool.web';
 import { buildPierreDiffOptionsBase } from './buildPierreDiffOptionsBase.web';
+import { pierreTextDiffContents } from './pierreTextDiffContents';
 import { resolvePierreLanguageOverride } from './resolvePierreLanguageOverride.web';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
@@ -36,7 +39,7 @@ import { resolveCodeLineRangeSelection } from '@/components/ui/code/interactions
 import type { CodeTokenPointer } from '@/components/ui/code/interactions/codeTokenPress';
 import { PIERRE_FIND_HIGHLIGHT_CSS, pierreCodeLineSelector, registerPierreFindHighlights } from './pierreFindHighlights.web';
 import { bindPierreIntelligence, PIERRE_DIAGNOSTIC_HIGHLIGHT_NAMES } from './pierreIntelligence.web';
-import { formatCodeEditorDiagnosticCss, resolveAgentWashColor, resolveCodeSelectionColor } from '@/components/ui/code/editor/editorTheme';
+import { formatCodeEditorDiagnosticCss, resolveAgentWashColor, resolveCodeActiveLineColor, resolveCodeSelectionColor } from '@/components/ui/code/editor/editorTheme';
 import { HappierUnifiedDiffViewer } from '../happier/HappierUnifiedDiffViewer';
 import { HappierTextDiffViewer } from '../happier/HappierTextDiffViewer';
 import { HAPPIER_UI_FONT_SCALE_CSS_VAR } from '@/components/ui/text/webUnistylesFontOverrides';
@@ -55,6 +58,8 @@ import {
 } from './pierreInitialPresentation.web';
 
 const HAPPIER_PIERRE_LINE_CLICK_HANDLED_KEY = '__happierPierreLineClickHandled';
+const NO_LEADING_LANE_ROWS: readonly PierreLeadingLaneRow[] = [];
+const LEADING_LANE_FRAME_STYLE: React.CSSProperties = { position: 'relative' };
 
 type PierrePaint = Readonly<{
     node: HTMLElement;
@@ -103,6 +108,8 @@ const PIERRE_UNIFIED_GUTTER_UNSAFE_CSS = `
 [data-separator] { font-family: var(--diffs-font-family, var(--diffs-font-fallback)); }
 [data-separator-content] { display: flex; align-items: center; gap: 1ch; }
 [data-hunk-context] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+/* Wrapped code fits the pane: a row slotted after a line (a change's Keep/Discard row) must not widen the code column past it. */
+[data-diff][data-overflow=wrap] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }
 @media (min-width: 521px) {
   [data-unified] [data-gutter] { min-width: 8ch; }
   [data-unified] [data-column-number] { display: flex; gap: 1ch; justify-content: flex-end; }
@@ -590,14 +597,29 @@ function completePatchFromBase(parsed: FileDiffMetadata, patch: string, baseText
     });
 }
 
+/**
+ * Starts the worker pool a list's diff bodies will draw with, before the first of them arrives
+ * (`usePierreDiffRendererPreload`). The bodies then draw with Pierre at once, instead of first drawing
+ * every line through the Happier renderer while the pool initializes.
+ */
+export function preparePierreDiffRenderer(params: Readonly<{
+    style: 'unified' | 'split'; isDark: boolean; colors?: Record<string, unknown> | null;
+}>): void {
+    ensureHappierPierreThemeRegistered({ isDark: params.isDark, colors: params.colors });
+    getPierreDiffWorkerPool({ style: params.style, themeIds: resolveHappierPierreThemeIds({ isDark: params.isDark, colors: params.colors }) });
+}
+
 export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     const { theme } = useUnistyles();
     const isDark = theme.dark === true;
     const inheritedVirtualizer = useVirtualizer();
-    const scopedVirtualizer = usePierreScrollRootVirtualizer(props.virtualized === true ? null : () => new PierreVirtualizer());
     // A bounded body scrolls through its own complete diff. The enclosing file list's scroll
     // range includes only this body's viewport, so sharing that range makes later lines unreachable.
-    const sharedVirtualizer = props.virtualized === true ? undefined : scopedVirtualizer ?? inheritedVirtualizer;
+    // Inside a list that hands over its scroller (QB-81) the body is not bounded: it windows its lines
+    // against that one scroller, whose range then holds the whole diff.
+    const bounded = props.virtualized === true && !usePierreEnclosingScrollRoot();
+    const scopedVirtualizer = usePierreScrollRootVirtualizer(bounded ? null : () => new PierreVirtualizer());
+    const sharedVirtualizer = bounded ? undefined : scopedVirtualizer ?? inheritedVirtualizer;
     const containerRef = React.useRef<HTMLDivElement | null>(null);
     const lastScrolledLineIdRef = React.useRef<{ key: string; filePath: string | null | undefined } | null>(null);
     const typographyStyle = React.useMemo(() => resolvePierreTypographyStyle(), []);
@@ -690,7 +712,8 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         try {
             if (props.mode === 'text') {
                 const name = props.filePath ?? 'diff';
-                return parseDiffFromFile({ name, contents: props.oldText }, { name, contents: props.newText }, { context: props.contextLines ?? 3 });
+                const { oldContents, newContents } = pierreTextDiffContents(props.oldText, props.newText);
+                return parseDiffFromFile({ name, contents: oldContents }, { name, contents: newContents }, { context: props.contextLines ?? 3 });
             }
             // `getSingularPatch` console.errors the parsed array before throwing for a patch that is not exactly one
             // file diff (a hunk-only ```diff fence parses to none), which Expo shows as a red "[]" toast.
@@ -708,6 +731,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         || props.onPressAddComment
         || props.isCommentActive
         || props.renderAfterLine
+        || props.renderLeadingLane
         || (props.selectedLineIds && props.selectedLineIds.size > 0)
         || props.scrollToLineId
         || props.highlightLineId
@@ -718,19 +742,24 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
 
     // Find searches the canonical corpus: the patch's rows plus the omitted unchanged rows its model filled in.
     const findLines = props.findActive && props.mode === 'unified' ? props.precomputedLines : undefined;
+    // Sanitization can select a different segment; only the exact patch shares source-index IDs.
+    const interactionLines = props.mode === 'unified' && patch === sanitizedPatch ? props.interactionLines : undefined;
     const codeLines: readonly CodeLine[] | null = React.useMemo(() => {
         if (!needsCodeLines) return null;
         if (findLines) return findLines;
+        if (interactionLines) return interactionLines;
         if (props.mode === 'text') return buildCodeLinesFromTextDiff({
             oldText: props.oldText,
             newText: props.newText,
             contextLines: props.contextLines ?? 3,
+            // Pierre computes intra-line word diffs in its worker; codeLines here supplies line coordinates/IDs only.
+            intraLineDiff: { enabled: false, maxLines: 0, maxLineLength: 0 },
         });
         return buildCodeLinesFromUnifiedDiff({
             unifiedDiff: sanitizedPatch,
             hideFilePrelude: true,
         });
-    }, [findLines, needsCodeLines, sanitizedPatch, props.mode, props.mode === 'text' ? props.oldText : null,
+    }, [findLines, interactionLines, needsCodeLines, sanitizedPatch, props.mode, props.mode === 'text' ? props.oldText : null,
         props.mode === 'text' ? props.newText : null, props.mode === 'text' ? props.contextLines : null]);
 
     // A match in omitted text opens its fold in place; Find's refold command (or stepping on) closes it again.
@@ -837,9 +866,29 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         if (lines.length) props.onPressLineRange?.(lines);
     });
 
+    // The band over the region Find opened sits after the last row before it, or above the first row of the file.
+    // The completed patch opens the whole run of omitted lines holding the match, and `hiddenCount` is that run.
+    const findOpenedAnchor = React.useMemo(() => {
+        if (!completedPatch || !findLines) return null;
+        const isOmitted = (line: CodeLine | undefined) => line !== undefined && line.hunkIndex === null && !line.renderIsHeaderLine;
+        let start = findLines.findIndex((line) => line.id === props.scrollToLineId);
+        if (start < 0) return null;
+        let end = start;
+        while (start > 0 && isOmitted(findLines[start - 1])) start -= 1;
+        while (isOmitted(findLines[end + 1])) end += 1;
+        const hiddenCount = end - start + 1;
+        for (let index = start - 1; index >= 0; index -= 1) {
+            const line = findLines[index]!;
+            if (line.renderIsHeaderLine) continue;
+            const side: DiffLineAnnotation<React.ReactNode>['side'] = line.kind === 'remove' ? 'deletions' : 'additions';
+            const lineNumber = side === 'deletions' ? line.oldLine : line.newLine;
+            if (typeof lineNumber === 'number' && lineNumber > 0) return { side, lineNumber, hiddenCount };
+        }
+        return { side: 'additions' as const, lineNumber: 0, hiddenCount };
+    }, [completedPatch, findLines, props.scrollToLineId]);
+
     const annotationContent = React.useMemo(() => {
-        if (!codeLines) return undefined;
-        if (!props.renderAfterLine) return undefined;
+        if (!codeLines || (!props.renderAfterLine && !findOpenedAnchor)) return undefined;
 
         const out = new Map<string, DiffLineAnnotation<React.ReactNode>>();
         const afterLine = new Map<string, string>();
@@ -851,10 +900,11 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             afterLine.set(lineId, key);
         };
         let previousContentLine: CodeLine | null = null;
-        for (const line of codeLines) {
+        const renderAfterLine = props.renderAfterLine;
+        for (const line of renderAfterLine ? codeLines : []) {
             const anchor = line.renderIsHeaderLine ? previousContentLine : line;
             if (!line.renderIsHeaderLine && (line.oldLine !== null || line.newLine !== null)) previousContentLine = line;
-            const node = props.renderAfterLine(line);
+            const node = renderAfterLine?.(line);
             if (!node) continue;
 
             if (line.renderIsHeaderLine && line.hunkIndex === 0) {
@@ -870,8 +920,14 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             append(line.id, side, lineNumber, node);
         }
 
+        if (findOpenedAnchor) {
+            const key = `${findOpenedAnchor.side}:${findOpenedAnchor.lineNumber}`;
+            const previous = out.get(key);
+            const band = <DiffFindOpenedFoldRow key="find-opened" hiddenCount={findOpenedAnchor.hiddenCount} onFoldAgain={refoldFind} />;
+            out.set(key, { side: findOpenedAnchor.side, lineNumber: findOpenedAnchor.lineNumber, metadata: previous ? <>{previous.metadata}{band}</> : band });
+        }
         return out.size > 0 ? { byPosition: out, afterLine } : undefined;
-    }, [codeLines, props.renderAfterLine]);
+    }, [codeLines, findOpenedAnchor, props.renderAfterLine, refoldFind]);
 
     // Pierre treats a new nonempty array as a structural repaint, even when only React content changed.
     // Its existing slots render current content independently; retain only unchanged ordered positions.
@@ -1003,8 +1059,11 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         }
         if (lineSelectors.length === 0 && numberSelectors.length === 0) return '';
 
-        return `${lineSelectors.join(',\n')} {\n  box-shadow: inset 0 0 0 1px var(--diffs-selection-base);\n}\n${numberSelectors.join(',\n')} {\n  box-shadow: inset 0 0 0 1px var(--diffs-selection-base);\n}\n`;
-    }, [codeLines, props.highlightLineId, props.highlightLineIds]);
+        // The canonical renderer's current-line band (CodeLineRow): a soft tint over the row, its diff colour kept beneath.
+        const band = resolveCodeActiveLineColor(theme.colors.accent.blue);
+        if (!band) return '';
+        return `${[...lineSelectors, ...numberSelectors].join(',\n')} {\n  box-shadow: inset 0 0 0 100vmax ${band};\n}\n`;
+    }, [codeLines, props.highlightLineId, props.highlightLineIds, theme.colors.accent.blue]);
 
     const reviewCommentHoverSlotUnsafeCSS = props.onPressAddComment
         ? PIERRE_REVIEW_COMMENT_HOVER_SLOT_UNSAFE_CSS
@@ -1022,7 +1081,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     const textSelectionUnsafeCSS = `::selection { background-color: ${resolveCodeSelectionColor(theme.colors.accent.blue)}; }`;
 
     const composedUnsafeCSS = React.useMemo(() => {
-        return [PIERRE_MATERIAL_UNSAFE_CSS, PIERRE_UNIFIED_GUTTER_UNSAFE_CSS, PIERRE_FIND_HIGHLIGHT_CSS, textSelectionUnsafeCSS, diagnosticUnsafeCSS, reviewCommentHoverSlotUnsafeCSS, selectedLineUnsafeCSS, highlightLineUnsafeCSS, PIERRE_REVIEWED_LINE_UNSAFE_CSS].filter(Boolean).join('\n');
+        return [PIERRE_MATERIAL_UNSAFE_CSS, PIERRE_UNIFIED_GUTTER_UNSAFE_CSS, PIERRE_LEADING_LANE_UNSAFE_CSS, PIERRE_FIND_HIGHLIGHT_CSS, textSelectionUnsafeCSS, diagnosticUnsafeCSS, reviewCommentHoverSlotUnsafeCSS, selectedLineUnsafeCSS, highlightLineUnsafeCSS, PIERRE_REVIEWED_LINE_UNSAFE_CSS].filter(Boolean).join('\n');
     }, [textSelectionUnsafeCSS, diagnosticUnsafeCSS, highlightLineUnsafeCSS, reviewCommentHoverSlotUnsafeCSS, selectedLineUnsafeCSS]);
 
     const options = React.useMemo<FileDiffOptions<React.ReactNode, undefined>>(() => {
@@ -1119,7 +1178,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     }, [mapPierreDiffLineToCodeLine, pressAddCommentForPierreLine, props.isCommentActive, props.onPressAddComment, theme.colors.text.secondary]);
 
     const paintRef = React.useRef<PierrePaint | null>(null);
-    const scrollTargetKey = codeLineScrollTargetKey(props.scrollToLineId, props.scrollToLineId ? props.findRangesByLineId?.get(props.scrollToLineId) : undefined);
+    const scrollTargetKey = codeLineScrollTargetKey(props.scrollToLineId, props.scrollToLineId ? props.findRangesByLineId?.get(props.scrollToLineId) : undefined, props.scrollToLineRequestId);
     const stopRetainedLanding = React.useRef<(() => void) | null>(null);
     React.useEffect(() => () => {
         stopRetainedLanding.current?.();
@@ -1142,7 +1201,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         const el = queryRoot.querySelector<HTMLElement>(pierreCodeLineSelector(target));
         const completeLanding = () => {
             lastScrolledLineIdRef.current = { key: targetKey, filePath: props.filePath };
-            if (props.findActive && el) {
+            if (el && !annotation) {
                 stopRetainedLanding.current?.();
                 stopRetainedLanding.current = retainCodeLineLanding(el);
             }
@@ -1159,8 +1218,8 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         if (paint.virtualizer && paint.instance instanceof VirtualizedFileDiff) {
             const position = paint.instance.getLinePosition(lineNumber, side);
             if (!position) return;
-            // A row that is already mounted is landed on directly, in whichever element scrolls it, centered clear
-            // of the sticky file header and the Find bar. Pierre's offset for rows it has not measured (wrapped
+            // A row that is already mounted is landed on directly, in whichever element scrolls it, a third of the way
+            // down (clear of the sticky file header and the Find bar). Pierre's offset for rows it has not measured (wrapped
             // lines on a phone) can be far off, so the offset scroll below only brings an unmounted row into view.
             if (!annotation && scrollCodeLineIntoView(el)) {
                 completeLanding();
@@ -1180,7 +1239,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (annotation ? !annotationRect || annotationRect.height <= 0 : !el) return;
         } else {
             const node = annotationNode ?? el;
-            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : 'center')) return;
+            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : 'reading')) return;
         }
         completeLanding();
     };
@@ -1211,7 +1270,13 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     const agentMarkId = props.agentPresence?.agentId ?? null;
     const agentMarkUri = React.useMemo(() => agentMarkId
         ? resolveAgentIconSvgDataUri(agentMarkId, theme, theme.colors.surface.base) : null, [agentMarkId, theme]);
+    const didPaintReviewedOrPresenceRef = React.useRef(false);
     const paintReviewedLines = React.useCallback((paint: PierrePaint) => {
+        const hasReviewedMarks = Boolean(props.reviewedLineIds && props.reviewedLineIds.size > 0);
+        const hasAgentPresence = props.agentPresence != null;
+        if (!hasReviewedMarks && !hasAgentPresence && !didPaintReviewedOrPresenceRef.current) {
+            return;
+        }
         const root = paint.node.shadowRoot ?? paint.node;
         for (const node of root.querySelectorAll<HTMLElement>('[data-line], [data-column-number]')) {
             const position = readPierreDomLine(node);
@@ -1236,18 +1301,41 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 node.style.removeProperty('--happier-agent-mark');
             }
         }
+        didPaintReviewedOrPresenceRef.current = hasReviewedMarks || hasAgentPresence;
     }, [agentMarkUri, codeLinesByAdditionLine, codeLinesByDeletionLine, props.agentPresence, props.reviewedLineIds]);
 
-    const onPaint = React.useCallback((paint: PierrePaint) => {
-        if (paintRef.current?.node !== paint.node) {
-            tokenTouchGesture.current.pointer = null;
-            tokenTouchGesture.current.cancelled = false;
+    // The leading lane (blame, caption letters): cells at the rows Pierre mounted, in the room reserved before each line.
+    const leadingLaneFrameRef = React.useRef<HTMLDivElement | null>(null);
+    const hasLeadingLane = props.renderLeadingLane !== undefined;
+    const [leadingLaneRows, setLeadingLaneRows] = React.useState<readonly PierreLeadingLaneRow[]>(NO_LEADING_LANE_ROWS);
+    const [leadingLaneWidth, setLeadingLaneWidth] = React.useState(0);
+    const paintLeadingLane = React.useCallback((paint: PierrePaint) => {
+        const frame = leadingLaneFrameRef.current;
+        if (!hasLeadingLane || !frame) {
+            setLeadingLaneRows(NO_LEADING_LANE_ROWS);
+            return;
         }
-        paintRef.current = paint;
-        localizePierreSeparatorText(paint.node.shadowRoot ?? paint.node);
-        paintReviewedLines(paint);
-        revealScrollTarget(paint);
-        refreshFind(paint);
+        const rows = readPierreLeadingLaneRows({ root: paint.node.shadowRoot ?? paint.node, frame, split: diffStyle === 'split', lineAt: (position) => position.newLine
+            ? codeLinesByAdditionLine?.get(position.newLine) : position.oldLine ? codeLinesByDeletionLine?.get(position.oldLine) : undefined });
+        setLeadingLaneRows((current) => samePierreLeadingLaneRows(current, rows) ? current : rows);
+    }, [codeLinesByAdditionLine, codeLinesByDeletionLine, diffStyle, hasLeadingLane]);
+    // The reserved room is a variable on the host, so the lane never changes Pierre's CSS (which re-measures rows).
+    React.useLayoutEffect(() => {
+        const node = paintRef.current?.node;
+        if (!node) return;
+        if (hasLeadingLane && leadingLaneWidth > 0) node.style.setProperty(PIERRE_LEADING_LANE_WIDTH_VAR, `${leadingLaneWidth}px`);
+        else node.style.removeProperty(PIERRE_LEADING_LANE_WIDTH_VAR);
+    }, [hasLeadingLane, leadingLaneWidth, leadingLaneRows]);
+    // Reserving the room can rewrap lines: rows are read again when the frame's size changes.
+    React.useEffect(() => {
+        const frame = leadingLaneFrameRef.current;
+        if (!hasLeadingLane || !frame || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(() => { if (paintRef.current) paintLeadingLane(paintRef.current); });
+        observer.observe(frame);
+        return () => observer.disconnect();
+    }, [hasLeadingLane, paintLeadingLane]);
+
+    const bindIntelligence = React.useCallback((paint: PierrePaint) => {
         stopIntelligenceRef.current();
         const binding = props.intelligence
             ? bindPierreIntelligence(paint.node.shadowRoot ?? paint.node, intelligenceLines, props.intelligence, tokenTouchGesture.current, props.rangeSelectionActive === true)
@@ -1257,21 +1345,63 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             intelligenceClickRef.current = null;
             binding?.dispose();
         };
-    }, [paintReviewedLines, refreshFind, revealScrollTarget, props.intelligence, props.rangeSelectionActive, intelligenceLines]);
+    }, [intelligenceLines, props.intelligence, props.rangeSelectionActive]);
+
+    const onPaint = useEventCallback((paint: PierrePaint) => {
+        if (paintRef.current?.node !== paint.node) {
+            tokenTouchGesture.current.pointer = null;
+            tokenTouchGesture.current.cancelled = false;
+            didPaintReviewedOrPresenceRef.current = false;
+        }
+        paintRef.current = paint;
+        localizePierreSeparatorText(paint.node.shadowRoot ?? paint.node);
+        paintReviewedLines(paint);
+        paintLeadingLane(paint);
+        revealScrollTarget(paint);
+        refreshFind(paint);
+        bindIntelligence(paint);
+    });
+
+    const pierreActive = !useHappierRenderer && !initialPresentationForceFallback;
 
     React.useEffect(() => {
-        if (useHappierRenderer || initialPresentationForceFallback) {
-            paintRef.current = null;
-            stopFindRef.current();
-            stopIntelligenceRef.current();
-            return;
-        }
-        if (paintRef.current) onPaint(paintRef.current);
+        if (pierreActive) return;
+        paintRef.current = null;
+        didPaintReviewedOrPresenceRef.current = false;
+        stopFindRef.current();
+        stopIntelligenceRef.current();
+    }, [pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        paintReviewedLines(paintRef.current);
+    }, [paintReviewedLines, pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        paintLeadingLane(paintRef.current);
+    }, [paintLeadingLane, pierreActive]);
+
+    React.useEffect(() => {
+        if (!pierreActive || !paintRef.current) return;
+        revealScrollTarget(paintRef.current);
+    }, [pierreActive, revealScrollTarget]);
+
+    React.useEffect(() => {
+        if (!pierreActive) return;
+        if (paintRef.current) refreshFind(paintRef.current);
         return () => {
             stopFindRef.current();
+        };
+    }, [pierreActive, refreshFind]);
+
+    React.useEffect(() => {
+        if (!pierreActive) return;
+        if (paintRef.current) bindIntelligence(paintRef.current);
+        return () => {
             stopIntelligenceRef.current();
         };
-    }, [initialPresentationForceFallback, onPaint, useHappierRenderer]);
+    }, [bindIntelligence, pierreActive]);
 
     if (!parsedPatch) {
         if (props.errorFallback !== undefined) return <>{props.errorFallback}</>;
@@ -1320,6 +1450,9 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         );
     })();
 
+    const leadingLane = props.renderLeadingLane && leadingLaneRows.length > 0
+        ? <PierreLeadingLane rows={leadingLaneRows} renderLeadingLane={props.renderLeadingLane} onWidth={setLeadingLaneWidth} />
+        : null;
     // Leading content scrolls with the diff, above its first line (Pierre measures the file's offset in its
     // scroller, so reveals still land on the change).
     const leading = props.leadingContent ? <div data-diff-leading-content="">{props.leadingContent}</div> : null;
@@ -1328,6 +1461,25 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             style={{ flex: 1, minHeight: 0, maxHeight: 'inherit', overflowY: 'auto' }}
         >
             {leading}
+            <div ref={leadingLaneFrameRef} style={LEADING_LANE_FRAME_STYLE}>
+                <PierreFileDiffBody
+                    key={fileDiff.cacheKey}
+                    fileDiff={fileDiff}
+                    onPaint={onPaint}
+                    selectedLines={selectedLines}
+                    options={interactiveOptions ?? options}
+                    lineAnnotations={lineAnnotations}
+                    renderAnnotation={lineAnnotations ? renderAnnotation : undefined}
+                    renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
+                    style={{ display: 'block', width: '100%' }}
+                />
+                {leadingLane}
+            </div>
+        </Virtualizer>
+    ) : (
+        <>
+        {leading}
+        <div ref={leadingLaneFrameRef} style={LEADING_LANE_FRAME_STYLE}>
             <PierreFileDiffBody
                 key={fileDiff.cacheKey}
                 fileDiff={fileDiff}
@@ -1335,29 +1487,16 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 selectedLines={selectedLines}
                 options={interactiveOptions ?? options}
                 lineAnnotations={lineAnnotations}
-                renderAnnotation={lineAnnotations ? renderAnnotation : undefined}
+                renderAnnotation={lineAnnotations.length > 0 ? renderAnnotation : undefined}
                 renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
                 style={{ display: 'block', width: '100%' }}
             />
-        </Virtualizer>
-    ) : (
-        <>
-        {leading}
-        <PierreFileDiffBody
-            key={fileDiff.cacheKey}
-            fileDiff={fileDiff}
-            onPaint={onPaint}
-            selectedLines={selectedLines}
-            options={interactiveOptions ?? options}
-            lineAnnotations={lineAnnotations}
-            renderAnnotation={lineAnnotations.length > 0 ? renderAnnotation : undefined}
-            renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
-            style={{ display: 'block', width: '100%' }}
-        />
+            {leadingLane}
+        </div>
         </>
     );
 
-    const wrapperStyle = props.virtualized
+    const wrapperStyle = bounded
         ? ({
             ...typographyStyle,
             ...selectionStyle,
